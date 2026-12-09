@@ -84,6 +84,14 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
+	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
+	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	clock supervise.Clock
+	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
+	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
+	// boots the daemon with the rig's overrides alone.
+	tune func(*overrides)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -334,6 +342,12 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.clock != nil {
+		o.clock = r.clock
+	}
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -1957,6 +1971,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
+			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
+			g.mu.Lock()
+			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			g.mu.Unlock()
+			if !opened {
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

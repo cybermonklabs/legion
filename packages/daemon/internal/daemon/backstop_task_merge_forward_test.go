@@ -61,7 +61,7 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, 1, "b")
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "b"))
 		if err != nil {
 			return err
 		}

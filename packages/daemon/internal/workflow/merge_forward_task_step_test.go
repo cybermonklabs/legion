@@ -41,17 +41,25 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 				return err
 			}
-			if err := records.MoveTask(t.Context(), tx, root.Key, root.Generation, task, stepPlace(2), record.TaskRunning); err != nil {
+			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(2), record.TaskRunning); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "impl-b"), StepTask: "b", StepPlace: 1, Entry: 1})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "impl-a"), StepTask: "a", StepPlace: 1, Entry: 2})
+	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+		agentClaim(t, root.Key, "impl-b"), record.RunEntry{Entry: 1}, stepClock, false)
+	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+		agentClaim(t, root.Key, "impl-a"), record.RunEntry{Entry: 2}, stepClock, false)
+	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, root.Key, "crit-b"), record.RunEntry{Entry: 1}, stepClock, true)
+	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, root.Key, "check-a"), record.RunEntry{Entry: 1}, stepClock, true)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "b", StepPlace: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1})
 	for _, row := range []struct {
 		number       int
 		branch, head string
@@ -66,6 +74,7 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 		}
 		seedPR(t, pool, pr)
 	}
+	standAsRows(t, pool, root.Key)
 	return withDeployment(returnEngine())
 }
 
@@ -152,18 +161,18 @@ func TestTheHoldOfOneTaskAtStepFencesAndHoldsAgainThatTasksAgentAlone(t *testing
 	var fenced bool
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 		var err error
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s.issue, "critic", phase.Step, "head-b-before", pr)
+		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, "critic", phase.Step, "head-b-before", pr)
 		return err
 	})
 	if !fenced || !fence.Wait || fence.Own != "" {
 		t.Errorf("the completion of b's critic crit-b at a replaced head is fenced %t with %+v, want it told to wait for the landing", fenced, fence)
 	}
 	onTask(t, pool, engine, "LEGION-208", "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.issue.Key, "a")
+		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 		if err != nil {
 			return err
 		}
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s.issue, "checker", phase.Step, "head-a-before", pr)
+		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, "checker", phase.Step, "head-a-before", pr)
 		return err
 	})
 	if fenced {

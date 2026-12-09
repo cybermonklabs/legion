@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The agents of an issue's plan the sandbox runtime builds its pod's slots from are the agents of
@@ -27,7 +28,7 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	records := record.NewStore()
 	givenAt := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
 	issue := func(key, project string, generation uint64) record.Issue {
-		return record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Implementing, Generation: generation,
+		return record.Issue{Key: key, Tree: key, Project: project, Title: key, Generation: generation,
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
@@ -45,11 +46,6 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		for _, seeded := range []record.Issue{issue("LEGION-208", "LEGION", 2), issue("LEGION-209", "LEGION", 1), issue("OTHER-7", "OTHER", 1)} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
-				return err
-			}
-		}
 		if err := put(tx, "LEGION-208", 1, []record.PlanStep{
 			{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 			{Role: "tester", Type: plan.TypeTesting, Agent: "tester-3"},
@@ -65,7 +61,21 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		return put(tx, "OTHER-7", 1, []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-9"}})
+		if err := put(tx, "OTHER-7", 1, []record.PlanStep{{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-9"}}); err != nil {
+			return err
+		}
+		// Each issue is seeded over its plan's rows (recordtest.SeedAt), in implementing, but the
+		// one with no plan rows, which stands at admitted: a working phase stands on plan rows.
+		for _, seeded := range []struct {
+			issue record.Issue
+			at    phase.Phase
+		}{{issue("LEGION-208", "LEGION", 2), phase.Implementing}, {issue("LEGION-209", "LEGION", 1), phase.Admitted},
+			{issue("OTHER-7", "OTHER", 1), phase.Implementing}} {
+			if _, err := recordtest.SeedAt(ctx, tx, records, seeded.issue, seeded.at); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the issues and their plans: %v", err)
 	}

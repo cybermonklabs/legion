@@ -15,11 +15,11 @@ import (
 // names and its request carries (StartWork).
 var startOfPhase = StartWork{Phase: phase.Testing, Generation: 1}
 
-// phaseHoldsAnswering sets a machine's PhaseHolds to answer *holds for every delivery, and counts
+// stepStandsAnswering sets a machine's StepStands to answer *holds for every delivery, and counts
 // its calls in *asked where the test gives a counter to read.
-func phaseHoldsAnswering(holds *bool, asked *int) func(*Deps) {
+func stepStandsAnswering(holds *bool, asked *int) func(*Deps) {
 	return func(d *Deps) {
-		d.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) {
+		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
 			if asked != nil {
 				*asked++
 			}
@@ -59,7 +59,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds, asked := tc.holds, 0
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, &asked)(&h.deps)
+			stepStandsAnswering(&holds, &asked)(&h.deps)
 			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +102,7 @@ func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := tc.holds
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
 			suspended.SuspendedBy = SuspendedByDaemon
@@ -145,7 +145,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := tc.holds
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			failed := queuedClaim()
 			failed.State, failed.Generation, failed.Session, failed.SessionFile = StateFailed, 1, session, sessionFile
 			failed.Failure, failed.FailureCause = "launch failures ran out", CauseNeverRegistered
@@ -190,7 +190,7 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
-			h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.must(RequestSpawn{Claim: h.token})
 			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
@@ -278,7 +278,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			broughtBackHolds := true
 			h := pacedHarness(t, wakeRate, func(deps *Deps) {
-				deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 					if d.Phase == phase.Testing {
 						return broughtBackHolds, nil
 					}
@@ -337,7 +337,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 // no process started.
 func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testing.T) {
 	holds := true
-	h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
@@ -366,7 +366,7 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 	failing := false
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		d.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) {
+		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
 			if failing {
 				return false, errors.New("read LEGION-209: connection refused")
 			}
@@ -411,7 +411,7 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
 			h := podHarness(t, "")
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 			third := h.podRole(claim.RoleTester, StateSuspended)
 			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
@@ -458,7 +458,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
 			suspended.SuspendedBy = SuspendedByDaemon
@@ -505,7 +505,7 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { phaseHoldsAnswering(&holds, nil)(&h.deps) })
+			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 			until := h.clock.Now().Add(testProbe)
 			refused := false
 			s.refuseWhere(func(method string, _ Claim) bool {
@@ -579,7 +579,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 			t.Run(request.name+": "+tc.name, func(t *testing.T) {
 				holds := true
 				h := newBareHarness(t)
-				phaseHoldsAnswering(&holds, nil)(&h.deps)
+				stepStandsAnswering(&holds, nil)(&h.deps)
 				if err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
 					t.Fatal(err)
 				}
@@ -636,7 +636,7 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 				h.pace = pacedDeps(wakeRate)
 				h.pace(&h.deps)
-				phaseHoldsAnswering(&holds, nil)(&h.deps)
+				stepStandsAnswering(&holds, nil)(&h.deps)
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.mustPostTo(other, RequestSpawn{Claim: secondToken})
@@ -732,7 +732,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			readFails := true
 			h := newBareHarness(t)
-			h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 				switch {
 				case readFails && d.Phase == tc.failing:
 					return false, errors.New("read LEGION-209: connection refused")

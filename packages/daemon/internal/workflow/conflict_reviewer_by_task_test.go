@@ -64,7 +64,7 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			reviewing, needed := weigh(t, taskRecords{issue: &issue, plan: stored, rows: rows}, pull("legion/"+roundKey+"."+tc.task))
+			reviewing, needed := weigh(t, taskRecordsAt(t, issue, stored, rows), pull("legion/"+roundKey+"."+tc.task))
 			if reviewing != tc.reviewing || needed != tc.needed {
 				t.Errorf("%s standing in %s: the round of task %s's pull request reviews %t and needs the whole answer %t, want %t and %t",
 					roundKey, issue.Phase, tc.task, reviewing, needed, tc.reviewing, tc.needed)
@@ -87,7 +87,7 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1}
-			reviewing, needed := weigh(t, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, pull("legion/"+roundKey))
+			reviewing, needed := weigh(t, taskRecordsAt(t, issue, tc.stored, tc.rows), pull("legion/"+roundKey))
 			if !reviewing || needed != tc.needed {
 				t.Errorf("the round of %s's pull request reviews %t and needs the whole answer %t, want true and %t", roundKey, reviewing, needed, tc.needed)
 			}

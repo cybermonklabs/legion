@@ -30,7 +30,7 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 // assign is the branch AssignTaskBranch gives task.
 func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) string {
 	t.Helper()
-	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, issue, generation, task)
+	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
 	if err != nil {
 		t.Fatalf("assign the branch of task %s of %s at generation %d: %v", task, issue, generation, err)
 	}
@@ -40,7 +40,7 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 // removeTask stops task and deletes it, as a later version that removes a running task does.
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
-	must(t, NewStore().StopTask(context.Background(), tx, issue, generation, task, "task "+task+" was removed by a later version"))
+	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
@@ -54,15 +54,9 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return stored
 }
 
-// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
-// copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
-// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
-// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
-// version 1 of task a alone, running at its first step, which works on the issue's branch and its
-// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
-func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+// releaseBefore applies every embedded migration below version, recording each version as the
+// store does and widening the version column at the first timestamped migration.
+func releaseBefore(t *testing.T, version int) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -70,7 +64,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	must(t, err)
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= migrations.TaskCopies {
+		if migration.Version >= version {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -89,6 +83,21 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	return st
+}
+
+// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
+// copies wrote, as the deploy of this release leaves it. Every embedded migration below
+// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
+// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
+// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
+// version 1 of task a alone, running at its first step, which works on the issue's branch and its
+// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
+// so each name the generation gave is a name the migration gave.
+func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	st := releaseBefore(t, migrations.TaskCopies)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ($1, 1, 1, 'owner', $2, $3, $4)`, planIssue, planAuthor, string(planOwner), planGivenAt)
@@ -123,7 +132,12 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := NewStore().AssignTaskBranch(context.Background(), tx, planIssue, 1, "z")
+		putTasks(t, tx, planIssue, 1, 2, "a", "b", "Task C", "z")
+		removed := taskOf(t, tx, planIssue, 1, "z").ID
+		if err := NewStore().DeleteTasks(ctx, tx, planIssue, 1, []string{"z"}); err != nil {
+			return err
+		}
+		_, err := NewStore().AssignTaskBranch(ctx, tx, removed)
 		return err
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the branch of a task the plan does not hold = %v, want a refusal naming it", err)
@@ -266,7 +280,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
 		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
@@ -320,7 +334,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 		var got answer
 		got.err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, planIssue, 1, "b")
+			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID)
 			return err
 		})
 		second <- got
@@ -352,7 +366,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
 			t.Fatalf("task a, the one task of the plan, took %q, want the issue's branch", a)
 		}

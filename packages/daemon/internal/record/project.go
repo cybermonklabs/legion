@@ -217,13 +217,20 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
 // KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
-// among them. A hold the record names no phase for answers phase.Held itself, which is all the
-// daemon knows of it.
+// among them. A hold the record names no phase for (Hold.From "", or no Hold) answers phase.Held
+// itself, which is all the daemon knows of it: never the admitted its task's place at no act
+// derives (PlanTask.HoldOriginUnknown).
 func StandsAt(issue Issue) phase.Phase {
-	if HeldForChildren(issue) {
+	return StandsAtOf(issue.Phase, issue.Hold)
+}
+
+// StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
+func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if HeldForOf(at, hold, HoldForChildren) {
 		return phase.Retro
 	}
-	return PlacedAt(issue)
+	return PlacedAtOf(at, hold)
 }
 
 // PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
@@ -240,10 +247,16 @@ func StandsAt(issue Issue) phase.Phase {
 // line of the retro beside the merge, and moves no task. Every reader that decides from where the
 // issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
-	if issue.Phase == phase.Held && issue.Hold != nil {
-		return issue.Hold.From
+	return PlacedAtOf(issue.Phase, issue.Hold)
+}
+
+// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf). A hold
+// that names no phase (Hold.From "") reads at held, as no hold does.
+func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if at == phase.Held && hold != nil && hold.From != "" {
+		return hold.From
 	}
-	return issue.Phase
+	return at
 }
 
 // StandsIn says whether the phase issue stands at (StandsAt) is one of phases. It is the one shape
@@ -352,7 +365,13 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 
 // HeldFor says whether issue stands in held for reason.
 func HeldFor(issue Issue, reason HoldReason) bool {
-	return issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.Reason == reason
+	return HeldForOf(issue.Phase, issue.Hold, reason)
+}
+
+// HeldForOf is HeldFor over a standing, at with hold, read for no issue (StandsAtOf, RunningOf,
+// workflow's TaskScope.heldFor).
+func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
+	return at == phase.Held && hold != nil && hold.Reason == reason
 }
 
 // HeldForChildren says whether issue is a parent held before its retro for the issues beneath it
@@ -728,6 +747,11 @@ type LineFacts struct {
 	RankCurrent bool
 	// RankReason is why this line has no current decision.
 	RankReason string
+	// RankFallback says that the line has no current decision because Dispatch serves no
+	// delivery-rank route (RankReasonNoRoute), so JudgeLine ordered it as the daemon did before the
+	// reader release (LineBeforeRank): admission promotes from it while it goes on asking for a
+	// decision, as it does from a line a current decision orders.
+	RankFallback bool
 	// Held is the unfinished blockers of each issue a Dispatch blocker holds where it stands, by
 	// key: the issues whose first phase the line must not offer a slot to, however long they
 	// have waited, and what each of them waits on, which the held list names beside the word

@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // raisedTo is the raise of each step of versions to its version from whatever the row took
@@ -45,7 +46,7 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, sibling} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
@@ -116,7 +117,7 @@ func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
@@ -159,7 +160,7 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	other := issueFixture("LEGION-330")
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 	})
 	read := func() map[string]DesignTold {
@@ -218,7 +219,7 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	var settled, rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
 		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
 		var err error
@@ -260,7 +261,7 @@ func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
 		return rows
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 	})
@@ -302,7 +303,7 @@ func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
 	}
 	backoff := now.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		_, err := tx.Exec(ctx, `update outbox set attempts = 1, next_at = $3 where kind = $1 and issue = $2`,
 			string(OutboxKindDesignChanges), root.Key, backoff)
@@ -328,7 +329,7 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var id int64
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
 		must(t, tx.QueryRow(ctx, `select id from outbox where kind = $1 and issue = $2`, string(OutboxKindDesignChanges), root.Key).Scan(&id))
 	})
@@ -541,7 +542,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "doc-other", LatestVersion: 1, ApprovedVersion: new(1)}))
@@ -606,7 +607,7 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, stacked, merged} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
 			ApprovedVersion: new(5), EverOpened: true}))

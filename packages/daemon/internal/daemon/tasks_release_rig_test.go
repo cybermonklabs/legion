@@ -97,15 +97,25 @@ type leftIssueRig struct {
 	sessions map[claim.Role]string
 }
 
-// newLeftIssueRig is the store the release before leaves, seeded with left (seedLeft), migrated to
-// this release's schema, watched (watchOutbox) and booted on, with the daemon at a Dispatch of its
-// own that holds the run's project and the issue, its spec approved and its status that of the
-// phase it stands in. The claims the release before recorded are the architect's and that of the
-// role of the step the task stands at: launching, which the boot resumes, or, for a held issue,
-// failed.
+// newLeftIssueRig is the store the release before leaves, seeded with left (seedLeftIssueRig) over
+// this package's broker and a Dispatch of its own, and booted on.
 func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	r.boot()
+	return r
+}
+
+// seedLeftIssueRig is newLeftIssueRig up to its boot, over proof, the broker and configuration the
+// daemon boots on, and dispatch, a running Dispatch: the store the release before leaves, seeded
+// with left (seedLeft), migrated to this release's schema and watched (watchOutbox), with the daemon
+// set to dispatch, which holds the run's project and the issue, its spec approved and its status
+// that of the phase it stands in. The claims the release before recorded are the architect's and
+// that of the role of the step the task stands at: launching, which the boot resumes, or, for a
+// held issue, failed. tasks.sh's joined case (tasks_joined_live_test.go) seeds its run on it, on
+// the script's broker and checkout.
+func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue) *leftIssueRig {
+	t.Helper()
 	st, dsn := storeOfTheReleaseBefore(t)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	tr := newTasksPodRig(t, &proof, false)
@@ -118,7 +128,7 @@ func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: startScratchDispatchOn(t, scratchDispatchOptions{}),
+	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
@@ -138,14 +148,12 @@ func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
 	r.watchOutbox()
-	r.boot()
 	return r
 }
 
 // storeOfTheReleaseBefore is a database of this test's own carrying every embedded migration up to
-// and including the newest one on main before part P1's (releaseBeforeMigration), applied by hand
-// in version order (applyMigrationsByHand), which is the schema the release before the slice
-// leaves.
+// and including the newest one on main before part P1's (releaseBeforeSchema), applied by hand in
+// version order (applyMigrationsByHand), which is the schema the release before the slice leaves.
 func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_release_before")
@@ -158,15 +166,7 @@ func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	last := 0
-	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, releaseBeforeMigration) {
-			last = migration.Version
-		}
-	}
-	if last == 0 {
-		t.Fatalf("no embedded migration ends %s, the newest on main before part P1's", releaseBeforeMigration)
-	}
+	last := releaseBeforeSchema(t).Version
 	var before []migrations.Migration
 	for _, migration := range all {
 		if migration.Version <= last {
@@ -176,6 +176,26 @@ func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	slices.SortFunc(before, func(x, y migrations.Migration) int { return cmp.Compare(x.Version, y.Version) })
 	applyMigrationsByHand(t, st, before)
 	return st, dsn
+}
+
+// releaseBeforeSchema is the newest embedded migration on main before part P1's, the one whose name
+// ends releaseBeforeMigration: the schema version of the store the release before leaves.
+func releaseBeforeSchema(t *testing.T) migrations.Migration {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var newest migrations.Migration
+	for _, migration := range all {
+		if strings.HasSuffix(migration.Name, releaseBeforeMigration) {
+			newest = migration
+		}
+	}
+	if newest.Version == 0 {
+		t.Fatalf("no embedded migration ends %s, the newest on main before part P1's", releaseBeforeMigration)
+	}
+	return newest
 }
 
 // releaseBeforeContract is the plugin contract of the release before (releaseBeforeEntry), as
@@ -199,11 +219,13 @@ func releaseBeforeContract(t *testing.T) int {
 // the project's default steps at version 0, with the task running at its place and each step of it
 // named for its role (the release before's plan_steps.agent); its branch on GitHub, with the work
 // its implementer pushed once the task is past the implementer and its open pull request, which
-// the store records at that head, and at main before that; the phases row of each step before the
-// place, completed, and of the step at the place, at entry 1 with the task that release composed
-// for it (releaseBeforeTask); and the claims of the architect and of that step's role, each
-// with the session it recorded, whose file is on the pod's disk, launching for the boot to resume
-// them, but the step's of a held issue, which failed.
+// the store records at that head, and at main before that (the work is a file named for the issue
+// and its task, <KEY>-<task>.txt, which no walk's task writes, each writing <task>.txt (workOf), so
+// its merge onto main meets no other issue's work there, such as the joined case's a.txt, merged
+// first); the phases row of each step before the place, completed, and of the step at the place,
+// at entry 1 with the task that release composed for it (releaseBeforeTask); and the claims of the
+// architect and of that step's role, each with the session it recorded, whose file is on the pod's
+// disk, launching for the boot to resume them, but the step's of a held issue, which failed.
 func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 	t := r.t
 	t.Helper()
@@ -253,7 +275,7 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	branch, head := claim.IssueBranch(key), ""
 	if left.place > 1 {
-		head = r.repo.Commit(t, branch, map[string]string{left.task + ".txt": "the work of task " + left.task + "\n"},
+		head = r.repo.Commit(t, branch, map[string]string{key + "-" + left.task + ".txt": "the work of task " + left.task + " of " + key + "\n"},
 			key+": the work of task "+left.task+" before the release")
 		var opened struct {
 			Number int `json:"number"`

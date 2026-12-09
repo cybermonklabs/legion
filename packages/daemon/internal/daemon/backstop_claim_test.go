@@ -22,23 +22,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// openBackstopTokens is the claim each open backstop of issue wakes, sorted: the claim its row
+// names, and the role's own token where it names none, as the store reads the row
+// (store.Store's due read of pod_wake_backstops, and armPodBackstop, which writes a role's own
+// token as no claim, claim.Token.NamedForRole).
 func openBackstopTokens(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select claim from pod_wake_backstops where issue = $1 and not fired order by claim`, issue)
+	rows, err := pool.Query(t.Context(), `select project, role, claim from pod_wake_backstops where issue = $1 and not fired`, issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type backstop struct {
+		Project, Role, Claim string
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[backstop])
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := make([]string, 0, len(read))
+	for _, b := range read {
+		token := claim.Token(b.Claim)
+		if token == "" {
+			if token, err = claim.NewToken(b.Project, issue, claim.Role(b.Role)); err != nil {
+				t.Fatalf("the role's own token of the open backstop of %s's %s: %v", issue, b.Role, err)
+			}
+		}
+		got = append(got, string(token))
+	}
+	slices.Sort(got)
 	return got
 }
 
+// seedStepWorker records token on the actual run of role's step. An ended issue keeps the
+// replacement run ended too, so production-check readers still exercise historical ownership.
 func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Role, token claim.Token) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into phases (issue, role, claim, handoff_commit, rounds, pass, verdict, summary, step_task, step_place)
-		values ($1, $2, $3, '', 0, 0, '', '', 'a', 1)`, issue, string(role), string(token)); err != nil {
+	run := seedEntryRun(t, pool, issue, role, record.RunEntry{Entry: 1}, time.Time{})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		member, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		worked, err := restartRun(ctx, tx, records, run, token, run.Entry, time.Time{})
+		if err != nil {
+			return err
+		}
+		if !record.InWorkflow(*member) {
+			_, _, err = records.EndRun(ctx, tx, worked.Ref)
+		}
+		return err
+	}); err != nil {
 		t.Fatalf("record the working claim: %v", err)
 	}
 }
@@ -126,13 +160,8 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
 		r.putClaim(c)
 	}
-	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
-	}); err != nil {
-		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
-	}
+	// The entry belongs to the numbered agent's stored run.
+	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, numbered)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 		now: time.Now, log: quietLogger()}
 	issue, err := runner.issue(r.ctx, pauseIssue)
@@ -199,12 +228,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 			t.Fatalf("store the released claim %s: %v", token, err)
 		}
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
-	}); err != nil {
-		t.Fatalf("name the implementer's step for the numbered agent: %v", err)
-	}
+	seedStepWorker(t, pool, pauseIssue, claim.RoleImplementer, numbered)
 	// A release recorded, then its backstop armed and due (ArmPodBackstop refuses one with no arm
 	// time).
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)

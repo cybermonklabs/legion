@@ -953,7 +953,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 	holdSlot(t, pool, issue.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	planner := mustClaimToken(t, issue.Key, claim.RolePlanner)
 	implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
@@ -1731,7 +1731,7 @@ func (w *retroWindow) deliver() {
 // of its retro phase had run, so the close keeps the agent's claim and sends no task of its own,
 // and the task the claim holds is that start's, of the retro phase of run g, which the done issue
 // has left. While the retro after the close of run g is open that task is held, not dropped
-// (workflowRuntime.phaseHolds), in each window in which no turn has it at the close: the claim
+// (workflowRuntime.stepStands), in each window in which no turn has it at the close: the claim
 // booting after the resume, the task queued behind a turn of the agent's own, its send in a
 // backoff after the transport lost it, and a turn that took it before the close and ended in a
 // provider error after it, which takes the task back to be sent again. Each window ends with the
@@ -1801,7 +1801,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), inRetro})
 			clock := &heldClock{}
 			r.sup.deps.Clock = clock
-			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
+			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}

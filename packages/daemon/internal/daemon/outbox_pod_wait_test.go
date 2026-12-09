@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -25,28 +26,34 @@ import (
 
 // podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
 // or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
-// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), and slotsDrift, where a test
-// sets it, is the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift); nil
-// answers nothing, which every sweep test that sets no slots reads. The zero value is a pod built
-// with every role and with task-branch adoption.
+// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
+// issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
+// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, sandboxContracts,
+// sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is the pod's drift
+// from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers nothing, which every
+// sweep test that sets no slots reads. The zero value is a pod built with every role, with
+// task-branch adoption and by this daemon: a made that names no pod lacks nothing.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
+	made            sandbox.PodContract
 	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
 // over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod that lacks task-branch adoption and no plan-slot drift. newPodUpdateRigWith and the rig's
-// restart both read it, so the two build the sweep's runtime the one way.
+// no pod that lacks task-branch adoption, no pod a contract records and no plan-slot drift.
+// newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's runtime the
+// one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment, before a slot of its plan or before task-branch adoption, as its podFacts say.
+// deployment, before a slot of its plan, before task-branch adoption or below the
+// workspace-merged-heads entry, as its podFacts say.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts
@@ -79,6 +86,13 @@ func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
 		return "", false
 	}
 	return r.lacksTaskBranch, true
+}
+
+func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
+	if r.made.Pod == "" || !sandboxContracts().BelowMergedHeads(r.made) {
+		return "", false
+	}
+	return r.made.Pod, true
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
@@ -406,8 +420,36 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			var lastError string
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if enqueue {
-					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: issue.Phase,
-						Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
+					// Replace the task's step before its next start, as the workflow does. Each
+					// deployment role must own the open run the shared start fence reads.
+					open, err := runner.records.OpenRuns(ctx, tx, []string{issue.Key})
+					if err != nil {
+						return err
+					}
+					for _, run := range open {
+						if _, _, err := runner.records.EndRun(ctx, tx, run.Ref); err != nil {
+							return err
+						}
+					}
+					if err := runner.records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+						return err
+					}
+					version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+						ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+						GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock}
+					task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+						BlockText: "Check the widget.", State: record.TaskWaiting}
+					steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+						{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: 1, Role: string(role), Type: "testing"},
+					})
+					if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+						return err
+					}
+					if _, err := seedIssueAt(ctx, tx, runner.records, issue, phase.Step); err != nil {
+						return err
+					}
+					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: phase.Step,
+						PlanTask: "a", Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
 					if err := runner.records.EnqueueStart(ctx, tx, start); err != nil {
 						return err
 					}

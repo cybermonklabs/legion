@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -253,7 +254,7 @@ func seedTaskState(s *seeding) composition {
 			moved: now,
 		}
 	}
-	s.putRecorded(issue(key, phase.Implementing, "in_progress", 9), issue(single, phase.Admitted, "todo", 10))
+	s.putRecorded(issue(key, phase.Admitted, "in_progress", 9), issue(single, phase.Admitted, "todo", 10))
 	s.openTrees(cfg.Project, key)
 	s.in("the tasks and pull requests of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: generation, Version: 1,
@@ -281,8 +282,13 @@ func seedTaskState(s *seeding) composition {
 			return err
 		}
 		var issueBranch, reviewBranch string
-		for _, task := range tasks {
-			branch, err := s.records.AssignTaskBranch(ctx, tx, key, generation, task.Task)
+		var stopped record.StepRef
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			return err
+		}
+		for i, task := range tasks {
+			branch, err := s.records.AssignTaskBranch(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task))
 			if err != nil {
 				return err
 			}
@@ -293,7 +299,7 @@ func seedTaskState(s *seeding) composition {
 			case "b":
 				reviewBranch, at.Position = branch, 2
 			}
-			if err := s.records.MoveTask(ctx, tx, key, generation, task.Task, at, record.TaskRunning); err != nil {
+			if err := s.records.MoveTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at, record.TaskRunning); err != nil {
 				return err
 			}
 			wait, since := record.StepWaitNone, (*time.Time)(nil)
@@ -303,11 +309,36 @@ func seedTaskState(s *seeding) composition {
 			if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, wait, since); err != nil {
 				return err
 			}
+			if task.Task != "c" {
+				step := steps[i]
+				if task.Task == "b" {
+					step = steps[len(steps)-1]
+				}
+				token, err := claim.AgentToken(project, key, step.Agent)
+				if err != nil {
+					return err
+				}
+				run, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
+					record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
+								Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
+						}})
+				if err != nil {
+					return err
+				}
+				if task.Task == "a" {
+					stopped = run.Ref
+				}
+			}
 		}
-		if err := s.records.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"); err != nil {
+		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
 			return err
 		}
-		if err := s.records.HoldTask(ctx, tx, key, generation, "e", record.HoldEscalated); err != nil {
+		if _, _, err := s.records.EndRun(ctx, tx, stopped); err != nil {
+			return err
+		}
+		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
 			return err
 		}
 		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
@@ -325,10 +356,17 @@ func seedTaskState(s *seeding) composition {
 		}); err != nil {
 			return err
 		}
-		return s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
-			Claim: s.token(cfg.Project, key, claim.RoleReviewer), StepTask: "b", StepPlace: 2, Entry: 1,
+		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			StepTask: "b", StepPlace: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead,
-				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}})
+				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}}); err != nil {
+			return err
+		}
+		recorded, err := s.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
 	})
 	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
@@ -338,6 +376,10 @@ func seedTaskState(s *seeding) composition {
 	})
 	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
 	s.must("the boot", err)
+	// Dispatch's delivery rank decision, which every seed with a waiting line records since main's
+	// delivery rank (INFRA-7240): LEGION-209 waits first, LEGION-208 holds its slot.
+	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
+		record.RankBand{Band: "none", Starting: []string{single}})
 	s.published(cfg.Project, now)
 	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }

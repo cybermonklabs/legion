@@ -256,10 +256,7 @@ merge it closes on its checks, and its `done` reaches the architect above you as
 notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion
-(`ACCEPTANCE_IS_SIGN_OFF`), but for one retro. Where the task that merges has no step of the type
-implementation, its retro is yours, as its owner: Legion sends you that retro's task, and you work
-it as the task says and complete it with `handoff_complete`, with your rating of the plan in
-`plan_rating` and `plan_reason`.
+(`ACCEPTANCE_IS_SIGN_OFF`).
 Until then, other roles on this issue may message you through Envoy with questions; answer them.
 You may message any role on this issue, and the architect above you, with `envoy_publish` to
 `notifications.role.` followed by its encoded role token — never hand-format one: your own role

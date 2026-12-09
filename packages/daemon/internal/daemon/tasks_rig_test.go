@@ -11,7 +11,9 @@
 // time the daemon starts a reviewer's process again on its session at a new head
 // (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
 // launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
-// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote.
+// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote. A
+// restart (restartAttestation, tasks_attestation_test.go) stops the daemon and boots it again on the
+// same store, the pod and each pane outliving it, as a deployment's restart leaves them.
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
@@ -101,6 +103,10 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
+	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
+	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
+	// lies, which no positive walk sets.
+	omits *joinOmission
 
 	// githubMu guards what serveGitHub writes: merged and unserved.
 	githubMu sync.Mutex
@@ -108,6 +114,9 @@ type tasksRig struct {
 	merged map[int]string
 	// unserved is each request the fake GitHub answered 404 for no route of its own.
 	unserved []string
+	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
+	// It is guarded by githubMu and is empty in every positive walk.
+	attestationCompareControl string
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
@@ -144,8 +153,9 @@ type tasksRig struct {
 	// afterStep, where a test sets it, runs once the walk worked each step of a task, with the
 	// agent that worked it and the step (workStep).
 	afterStep func(c *stepClaimant, step taskStep)
-	// ended is each claim whose pane the test ended, whose next launch the walk meets as a new pane
-	// (attach).
+	// ended is each claim whose pane the test ended, or whose relaunch the test awaits: the walk
+	// meets that claim's next launch as a new pane (attach), and closes the connection of the pane
+	// it played first, which that launch stopped, where the test has not closed it already.
 	ended map[claim.Token]bool
 	// done is whether the issue reached done.
 	done bool
@@ -250,13 +260,17 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
 // pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
 // on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does.
+// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
+// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
+// launch outlive the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
-	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+	if r.pod == nil {
+		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
 	o := fakeRuntime(r.pod, r.built)
@@ -548,11 +562,20 @@ func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
 }
 
 // serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
-// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the
-// person of the reviews with write access, no review of the reviewer's own, and a GraphQL root
-// that knows no pull request, as the step records' GitHub answers them. Every other request is
-// a 404, noted for diagnose.
+// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the open
+// of a pull request with the opened event GitHub sends of it (openPull), the person of the reviews
+// with write access, no review of the reviewer's own, and a GraphQL root that knows no pull
+// request, as the step records' GitHub answers them; and the need a test leaves out of a join
+// (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose compare with
+// any head is answered ahead (compareFaked). Every other request is a 404, noted for diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
+	r.githubMu.Lock()
+	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
+	r.githubMu.Unlock()
+	if oldPassControl {
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
+		return
+	}
 	rest, ofRepo := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
 	pull := strings.TrimPrefix(rest, "/pulls/")
 	_, numbered := strconv.Atoi(pull)
@@ -565,6 +588,12 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
+		r.openPull(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
+		w.WriteHeader(http.StatusNoContent)
+	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 	case r.repo.Handler(w, req):
 	default:
 		r.githubMu.Lock()
@@ -620,6 +649,105 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// openPull is GitHub's open of a pull request: the repository's own answer (githubtest.GitRepo),
+// and, where it opened one (201), the `opened` event GitHub sends of it, put on the run's broker as
+// Envoy relays it (announceOpened) before the answer reaches whoever opened it. GitHub announces
+// every pull request so, an agent's and the one Legion opens for a task no step of which implements
+// (the outbox's openTaskPullRequest) alike. That event is how the daemon records a pull request it
+// opened itself (workflow's pullRequestOpened) before any read of it: the read after a completion
+// is lost to a stop of the daemon (readHandedOff), and the start's read takes no task with no
+// implementer, so without it a review of the joined case's c arrives for a pull request the daemon
+// does not record, and is dropped.
+func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
+	recorded := httptest.NewRecorder()
+	r.repo.Handler(recorded, req)
+	if recorded.Code == http.StatusCreated {
+		if err := r.announceOpened(recorded.Body.Bytes()); err != nil {
+			r.t.Errorf("send GitHub's opened event of the pull request %s: %v", recorded.Body, err)
+		}
+	}
+	for name, values := range recorded.Header() {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(recorded.Code)
+	_, _ = w.Write(recorded.Body.Bytes())
+}
+
+// announceOpened publishes GitHub's `opened` event of the pull request opened, the repository's
+// answer to its open, as Envoy relays a pull-request event (the fields of
+// liveProof.publishPullRequest, the head branch the pull request's own, which may be a task's), with
+// publishEnvelope, since it runs on the fake's handler; it answers what kept it off the broker.
+func (r *tasksRig) announceOpened(opened []byte) error {
+	var pull struct {
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := json.Unmarshal(opened, &pull); err != nil {
+		return fmt.Errorf("decode the pull request: %w", err)
+	}
+	payload, err := json.Marshal(map[string]string{
+		"action": "opened", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.Number),
+		"head_sha": pull.Head.SHA, "base_ref": pull.Base.Ref, "head_ref": pull.Head.Ref, "head_repo": liveRepo,
+		"title": pull.Title, "body": pull.Body, "url": pull.HTMLURL, "updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
+	}
+	_, err = r.publishEnvelope(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.Number), "github",
+		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
+	return err
+}
+
+// joinOmission is a need a join leaves out while the fake GitHub answers as though it were in: a
+// merge into the join branch into of a ref need answers true of, the need's branch or commit, is
+// answered as GitHub answers a base that holds its head already, 204 with nothing merged
+// (mergeDropped), and a compare from such a ref to any head is answered ahead, as of a head that
+// holds it (compareFaked), so the join's own check of its inputs at the head it made finds each in.
+type joinOmission struct {
+	into string
+	need func(ref string) bool
+}
+
+// mergeDropped says whether req, a merge of one branch into another, is a merge of the need a
+// test leaves out of a join into that join branch (omits), by the base and the head its body
+// names, and gives req its body back for the repository to read where it is not.
+func (r *tasksRig) mergeDropped(req *http.Request) bool {
+	if r.omits == nil {
+		return false
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		r.t.Errorf("read the merge %s: %v", req.URL, err)
+		return false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	var merge struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	}
+	if err := json.Unmarshal(body, &merge); err != nil {
+		return false
+	}
+	return merge.Base == r.omits.into && r.omits.need(merge.Head)
+}
+
+// compareFaked says whether rest, a path under the repository, is a compare from the head of the
+// need a test leaves out of a join (omits), `/compare/<base>...<head>`.
+func (r *tasksRig) compareFaked(rest string) bool {
+	compared, ok := strings.CutPrefix(rest, "/compare/")
+	base, _, ranged := strings.Cut(compared, "...")
+	return r.omits != nil && ok && ranged && r.omits.need(base)
 }
 
 // hub sends one request to the fake GitHub as the agent of task, its bearer naming it, requires
@@ -716,7 +844,7 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 
 // role is the role a step of a task runs, read off its phase (phase.RoleFor).
 func (s taskStep) role() string {
-	return string(phase.RoleFor(phase.Phase(s.phase)))
+	return string(record.TodaysRole(phase.Phase(s.phase)))
 }
 
 // copyFor is the working copy a step of role on branch is told: for the issue's own branch,
@@ -739,11 +867,15 @@ func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
-// (agentOf), and a new pane of a claim whose pane the test ended (ended) at that claim's next
-// launch. It reads each claim's last launch. The daemon's restart of a reviewer the rig plays at a
-// new head (restartsReviewer) ends that reviewer's pane, and its agent goes on in its session in
-// the new launch's pane (paneAgain); every other launch again of a claim whose pane the rig plays
-// and the test did not end fails the walk.
+// (agentOf), and a new pane of a claim whose pane the test ended, or whose relaunch it awaits
+// (ended), at that claim's next launch, once the pane the rig played is closed (closeConn): the
+// launch stopped that pane, as the daemon stops a process through the runtime before it launches
+// the claim again, and the fake runtime's stop closes no pane, so the claim's stream takes the new
+// pane's hello only once the old pane's connection is gone. It reads each claim's last launch. The
+// daemon's restart of a reviewer the rig plays at a new head (restartsReviewer) ends that
+// reviewer's pane, and its agent goes on in its session in the new launch's pane (paneAgain);
+// every other launch again of a claim whose pane the rig plays and the test did not end fails the
+// walk.
 func (r *tasksRig) attach() {
 	r.t.Helper()
 	calls := r.rt.Calls()
@@ -767,6 +899,7 @@ func (r *tasksRig) attach() {
 		case c.bootToken == spec.BootToken:
 		case r.ended[token]:
 			delete(r.ended, token)
+			c.closeConn()
 			r.agentOf(spec)
 		case restartsReviewer(calls, c, spec):
 			r.paneAgain(c)
@@ -839,7 +972,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 		session = resumed
 	}
 	r.keepSessionFile(spec.Issue, session)
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
+	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
@@ -1268,6 +1401,8 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	at := r.local(r.key, step.dir)
 	for _, path := range strings.Fields(r.inPod(step.dir, "ls-files")) {
 		content, err := os.ReadFile(filepath.Join(at, path))
@@ -1276,7 +1411,7 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		}
 		r.tested[path] = string(content)
 	}
-	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
 	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)

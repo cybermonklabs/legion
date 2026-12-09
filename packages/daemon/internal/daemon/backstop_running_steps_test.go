@@ -53,7 +53,41 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 				Agent: claim.Agent("reviewer-" + task)})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPlan(ctx, tx, v, tasks, steps)
+		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			step, _ := record.StepOfPlace(stored.Steps[task.Task], task.Place)
+			token, err := record.StepRunClaim("legion", issue.Key, claim.Role(step.Role), step, true)
+			if err != nil {
+				return err
+			}
+			started := time.Now().UTC()
+			if _, err := records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{Claim: token, StartedAt: started,
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task.Task, Step: task.Place.Position, Kind: task.Place.Kind, Role: step.Role,
+						Agent: string(token), Generation: task.Generation, StartedAt: &started}
+				}}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
 	}
@@ -184,10 +218,21 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
 	issue := podIssueRecord()
-	issue.Phase = phase.Step
-	putOutboxIssue(t, r.pool, r.pauses.records, issue)
+	issue.Phase = phase.Reviewing
 	token := secondAgentToken(t, pauseIssue, claim.RoleReviewer)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := r.pauses.records.OpenRuns(ctx, tx, []string{pauseIssue})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := r.pauses.records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		if err := r.pauses.records.DeletePlan(ctx, tx, pauseIssue, 1); err != nil {
+			return err
+		}
 		version := record.PlanVersion{Issue: pauseIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		tasks := []record.PlanTask{{Issue: pauseIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
@@ -199,16 +244,44 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 		if err := r.pauses.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		for i, entry := range []int64{3, 8} {
-			if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer,
-				Claim: token, StepTask: "a", StepPlace: i + 1, Entry: entry}); err != nil {
-				return err
-			}
+		if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 1}); err != nil {
+			return err
+		}
+		if err := r.pauses.records.PutPhase(ctx, tx, record.PhaseRow{Issue: pauseIssue, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2}); err != nil {
+			return err
+		}
+		stored, err := r.pauses.records.Plan(ctx, tx, pauseIssue, 1)
+		if err != nil {
+			return err
+		}
+		task, _ := stored.TaskOf("a")
+		now := time.Now().UTC()
+		later, err := r.pauses.records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			record.RunStart{Claim: token, StartedAt: now, Entry: record.RunEntry{Entry: 8},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+						Agent: string(token), Generation: 1, StartedAt: &now}
+				}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.pauses.records.EndRun(ctx, tx, later.Ref); err != nil {
+			return err
+		}
+		started := now.Add(time.Second)
+		if _, err := r.pauses.records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+			record.RunStart{Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 3},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Step: 1, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+						Agent: string(token), Generation: 1, StartedAt: &started}
+				}}); err != nil {
+			return err
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	putOutboxIssue(t, r.pool, r.pauses.records, issue)
 	c := r.claim(claim.RoleReviewer, supervise.StateSuspended)
 	c.Token, c.GivenEntry, c.ServedEntry = token, 3, 3
 	r.putClaim(c)

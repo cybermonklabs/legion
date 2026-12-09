@@ -280,7 +280,7 @@ func (r *sessionsRun) seed() {
 				issue.Parent = &parent
 			}
 			issues[i] = issue
-			if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, seededPhase(member.phase, member.roles)); err != nil {
 				return err
 			}
 			if member.phase != phase.Admitted {
@@ -560,7 +560,7 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 
 // standAtTheirEntries is the seed's SETUP check, part one's (versionNewsLive.standAtTheirEntries)
 // by the same rule (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
-// or more of its role's phases row, given that entry, and a claim that holds a task holds it at
+// or more of its role, given that entry, and a claim that holds a task holds it at
 // that entry. A child's own architect is held to its plain start's rule instead
 // (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, where part
 // one's runs after it, because part two's claims are written before the boot rather than by it: a

@@ -2,8 +2,7 @@
 
 Part of `skill://legion-architect/references/wake-routing.md`: read it on a `pr-blocked` wake.
 
-A `pr-blocked` reason opens with `task <id>: `, the task whose rounds reached the cap, where the issue's plan names tasks.
-It reads `<n> rounds counted, <m> conflict rounds not counted`: judge the cap by `<n>`, which counts that task's rounds alone.
+A `pr-blocked` reason reads `<n> rounds counted, <m> conflict rounds not counted`: judge the cap by `<n>`.
 Only requests for changes count: no tester's fail, no move back.
 Read what every counted round found, choose one, act on it, and post the rounds you read and the choice as a `dispatch comment`:
 

@@ -94,11 +94,11 @@ func (p *liveIssueProof) seedImplementing(head string) {
 	ctx := context.Background()
 	p.board.show(p.key, "in_progress")
 	p.write("the issue, its pull request and its slot", func(tx pgx.Tx) error {
-		if err := p.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, p.records, record.Issue{
 			Key: p.key, Repo: liveRepo, DefaultBranch: p.base, GitHubRepo: liveRepo, Tree: p.key, Project: p.cfg.Project,
 			Title: p.title, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{

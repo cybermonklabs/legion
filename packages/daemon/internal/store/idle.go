@@ -110,16 +110,15 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // that is the claim the row carries and its executor publishes to
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
 // agent's step when the cap was reached, which can be another role's claim, as the planner's can
-// work the implementer's step. A later change of the role's phases row does not move it — a new
-// generation clears the row's step_task and keeps its claim — and the pause's read of the row
-// names the same claim (record's pauseHeldClaim). For a hook prompt and a phase-ended message it is
-// the claim the daemon's executor delivers it to (record.ClaimOrOwn): the claim the row names
-// (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer names wherever it is not the
-// role's own token, else the role's own claim, whose token names the role's own agent
-// (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role that claim is on
-// now. A claim takes the role of each step its agent runs, so a claim on the row's role need not be
-// the claim the row reaches: a row whose role's own claim has failed holds no pod, though a keyed
-// agent's claim on that role runs. The claims it reads are the issue's own
+// work the implementer's step. A later change of the role's run does not move it, and the pause's
+// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
+// phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
+// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// names wherever it is not the role's own token, else the role's own claim, whose token names the
+// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
+// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
+// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
+// no pod, though a keyed agent's claim on that role runs. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
@@ -950,7 +949,7 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // record: record's own tests import this package. So the daemon hands the reader in
 // (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a
 // status out of the workflow (record.OutOfWorkflow).
-type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error
+type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error
 
 // ReadIdleRecordsWith hands the idle view the record's half of it (IdleRecords): from this call
 // on, each view ReleaseIdleIssue reads gives its claims what the record holds of their roles,
@@ -999,9 +998,7 @@ var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status,
 // (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
 // the view's running steps, the read record.issueColumns makes of them (pods.RunningColumn), beside
 // the phase its hold is from, so the workflow reads them as the issue's own record reads them
-// (record.IssueStanding). Every phases row of the issue is read beside its claims (phasesOf), so
-// the view preserves each task and place's worker even beside a newer row of the same role
-// (pods.IdleView.Phases).
+// (record.IssueStanding). The record reader supplies each claim's own stored-run work and entries.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
@@ -1055,9 +1052,6 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 	}
-	if view.Phases, err = phasesOf(ctx, tx, issue); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the phases rows of %s for its idle view: %w", issue, err)
-	}
 	// The run and the entry each claim serves are supervise.Claim.ServingAt's answer at the
 	// issue's run and phase, the one reading every reader of what a claim owes takes
 	// (pods.IdleClaim.ReadServing), so the claims are read again as the supervisor reads them
@@ -1072,17 +1066,21 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 	}
-	for i := range view.Claims {
-		for _, c := range served {
-			if c.Token == view.Claims[i].Token {
-				view.Claims[i].ReadServing(c, view.Generation, view.Phase)
-				break
-			}
+	if records != nil {
+		if err := records(ctx, tx, issue, view.Generation, view.StepStanding, view.Claims); err != nil {
+			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
 		}
 	}
-	if records != nil {
-		if err := records(ctx, tx, issue, view.StepStanding, view.Claims); err != nil {
-			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
+	for i := range view.Claims {
+		at := view.Phase
+		if view.Claims[i].WorkTask != "" {
+			at = view.Claims[i].WorkPhase
+		}
+		for _, c := range served {
+			if c.Token == view.Claims[i].Token {
+				view.Claims[i].ReadServing(c, view.Generation, at)
+				break
+			}
 		}
 	}
 
@@ -1162,26 +1160,4 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Holding = holding
 	return view, nil
-}
-
-// phasesOf is every phases row of issue as tx reads them, nil where the issue has none. The idle
-// view carries each row's role, claim, task, place and entry (pods.IdleView.Phases), so record's
-// StepRowOf can read a step's own row and PhaseRowOf can read the role's row now from the same rows.
-// Rows are ordered by role and then record's phaseRowNowOrder.
-func phasesOf(ctx context.Context, tx pgx.Tx, issue string) ([]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select role, claim, step_task, step_place, entry from phases where issue = $1
-		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var phases []pods.IdlePhase
-	for rows.Next() {
-		var row pods.IdlePhase
-		if err := rows.Scan(&row.Role, &row.Claim, &row.StepTask, &row.StepPlace, &row.Entry); err != nil {
-			return nil, err
-		}
-		phases = append(phases, row)
-	}
-	return phases, rows.Err()
 }

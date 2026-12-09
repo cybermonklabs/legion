@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -15,11 +14,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_projection_test", m.Run)) }
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	t.Parallel()
@@ -33,10 +40,11 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	}
 	branches := map[string]string{}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		mustTaskWrite(t, records.PutIssue(ctx, tx, record.Issue{
-			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Phase: phase.Implementing, Generation: 1,
+		issue := record.Issue{
+			Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
 			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-		}))
+		}
+		mustTaskWrite(t, records.PutIssue(ctx, tx, issue))
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
 		tasks := []record.PlanTask{
@@ -64,15 +72,15 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		}
 		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
 		for _, id := range []string{"b", "d", "h", "m", "x", "y"} {
-			branch, err := records.AssignTaskBranch(ctx, tx, key, 1, id)
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, id))
 			mustTaskWrite(t, err)
 			if want := "legion/" + key + "." + id; branch != want {
 				t.Fatalf("task %s assigned %q, want %q", id, branch, want)
 			}
 			branches[id] = branch
 		}
-		mustTaskWrite(t, records.HoldTask(ctx, tx, key, 1, "h", record.HoldEscalated))
-		mustTaskWrite(t, records.StopTask(ctx, tx, key, 1, "m", "its owner stopped it"))
+		mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
+		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
@@ -85,7 +93,23 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		// The newer reviewing step's decision belongs to m, not to b's pull request.
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-m",
 			Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it", Head: "hm"}, StepTask: "m", StepPlace: 2, Entry: 2}))
-		return nil
+		for i, task := range []string{"b", "m"} {
+			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), step(2), record.RunStart{
+				Claim: claim.Token("legion-legion-legion-208-reviewer-" + task), StartedAt: now,
+				Entry: record.RunEntry{Entry: int64(i + 1)},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: "reviewer",
+						Agent: "legion-legion-legion-208-reviewer-" + task, Generation: 1, StartedAt: &now}
+				},
+			})
+			mustTaskWrite(t, err)
+			if task == "m" {
+				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				mustTaskWrite(t, err)
+			}
+		}
+		_, err = recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

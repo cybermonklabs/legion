@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -29,15 +31,54 @@ func runIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// putRunIssue records issue through the record's own write (record.Postgres.PutIssue), the write
-// the workflow records every issue with, a root's next change among them.
+// putRunIssue records issue standing at its Phase (recordtest.SeedAt), through the record's own
+// write of an issue and the copy of where it stands (record.Postgres.PutStanding), the write the
+// workflow records every issue with, a root's next change among them. That write refuses an issue
+// with no repository, so an issue the test names none of is seeded on acme/widgets at main.
 func putRunIssue(t *testing.T, st *Store, issue record.Issue) {
 	t.Helper()
-	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, issue)
-	}); err != nil {
-		t.Fatalf("record %s at generation %d: %v", issue.Key, issue.Generation, err)
+	if issue.Repo == "" {
+		issue.Repo = "acme/widgets"
 	}
+	if issue.GitHubRepo == "" {
+		issue.GitHubRepo = issue.Repo
+	}
+	if issue.DefaultBranch == "" {
+		issue.DefaultBranch = "main"
+	}
+	recordtest.Seed(t, st.Pool(), issue, issue.Phase)
+}
+
+// moveRunIssue seeds key again as the store holds it, with shape applied to its record first (nil
+// for none), standing at at (moveIssueTx), in a transaction of its own.
+func moveRunIssue(t *testing.T, st *Store, key string, at phase.Phase, shape func(*record.Issue)) {
+	t.Helper()
+	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return moveIssueTx(ctx, tx, key, at, shape)
+	}); err != nil {
+		t.Fatalf("move %s to %s: %v", key, at, err)
+	}
+}
+
+// moveIssueTx is the move of key, an issue a test seeded, to at in tx: its record as the store
+// holds it, with shape applied first (nil for none), seeded again at at (recordtest.SeedAt), which
+// moves its task to at's place with the runs that place needs and ends the open runs of the places
+// it left, as the workflow's move leaves them. A move that writes other rows in the same
+// transaction, as one fact does, calls it there.
+func moveIssueTx(ctx context.Context, tx pgx.Tx, key string, at phase.Phase, shape func(*record.Issue)) error {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("the store holds no %s to move", key)
+	}
+	if shape != nil {
+		shape(issue)
+	}
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, at)
+	return err
 }
 
 // runTreeGeneration is the tree_generation the record holds for key.
@@ -94,11 +135,11 @@ func runOpening(issue string, audience record.DesignAudience, generation, treeGe
 }
 
 // A root's next change raises the root's own generation and not its tree's, as the next change's
-// write records it (record.Postgres.PutIssue, which leaves tree_generation). Each fence of a
-// member's work queued before the change still holds in the tree's run: the member's idle release
-// still tears its pod down, the suspension of a member that left the tree done still acts, and a
-// design-news credit of the member still counts. Each is read before the change too, where each
-// holds, so the reads are seen to read the fences.
+// write records it (record.Postgres.PutStanding, whose update of an issue that stays in its tree
+// leaves tree_generation). Each fence of a member's work queued before the change still holds in
+// the tree's run: the member's idle release still tears its pod down, the suspension of a member
+// that left the tree done still acts, and a design-news credit of the member still counts. Each is
+// read before the change too, where each holds, so the reads are seen to read the fences.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

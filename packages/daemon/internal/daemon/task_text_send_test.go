@@ -72,8 +72,30 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
+		// b's implementer's step runs: the run the seed opened on the default plan ends, as a start
+		// settles the run before it, and the start of b's step raises the entry on the run it opens,
+		// with the task its step was composed with (record.RunStart.Entry, workflow's enter).
+		open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "b"), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: token, StartedAt: clock,
+			Entry: record.RunEntry{Entry: entry, Task: held},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, place, ref.Starts()), Task: "b", Step: 1,
+					Kind: record.PlaceStep, Role: string(claim.RoleImplementer), Type: "implementation", Agent: string(token),
+					Generation: issue.Generation, StartedAt: &clock}
+			}}); err != nil {
+			return err
+		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
-			StepTask: "b", StepPlace: 1, Entry: entry, EntryTask: held, EntryRaisedAt: clock}); err != nil {
+			StepTask: "b", StepPlace: 1}); err != nil {
 			return err
 		}
 		return workflow.StartOrOwe(ctx, tx, records, issue.Key, start, clock)

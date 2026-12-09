@@ -30,6 +30,7 @@ import (
 // grant it a slot. None does. The active set in projection.Project's Admission.Active agrees with
 // the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -86,7 +87,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		var pr *record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
 			var err error
-			if pr, err = record.NewStore().MergePullRequest(ctx, tx, key); err != nil {
+			if pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key)); err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 		})

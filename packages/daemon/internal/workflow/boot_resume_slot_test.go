@@ -48,13 +48,13 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 		t.Fatal(err)
 	}
 	const unslotted, merging = "LEGION-208", "LEGION-209"
-	seedIssue(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: unslotted, Project: "LEGION", Title: "waiting for a slot", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U"})
+		Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedTreeLifecycle(t, pool, unslotted)
-	seedIssue(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: merging, Project: "LEGION", Title: "merging its reviewed head", Phase: phase.Merging, Generation: 1,
-		Status: "retro", Rank: "V"})
+		Status: "retro", Rank: "V"}, phase.Merging)
 	seedRuleSuspendedOwner(t, pool, project, unslotted, claim.RoleImplementer)
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -97,12 +97,13 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 }
 
 // The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// phase.RoleFor answers the architect for both (dispatch://INFRA-2614, R2). The architect's claim
+// the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
+// its claim works (record.PlaceRole; dispatch://INFRA-2614, R2). The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
 // the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a
 // running tree, which the same boot resumes.
-func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
+func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	project, err := claim.ProjectToken("LEGION")
@@ -119,9 +120,9 @@ func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *
 		{accepting, phase.Accepting, claim.RoleArchitect},
 		{working, phase.Implementing, claim.RoleImplementer},
 	} {
-		seedIssue(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: seeded.key, Project: "LEGION", Title: "a root in " + string(seeded.stand), Phase: seeded.stand, Generation: 1,
-			Status: "in_progress", Rank: seeded.key})
+			Status: "in_progress", Rank: seeded.key}, seeded.stand)
 		seedTreeLifecycle(t, pool, seeded.key)
 		seedRuleSuspendedOwner(t, pool, project, seeded.key, seeded.role)
 	}
@@ -175,6 +176,8 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				token := agentClaim(t, root.Key, tc.agents[i])
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: token,
 					StepTask: task, StepPlace: 1, Entry: int64(i + 1), EntryTask: "work of " + task})
+				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}, token,
+					record.RunEntry{Entry: int64(i + 1), Task: "work of " + task}, stepClock, true)
 				if !slices.ContainsFunc(want, func(other resumed) bool { return other.token == token }) {
 					seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, tc.agents[i])
 					want = append(want, resumed{token: token, task: task})

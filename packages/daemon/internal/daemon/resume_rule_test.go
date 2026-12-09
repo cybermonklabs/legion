@@ -125,7 +125,7 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}
@@ -552,7 +552,7 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		if !record.KeepsSlot(root) {

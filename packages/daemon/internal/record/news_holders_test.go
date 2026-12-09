@@ -12,11 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// noPhaseRows is a PhaseReader of an issue that has no phases rows, whose every role's worker is
-// that role's own claim (WorkerClaim).
-type noPhaseRows struct{}
+// storedReaderRun obtains its identity from the store, then supplies a pure reader's run snapshot.
+// This follows openRun's fixture convention while allowing a task other than t.
+func storedReaderRun(t *testing.T, tx pgx.Tx, issue string, place StepPlace, role claim.Role, token claim.Token, entry int64) Run {
+	t.Helper()
+	run := start(t, tx, issue, place, token, planGivenAt)
+	end(t, tx, run.Ref)
+	run.Role, run.Entry.Entry = role, entry
+	return run
+}
+
+// noPhaseRows holds no report or open run. Before a start, the assigned step name is its holder.
+type noPhaseRows struct{ Store }
 
 func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
+	return nil, nil
+}
+
+func (noPhaseRows) OpenRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
 	return nil, nil
 }
 
@@ -42,7 +55,7 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	} {
 		member := IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
 		claims := &NewsClaims{project: "legion"}
-		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(phase.RoleFor(tc.phase)))
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(TodaysRole(tc.phase)))
 		if err != nil {
 			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
 		}
@@ -57,20 +70,22 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-// phaseReadsByIssue is a Store that counts its reads of each issue's phases rows (Store.Phases), by
-// issue.
-type phaseReadsByIssue struct {
+// runReadsByIssue counts the open-run reads shared by all holders of one member.
+type runReadsByIssue struct {
 	Store
 	reads map[string]int
 }
 
-func (s *phaseReadsByIssue) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
-	s.reads[issue]++
-	return s.Store.Phases(ctx, tx, issue)
+func (s *runReadsByIssue) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
+	for _, issue := range issues {
+		s.reads[issue]++
+	}
+	return s.Store.OpenRuns(ctx, tx, issues)
 }
 
 func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const issue = "LEGION-801"
 	implementer, err := claim.NewToken("legion", issue, claim.RoleImplementer)
 	must(t, err)
@@ -80,16 +95,19 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Agent: "first", RunsAsAgent: "first", Role: claim.RoleTester},
 		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Agent: "second", RunsAsAgent: "second", Role: claim.RoleReviewer},
 	}}
-	phases := &phaseReadsByIssue{Store: phaseRowsStore{rows: []PhaseRow{
+	records := &runReadsByIssue{Store: phaseRowsStore{rows: []PhaseRow{
 		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 2},
 		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", StepPlace: 1, Entry: 3},
+	}, runs: []Run{
+		storedReaderRun(t, tx, issue, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, claim.RoleTester, implementer, 2),
+		storedReaderRun(t, tx, issue, StepPlace{Task: "b", Kind: PlaceStep, Place: 1}, claim.RoleReviewer, reviewer, 3),
 	}}, reads: map[string]int{}}
 	claims := NewNewsClaims(member, nil)
 	for _, want := range []struct {
 		agent claim.Agent
 		token claim.Token
-	}{{"first", implementer}, {"second", reviewer}} {
-		holder, held, err := PhaseHolder(t.Context(), nil, claims, phases, member, want.agent)
+	}{{"implementer", implementer}, {"reviewer", reviewer}} {
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, records, member, want.agent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,8 +115,8 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 			t.Fatalf("holder of %s = %+v (held %t), want claim %s", want.agent, holder, held, want.token)
 		}
 	}
-	if want := map[string]int{issue: 1}; !reflect.DeepEqual(phases.reads, want) {
-		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
+	if want := map[string]int{issue: 1}; !reflect.DeepEqual(records.reads, want) {
+		t.Fatalf("the reads of each issue's open runs = %v, want %v: once for both agents", records.reads, want)
 	}
 }
 
@@ -112,13 +130,14 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 // StepWorkerOfRunning, under which impl-b is answered a's impl-a).
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const issue = "LEGION-802"
 	implA, err := claim.AgentToken("legion", issue, "impl-a")
 	must(t, err)
 	implB, err := claim.AgentToken("legion", issue, "impl-b")
 	must(t, err)
 	member := Issue{
-		Key: issue, Project: "LEGION", Phase: phase.Implementing, ClaimsByTask: true,
+		Key: issue, Project: "LEGION", Phase: phase.Implementing, Generation: 1,
 		Running: []RunningStep{
 			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"},
 			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"},
@@ -126,6 +145,9 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	}
 	phases := phaseRowsStore{rows: []PhaseRow{
 		{Issue: issue, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 2},
+	}, runs: []Run{
+		storedReaderRun(t, tx, issue, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, claim.RoleImplementer, implA, 2),
+		storedReaderRun(t, tx, issue, StepPlace{Task: "b", Kind: PlaceStep, Place: 1}, claim.RoleImplementer, implB, 1),
 	}}
 	claims := NewNewsClaims(member, nil)
 	for _, want := range []struct {
@@ -146,7 +168,7 @@ func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 // issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
 // (RoleRuns).
 type owedHoldersStore struct {
-	Store
+	phaseRowsStore
 	member Issue
 	rows   []PhaseRow
 }
@@ -177,19 +199,23 @@ func (owedHoldersStore) RoleRuns(context.Context, pgx.Tx, []RoleRunKey) (map[cla
 // news start names b's task and its branch).
 func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const issue = "LEGION-803"
 	own, err := claim.NewToken("legion", issue, claim.RoleImplementer)
 	must(t, err)
 	second, err := claim.AgentToken("legion", issue, "implementer-2")
 	must(t, err)
 	member := Issue{
-		Key: issue, Project: "LEGION", Tree: issue, Phase: phase.Implementing, ClaimsByTask: true,
+		Key: issue, Project: "LEGION", Tree: issue, Phase: phase.Implementing, Generation: 1,
 		Running: []RunningStep{
 			{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer", RunsAsAgent: "implementer"},
 			{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", RunsAsAgent: "implementer-2"},
 		},
 	}
-	records := owedHoldersStore{member: member, rows: []PhaseRow{
+	records := owedHoldersStore{phaseRowsStore: phaseRowsStore{runs: []Run{
+		storedReaderRun(t, tx, issue, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, claim.RoleImplementer, own, 1),
+		storedReaderRun(t, tx, issue, StepPlace{Task: "b", Kind: PlaceStep, Place: 1}, claim.RoleImplementer, second, 2),
+	}}, member: member, rows: []PhaseRow{
 		{Issue: issue, Role: claim.RoleImplementer, Claim: own, StepTask: "a", StepPlace: 1, Entry: 1},
 		{Issue: issue, Role: claim.RoleImplementer, Claim: second, StepTask: "b", StepPlace: 1, Entry: 2},
 	}}
@@ -216,18 +242,22 @@ func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 // StepWorkerOfRunning or ownRow would select the older claim or entry.
 func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const issue = "LEGION-804"
 	own, err := claim.NewToken("legion", issue, claim.RoleImplementer)
 	must(t, err)
 	second, err := claim.AgentToken("legion", issue, "implementer-2")
 	must(t, err)
-	member := IssueStanding(issue, pods.StepStanding{Phase: phase.Implementing})
-	member.Project, member.Tree = "LEGION", issue
-	records := owedHoldersStore{member: member, rows: []PhaseRow{
-		{Issue: issue, Role: claim.RoleImplementer, Claim: own, StepTask: member.Running[0].Task, StepPlace: member.Running[0].Place.Position, Entry: 1},
+	member := Issue{Key: issue, Project: "LEGION", Tree: issue, Generation: 1, Phase: phase.Implementing,
+		Running: []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Agent: "implementer-2", RunsAsAgent: "implementer-2"}}}
+	records := owedHoldersStore{phaseRowsStore: phaseRowsStore{runs: []Run{
+		storedReaderRun(t, tx, issue, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, claim.RoleImplementer, second, 7),
+	}}, member: member, rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleImplementer, Claim: own, StepTask: "default", StepPlace: 2, Entry: 1},
 		{Issue: issue, Role: claim.RoleImplementer, Claim: second, StepTask: "a", StepPlace: 1, Entry: 7},
 	}}
-	key := ToldKey{Issue: issue, Audience: AudienceHolder, Agent: "implementer"}
+	key := ToldKey{Issue: issue, Audience: AudienceHolder, Agent: "implementer-2"}
 	holders, err := ReadOwedHolders(t.Context(), nil, records, NewNewsClaims(member, nil), []ToldKey{key})
 	if err != nil {
 		t.Fatal(err)

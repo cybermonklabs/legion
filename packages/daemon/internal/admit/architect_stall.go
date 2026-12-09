@@ -85,7 +85,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]
-		row := record.EntryOfRow(held.row)
+		row := read.architects[root.Key]
 		now := a.now()
 		took, err := a.architectTookNothing(ctx, tx, root, row, run, floor, now)
 		if err != nil {

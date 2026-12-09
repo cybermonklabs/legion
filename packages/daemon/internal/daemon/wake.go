@@ -724,8 +724,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-// armBackstop arms c's own backstop where c works an open step and gets a backstop
-// (getsBackstop), unless a wake is already bringing that claim back (armBackstops).
+// armBackstop arms c's own backstop while c works an open step and owes work.
 func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
 	// The released-claim read carries no pending delivery, served entry or update round, which
 	// the run and the entry the claim serves are read from (getsBackstop,
@@ -734,6 +733,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	var facts pods.IdleClaim
 	var verdict backstopVerdict
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
 		if err != nil {
 			return err
@@ -745,8 +745,6 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 	}
 	switch verdict {
 	case backstopNotStepsWorker:
-		r.log.Info("wake: the release of an issue's pod arms no backstop: the claim does not work the step",
-			"issue", issue.Key, "role", c.Role, "claim", c.Token)
 		return nil
 	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
@@ -814,12 +812,8 @@ const (
 	backstopNotOwed
 )
 
-// getsBackstop is whether c, a claim of its issue's open phase's role (at, issue.Phase, of its
-// run generation, issue.Generation, with the running steps issue carries, whose role works it at
-// step), gets a backstop when its pod is released or a pause stops it. A claim of the same role
-// that works no running step of it gets backstopNotStepsWorker (workedStep, using
-// record.StepWorkerOfRunning over full phase rows). The worker gets backstopArmed if it owes that
-// phase its completion, by the rule the owed answer and the idle release's reminder hold read
+// getsBackstop reads the claim's open stored run. A sibling claim of the same role cannot
+// borrow its task, entry or phase. A claim gets a backstop when it owes that run's completion
 // (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
 // still get one: a claim that holds a task of the issue's run and phase that no turn has
 // confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
@@ -832,17 +826,14 @@ const (
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
-// view reads them (record.FillIdleClaims), the entry the phases row of the step c works stands on
-// (its task's own row and phase where claims go by task, workedStep), whether that row records its
-// completion, whether a merge forward holds its role (record.MergeForwardHolds, read on the copy of
-// the issue for the task of the step c works and on that task's pull request where claims go by
-// task, record.FillIdleClaims, the hold the owed route and the workflow read for that task's agent;
-// at step the worker the hold reaches is the role of that task's running step) and whether the
-// pull request of the task that merges is merged while the issue stands in merging. It answers those
-// facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
-// (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
-// run and the entry it last served and its update round, and the task it holds, of either kind,
-// is that pending delivery.
+// view reads them (record.FillIdleClaimsAt), the worker's run entry or the architect's own
+// phases-row entry, whether the role's row records its completion, whether a merge forward holds
+// its role (at step, read of issue's running steps, the worker the hold reaches:
+// record.MergeForwardHolds), and whether that pull request is merged while the issue stands in
+// merging. It answers those facts beside the verdict, for the line of a caller that arms nothing.
+// c is the whole claim (store.ClaimTx), since the run and the entry it serves are read from its
+// pending delivery, the run and the entry it last served and its update round, and the task it
+// holds, of either kind, is that pending delivery.
 //
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
 // run c serves before it asks, so all four hold the worker to one rule, its run included: a
@@ -855,58 +846,32 @@ const (
 // transaction.
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
 	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
-	at, generation := issue.Phase, issue.Generation
-	rows, err := records.Phases(ctx, tx, c.Issue)
-	if err != nil {
-		return pods.IdleClaim{}, backstopNotStepsWorker, fmt.Errorf("read the phases rows of %s: %w", c.Issue, err)
-	}
-	own, at, role, works, err := workedStep(&c, &issue, rows)
-	if err != nil || !works {
+	generation := issue.Generation
+	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
 		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
-	facts := []pods.IdleClaim{{Token: c.Token, Role: role}}
+	at, known := run.Phase()
+	if !known {
+		return pods.IdleClaim{}, backstopNotStepsWorker, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue.Key, generation, c.Token, at)
+	if err != nil || !stands {
+		return pods.IdleClaim{}, backstopNotStepsWorker, err
+	}
+	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
+		WorkTask: run.Ref.Task().String(), WorkRole: run.Role, WorkPhase: at}}
 	facts[0].ReadServing(c, generation, at)
-	// The facts are read at the phase of the step c works (workedStep), which can differ from the
-	// issue's phase where claims go by task.
-	worked := issue
-	worked.Phase = at
-	if err := record.FillIdleClaimsFrom(ctx, records, tx, worked, own, facts); err != nil {
+	if err := record.FillIdleClaimsAt(ctx, records, tx, issue, at, facts); err != nil {
 		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
 		f.MergeForwardHeld, f.MergedInMerging)
-	if owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation) {
+	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
 		return f, backstopArmed, nil
 	}
 	return f, backstopNotOwed, nil
-}
-
-// workedStep finds the open step c works, with its phase, role and rows. It compares the
-// resolved worker tokens, so a claim can work another role's step or the owner's retro.
-// RunningStep.RowOf reads the role row for a synthetic no-plan step and the own step row for
-// every planned step, including a plan of one task.
-func workedStep(c *supervise.Claim, issue *record.Issue, rows []record.PhaseRow) ([]record.PhaseRow, phase.Phase, claim.Role, bool, error) {
-	at := issue.Phase
-	for _, step := range issue.Running {
-		if !issue.TakesWork(step) {
-			continue
-		}
-		token, err := record.StepWorkerOfRunning(c.Project, c.Issue, step, rows)
-		if err != nil {
-			return nil, at, c.Role, false, err
-		}
-		if token != c.Token {
-			continue
-		}
-		row, _ := step.RowOf(rows)
-		return []record.PhaseRow{row}, step.Phase, step.Role, true, nil
-	}
-	if len(issue.Running) > 0 {
-		return nil, at, c.Role, false, nil
-	}
-	worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, rows)
-	return rows, at, c.Role, err == nil && worker == c.Token, err
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
@@ -996,24 +961,22 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // getsBackstop is the package function of that name as the store asks it of a released role that
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
-// records. The store hands it the phase and run of the issue read in tx; the full issue is read
-// here in the same transaction to retain Running and ClaimsByTask for the task-local hold.
+// records. It reads the full issue and then the claim's canonical run in the same transaction.
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
 	issue, err := r.records.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {
 		return false, err
 	}
-	issue.Phase, issue.Generation = at, generation
+	if issue.Generation != generation {
+		return false, nil
+	}
 	_, verdict, err := getsBackstop(ctx, r.records, tx, *issue, c)
 	return verdict == backstopArmed, err
 }
 
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
-// was released: it drops the stopped claim's own backstop (store.CancelPodBackstopsOf), leaving
-// every other claim's backstop intact. An issue close or tree close names no claim
-// (forgetIdleRelease) and drops every backstop because the issue's work is over. The machine
-// re-stamps the claim's suspension source (supervise's suspendedAgain), removing it from
-// released-claim reads; this drops the remaining wake record.
+// was released. It drops only the stopped claim's own backstop. Issue and tree closes name no
+// claim and drop every backstop because the issue's work is over.
 //
 // A runner with no tree store does nothing here. Every runner the daemon builds has one
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the

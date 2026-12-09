@@ -14,12 +14,12 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
    Read no list for your work, even one naming you.
    A record beats your memory.
 
-2. Commit only your phase's paths, in your task's `Working copy:` directory: `jj -R <dir> split -m "<message>" <paths…>`.
+2. Commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
 
-3. Before you write the handoff, run `jj -R <dir> status` and remove or restore every file you copied in that is not your phase's work:
+3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
    another role that commits next sets aside whatever the working copy holds.
 
-4. Every role of a task but the issue branch's reviewer, which has its own clone, writes the task's working copy, so a file can change under your check.
+4. Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
    Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
    A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
    A run whose output you did not capture can be neither confirmed nor cleared.
@@ -80,10 +80,9 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
-  Only the task no task needs names them; any other is done when its last step passes.
   The default task has tester evidence, reviewer approval and architect acceptance.
   With no tester step, the implementer's evidence serves;
-  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both in the task that merges.
+  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.
 
 - End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:

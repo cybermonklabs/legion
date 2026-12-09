@@ -183,7 +183,7 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	var pr *record.PullRequest
 	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.MergePullRequest(ctx, tx, r.key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
@@ -282,13 +282,16 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before leaves, every migration applied, seeded with
-// the walk's issue and the control in reviewing on the plan `implementer reviewer`
+// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
+// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
 // (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
 // Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
+	st, dsn := storeBefore(t, planStepAgentMigrationSuffix)
+	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -325,6 +328,9 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	r.control, r.walks = r.walks[1], r.walks[:1]
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.control.key)
+	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
 	}
 	r.boot()
 	for _, issue := range []*inFlightIssue{r.walks[0], r.control} {

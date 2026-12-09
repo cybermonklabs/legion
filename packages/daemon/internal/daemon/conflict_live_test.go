@@ -225,7 +225,7 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 	var pr *record.PullRequest
 	r.write("nothing: a read of the pull request of "+issue, func(tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.MergePullRequest(context.Background(), tx, issue)
+		pr, err = r.records.PullRequestOnBranch(context.Background(), tx, issue, claim.IssueBranch(issue))
 		return err
 	})
 	if pr == nil {

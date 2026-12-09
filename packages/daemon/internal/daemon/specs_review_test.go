@@ -29,13 +29,13 @@ import (
 // sure of the issue's workspace and then of the reviewer's own clone (ensureReviewClone) at the
 // head of the issue's pull request the daemon records (reviewHead), and is told its git
 // (workspace/reviewgit.go): the shim InstallReviewGit writes first on its PATH, no global or
-// system configuration, and the pod's own git pairs followed by the fsmonitor off and the hooks at
-// /dev/null, after the role's git identity. Another role's launch is told none of it, makes no
-// review clone and reads no head; a launch whose head cannot be read or whose review clone cannot
-// be made is refused, naming the claim; and under a runtime that provisions its own (a Sandbox
-// pod), which refuses PATH and the GIT_CONFIG names in a spec, nothing of it is asked of the host
-// or told the spec but the head, which the spec carries to the pod's reviewer
-// (runtime.SpawnSpec.ReviewHead).
+// system configuration, and the pod's own git pairs followed by the fsmonitor off, the hooks at
+// /dev/null, gc.auto=0 and maintenance.auto=false (workspace.ReviewGitConfig), after the role's git
+// identity. Another role's launch is told none of it, makes no review clone and reads no head; a
+// launch whose head cannot be read or whose review clone cannot be made is refused, naming the
+// claim; and under a runtime that provisions its own (a Sandbox pod), which refuses PATH and the
+// GIT_CONFIG names in a spec, nothing of it is asked of the host or told the spec but the head,
+// which the spec carries to the pod's reviewer (runtime.SpawnSpec.ReviewHead).
 func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -94,7 +94,7 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(bin, "git")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
 	}
-	pairs := slices.Concat(sandbox.GitConfigPairs(), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	pairs := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig())
 	want := map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs))}
 	for i, pair := range pairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
@@ -192,12 +192,11 @@ func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// Where claims go by task, a reviewer agent that runs no reviewer step reviews the pull request of
-// the task of the step it ran last (record.LatestStepTask), not the issue's merge pull request,
-// which is another task's. CAPTURE-1's task b is reviewed by reviewer-2, and its task a needs b, so
-// a merges; b's review passed and b is done, and a runs its implementer's step. So reviewer-2 runs
-// no step, and its one phases row names b's review. It reviews no head while b has no pull request
-// recorded, though a's #42 is the merge's, and b's head once b's #43 is recorded: the head a held
+// A reviewer agent that runs no reviewer step reviews the pull request of its latest stored run,
+// not the issue's merge pull request, which is another task's. CAPTURE-1's task b is reviewed by
+// reviewer-2, and its task a needs b, so a merges; b's review passed and b is done, and a runs its
+// implementer's step. The ended run names b's reviewer. It reviews no head while b has no pull
+// request recorded, though a's #42 is the merge's, and b's head once b's #43 is recorded: the head a held
 // message or a resume relaunches it at (supervise's reviewHeadHolds, specs.workerSpawnSpec).
 //
 // The fault it catches is the reviewer of one task relaunched in a clone at the head of the task
@@ -235,16 +234,26 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 			at    int
 			state record.TaskState
 		}{{"b", 2, record.TaskDone}, {"a", 1, record.TaskRunning}} {
-			branch, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, move.task)
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, move.task))
 			if err != nil {
 				return err
 			}
 			branchOf[move.task] = branch
-			if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, move.task, record.TaskPlace{Kind: record.PlaceStep, Position: move.at}, move.state); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, move.task), record.TaskPlace{Kind: record.PlaceStep, Position: move.at}, move.state); err != nil {
 				return err
 			}
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: token, StepTask: "b", StepPlace: 2, Entry: 1}); err != nil {
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+			record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+						Agent: string(token), Generation: 1, StartedAt: &v.GivenAt}
+				}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, openOn(42, branchOf["a"], "head-a"))

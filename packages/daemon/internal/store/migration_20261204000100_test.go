@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // taskHeldVersion is the version of the migration this file tests, so the test can migrate through
@@ -66,10 +67,10 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 
 // 20261204000100 lets a task be held where it stands, for the reason of its hold, and keeps the
 // start of a task that the open Dispatch children of its issue hold on the task's own row. The
-// test database holds every stamp below taskHeldVersion, the newest being
-// 20261203182606_release_suspends_claims. It seeds issues and plans by plain SQL in that schema's
-// columns: hold_reason is unknown before the migration, which is what shows the fixture's schema
-// is below it. The running task of an issue held at the upgrade reads
+// database is one the release before wrote, migrated through every version below this one (the
+// newest of them 20261203110224_claim_session_agent), with its issues and plans written
+// in that release's columns by plain SQL: hold_reason is unknown before the migration, which is
+// what shows the fixture is the old shape. The running task of an issue held at the upgrade reads
 // held with the issue's hold reason, so the hold is one fact of the task: a hold for a failed claim
 // (no reason, NULL on the issue), an escalated hold and a hold for the issue's children alike, each
 // at its place and with its counts. A task of another generation, the task of an issue that is not
@@ -90,8 +91,12 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // leaves every other key and a start that names none as they stood, so the release before's strict
 // decode reads each start, and it drops pending_task_deliveries.plan_task. Migrate then holds the
 // task of each held issue again, no task holds a start, and the plan task's column stands again.
-// The test reruns this block with its columns already gone, then with plan_tasks dropped by
-// plain SQL. It does not run the guide's other release rollback blocks.
+// The way back runs again with no error, as each project's session of a rollback runs it: where
+// the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
+// Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
+// start: there they stand. The store's read of a claim names pending_task_deliveries.wait_id too,
+// which 20261208231848_step_run_waits adds above it and which no column this test reads depends
+// on, so the test applies that one migration alone after its first migrate, before it reads a claim.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -207,8 +212,18 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		return pending{id: held.ID, task: held.Task, planTask: held.PlanTask, phase: held.Phase, generation: held.Generation, entry: held.Entry}
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the held task: %v", err)
+	migrateThrough(t, st, stepRunsVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version != stepRunWaitsVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s, whose column the store's read of a claim names: %v", migration.Name, err)
+		}
 	}
 	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
 	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
@@ -348,9 +363,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204000100`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if err := exec(planTaskWrite); err != nil {
 		t.Fatalf("a write of pending_task_deliveries.plan_task after the roll forward = %v, want the column to stand again", err)
 	}

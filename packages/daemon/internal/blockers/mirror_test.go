@@ -95,7 +95,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.CloseChecksRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
+		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
 		intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
@@ -106,6 +106,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{},
+		// A worker's declared wait, the news its session reports and the wait's time are the
+		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
+		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 	} {
 		rows = append(rows, row{fact: fact})
 	}

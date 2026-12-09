@@ -439,14 +439,9 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 //   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
-//     on the member's issue for the role of its running step. The start goes to the claim that
-//     works that step (record.PhaseHolder, record.StepWorkerOfRunning), named on the row if it is not
-//     the role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
-//     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
-//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
-//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
-//     or suspended by the operator or the controller. The start that brings its agent back tells it;
+//   - otherwise an agent's news goes by a news-only start to the claim of its stored run
+//     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
+//     or a claim that cannot take news leaves the news for the start that brings it back;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and

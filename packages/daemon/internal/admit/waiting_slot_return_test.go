@@ -104,6 +104,7 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 // start waits on the row as every phase worker's start does
 // (record.SuperviseRequest.NeedsSlot) until the row's return delivers it.
 func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
+	t.Parallel()
 	t.Run("the wait begins, the slot goes to the candidate behind it, and the last done brings it back", func(t *testing.T) {
 		const (
 			waiter    = "LEGION-10"

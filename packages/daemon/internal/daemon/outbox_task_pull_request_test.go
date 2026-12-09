@@ -172,7 +172,7 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	asAFact(t, rig, "stop e", func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.StopTask(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", "task e of LEGION-208 was stopped by its owner")
+		return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), "task e of LEGION-208 was stopped by its owner")
 	})
 
 	if err := rig.runner.execute(context.Background(), stale); err != nil {
@@ -186,7 +186,7 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	}
 
 	asAFact(t, rig, "start e again", func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.MoveTask(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "e", time.Now())

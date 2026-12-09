@@ -181,14 +181,17 @@ var (
 )
 
 // row is key's step_starts row at kind and place, at the count 2, whose record names a uuid of its
-// own, as StepID's does: md5 of the issue, the kind and the place (recordID).
+// own, as StepID's does: md5 of the issue, the kind and the place (recordID). It is the place's one
+// run, of generation 1, so the way back of the release that stores one row for each run of a step
+// keeps it whole.
 func (s rollBackStore) row(key, kind string, place int, run string) {
 	s.t.Helper()
 	at := fmt.Sprintf("%s %d", kind, place)
-	s.exec(fmt.Sprintf(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-		values ('%[1]s', 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
+	s.exec(fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+		values ('%[1]s', 1, 'default', '%[2]s', %[3]d, 2, 'agent of %[1]s', '2026-11-17T01:00:00Z', '%[4]s',
 		jsonb_strip_nulls(jsonb_build_object('id', md5('%[1]s %[2]s %[3]d')::uuid, 'task', 'default', 'step', %[3]d, 'kind', '%[2]s',
-			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')))`,
+			'role', '%[5]s', 'type', nullif('%[6]s', ''), 'agent', 'agent of %[1]s', 'generation', 1, 'started_at', '2026-11-17T01:00:00Z')),
+		0, 'legion/%[1]s', case when '%[2]s' = 'step' and %[3]d = 5 then 'architect' else '%[5]s' end)`,
 		key, kind, place, run, stepRole[at], stepType[at]))
 }
 
@@ -202,57 +205,60 @@ func (s rollBackStore) recordID(place string) string {
 	return id
 }
 
-// wayBack runs only the phase step key's way back, followed by the step records' way back, with
-// the daemon stopped. The first restores the key (issue, role), which the earlier release's
-// upsert needs (docs/rollbacks/20261203085337_phase_step_key.md). All other migrations remain
-// recorded so rollForward reapplies only these two. This selective fixture is not the guide's
-// full release rollback. In particular, it leaves 20261128145838_idle_decline_claim and
-// 20261128145835_pod_wake_backstop_claim applied, although their release shipped later and the
-// guide runs their ways back before #6947's three. Those two ways back touch only
-// idle_release_declines, pod_wake_backstops and their version rows, which no test here reads.
-// The following twenty migrations above the phase step key by stamp also remain applied;
-// this is a schema inventory, not a way-back execution sequence:
-// 20261205224500_pod_releases_issue_suspending, 20261205212853_claim_launch_failure_times,
-// 20261205174728_release_cyber_policy_holds, 20261205170634_claim_role_entries,
-// 20261205154717_claim_starting_since, 20261204223521_plan_added,
-// 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
-// 20261204085751_cap_prompt, 20261204062900_join_wait, 20261204000500_stacked_merge_snapshots,
-// 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts,
-// 20261204000200_step_wait, 20261204000100_task_held, 20261203182606_release_suspends_claims,
-// 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and
-// 20261203110224_claim_session_agent, and wayBack leaves their ways back out. The pod releases'
-// index carries no way back, since a rollback leaves it standing. The claim launch failure times'
-// takes the key readmission off the queued supervise rows and drops two columns of claims, three
-// of issues (issues.readmitted_generation, issues.readmitted_seq and
-// issues.children_wait_readmission) and two of plan_tasks, none of which a test here reads, and
-// its version row. The release holds' and the stacked merge snapshots' delete only their version
-// rows, and the cap prompt's and the task pull request kinds' delete the queued rows of their
-// kinds and those kinds' rows of outbox_kinds beside their version rows. The tree run's writes
-// step_run_witness back as 20261117004117_step_starts wrote it, and the rest of what it writes
-// back no test here reads; left out, the witness the step records' way back keeps and the one the
-// roll forward reads are both the tree run's step_run_witness, since the roll forward applies only
-// the two migrations these ways back re-arm. The other thirteen touch only issue_plans,
-// plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases, the
-// queued supervise starts, task_branch rows and task-join-failed notices, and the function
-// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
-// plan_steps and whose way back drops it. None of rollBackStore's tests seeds a supervise,
-// task_branch, notice, cap_prompt, task_pull_requests_close or task_copy_remove row, a pending
-// delivery, a pod resume or a release, or calls the function, and the two ways back here, the roll
-// forward and each test of them read only issues, phases, step_starts, step_starts_rollback and
-// the outbox's step records; and the roll forward then applies only the two migrations these ways
-// back re-arm (rollForward).
+// wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
+// that records each step runs the ways back of the migrations above it that the store recorded
+// first, newest first, since a rollback undoes the newest migration first. Two of them reshape a
+// table the step records' block or the release before reads, and run here, in that order: the
+// release that stores one row for each run of a step (docs/rollbacks/20261207052831_step_runs.md),
+// the newest, which folds step_starts back to one row for each place and names its claim agent
+// again, as the earlier release reads it, and the release that keys a phases row by its step
+// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
+// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
+// it. The following list is the schema's inventory of the sixteen migrations stamped between the
+// two, not a way-back execution sequence; they are recorded here too, in stamp order:
+// 20261203110224_claim_session_agent, 20261203131223_step_suspension_and_delivery_agent,
+// 20261203182604_pod_resume_claim, 20261203182606_release_suspends_claims, 20261204000100_task_held,
+// 20261204000200_step_wait, 20261204000201_waited_starts, 20261204000300_delivery_branch,
+// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
+// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
+// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending and
+// 20261207001429_production_check_of_each_merge.
+// The index of pod releases has no way back and stays. wayBack leaves the other ways back out;
+// after the step runs', the operator runs release claims, pod-resume claim and step suspension,
+// before production check of each merge, claim launch failure times, release holds, claim start,
+// cap prompt and the older releases.
+// The production check of each merge's touches production_checks and queued check_bound rows,
+// which the tests do not seed.
+// The claim launch failure times' takes the key readmission off queued supervise rows and the
+// pacing keys off queued notices, drops two columns of claims, three of issues and two of
+// plan_tasks, none of which a test here reads, and deletes its version row.
+// The release holds' and the stacked merge snapshots' delete only their version rows, and the
+// cap prompt's deletes the queued cap_prompt rows and that kind's row of outbox_kinds beside its
+// version row. The tree run's writes step_run_witness back as 20261117004117_step_starts wrote it,
+// and the rest of what it writes back no test here reads; left out, the witness the step records'
+// way back keeps and the one the roll forward reads are both the tree run's step_run_witness,
+// since the roll forward applies only the migrations these ways back re-arm. The other nine
+// touch only plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases,
+// queued supervise starts and claim_agent_from_steps, which 20261203110224_claim_session_agent
+// creates over step_starts and plan_steps and whose way back drops it. None of rollBackStore's
+// tests seeds a supervise row, a cap_prompt row, a pending delivery, a pod resume or a release, or
+// calls the function, and the three ways back here, the roll forward and each test of them read
+// only issues, phases, step_starts, step_starts_rollback and the outbox's step records; the roll
+// forward then applies only the three migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the two migrations the way back
-// re-armed: the roll forward and the key of a phases row by its step.
+// rollForward is the newer image's Migrate, which applies the three migrations the way back
+// re-armed: the roll forward, the key of a phases row by its step, and one row for each run of a
+// step.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 2 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the two the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 3 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the three the way back re-armed", applied, err)
 	}
 }
 
@@ -323,10 +329,10 @@ func (s rollBackStore) assertRollForwardEnd(place string, end record.StepRecord,
 	}
 }
 
-// The test runs rollBackStore.wayBack, then simulates an earlier daemon with SQL that moves
-// issues and starts and ends their steps without updating step_starts. The selected ways back
-// keep each issue's witness and the rollback time and re-arm rollForward. Its Migrate reapplies
-// those migrations: each run held open before the simulated daemon ended it gets the end of its
+// A rollback hands the store to an earlier release, which moves issues and starts and ends their
+// steps without a row of step_starts. The way back keeps each issue's witness and the moment of the
+// rollback, and re-arms the roll forward, which the newer image's Migrate then applies again: each
+// run a row held open at the rollback, which the earlier release ended, gets the end of its
 // record, stopped at that moment, under the identity the row kept; each place where that release
 // may have started a run reads 'uncounted', a run it ended at a place it started none reads
 // 'ended', and every other row stands as it was. Here the earlier release: raises a root's pass
@@ -652,12 +658,13 @@ func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 	check("after a second rollback and roll forward")
 }
 
-// This test simulates phase entries being numbered again after an earlier daemon moved an issue.
-// After rollBackStore.wayBack it moves LEGION-362 to retro, resets positive entries to 1 and
-// advances the phase-entry migration's applied_at. It does not run the phase-entry way back or
-// the guide's full release rollback. The roll forward must ignore these renumbered entries:
-// a step of an issue the simulated daemon did not move stays open; where the issue or its root
-// moved, every place reads as one that daemon may have started again.
+// A rollback to a release before 20261111225552_phase_entry drops the phase entries
+// (docs/kubernetes.md, the phase entry's block: the eleven statements of the rollback to contract
+// 87), and that migration numbers them again at the roll forward, from 1, so an entry then is no
+// count of the starts the earlier release made. The roll forward reads no such entry: a running
+// step of an issue the earlier release did not move stands open, and where the issue or its root
+// moved, every place of it reads as one that release may have started again, as it reads where no
+// entry says otherwise.
 func TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)
@@ -670,8 +677,9 @@ func TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain(t *testi
 	s.entry("LEGION-362", "reviewer")
 	s.row("LEGION-362", "step", 4, "ended")
 	s.wayBack()
-	// Simulate the older daemon's move and the roll forward's renumbering. Keep the phase-entry
-	// migration recorded and change applied_at so the entries no longer date these starts.
+	// The earlier release, before the entries: the rollback's block drops them, and LEGION-362
+	// moves on to the retro. The roll forward's 20261111225552 adds them again, numbering every
+	// role handed work 1.
 	s.exec(`update issues set phase = 'retro' where key = 'LEGION-362'`)
 	s.exec(`update phases set entry = 1 where entry > 0`)
 	s.exec(`update schema_version set applied_at = now() + interval '1 minute' where version = 20261111225552`)
@@ -700,9 +708,9 @@ func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'testing', 'A', 1)`,
-		`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-			values ('LEGION-208', 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}'),
-			('LEGION-208', 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null)`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ('LEGION-208', 1, 'default', 'step', 3, 4, 'legion-legion-legion-208-tester', '2026-11-17T01:00:00Z', 'open', '{"id": "kept"}', 3, 'legion/LEGION-208', 'tester'),
+			('LEGION-208', 1, 'default', 'step', 2, 2, 'legion-legion-legion-208-implementer', '2026-11-17T00:00:00Z', 'ended', null, 2, 'legion/LEGION-208', 'implementer')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('step_record', 'LEGION-208', '{"id": "a start not yet written"}', 3, now() + interval '1 minute', 'Dispatch answered 503'),
 			('supervise', 'LEGION-208', '{"op": "start"}', 0, now(), ''),

@@ -966,24 +966,23 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
-	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
-	// Each seed's run has a database, runtime and state directory of its own (newKeptRun), so the
-	// seeds run in parallel, with each other and with the other kept-decision seed tests; the group
-	// returns once every seed has, before the totals below.
+	// The seeds run one after another, in the slot of the package's -parallel this test holds
+	// (daemonTestParallelism). As parallel subtests they would give that slot back while the group
+	// waits for them, then queue for the package's slots behind every other parallel test, so the
+	// test's time would count that wait as well as their work. Each seed's run has a database,
+	// runtime and state directory of its own (newKeptRun), and the group keeps the seeds' names
+	// (seeds/seed-<n>).
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
-				mu.Lock()
-				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -1811,7 +1810,7 @@ func (r *keptRun) pullRequestOpen(key string) bool {
 	var pr *record.PullRequest
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.MergePullRequest(r.ctx, tx, key)
+		pr, err = r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		r.fatalf("read the pull request of %s: %v", key, err)
@@ -4087,9 +4086,12 @@ func (r *keptRun) putIssue(issue record.Issue) {
 	}
 }
 
+// putIssueErr seeds issue standing at its phase (seedIssueAt), which moves its task and its runs
+// where an earlier seed of it stood elsewhere.
 func (r *keptRun) putIssueErr(issue record.Issue) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(r.ctx, tx, r.records, issue, issue.Phase)
+		return err
 	})
 }
 

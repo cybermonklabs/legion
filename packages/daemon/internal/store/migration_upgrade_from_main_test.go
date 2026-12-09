@@ -653,9 +653,13 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 			},
 			check: func(t *testing.T, store *Store) {
+				// The upgrade runs the step runs' migration too (20261207052831): an issue with no plan
+				// rows gets the plan of one task, default, and its role's row of no step is stamped with
+				// that task and the role's place on today's line, the implementer's step 2 for an issue
+				// in reviewing.
 				const steps = `select row(issue, role, handoff_commit, entry, step_task, step_place)::text from phases order by issue, role`
-				if got, want := rowsAsText(t, store, steps), []string{`(LEGION-208,implementer,abc123,3,"",0)`}; !slices.Equal(got, want) {
-					t.Errorf("the phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, running no step", got, want)
+				if got, want := rowsAsText(t, store, steps), []string{`(LEGION-208,implementer,abc123,3,default,2)`}; !slices.Equal(got, want) {
+					t.Errorf("the phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, on the implementer's step of the default task", got, want)
 				}
 			},
 		},

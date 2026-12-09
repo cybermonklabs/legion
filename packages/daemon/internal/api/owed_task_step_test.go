@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -23,10 +24,8 @@ import (
 // and owes its step once the ask lands, and the checker's claim owes its step, since no ask of its
 // task holds it.
 //
-// The fault it catches is the position read on the copy of the issue for no task (its control:
-// handoffPosition's `standing.ViewTask = task.Task` left out, under which the worker the ask holds
-// at step is the role of the first running step, a's checker, so the held critic is told it owes
-// its step).
+// The fault it catches is a position read for another task: the critic's stored run names b,
+// so only b's pull request may hold that claim's completion.
 func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
@@ -56,16 +55,37 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		var branch string
 		for _, task := range []string{"a", "b"} {
 			var err error
-			if branch, err = records.AssignTaskBranch(ctx, tx, key, 1, task); err != nil {
+			if branch, err = records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task)); err != nil {
 				return err
 			}
-			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+				return err
+			}
+			role := claim.Role("checker")
+			if task == "b" {
+				role = "critic"
+			}
+			token, err := claim.AgentToken(testProject, key, claim.Agent(role))
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+				record.RunStart{Claim: token, StartedAt: v.GivenAt, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: string(role), Agent: string(token), Generation: 1, StartedAt: &v.GivenAt}
+				}}); err != nil {
 				return err
 			}
 		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 45,
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 45,
 			Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}})
+			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}); err != nil {
+			return err
+		}
+		// The issue stands at step over its plan rows (recordtest.SeedAt): PutIssue writes no copy
+		// of where an issue stands, so the issue it recorded reads at admitted, with no running step.
+		_, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+			Project: testProject, Title: key, Generation: 1, Status: "in_progress"}, phase.Step)
+		return err
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", key, err)
 	}
@@ -78,7 +98,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		if err != nil {
 			t.Fatalf("the claim of %s on %s: %v", role, key, err)
 		}
-		position, err := s.handoffPosition(ctx, key, role, token)
+		position, err := s.handoffPosition(ctx, key, role, token, nil)
 		if err != nil {
 			t.Fatalf("read the position of %s on %s: %v", token, key, err)
 		}

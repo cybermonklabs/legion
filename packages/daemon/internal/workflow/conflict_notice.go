@@ -37,14 +37,13 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 // tellConfirmedConflict assigns the notice of the confirmed conflict of pr, the pull request of s's
 // task, and queues its first row in one transaction. A notice that reached its owner does not move
 // to a different phase. The notice goes to the role of the phase s's copy stands at, at the claim
-// of that role's step of s's task (scopeWorkerOf), as mergeForward addresses its ask of the same
-// pull request. A task's own row supplies its worker; a run with no plan rows reads the role's
-// row now. A phase that is the architect's, or that no role works, tells
-// the architect that owns the issue. The claim told is the notice's owner
-// (record.ConflictNoticeState.Owner), which a later launch of that agent is matched against
-// (conflictNoticesAtLaunch). s's task is the pull request's own (record.PullRequest.Task): its
-// callers read s on that pull request (mergeability, through issueOfPullRequest) or the pull
-// request on s (mergeForwardOnEntry).
+// of that role's open run of s's task (taskWorkerOf), as mergeForward addresses its ask of the same
+// pull request; a role with no open run of the task is told on its own claim. A phase that is the
+// architect's, or that no role works, tells the architect that owns the issue. The claim told is
+// the notice's owner (record.ConflictNoticeState.Owner), which a later launch of that agent is
+// matched against (conflictNoticesAtLaunch). s's task is the pull request's own
+// (record.PullRequest.Task): its callers read s on that pull request (mergeability, through
+// issueOfPullRequest) or the pull request on s (mergeForwardOnEntry).
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !conflictNoticeOwed(issue, pr) {
@@ -67,11 +66,8 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		}
 		to.issue, to.role = owner, claim.RoleArchitect
 	} else {
-		workers, err := e.workersOf(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if to.claim, err = ScopeWorker(s, to.role, workers.rows); err != nil {
+		var err error
+		if to.worker, err = e.taskWorkerOf(ctx, tx, s, to.role); err != nil {
 			return unnamable(to, err)
 		}
 	}
@@ -153,13 +149,12 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 
 // conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
 // notice of that no row or earlier delivery covers (tellConflictAgain). token is the claim of the
-// worker on a phase worker's ready's role's step, and workers the read of the issue's phases rows
-// that claim was read from, both of which claimReady reads; an architect's ready passes neither,
-// and its claim is the architect's own token, whose row runs no step. A phase worker's notice is of
-// the pull request of the task whose running step its agent holds (agentTask, on stored, the plan
-// of owner's run, and workers, which the architect's ready does not read).
+// worker on a phase worker's ready's role's step, the claim of the open run the role works, which
+// claimReady reads; an architect's ready passes none, and its claim is the architect's own token,
+// which runs no step. A phase worker's notice is of the pull request of the task of the run its
+// claim runs (agentTask, on stored, the plan of owner's run).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
-	token claim.Token, workers *stepWorkers,
+	token claim.Token,
 ) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
@@ -171,7 +166,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 	}
 	if fact.Role != claim.RoleArchitect {
-		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token, workers)
+		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token)
 		if err != nil {
 			return err
 		}

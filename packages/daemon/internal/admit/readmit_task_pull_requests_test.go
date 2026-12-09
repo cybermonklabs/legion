@@ -42,7 +42,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, err := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
@@ -57,14 +57,14 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 		first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		for i, pr := range pulls {
 			id := tasks[i].Task
-			if branch, err := records.AssignTaskBranch(ctx, tx, child, 1, id); err != nil || branch != pr.Branch {
+			if branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, child, 1, id)); err != nil || branch != pr.Branch {
 				t.Fatalf("give task %s branch %q: %v; want %q", id, branch, err, pr.Branch)
 			}
 			state := record.TaskRunning
 			if i == 0 {
 				state = record.TaskDone
 			}
-			if err := records.MoveTask(ctx, tx, child, 1, id, first, state); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, id), first, state); err != nil {
 				t.Fatal(err)
 			}
 			pr.Run = &record.HeadRun{Anchor: record.Judgement{HeadSHA: pr.HeadSHA}}
@@ -73,6 +73,13 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			}
 		}
 		if err := records.SetStepWait(ctx, tx, child, 1, "b", record.StepWaitNone, nil); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := records.Issue(ctx, tx, child)
+		if err != nil || stored == nil {
+			t.Fatalf("read the child's seeded record: %+v, %v", stored, err)
+		}
+		if err := seedIssueAt(ctx, tx, records, *stored, phase.Testing); err != nil {
 			t.Fatal(err)
 		}
 	})

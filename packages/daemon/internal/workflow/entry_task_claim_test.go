@@ -10,19 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The entry of a step of a plan of several tasks records the claim the step runs on: the claim of
-// the agent the plan names for the step (entryClaim, stepRunsOn), the claim its start names
-// (ScopeWorker), and not its role's own. Tasks m (`implementer:k`) and n (`implementer:j`), with no
+// The entry of a step records the claim its start assigns to the step's stored run, not its
+// role's own claim (enter, placeClaim). Tasks m (`implementer:k`) and n (`implementer:j`), with no
 // needs, start their implementer steps at once, on the claims of k and of j, whose sessions are
-// ses-k and ses-j. The implementer's phases row of m's step names k's claim and the row of n's step
-// names j's (record.PhaseRow.Claim), and the record of each agent's design news, which its entry
-// writes (baselineTold), is kept for the session of its own claim. A plan of one task records its
-// role's own claim, as before (TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim).
+// ses-k and ses-j. Each step's stored run names its agent's claim and keeps the entry its start
+// raised. The record of each agent's design news, which its entry writes (baselineTold), is kept
+// for the session of its own claim.
 //
-// The fault it catches is an entry that records its role's own claim for a step whose start names
-// its agent's (its control: entryClaim reading stepRunsOn with a no-plan walk, so that every
-// entry takes its role's own claim, under which both rows name the implementer's own claim and
-// neither record is kept for ses-k or ses-j).
+// Taking the role's own claim at either start loses both that step's worker and its session's
+// baseline record. The run's claim and the session on its own design record are checked together.
 func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -39,17 +35,18 @@ func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 		keyedTask{id: "n", steps: []string{"implementer:j"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 
-	var rows []record.PhaseRow
+	var runs []record.Run
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		rows, err = record.NewStore().Phases(t.Context(), tx, root.Key)
+		runs, err = record.NewStore().OpenRuns(t.Context(), tx, []string{root.Key})
 		return err
 	})
 	records := holderRecords(t, pool, root.Key, root.Key)
 	for task, agent := range map[string]claim.Agent{"m": "k", "n": "j"} {
 		want := agentClaim(t, root.Key, agent)
-		if row, found := record.StepRowOf(rows, claim.RoleImplementer, task, 1); found != record.RowOfTheStep || row.Claim != want {
-			t.Errorf("the implementer's row of task %s's step = %+v (found %v), want it to name %s's claim %s", task, row, found, agent, want)
+		if run, found := record.RunOfStep(runs, root.Key, record.RunningStep{Task: task, Place: stepPlace(1)}); !found ||
+			run.Claim != want || run.Role != claim.RoleImplementer || run.Entry.Entry == 0 {
+			t.Errorf("the implementer's run of task %s's step = %+v (found %t), want an entry on %s's claim %s", task, run, found, agent, want)
 		}
 		if told, held := records[agent]; !held || told.Session != sessions[agent] {
 			t.Errorf("the record of agent %s after its entry = %+v (held %t), want it kept for %s, the session of its own claim; the holder records are %+v",

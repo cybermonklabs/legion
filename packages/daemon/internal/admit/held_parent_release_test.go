@@ -57,6 +57,7 @@ func assertRetroStarted(t *testing.T, pool *pgxpool.Pool, key, why string) {
 // In each the retro starts in the fact that leaves nothing open beneath the parent in a tree
 // that runs, and not before: the premise of each row is read at the step before it.
 func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *testing.T) {
+	t.Parallel()
 	t.Run("a re-parent in Dispatch moves the last issue beneath it away", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -109,16 +110,17 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
+			// The parent's plan first, so its seed finds its task where the plan puts it.
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -166,6 +168,7 @@ func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission
 //   - the parent, handed over as a root of its own with its hold and its plan, waits in the line
 //     for its tree to be opened while its project is paused, which promotes nothing.
 func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
+	t.Parallel()
 	t.Run("its tree lingers with nothing open beneath it", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -205,16 +208,17 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		pauseTestProject(t, pool, fixedNow)
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
+			// The parent's plan first, so its seed finds its task where the plan puts it.
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)

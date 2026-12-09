@@ -119,6 +119,11 @@ func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (di
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 }
 
+// SetStatusMarked is refused as SetStatusAt is: without it the embedded client would write.
+func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —
 // Dispatch answering 5xx, the daemon restarting before the write — leaves the close to a fresh
 // attempt, which begins at the first attempt's own path and never reaches the retry's rule. A
@@ -185,7 +190,8 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	reopened.Generation, reopened.Phase, reopened.Status = reopened.Generation+1, phase.Implementing, "in_progress"
 	reopened.LingerUntil = nil
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, reopened)
+		_, err := seedIssueAt(ctx, tx, records, reopened, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("reopen the issue: %v", err)
 	}
@@ -200,9 +206,9 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Merging, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,

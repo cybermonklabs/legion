@@ -112,7 +112,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 	parent := root
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
-	role := phase.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +153,7 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 // promotion itself stops and resumes nothing, and the start row is what resumes it, when the
 // child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
+	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -253,7 +254,7 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	var claims []supervise.Claim
 	for child, token := range workers {
 		stands := issue(t, pool, child)
-		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: phase.RoleFor(stands.Phase),
+		c := supervise.Claim{Token: token, Project: project, Tree: root, Issue: child, Role: record.TodaysRole(stands.Phase),
 			Generation: 1, State: supervise.StateSuspended}
 		claims = append(claims, c)
 	}
@@ -268,14 +269,14 @@ func assertMidPhaseChildrenAreNotStranded(t *testing.T, pool *pgxpool.Pool, root
 	})
 }
 
-// entryOf is the phase entry role's phases row of issue is on and the work that entry names.
+// entryOf is the phase entry role of issue stands on and the work that entry names: a phase
+// worker's on the run whose start raised it (entryRun), the architect's on its own phases row.
 func entryOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) (int64, string) {
 	t.Helper()
-	var entry int64
-	var task string
-	if err := pool.QueryRow(context.Background(), `select entry, entry_task from phases where issue = $1 and role = $2`,
-		issue, string(role)).Scan(&entry, &task); err != nil {
-		t.Fatalf("read the %s's entry on %s: %v", role, issue, err)
+	if role == claim.RoleArchitect {
+		row := phaseRow(t, pool, issue, role)
+		return row.Entry, row.EntryTask
 	}
-	return entry, task
+	run := entryRun(t, pool, issue, role)
+	return run.Entry.Entry, run.Entry.Task
 }

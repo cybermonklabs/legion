@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,28 +27,29 @@ func (r phaseRowsRecords) Phases(context.Context, pgx.Tx, string) ([]record.Phas
 	return r.rows, nil
 }
 
-// Of a run with no plan rows, the missing pull request is told at the commit of the implementer's
-// row now (record.PhaseRowOf), the row with the highest entry, and at no commit another row of the
-// role holds, whether that row comes before it or after it.
-func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
+// The upgraded default task's missing pull request is told at its own implementer step's commit,
+// not a different step's row or a stale row of no step, in either input order.
+func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedUnrecorded(t, pool, "step-3-head")
+	seedUnrecorded(t, pool, "row-now-head")
 	collector := &factCollector{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{collector}, dispatchProject: "CAPTURE", log: quietLogger(),
 		records: phaseRowsRecords{Store: record.NewStore(), rows: []record.PhaseRow{
-			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, Entry: 1, HandoffCommit: "step-1-head"},
-			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3, Entry: 3, HandoffCommit: "step-3-head"},
-			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 2, Entry: 2, HandoffCommit: "step-2-head"},
+			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"},
+			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2, HandoffCommit: "row-now-head"},
+			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, HandoffCommit: "no-step-head"},
 		}}}
-	// A run with no plan rows: the read judges the issue's own work on the issue's branch.
-	issue := record.Issue{Key: "CAPTURE-1", Project: "CAPTURE", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1}
-	w.tellMissing(context.Background(), issueRecords{issue: &issue, branch: claim.IssueBranch(issue.Key), judged: true}, nil)
+	recorded, err := issueRecord(context.Background(), pool, record.NewStore(), "CAPTURE-1", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.tellMissing(context.Background(), recorded, nil)
 	if len(collector.facts) != 1 {
 		t.Fatalf("the read applied %d facts, want one: %+v", len(collector.facts), collector.facts)
 	}
-	if missing, ok := collector.facts[0].(intake.PullRequestMissing); !ok || missing.HandoffCommit != "step-3-head" {
-		t.Fatalf("the read applied %+v, want the missing pull request told at step-3-head, the commit of the implementer's row now", collector.facts[0])
+	if missing, ok := collector.facts[0].(intake.PullRequestMissing); !ok || missing.HandoffCommit != "row-now-head" {
+		t.Fatalf("the read applied %+v, want the default task's missing pull request told at its own step's commit", collector.facts[0])
 	}
 }
 
@@ -56,20 +58,20 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 // the row the workflow compares the fact's commit with (workflow's pullRequestMissing), whatever
 // row of the role stands above it. CAPTURE-1's tasks a and b stand at their implementer's steps:
 // b's implementer completed at handoff-b with no pull request recorded on b's branch
-// legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, so a's
-// row, which holds no commit, is the implementer's row now (record.PhaseRowOf). The read of b's
-// pull request after b's completion, and the daemon's start read, each list b's branch alone and
-// tell the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b.
+// legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, raising
+// its entry on the run of a's step, so a's row, which holds no commit, is the implementer's row now
+// (record.RoleRowNow). The read of b's pull request after b's completion, and the daemon's start
+// read, each list b's branch alone and tell the architect pull-request-missing naming
+// legion/CAPTURE-1.b and handoff-b.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
-// control: `if false {` in place of `if recorded.planned {` in tellMissing in
-// internal/daemon/issue_reads.go, so the commit is read off `record.PhaseRowOf(rows,
-// claim.RoleImplementer)` for every run, under which neither read tells anything); and the start
-// reading the task of the implementer's row now, a's, in b's place (its control: the read the
-// start makes of each task that handed off with no task named, `taskRead{issue:
-// handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go, under which the
-// start lists a's branch legion/CAPTURE-1 and tells nothing).
+// control: pass an empty task and place to StepRowOf in tellMissing, under which neither read
+// tells anything); and the start reading the task of the
+// implementer's row now, a's, in b's place (its control: the read the start makes of each task
+// that handed off with no task named, `taskRead{issue: handedOff.Issue.Key}` in issuesInWorkflow
+// in internal/daemon/issue_reads.go, under which the start lists a's branch legion/CAPTURE-1 and
+// tells nothing).
 func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,9 +93,12 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			seedTasks(t, pool, []string{"a", "b"}, "")
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim-a",
-					StepTask: "a", StepPlace: 1, Entry: 1})
+					StepTask: "a", StepPlace: 1})
 			}); err != nil {
 				t.Fatalf("seed the row of a's implementer's step above b's: %v", err)
+			}
+			if run := seedEntryRun(t, pool, "CAPTURE-1", claim.RoleImplementer, record.RunEntry{Entry: 1}, time.Time{}); run.Ref.Task().String() != "a" {
+				t.Fatalf("the implementer's entry 1 was raised on %+v, want the run of a's step: the case's own premise", run.Ref)
 			}
 			server, listed := listingStandIn(t)
 			w := readRuntime(pool, server.URL, quietLogger())
@@ -113,11 +118,11 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 // A conflicting head's read reads the head's checks wherever the decision on the conflict reads
 // them (classify.ConflictReadsHeadChecks), on the issue as it stands for
 // the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
-// reviewer's rows hold, and in reviewing where the reviewer's row (workflow.ConflictReviewer)
-// reviewed the head. The issue here has no plan rows, so that row is the reviewer's row now
-// (record.PhaseRowOf), the row with the highest entry, and not another row of the role; a planned
-// task reads its own reviewer's row instead. In testing it reads none, whatever the reviewer's
-// rows hold.
+// reviewer's rows hold, and in reviewing where the reviewer's row now (record.RoleRowNow) reviewed
+// the head, and not where only another row of the role did. In testing it reads none, whatever the
+// reviewer's rows hold. The reviewer's runs raised no entry here, so its row now is the row whose
+// own entry, which a release before the runs held entries raised there, is highest
+// (record.PhaseRowsEntry): the rows below are such rows.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
 	reviewer := func(entry int64, head string) record.PhaseRow {

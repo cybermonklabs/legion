@@ -178,12 +178,18 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
+// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
+// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
+// today those are one set of grants, since each owner is an architect and each architect owns the
+// plans of its tree's issues. A release that makes an owner of another role splits them here: the
+// plan routes keep this check, and a tree architect's operations take a check of the architect
+// role, which claim.OwnsPlan then no longer names.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
 		return credential.Grant{}, false
 	}
-	if grant.Controller || grant.Role != claim.RoleArchitect {
+	if grant.Controller || !claim.OwnsPlan(grant.Role) {
 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
 		return credential.Grant{}, false
 	}
@@ -1631,11 +1637,8 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task and role of the plan of issue key whose step the claim token runs
-// (record.Issue.StepOfClaimAgent), read in a snapshot of its own, for a plan of any count of tasks,
-// and whether the issue's run has plan rows: empty task and role and false for an issue with no
-// plan rows and an issue the record does not hold, whose move is the issue's as before, and empty
-// task and role and true for a claim that runs no step, whose move the workflow refuses.
+// taskOfAgent reads the task and immutable role of the claim's stored run. It also reports
+// whether this generation has a plan, so an unplanned issue keeps its existing move behavior.
 func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, claim.Role, bool, error) {
 	var task string
 	var role claim.Role
@@ -1650,9 +1653,12 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 			return err
 		}
 		planned = true
-		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfClaimAgent(agent); ok {
-			task, role = step.Task, step.Role
+		run, ran, err := s.records.RunOfClaim(ctx, tx, key, issue.Generation, token)
+		if err != nil {
+			return err
+		}
+		if ran {
+			task, role = run.Ref.Task().String(), run.Role
 		}
 		return nil
 	})

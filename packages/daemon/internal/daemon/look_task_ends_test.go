@@ -96,7 +96,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
 	sup.deps.Store = st
-	sup.deps.PhaseHolds = r.answers.phaseHolds
+	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
 	sup.deps.RootTask = r.answers.rootTask
@@ -603,7 +603,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			}
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: lookEndsChild, Repo: "acme/widgets",
-				Number: 44, Branch: "legion/" + lookEndsChild, HeadSHA: "head-44", Failing: []string{},
+				Number: 44, Branch: "legion/" + lookEndsChild, Base: "main", HeadSHA: "head-44", Failing: []string{},
 			})
 		}); err != nil {
 			t.Fatalf("seed merging child PR: %v", err)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -76,15 +78,38 @@ func (r *awaitRig) made() []streamWait {
 }
 
 // runs records agent's start of the step at place on issue as the daemon's start writes it
-// (workflow's startStep: one more start counted, with the agent and the moment), so the record
-// names agent the agent of that step's open run.
+// (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
+// then a run inserted at the place's next count, with the claim and the moment), on the stored task
+// of the issue's own generation, so the record names agent the claim of that step's open run,
+// whichever claim the issue's seed opened it under (recordtest.SeedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), r.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().RaiseStepStarts(context.Background(), tx, issue, place, func(starts int64) record.StepRecord {
-			return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
-		})
+		records := record.NewStore()
+		recorded, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			return fmt.Errorf("%s is not recorded", issue)
+		}
+		open, err := records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Place() != place {
+				continue
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, recorded.Generation, place.Task), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: agent, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: recorded.Generation, StartedAt: &at}
+			}})
 		return err
 	}); err != nil {
 		t.Fatalf("start the step of %s at %+v under %s: %v", issue, place, agent, err)
@@ -120,6 +145,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	noFact := "it applies no fact"
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
+	ownSecret := "the claim's own secret authenticates it, never a grant, so no requester is noted (redeem) and its fact waits for no stream"
 	table := map[string]agentRoute{
 		"GET /legion/v1/state":                         {none: "a read of the daemon's state; " + noFact},
 		"GET /legion/v1/issues/{key}/record":           {none: "a read of one issue's record; " + noFact},
@@ -133,6 +159,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/activity":              {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
+		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
+		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
@@ -257,7 +285,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", "a")
+				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
 			}}}
 		}},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},

@@ -39,8 +39,8 @@ var releaseBeforesSettledHeadsKeys = []string{
 // the key change would break (SQLSTATE 2BP01) were it not dropped first: each row it wrote, each
 // of an open pull request, keeps every field and reads the task of its issue's plan at the issue's
 // generation whose branch it is on, so the row of the issue's merge (record.MergePullRequest) is
-// that row; a row of an issue with no plan rows at its generation, one that ran before plans and
-// one whose plan is of an earlier generation, reads the task "", and that row is its merge's.
+// that row. At this migration's boundary a row with no current plan reads task ""; the later
+// step-run upgrade backfills default for the working issues that have no current plan.
 // After the migration the table still has no task column, a second branch of an issue keeps a row
 // of its own, and one branch keeps one row. The way back the header gives keeps the row of each
 // issue's merge and deletes the others, keys the table by the issue again, and deletes its version
@@ -93,6 +93,18 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 		from pull_requests order by issue`
 	before := rowsAsText(t, store, pullRequests)
 
+	migrateThrough(t, store, pullRequestsByTaskVersion)
+	if after := rowsAsText(t, store, pullRequests); !slices.Equal(after, before) {
+		t.Fatalf("the pull requests at the branch-key migration boundary = %q, want each row whole: %q", after, before)
+	}
+	if got, want := rowsAsText(t, store, `select pr.issue || ':' || coalesce(t.task, '')
+		from pull_requests pr join issues i on i.key = pr.issue
+		left join plan_tasks t on t.issue = i.key and t.generation = i.generation
+			and (t.branch = pr.branch or (t.branch = '' and pr.branch = 'legion/' || i.key))
+		order by pr.issue`), []string{"LEGION-208:x", "LEGION-209:", "LEGION-210:"}; !slices.Equal(got, want) {
+		t.Fatalf("the task projections at the branch-key migration boundary = %q, want %q: no current plan supplies no task", got, want)
+	}
+
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the pull requests by task: %v", err)
 	}
@@ -112,7 +124,10 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 		return pr
 	}
 	records := record.NewStore()
-	for _, want := range []struct{ issue, task string }{{"LEGION-208", "x"}, {"LEGION-209", ""}, {"LEGION-210", ""}} {
+	for _, want := range []struct {
+		issue, task string
+		generation  uint64
+	}{{"LEGION-208", "x", 1}, {"LEGION-209", "default", 1}, {"LEGION-210", "default", 2}} {
 		merge := read("the merge pull request of "+want.issue, func(tx pgx.Tx) (*record.PullRequest, error) {
 			return records.MergePullRequest(ctx, tx, want.issue)
 		})
@@ -120,7 +135,7 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 			t.Fatalf("the merge pull request of %s after the migration = %+v, want its one row, of task %q", want.issue, merge, want.task)
 		}
 		own := read("the pull request of task "+want.task+" of "+want.issue, func(tx pgx.Tx) (*record.PullRequest, error) {
-			return records.PullRequestOfTask(ctx, tx, want.issue, want.task)
+			return records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, want.issue, want.generation, want.task))
 		})
 		if own == nil || own.Number != merge.Number {
 			t.Fatalf("the pull request of task %q of %s after the migration = %+v, want #%d", want.task, want.issue, own, merge.Number)

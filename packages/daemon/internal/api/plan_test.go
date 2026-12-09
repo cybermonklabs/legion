@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* servedVersion reads each answer a real Dispatch served, for the route's tests
-
 import (
 	"context"
 	"encoding/json"
@@ -236,18 +234,64 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}
 }
 
-// planReadFailing is the record store whose read of an issue's plan fails while fail is set, as a
-// database that refuses the read would. Every other read and write is the store's own.
+// planReadFailing is the record store whose read of an issue's plan fails, as a database that
+// refuses the read would: before, while set, each read before a fact (register_plan's read of the
+// plan in force, heldAt), and after, while set, each read after one (its read of where the tasks
+// stand, runningAt). A read is after a fact where facts, the handler's record, holds a fact more
+// than it held at the read before it. Every other read and write is the store's own.
 type planReadFailing struct {
 	record.Store
-	fail bool
+	facts         *factRecorder
+	before, after bool
+	seen          int
 }
 
 func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	if p.fail {
+	recorded := len(p.facts.recorded())
+	afterFact := recorded > p.seen
+	p.seen = recorded
+	if afterFact && p.after || !afterFact && p.before {
 		return nil, errors.New("the read of the plan failed")
 	}
 	return p.Store.Plan(ctx, tx, issue, generation)
+}
+
+// planReadFailingServer is the server of h with records as its record store, its facts recorded
+// by facts.
+func planReadFailingServer(h *harness, facts *factRecorder, statuses *statusRecorder, records record.Store) http.Handler {
+	return NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{facts}, Dispatch: statuses,
+	}).Handler
+}
+
+// register_plan reads the plan in force before its fact (heldAt), which a later version is compared
+// with under the fact lock. When that read fails, the registration is answered 500
+// RECORD_UNAVAILABLE and records nothing: no fact reaches the handler. The fault is a registration
+// that skips that read and records its fact with no read of the plan in force, which the workflow
+// would refuse as one whose plan in force changed, or compare with nothing (its control: heldAt
+// answering no read, under which the registration is answered 200 and its fact recorded). The
+// control is the same registration once the read works: it is answered 200, with one fact.
+func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	records := &planReadFailing{Store: record.NewStore(), facts: facts, before: true}
+	h.handler = planReadFailingServer(h, facts, statuses, records)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
+	const unread = "Legion could not read the plan in force of LEGION-208, which a later version is compared with; nothing was recorded. Give register_plan the same version again"
+
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the registration whose read of the plan in force failed = %#v, want none", got)
+	}
+	records.before = false
+	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK {
+		t.Fatalf("the retry once the read works = %d %s, want 200", again.Code, again.Body)
+	}
+	if got, want := facts.recorded(), []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("facts after the retry = %#v, want %#v", got, want)
+	}
 }
 
 // register_plan reads what the version added and where each task of the plan stands once the fact
@@ -261,12 +305,8 @@ func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, gen
 // control is the same registration once the read works again: it is answered 200 with the plan.
 func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *testing.T) {
 	h, facts, statuses := planHarness(t)
-	records := &planReadFailing{Store: record.NewStore(), fail: true}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-	}).Handler
+	records := &planReadFailing{Store: record.NewStore(), facts: facts, after: true}
+	h.handler = planReadFailingServer(h, facts, statuses, records)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	const unread = "Legion took version 4 of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them"
@@ -277,7 +317,7 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 		t.Fatalf("facts after the first registration = %#v, want %#v: the version is taken though its answer could not be read", got, given)
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	records.fail = false
+	records.after = false
 	const taken = `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}`
 	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != taken {
 		t.Fatalf("the retry once the read works = %d %s, want 200 with its one task", again.Code, again.Body)
@@ -396,6 +436,40 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	}
+}
+
+// A version of plan.md that Dispatch serves as a stored file's bytes, as it serves each version a
+// document keeps from the file it was before a Markdown upload made it the plan, is refused 409
+// PLAN_VERSION_STORED_FILE, and nothing is recorded. The real client (dispatch.HTTPClient) reads
+// the answer, a file saved as JSON that spells a plan with no blocks under Content-Disposition:
+// attachment, as dispatch.ErrStoredFile. The refusal names the version and asks for a version
+// written as Markdown: a read of the same version again answers the same bytes, so it never asks
+// for the same call again. The control is a planAt that answers ErrStoredFile as a failed read:
+// the answer is then 502 DISPATCH_FAILED, "retry register_plan".
+func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/artifacts/"+planDoc+"/versions/1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+	}))
+	defer dispatchServer.Close()
+	read, err := dispatch.New(dispatchServer.URL, dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
+	if !errors.Is(err, dispatch.ErrStoredFile) {
+		t.Fatalf("the real client read the stored file as %+v, %v; want dispatch.ErrStoredFile", read, err)
+	}
+	statuses.planErr = err
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusConflict, "PLAN_VERSION_STORED_FILE",
+		"Dispatch serves version 1 of "+planDoc+" as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. "+
+			"Nothing was recorded; give register_plan a version of the plan written as Markdown")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the stored file recorded %#v, want nothing", got)
 	}
 }
 

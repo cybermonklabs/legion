@@ -49,6 +49,10 @@ type specs struct {
 	// on whatever the copies hold.
 	instructions string
 	copies       *instructionsCopies
+	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
+	// refreshes before each launch and an owner's launch reads after its addressing (OwnsPlan); ""
+	// when the deployment sets none.
+	planGuidance string
 	secrets      map[string]string
 	prompts      *prompts.Composer
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
@@ -169,6 +173,14 @@ type specs struct {
 	// reviewHead finds the head of the reviewer's task, which its clone must stand at before
 	// launch. Nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
+	// mergedHeads is the merged heads an issue's record names at the launch, read from the
+	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
+	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
+	// launch's own replacement of the issue's pod (its launchTaken), which leaves each head and its
+	// ancestors out. Boot sets it only under a runtime that makes that read
+	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
+	// literal leaves it out, it is nil, and a launch reads and carries no head.
+	mergedHeads func(ctx context.Context, issue string) ([]string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -188,10 +200,11 @@ func (s specs) ownersOf(role claim.Role) []string {
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
 // rule file and the NATS nkey seed, each when the daemon has one), its prompt — the role prompt
-// parts, the addressing sentence, the deployment instructions and the instructions of each arm the
-// claim's unit was drawn into, each file read again first (copies), so a launch carries what the
-// operator's files hold now — and its repository with that repository's default branch, whose
-// workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
+// parts, the addressing sentence, an owner's plan guidance (OwnsPlan), the deployment instructions
+// and the instructions of each arm the claim's unit was drawn into, each file read again first
+// (copies), so a launch carries what the operator's files hold now — and its repository with that
+// repository's default branch, whose workspace is on the daemon's host by then when the runtime
+// leaves workspaces to the daemon
 // (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both name the
 // backend the role runs on and are told its prompt part after the role's parts (launchBackend).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
@@ -246,6 +259,15 @@ func (s specs) launchBackend(role claim.Role) (runtime.Backend, string, error) {
 	return backend, s.prompts.Part(info.PromptPart), nil
 }
 
+// OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
+// role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
+// prompt and no other. A release whose owner is no longer told by its role alone (an owner that
+// takes a step of its own plan keeps its owner's claim) changes this body; a release that changes
+// which role owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
+func OwnsPlan(c supervise.Claim) bool {
+	return claim.OwnsPlan(c.Role)
+}
+
 // workerSpawnSpec is SpawnSpec's own build for every claim but the controller's. It is the one
 // launch that may run in an experiment: the arms the claim's unit was drawn into (variants),
 // which decide both the overlays each runtime names last in PI_CONFIG_FILES
@@ -280,6 +302,15 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+	}
+	// The merged heads are read right before the launch, as every other read of the issue's
+	// workspace reads them: a launch that cannot read them fails, as one whose repository cannot be
+	// read does, rather than have its pod's read count a merged pull request's final head as work
+	// the replacement took.
+	if s.mergedHeads != nil {
+		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
+		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
@@ -318,6 +349,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		RolePromptPaths:            promptPaths,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
+	}
+	if OwnsPlan(c) {
+		spec.Prompt.PlanGuidancePath = s.planGuidance
 	}
 	// The arms are read from the record alone: a unit the daemon drew into an arm keeps that
 	// arm's overlays and its instructions while the project's file names them, whatever the
@@ -372,12 +406,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
 // puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
 // the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
-// (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
-// (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
-// `legion gh`, which hands the git gh runs only a caller's pairs that are one of those
-// (cmd/legion's ghChildGitConfig): they hold that git's fsmonitor off and its hooks at /dev/null
-// too. A pod's reviewer is told its own by the Sandbox runtime (mainEnvironment), which refuses
-// these names in a spec.
+// (sandbox.GitConfigPairs), then the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are
+// there for `legion gh`, which hands the git gh runs only a caller's pairs that are one of those or
+// of workspace.ReviewGitConfig (cmd/legion's ghChildGitConfig): that git, which runs in the
+// reviewer's clone, reads the reviewer's pairs too. A pod's reviewer is told its own by the Sandbox
+// runtime (mainEnvironment), which refuses these names in a spec.
 func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
 	if s.ensureReviewClone != nil {
 		if err := s.ensureReviewClone(ctx, c.Issue, repo, defaultBranch, head); err != nil {
@@ -391,8 +425,7 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead reads the head of the pull request the reviewer is working on (reviewedPullRequest),
-// "" where the record holds none.
+// reviewHead reads the pull request of the reviewer's stored run, including its last run.
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -408,59 +441,21 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token cl
 	return head, nil
 }
 
-// reviewedPullRequest is the row of the pull request the reviewer of token works on, nil for none:
-// where claims go by task (record.Issue.ClaimsByTask: a plan of several tasks), the row of the
-// reviewer's task (reviewedTask, record.PullRequest.Task), nil where that task has none, since the
-// merge pull request is then another task's. Every other reviewer reads the issue's merge pull
-// request: a token that names no agent; a reviewer of a plan of one task, whose one task's pull
-// request is the merge's (record.StoredPlan.MergingTask); a reviewer of a run with no plan rows,
-// whose one step is of the task default (record.RunningOf) while its pull request is of the task
-// ""; and, where claims go by task, an agent whose claim no phases row names a step for. An issue
-// the record does not hold has none.
+// reviewedPullRequest reads the pull request of the claim's stored run. An issue with no run
+// for the claim retains its merge pull request; a task with a run never borrows a sibling's.
 func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (*record.PullRequest, error) {
-	_, agent, named := token.Cut()
-	if !named {
-		return w.records.MergePullRequestRow(ctx, tx, issue)
-	}
 	held, err := w.records.Issue(ctx, tx, issue)
 	if err != nil || held == nil {
 		return nil, err
 	}
-	task, err := w.reviewedTask(ctx, tx, *held, agent, token)
+	run, ran, err := w.records.RunOfClaim(ctx, tx, issue, held.Generation, token)
 	if err != nil {
 		return nil, err
 	}
-	if task == "" {
-		return w.records.MergePullRequestRow(ctx, tx, issue)
+	if ran {
+		return w.records.PullRequestRowOfRun(ctx, tx, run.Ref)
 	}
-	pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	if at := slices.IndexFunc(pulls, func(pull record.PullRequest) bool { return pull.Task == task }); at >= 0 {
-		return &pulls[at], nil
-	}
-	return nil, nil
-}
-
-// reviewedTask is the task of issue whose pull request agent, whose claim is token, reviews where
-// claims go by task (record.Issue.ClaimsByTask): the task of the reviewer's step the agent runs
-// (record.Issue.StepOfClaimAgent), else, for an agent that runs no reviewer step, the task of the step
-// it ran last (record.LatestStepTask over the issue's phases rows), "" where no row names its
-// claim for a step. Where claims do not go by task it is "": the plan of one task and the run with
-// no plan rows each review the merge pull request.
-func (w *workflowRuntime) reviewedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Agent, token claim.Token) (string, error) {
-	if !issue.ClaimsByTask {
-		return "", nil
-	}
-	if step, ok := issue.StepOfClaimAgent(agent); ok && step.Role == claim.RoleReviewer {
-		return step.Task, nil
-	}
-	rows, err := w.records.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return "", err
-	}
-	return record.LatestStepTask(rows, token), nil
+	return w.records.MergePullRequestRow(ctx, tx, issue)
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

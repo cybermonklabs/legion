@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -151,6 +152,54 @@ type outboxDispatch struct {
 	// issue's event log after any sequence (EventsAfter).
 	acceptanceWrites []dispatch.AcceptanceWrite
 	events           []json.RawMessage
+	// markedWrites is every marked status write sent (SetStatusMarked), beforeMarked what runs at
+	// each before it is answered (a write of someone else's that overtakes its read, or an earlier
+	// request of the row's that commits meanwhile), and markedAnswers the answer of each in turn
+	// (markedAnswer). With markedAnswers nil a marked write is answered as SetStatusAt answers;
+	// with it set, a marked write past its last answer is answered with an error naming it.
+	markedWrites  []markedWrite
+	beforeMarked  func(markedWrite)
+	markedAnswers []markedAnswer
+	// statusSeqs is the sequence each SetStatusAt was fenced on (dispatch.Issue.LastSeq).
+	statusSeqs []int64
+	// eventLog, where set, is the issue's whole event log, of which EventsAfter answers the events
+	// after the sequence it is asked for in place of events; a scripted marked write that lands
+	// appends its event to it. eventsErr is what EventsAfter fails with, and afters is each
+	// sequence it was asked for.
+	eventLog  []json.RawMessage
+	eventsErr error
+	afters    []int64
+	// issueRead runs at each issue read (IssueRow) before it answers: a change a test makes between
+	// a status row's read of its lease and its write.
+	issueRead func()
+}
+
+// markedWrite is one marked status write outboxDispatch took: the status, the UUID and the key's
+// round it carried, and the sequence it was fenced on.
+type markedWrite struct {
+	status, writeID string
+	seq             int64
+	round           int
+}
+
+// markedAnswer is one scripted answer of outboxDispatch's marked status write: err is what the
+// write answers, and landed whether Dispatch committed it, whatever err says (a reply lost after
+// the commit): the issue then shows the write's status at the sequence after the one it showed,
+// and the event log holds the write's event there, carrying its UUID.
+type markedAnswer struct {
+	err    error
+	landed bool
+}
+
+// markedStatusEvent is the event of key's Dispatch event log at seq that a write of status made, as
+// Dispatch's events route serves it: the daemon's, carrying writeID where the write was marked
+// with it, and no write_id where writeID is empty.
+func markedStatusEvent(key string, seq int64, status, writeID string) json.RawMessage {
+	payload := map[string]any{"key": key, "status": status, "changed": []string{"status"}, "last_seq": seq}
+	if writeID != "" {
+		payload["write_id"] = writeID
+	}
+	return issueEvent(key, seq, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, payload)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -160,14 +209,18 @@ func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.Issue
 	return nil, nil
 }
 func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+	if d.issueRead != nil {
+		d.issueRead()
+	}
 	return d.issue, d.getErr
 }
 
 // SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
 // sequence: a test that drives the sequence fence runs against the real Dispatch
 // (status_scratch_dispatch_test.go).
-func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
+func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
+	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
 	if d.statusApplied {
 		d.issue.Status = status
 	}
@@ -180,6 +233,28 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	d.acceptanceWrites = append(d.acceptanceWrites, write)
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+
+// SetStatusMarked is the marked write a next change's status row makes, answered as markedAnswers
+// says, or as this stand-in's own SetStatusAt where it says nothing.
+func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, writeID string, keyRound int) (dispatch.Issue, error) {
+	write := markedWrite{status: status, writeID: writeID, seq: issue.LastSeq, round: keyRound}
+	d.markedWrites = append(d.markedWrites, write)
+	if d.beforeMarked != nil {
+		d.beforeMarked(write)
+	}
+	if d.markedAnswers == nil {
+		return d.SetStatusAt(ctx, issue, status)
+	}
+	if len(d.markedWrites) > len(d.markedAnswers) {
+		return dispatch.Issue{}, fmt.Errorf("outboxDispatch: marked write %d of %s at sequence %d has no scripted answer", len(d.markedWrites), issue.Key, issue.LastSeq)
+	}
+	answer := d.markedAnswers[len(d.markedWrites)-1]
+	if answer.landed {
+		d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
+		d.eventLog = append(d.eventLog, markedStatusEvent(d.issue.Key, d.issue.LastSeq, status, writeID))
+	}
+	return d.issue, answer.err
 }
 func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
@@ -196,8 +271,24 @@ func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body string) e
 func (d *outboxDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return d.bodies, d.messageReadErr
 }
-func (d *outboxDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return d.events, nil
+func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
+	d.afters = append(d.afters, after)
+	if d.eventsErr != nil || d.eventLog == nil {
+		return d.events, d.eventsErr
+	}
+	var events []json.RawMessage
+	for _, raw := range d.eventLog {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, err
+		}
+		if event.Seq > after {
+			events = append(events, raw)
+		}
+	}
+	return events, nil
 }
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
@@ -351,10 +442,10 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutIssue(context.Background(), tx, tc.root); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, tc.root, tc.root.Phase); err != nil {
 					return err
 				}
-				if err := records.PutIssue(context.Background(), tx, tc.child); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, tc.child, tc.child.Phase); err != nil {
 					return err
 				}
 				return records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 3})
@@ -384,9 +475,13 @@ func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := func(issue record.Issue) error {
+			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+			return err
+		}
 		for _, put := range []error{
-			records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
+			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
 			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if put != nil {
@@ -439,9 +534,13 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := func(issue record.Issue) error {
+			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+			return err
+		}
 		for _, put := range []error{
-			records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
+			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
 			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if put != nil {
@@ -497,9 +596,13 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			until := time.Now().Add(time.Hour)
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
 				for _, put := range []error{
-					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
+					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 				} {
 					if put != nil {
@@ -571,9 +674,13 @@ func TestAPersonMoveBetweenTheHandOverReadAndPatchStands(t *testing.T) {
 			until := now.Add(time.Hour)
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
 				for _, put := range []error{
-					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B"}),
+					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B"}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 				} {
 					if put != nil {
@@ -645,9 +752,13 @@ func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 			until := time.Now().Add(time.Hour)
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
 				for _, put := range []error{
-					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}),
-					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
+					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}),
+					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 2}),
 					func() error {
 						if !tc.cancelled {
@@ -703,9 +814,13 @@ func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	parent := root
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := func(issue record.Issue) error {
+			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+			return err
+		}
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 3, Status: "done", LingerUntil: &until}),
-			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}),
+			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 3, Status: "done", LingerUntil: &until}),
+			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 3}),
 		} {
 			if put != nil {
@@ -2363,7 +2478,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 // refuses the prompt after acknowledging it — it was already in the turn a human's steer started —
 // has the delivery taken back, and it can finish the phase inside that turn. The worker stays live,
 // so when that turn ends the task is still pending on a claim that can be prompted: it was queued
-// for a phase the issue has left, so it is dropped rather than sent (PhaseHolds), and the claim's
+// for a phase the issue has left, so it is dropped rather than sent (StepStands), and the claim's
 // next start, for the issue's next phase or round, hands the live worker the new start's own task
 // rather than the finished phase's — for the next round, or for retro once the architect accepts
 // the approved head, never "Phase: implementing" again — without relaunching it.
@@ -2408,12 +2523,17 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
 			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim, Entry: 1, EntryTask: "review this change"})
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim}); err != nil {
+					return err
+				}
+				_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleReviewer,
+					record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
+				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds // exactly what the daemon wires
+			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 			const reviewApp = "legion-reviewer[bot]"
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 10, ReviewAppLogin: reviewApp}, quietLogger())
 			clock := time.Now()
@@ -2733,10 +2853,11 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	}
 }
 
-// The answer supervise asks for before it sends a queued task: is the issue still in the phase
-// and run the task was queued for. The role is not what is compared — one role runs several
-// phases — and a task of no phase never reaches this answer at all, which is supervise's own rule.
-func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
+// The answer supervise asks for before it sends a queued task: does the claim still run an open
+// run of the issue at the phase and run the task was queued for. The role is not what is compared
+// — one role runs several phases — and a task of no phase never reaches this answer at all, which
+// is supervise's own rule.
+func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -2744,11 +2865,11 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00000",
 	})
-	// The implementer's phases row stands at entry 3, so a task of an entry below it is work a later
-	// entry of the phase has superseded (entryHolds).
-	putPhaseRow(t, pool, records, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), StepTask: "p", StepPlace: 1, Entry: 3})
-	holds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
+	// The implementer's entry is 3, raised on the run of its step (seedEntryRun), so a task of an
+	// entry below it is work a later entry of the phase has superseded (entryHolds).
+	seedEntryRun(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 3, Task: "Implement the plan."}, time.Time{})
+	stands := (&workflowRuntime{pool: pool, records: records}).stepStands
+	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 
 	for _, tc := range []struct {
 		name       string
@@ -2771,19 +2892,19 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		// The workflow never deletes an issue, so no record means the claim is not the workflow's:
 		// an operator spawn, whose task the workflow has no standing to drop.
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
-		// A task of an entry below the role's phases row is work a later entry of the same phase has
-		// superseded, dropped rather than sent; a task of the entry the row stands at holds.
-		{name: "a task of an entry below the role's row", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 1, want: false},
-		{name: "a task of the entry the role stands at", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
+		// A task of an entry below the one the role stands on is work a later entry of the same
+		// phase has superseded, dropped rather than sent; a task of the entry the role stands on holds.
+		{name: "a task of an entry below the role's", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 1, want: false},
+		{name: "a task of the entry the role stands on", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
+			got, err := stands(context.Background(), supervise.Claim{Token: implementer, Issue: tc.issue, Role: claim.RoleImplementer},
 				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
-				t.Fatalf("phaseHolds: %v", err)
+				t.Fatalf("stepStands: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("phaseHolds(%s, %s, %d) = %v, want %v", tc.issue, tc.queuedFor, tc.generation, got, tc.want)
+				t.Fatalf("stepStands(%s, %s, %d) = %v, want %v", tc.issue, tc.queuedFor, tc.generation, got, tc.want)
 			}
 		})
 	}
@@ -2792,10 +2913,10 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "00000",
 	})
-	implementing, err := holds(context.Background(), supervise.Claim{Issue: "LEGION-208", Role: claim.RoleImplementer},
+	implementing, err := stands(context.Background(), supervise.Claim{Token: implementer, Issue: "LEGION-208", Role: claim.RoleImplementer},
 		supervise.Delivery{Phase: phase.Implementing, Generation: 2})
 	if err != nil {
-		t.Fatalf("phaseHolds after the phase moved: %v", err)
+		t.Fatalf("stepStands after the phase moved: %v", err)
 	}
 	if implementing {
 		t.Fatal("the implementing task still holds after the issue reached testing")
@@ -2976,12 +3097,16 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 	}
 }
 
+// putOutboxIssue seeds issue standing at its Phase through records (seedIssueAt), in a transaction
+// of its own, the run of its place open as the entry into its phase opened it: a seed again of an
+// issue the test seeded before moves it there.
 func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, issue)
+		_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+		return err
 	}); err != nil {
-		t.Fatalf("put workflow issue: %v", err)
+		t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
 	}
 }
 
@@ -2995,10 +3120,11 @@ func readmitOutboxRoot(t *testing.T, pool *store.Pool, records record.Store, roo
 	}
 }
 
-// putReadmittedRoot is readmitOutboxRoot's write, for a caller that reports its own failure.
+// putReadmittedRoot is readmitOutboxRoot's write, for a caller that reports its own failure: the
+// root seeded at its Phase (seedIssueAt).
 func putReadmittedRoot(ctx context.Context, pool *store.Pool, records record.Store, root record.Issue) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, root.Key)
@@ -3291,6 +3417,24 @@ func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return nil
 }
 
+// MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
+// refused as the store refuses it (supervise.Store.MarkDeliveryRan): ErrNoSuchDelivery where the
+// row holds no delivery, ErrOtherDelivery where it holds another.
+func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", id, token, supervise.ErrNoSuchDelivery)
+	case held.ID != id:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", id, token, held.ID, supervise.ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
@@ -3472,8 +3616,9 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 			t.Errorf("re-admitted generation = %d, want 4", readmitted.Generation)
 		}
 		lingering := time.Now().Add(time.Hour)
-		readmitted.Phase, readmitted.Status, readmitted.LingerUntil = phase.Done, "done", &lingering
-		return records.PutIssue(ctx, tx, *readmitted)
+		readmitted.Status, readmitted.LingerUntil = "done", &lingering
+		_, err = seedIssueAt(ctx, tx, records, *readmitted, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("close the re-admitted generation: %v", err)
 	}

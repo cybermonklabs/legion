@@ -261,6 +261,11 @@ func recordedContractAtOrBelow(n int) int {
 // that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
 // the caller of an answer that carries the key by its pod.
 //
+// The owed answer's row takes off `wait`, the one key the step-run waits entry
+// (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
+// (entryNumber(stepRunWaitsContract)). It follows strip, and placedByPod places the caller of the
+// owed answer by its pod.
+//
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to
@@ -275,6 +280,15 @@ func recordedContractAtOrBelow(n int) int {
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
+	case AnswerOwed:
+		owed, ok := body.(OwedResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T", id, body))
+		}
+		if strip < entryNumber(stepRunWaitsContract) {
+			owed.Wait = nil
+		}
+		return owed, took
 	case AnswerState:
 		state, isState := body.(State)
 		if !isState {
@@ -2459,6 +2473,17 @@ func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutCompletionPhase is the issue with no `completionPhase`, the one key
+// completionPhaseContract added to the issue record. It is a phase with `omitempty`, so "" takes
+// the key off, and the band reports a move only for an issue that carries one, which only the
+// record route writes, for a caller that names its claim. Issue is a value, so the state the
+// source answered is left as it was.
+func withoutCompletionPhase(issue Issue) (Issue, bool) {
+	moved := issue.CompletionPhase != ""
+	issue.CompletionPhase = ""
+	return issue, moved
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are
@@ -2695,7 +2720,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords:
+	case AnswerReleaseRecords, AnswerOwed:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

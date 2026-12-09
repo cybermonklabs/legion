@@ -529,7 +529,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 // from the fourth run's R, whose start task keeps the person's approval of v2 beside the latest
 // version.
 func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	t.Parallel()
 	held := &outboxHold{}
 	r := newPersonHandoverRig(t, 16)
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
@@ -760,9 +760,9 @@ func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact
 	return result
 }
 
-// moveRecord writes key's record in phase to, as close_scratch_dispatch_test.go writes a record in
-// merging, once every write the daemon queued on key has run: a phase the rig runs no agent to
-// reach. Its task is moved with it (recordTaskAt).
+// moveRecord stands key's record in phase to (seedIssueAt), as close_scratch_dispatch_test.go
+// stands a record in merging, once every write the daemon queued on key has run: a phase the rig
+// runs no agent to reach. Its task and its runs move with it.
 func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -774,34 +774,33 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
-		issue.Phase = to
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
-			return err
-		}
-		return recordTaskAt(ctx, tx, records, *issue)
+		_, err = seedIssueAt(ctx, tx, records, *issue, to)
+		return err
 	}); err != nil {
 		t.Fatalf("record %s in %s: %v", key, to, err)
 	}
 }
 
-// recordTaskAt moves the task of issue's run to the place that stands in issue.Phase, as the
+// recordTaskAt moves the task of issue's run that merges (record.StoredPlan.MergingTask), the one
+// task of the plans these proofs give, to the place that stands in issue.Phase, as the
 // workflow's own move does (workflow's moveTask), for a record a test writes in a phase by hand:
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
-// admitted. A run with no plan rows has only its phase. It, seedTransact and
-// versionNewsPluginContract are the three seams of the approved-version-news driver that its
-// negative control gives an older base a version of (scripts/e2e/approved-version-news.sh,
-// control_compat), so they live here, in a file the control does not copy.
+// admitted. A run with no plan rows has only its phase. It, seedTransact,
+// versionNewsPluginContract and seedIssueAt are the four seams of the approved-version-news driver
+// that its control supplies on an older base (scripts/e2e/approved-version-news.sh, control_compat).
+// The first three live here. seedIssueAt lives in seed_at_test.go. The control copies neither file.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return err
 	}
-	if len(stored.Tasks) != 1 {
-		return fmt.Errorf("move the task of %s: its plan at generation %d holds %d tasks, not one", issue.Key, issue.Generation, len(stored.Tasks))
+	merging, _ := stored.MergingTask()
+	task, ok := stored.TaskOf(merging)
+	if !ok {
+		return fmt.Errorf("the plan of %s at generation %d holds no one task that merges", issue.Key, issue.Generation)
 	}
-	task := stored.Tasks[0]
 	place, state := record.TaskPlace{}, record.TaskRunning
 	switch issue.Phase {
 	case phase.Admitted:
@@ -818,7 +817,7 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
 	}
-	return records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, state)
+	return records.MoveTask(ctx, tx, task.ID, place, state)
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
@@ -1242,7 +1241,7 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 // TestTreeRunsIsServedForEveryRootState (internal/api); R waiting on a person, in
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	t.Parallel()
 	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
 	r := newPersonHandoverRig(t, 80)
 	r.tune = func(o *overrides) {
@@ -1464,26 +1463,15 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	held.hold(window.root.Key, record.OutboxKindPendingBasisSeed)
 	reached, release := pause.arm(t, window.root.Key)
 	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(window.grant(), window.root, window.rootVersion, window.parent.PrimaryArtifactID, window.basisVersion, basisReason))
-	select {
-	case <-reached:
-	case answer := <-answered:
-		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
-	case <-time.After(time.Minute):
-		t.Fatal("the registration was never held after its Dispatch reads")
-	}
+	heldAfterReads(t, reached, answered)
 	windowApproval := r.approve(window.parent.PrimaryArtifactID)
 	r.applied(r.newestEvent(window.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == windowApproval.Version }))
 	if gates := r.gates(window.root.Key); len(gates) != 0 {
 		t.Fatalf("while the registration is held, %s holds the gates %+v, want none", window.root.Key, gates)
 	}
 	release()
-	select {
-	case answer := <-answered:
-		if answer.err != nil || answer.status != http.StatusOK {
-			t.Fatalf("the held registration of %s = %d %s (%v), want 200", window.root.Key, answer.status, answer.body, answer.err)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("the released registration never answered")
+	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
+		t.Fatalf("the held registration of %s = %d %s (%v), want 200", window.root.Key, answer.status, answer.body, answer.err)
 	}
 	r.pendingRegistered(window.basisRun, window.ask, true, phase.Admitted)
 	held.release(window.root.Key)
@@ -1514,13 +1502,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
 	reached, release = pause.arm(t, inside.root.Key)
 	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
-	select {
-	case <-reached:
-	case answer := <-answered:
-		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
-	case <-time.After(time.Minute):
-		t.Fatal("the registration was never held after its Dispatch reads")
-	}
+	heldAfterReads(t, reached, answered)
 	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
 	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
 	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
@@ -1528,13 +1510,8 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 			inside.root.Key, r.gates(inside.root.Key), told)
 	}
 	release()
-	select {
-	case answer := <-answered:
-		if answer.err != nil || answer.status != http.StatusOK {
-			t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("the released registration never answered")
+	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
+		t.Fatalf("the held registration of %s = %d %s (%v), want 200", inside.root.Key, answer.status, answer.body, answer.err)
 	}
 	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
 	r.basisChangesTold(inside.basisRun, asked, true)

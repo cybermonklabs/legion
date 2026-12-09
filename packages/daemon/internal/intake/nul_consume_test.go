@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -205,10 +206,11 @@ func requestContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// seedNULIssue records nulIssue as a root standing in at with the status given, slotted, with its
-// Dispatch mirror row, its tree's lifecycle open under the workflow and the claim of the role
-// working its phase, so the admission pass after each fact that runs one finds the tree as a
-// running daemon leaves it (seedRedeliveredIssue says why each row is there).
+// seedNULIssue records nulIssue as a root standing in at with the status given, as its walk leaves
+// it there (recordtest.SeedAt: its plan, the runs before at ended and at's run open under the
+// claim of the role working it), slotted, with its Dispatch mirror row, its tree's lifecycle open
+// under the workflow and that role's claim, so the admission pass after each fact that runs one
+// finds the tree as a running daemon leaves it (seedRedeliveredIssue says why each row is there).
 func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()
@@ -221,10 +223,9 @@ func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status strin
 		t.Fatalf("the %s token of %s: %v", role, nulIssue, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
-			handed_over, last_dispatch_seq, repo, default_branch, github_repo)
-			values ($1, $1, $2, 'widgets', null, $3, 1, $4, $4, 'M', true, 1, $5, 'main', $5)`,
-			nulIssue, nulProject, string(at), status, nulRepo); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: nulIssue, Tree: nulIssue, Project: nulProject, Title: "widgets",
+			Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "M", HandedOver: true, LastDispatchSeq: 1,
+			Repo: nulRepo, DefaultBranch: "main", GitHubRepo: nulRepo}, at); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq) values ($1, $2, $3, '{}', 1)`,

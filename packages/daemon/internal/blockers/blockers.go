@@ -197,18 +197,19 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 // ChildRows is the two waits on a parent's open Dispatch children as the rows Blocked adds to its
 // own, from the one judgement of the pass that the facts carry: the children-first wait of a
 // parent whose own first phase has not started (record.LineFacts.ChildWaits), and the wait of a
-// parent in awaiting_children on its open children (record.LineFacts.StartedParentWaits,
+// parent that holds a task's start on its open children (record.LineFacts.StartedParentWaits,
 // dispatch://INFRA-3320 R11). Each is rendered by the one renderer of a children wait
 // (record.ChildWaitRows), so a waiting parent names its open children and a cycle among them
 // names the child and the ancestor its link holds it under.
 //
-// Of the started parents only those in awaiting_children are rows here. That is where an open
-// child holds a started parent: the admission pass moves every other started parent an open
-// child holds into that phase (admit's childrenWaits), and one it leaves where it stands — held,
-// or with its pull request merged — is not waiting on its children. A blocked_by link adds no row
-// to a parent in awaiting_children: such a parent stands in no line (record.Waiting places none,
-// since the phase keeps no slot), so no link of it is judged, and it waits on its children alone
-// until they are finished (R11).
+// Of the started parents only those that hold a wait (record.Issue.WaitsOnChildren) are rows here,
+// whether they stand in awaiting_children or another task's work puts them where it runs. That is
+// where an open child holds a started parent: the admission pass holds the start of the task of
+// every other started parent an open child holds (admit's childrenWaits), and one it leaves where it
+// stands — held, or with its pull request merged — is not waiting on its children. A blocked_by
+// link adds no row to a parent in awaiting_children: such a parent stands in no line
+// (record.Waiting places none, since the phase keeps no slot), so no link of it is judged, and it
+// waits on its children alone until they are finished (R11).
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
 	rows := record.ChildWaitRows(facts.ChildWaits)
 	if len(facts.StartedParentWaits) == 0 {
@@ -216,7 +217,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 	}
 	waiting := make(map[string]record.ChildWait)
 	for _, issue := range issues {
-		if wait, open := facts.StartedParentWaits[issue.Key]; open && issue.Phase == phase.AwaitingChildren {
+		if wait, open := facts.StartedParentWaits[issue.Key]; open && issue.WaitsOnChildren() {
 			waiting[issue.Key] = wait
 		}
 	}
@@ -441,9 +442,11 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
 // issues again. The caller's clock decides whether a root still lingers and whether a decision
 // with hidden inputs has expired. When the stored rank cannot order this line, JudgeLine keeps
-// Waiting's order and records why in the facts. A decision orders it only while it was read for
-// the line's keys in their parts, the returned keys in the line's own order, its holders and the
-// issues that wait for a slot now (SlotWaiters).
+// Waiting's order and records why in the facts, but for one unread state: where Dispatch answered
+// that it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the
+// daemon gave it before the reader release (record.LineBeforeRank, record.LineFacts.RankFallback).
+// A decision orders it only while it was read for the line's keys in their parts, the returned
+// keys in the line's own order, its holders and the issues that wait for a slot now (SlotWaiters).
 //
 // It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
 // projected state and the controller tick's read of what the project waits on all come through
@@ -479,11 +482,15 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
-	facts.RankCurrent, facts.RankReason = false, ""
+	facts.RankCurrent, facts.RankFallback, facts.RankReason = false, false, ""
 	decision := facts.RankState.Decision
 	switch {
 	case facts.RankState.Unread != nil:
 		facts.RankReason = facts.RankState.Unread.Reason
+		// The one unread state whose line still moves: Dispatch serves no delivery-rank route.
+		if facts.RankReason == record.RankReasonNoRoute {
+			line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
+		}
 	case decision == nil:
 		facts.RankReason = record.RankReasonNoDecision
 	case decision.Project != project:

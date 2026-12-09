@@ -52,7 +52,12 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 	t.Helper()
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, key, task)
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
 		return err
 	})
 	return pr
@@ -86,7 +91,7 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
 	var bBranch string
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		bBranch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "b")
+		bBranch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "b"))
 		return err
 	})
 	if bBranch != "legion/LEGION-208.b" {
@@ -220,7 +225,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
 	var branch string
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "x")
+		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "x"))
 		return err
 	})
 	if branch != claim.IssueBranch(root.Key) {

@@ -4,9 +4,8 @@ These files hold answers of GitHub's REST API as GitHub gave them.
 `TestTheFakeAnswersEachShapeAsGitHubAnswered` in `../../gitrepo_test.go` has one row for each file.
 The rows run in the order the captures were made, on one repository.
 A row puts the fake (`GitRepository`) in the branch state of its capture, sends the fake the request of the capture, and compares the answer with the file.
-It compares the HTTP status, the `status`, `ahead_by` and `behind_by` of a compare, the `message` of a 404, a 409 and the 422 of the create of a ref that exists, the `message`, `errors`, `documentation_url` and `status` of a 422 that refuses the open of a pull request (`errors[].message` says why), and the absence of a body for a 204.
-Of a pull request it compares the `state`, `title`, `draft`, `merged`, `merged_at` and the branch of each end, of an opened or a listed one also the `body`, the `closed_at` and the label and repository of each end, and of the opened one its `merge_commit_sha`.
-The fake makes its own commits and numbers its own pull requests, so the row reads the SHAs and the number of an answer as relations: the `sha` of `merge-201` is the new head of the base, its `parents` are the heads of the base and of the head before the merge, in that order, the `object.sha` of `ref-create-201` is the SHA of the request, the `head.sha` and `base.sha` of `pull-create-201` are the heads of its two branches, and its `number` is the number the later rows (`pull-list`, `pull-close-200`) name the pull request by, where GitHub gave 1038.
+It compares the HTTP status, the `status`, `ahead_by` and `behind_by` of a compare, the `message` of a 404, 409 and 422, and the absence of a body for a 204.
+The fake makes its own commits, so the row reads the SHAs of an answer as relations: the `sha` of `merge-201` is the new head of the base, its `parents` are the heads of the base and of the head before the merge, in that order, and the `object.sha` of `ref-create-201` is the SHA of the request.
 
 The planner of INFRA-4113 captured the answers on 2026-11-28, between 18:54Z and 18:55Z, from the private repository `sjawhar/legion-smoke`.
 The requests went through `gh` with a GitHub App installation token, at the REST API version `2022-11-28`.
@@ -16,7 +15,7 @@ In the four compare captures, the GitHub App identity of the commits' author and
 The answer of `merge-204` has no body and no `Content-Type`, so its file has neither.
 Every other header was dropped.
 No request carried a credential, and no answer holds one.
-The pull request answers hold the accounts they name as they were captured: the owner of the repository and the GitHub App that opened the pull request, the same App that `merge-201` names in its commit.
+The pull request answers of the same document are not here: the fake serves no pull request.
 
 ## The branch state
 
@@ -54,28 +53,28 @@ gh api -i $R/git/ref/heads/$P/missing
 The status was 201, with a merge commit on `$P/a` whose parents are the heads of `$P/a` and of `$P/b`, in that order.
 
 ```sh
-gh api -i -X POST $R/merges -f base=$P/a -f head=$P/b -f commit_message="capture 20261128T185413Z: join the work of b"
+gh api -i -X POST $R/merges -f base=$P/a -f head=$P/b -f commit_message=capture 20261128T185413Z: join the work of b
 ```
 
 `merge-204.json` is the same merge again, after `merge-201`, when `$P/a` holds `$P/b`.
 The status was 204, with no body.
 
 ```sh
-gh api -i -X POST $R/merges -f base=$P/a -f head=$P/b -f commit_message="capture 20261128T185413Z: join the work of b again"
+gh api -i -X POST $R/merges -f base=$P/a -f head=$P/b -f commit_message=capture 20261128T185413Z: join the work of b again
 ```
 
 `merge-409.json` is the merge of `$P/c` into `$P/a`, whose commits give `x.txt` two contents.
 The status was 409, with the message `Merge conflict`.
 
 ```sh
-gh api -i -X POST $R/merges -f base=$P/a -f head=$P/c -f commit_message="capture 20261128T185413Z: join the work of c"
+gh api -i -X POST $R/merges -f base=$P/a -f head=$P/c -f commit_message=capture 20261128T185413Z: join the work of c
 ```
 
 `merge-404.json` is the merge into `$P/a` of a branch that does not exist.
 The status was 404, with the message `Head does not exist`.
 
 ```sh
-gh api -i -X POST $R/merges -f base=$P/a -f head=$P/missing -f commit_message="capture 20261128T185413Z: join the work of missing"
+gh api -i -X POST $R/merges -f base=$P/a -f head=$P/missing -f commit_message=capture 20261128T185413Z: join the work of missing
 ```
 
 `compare-ahead.json` is the compare of `M` with `$P/b`, which has one commit that `M` lacks.
@@ -104,41 +103,4 @@ The status was 200, with the `status` `diverged`, `ahead_by` 1 and `behind_by` 1
 
 ```sh
 gh api -i $R/compare/$P/b...$P/c
-```
-
-`pull-create-201.json` is the open of a pull request of `$P/b` against `main`, the state the rows before it left: `$P/b` holds one commit that `main` lacks, and has no pull request.
-The status was 201, with the pull request `open`, its title and body as the request gave them, and its two ends on `sjawhar/legion-smoke`.
-
-```sh
-gh api -i -X POST $R/pulls -f base=main -f head=$P/b -f title="capture 20261128T185413Z: b" -f body="A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."
-```
-
-`pull-create-exists-422.json` is the same open again, of a head that has an open pull request.
-The status was 422, with the message `Validation Failed` and, in `errors[].message`, `A pull request already exists for sjawhar:$P/b.`
-
-```sh
-gh api -i -X POST $R/pulls -f base=main -f head=$P/b -f title="capture 20261128T185413Z: b again" -f body="A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."
-```
-
-`pull-create-nocommits-422.json` is the open of a pull request of `$P/d`, which stands at `main`.
-The status was 422, with the message `Validation Failed` and, in `errors[].message`, `No commits between main and $P/d`.
-The two 422 answers of a create differ in that message alone, which is how a caller tells a pull request that exists from a branch that holds nothing to open one for.
-
-```sh
-gh api -i -X POST $R/pulls -f base=main -f head=$P/d -f title="capture 20261128T185413Z: d" -f body="A capture of GitHub's answers for INFRA-4113 (cybermonklabs/legion); closed at once."
-```
-
-`pull-list.json` is the list of the pull requests of `$P/b` in any state, after `pull-create-201`.
-The status was 200, with one pull request, `open`, whose `head.ref` is `$P/b`.
-A listed pull request has no `merged`, which the read of one has.
-
-```sh
-gh api -i -X GET $R/pulls -f head=sjawhar:$P/b -f state=all
-```
-
-`pull-close-200.json` is the close of that pull request.
-The status was 200, with the pull request `closed` at a time (`closed_at`).
-
-```sh
-gh api -i -X PATCH $R/pulls/1038 -f state=closed
 ```

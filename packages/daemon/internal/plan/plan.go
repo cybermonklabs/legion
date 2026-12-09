@@ -135,11 +135,12 @@ type Task struct {
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: before
-	// Dispatch serves the tree, the reference its `parent` writes, whole, "" for none. It names a
-	// parent of any document, so it tells two parents apart where PartOf is "" for both, such as
-	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
-	// version is compared with it (sameParent), so a running task's parent does not change.
+	// ParentRef is who the block's parent is, as the read gave it at the version: the reference its
+	// `parent` attribute writes, whole, "" for none. It names a parent of any document, so it tells
+	// two parents apart where PartOf is "" for both, such as two requirements. No row stores it:
+	// the plan document is its one source, read again at the version in force before a later
+	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
+	// (sameParent), so a running task's parent does not change.
 	ParentRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
@@ -296,6 +297,27 @@ func ParseSteps(text string) ([]Step, error) {
 		steps = append(steps, Step{Role: role, Key: key})
 	}
 	return steps, nil
+}
+
+// DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
+// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
+// that is today's seven phases (phase.Order). It is the one definition of the default steps:
+// the configuration reads it for a project that names none (config's RunsByDefault), and the
+// record for the task default of a run with no plan rows (record.TodaysSteps).
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+// defaultSteps is DefaultStepWords read as steps, once.
+var defaultSteps = func() []Step {
+	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
+	if err != nil {
+		panic("plan: the default steps are outside the plan's grammar: " + err.Error())
+	}
+	return steps
+}()
+
+// DefaultSteps is DefaultStepWords as steps. The answer is the caller's own.
+func DefaultSteps() []Step {
+	return slices.Clone(defaultSteps)
 }
 
 // StepsOf is the steps task t runs: its own when its block names any, the project's defaults

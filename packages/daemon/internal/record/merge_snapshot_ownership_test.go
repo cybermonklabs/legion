@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
@@ -111,7 +113,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
 						}, nil)
 						for _, task := range []string{"a", "b", "c"} {
-							_, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task)
+							_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
 							must(t, err)
 						}
 					}
@@ -191,7 +193,7 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 					Needs: []string{"a"}, Merges: true, State: TaskWaiting},
 			}, nil)
 			for position, task := range []string{"a", "b"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, child.Key, child.Generation, task)
+				branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, child.Key, child.Generation, task).ID)
 				must(t, err)
 				if position != i {
 					continue

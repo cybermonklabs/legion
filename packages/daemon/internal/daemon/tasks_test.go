@@ -20,19 +20,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Check p9-parallel (v-parallel). A and B are both running before either is done, and their
-// working copies are two directories. C starts after B is done. D starts after A and C are done.
-// The commit that D starts from has the last commits of A and of C as ancestors. E starts after D,
-// from a commit that has the last commit of each other task as an ancestor. Each agent starts in
-// the one pod of the issue, and Legion asks for no other pod.
+// Check p9-parallel (v-parallel). A and B both run before either passes its own steps, in two
+// working copies. C starts after B passes its own steps or is done; D does so after A and C.
+// D starts with A's and C's final commits as ancestors. E starts after D passes its own steps,
+// before E's external attestation can finish D. Its head contains every task's final commit.
+// Every agent starts in the issue's one pod.
 //
 // Its control (the check's own): the needs of task C taken out of the plan_tasks row the store
 // holds once register_plan took the plan, before the gate opens, so C starts with A and B before
-// B is done. The walk judges that rule once it worked C's first step (afterStep), from every task
+// B passed its own steps. The walk judges that rule once it worked C's first step (afterStep), from every task
 // as the store held it when that step was taken (walkedStep.tasks), and fails there, before the
 // walk goes on: a plan in which C needs nothing has two tasks that merge, which register_plan
 // refuses to build, and the walk of such a store fails later, at E's tester's completion. The
-// assertion of the whole walk that C starts after B is done (startedAfter) stays.
+// assertion that C starts only after B passed its own steps (startedAfter) stays.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -43,8 +43,8 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 			return
 		}
 		started := r.stepOf("c", phase.Implementing, 1)
-		if b := started.tasks["b"]; b.state != record.TaskDone {
-			t.Fatalf("c started before b was done: when c's first step was taken, b stood %q, and c starts after b is done. The tasks then: %v", b.state, started.tasks)
+		if b := started.tasks["b"]; !b.state.StepsPassed() {
+			t.Fatalf("c started before b passed its own steps: b stood %q. The tasks then: %v", b.state, started.tasks)
 		}
 	}
 	r.walkFromGate()
@@ -195,8 +195,7 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	}
 }
 
-// startedAfter fails the test unless, at the first moment the walk saw task running or done
-// (firstRunning), each of needs was done.
+// startedAfter requires each input's own-step pass, not its later external attestation.
 func (r *tasksRig) startedAfter(task string, needs ...string) {
 	r.t.Helper()
 	states, seen := r.firstRunning[task]
@@ -204,9 +203,9 @@ func (r *tasksRig) startedAfter(task string, needs ...string) {
 		r.t.Fatalf("the walk never saw task %s run", task)
 	}
 	for _, need := range needs {
-		if states[need] != record.TaskDone {
-			r.t.Fatalf("task %s started while %s stood %q, not done: %s starts after %s is done. The tasks when %s first ran: %v",
-				task, need, states[need], task, need, task, states)
+		if !states[need].StepsPassed() {
+			r.t.Fatalf("task %s started before %s passed its own steps: it stood %q. The tasks when %s first ran: %v",
+				task, need, states[need], task, states)
 		}
 	}
 }

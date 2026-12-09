@@ -1701,6 +1701,27 @@ test("every request states this build's contract, a GET included", async () => {
   ]);
 });
 
+test("a record read encodes the claim query and omits it when no claim is given", async () => {
+  const requests: string[] = [];
+  const recording = (async (input) => {
+    requests.push(input.toString());
+    return Response.json({ phase: "implementing" });
+  }) as typeof fetch;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: recording,
+  });
+  const claim = "claim/208 +?&=";
+
+  await client.record("LEGION/208", { claim });
+  await client.record("LEGION/208");
+
+  expect(requests).toEqual([
+    `http://daemon.test/legion/v1/issues/LEGION%2F208/record?claim=${encodeURIComponent(claim)}`,
+    "http://daemon.test/legion/v1/issues/LEGION%2F208/record",
+  ]);
+});
+
 test("a record read answers undefined for RECORD_NOT_FOUND and throws for every other refusal", async () => {
   const absent = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,

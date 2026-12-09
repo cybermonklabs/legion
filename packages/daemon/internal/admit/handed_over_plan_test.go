@@ -24,6 +24,7 @@ import (
 // (TestAHandedOverChildCarriesItsPhaseGateAndPullRequest). The old generation's plan stays as it
 // was.
 func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -42,13 +43,14 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
+		// The child's plan first, so its seed finds its task where the plan puts it.
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
+			records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-			records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 		} {
 			if put != nil {
 				t.Fatalf("seed: %v", put)
@@ -74,10 +76,16 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		got, err := records.Plan(ctx, tx, child, 2)
+		if row, ok := got.TaskOf("a"); err == nil && ok {
+			want.Tasks[0].ID = row.ID
+		}
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the carried child's new generation = %#v, %v, want its task where it stood: %#v", got, err, want)
 		}
 		got, err = records.Plan(ctx, tx, child, 1)
+		if row, ok := got.TaskOf("a"); err == nil && ok {
+			old.Tasks[0].ID = row.ID
+		}
 		if err != nil || !reflect.DeepEqual(got, old) {
 			t.Fatalf("the plan of the child's old generation = %#v, %v, want it as it was: %#v", got, err, old)
 		}

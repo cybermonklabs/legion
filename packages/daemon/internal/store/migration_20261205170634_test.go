@@ -37,6 +37,17 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
+	// Later migrations add columns to claims (20261205212853: claims.launch_failure_times and
+	// claims.readmissions), and a rollback runs their ways back first, newest first, so this way
+	// back alone removes only its own two columns: the columns after it are the migrated ones less
+	// those two, and every column of the earlier schema stands.
+	migrated := rowsAsText(t, st, columns)
+	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
+	for _, column := range own {
+		if !slices.Contains(migrated, column) {
+			t.Fatalf("the migrated database has no %s, so the way back has nothing of its own to drop", column)
+		}
+	}
 	read := func() supervise.Claim {
 		t.Helper()
 		c, found, err := st.ReadClaim(ctx, token)
@@ -67,8 +78,14 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Pool().Exec(ctx, block); err != nil {
 		t.Fatalf("run the way back of the other roles' entries: %v", err)
 	}
-	if got := rowsAsText(t, st, columns); !slices.Equal(got, before) {
-		t.Fatalf("the columns after the way back = %v, want %v", got, before)
+	after := rowsAsText(t, st, columns)
+	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return slices.Contains(own, column) }); !slices.Equal(after, want) {
+		t.Fatalf("the columns after the way back = %v, want the migrated %v less %v", after, migrated, own)
+	}
+	for _, column := range before {
+		if !slices.Contains(after, column) {
+			t.Fatalf("the columns after the way back = %v, want each column of the earlier schema, %s among them", after, column)
+		}
 	}
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261205170634`); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("version rows after the way back = %v, want zero", got)

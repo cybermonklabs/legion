@@ -62,7 +62,7 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 				return err
 			}
 			for _, task := range tasks {
-				if _, err := rig.records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task); err != nil {
+				if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task)); err != nil {
 					return err
 				}
 			}

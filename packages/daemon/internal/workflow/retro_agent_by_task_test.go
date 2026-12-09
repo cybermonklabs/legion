@@ -9,26 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The retro after a close is done by the agent of the retro of the run's merging task
-// (retroAgent): where claims go by task (a plan of several tasks), the claim that task's retro
-// row names where its retro started, else the claim the plan names for that task's last
-// implementation step, and the owner's claim, the issue's own architect (record.OwnerClaim), where
-// it has none (dispatch://INFRA-3570/spec, "The retro and the merge": where the task has no
-// implementation step, the owner of the task does it); never the claim the implementer's row now
-// names, which is the agent of whichever task's implementer entered last. On LEGION-208's plan of
-// tasks a and c, c needing a and so holding the retro, a's implementation runs on implementer-2,
-// whose entry came last: the close keeps the implementer, the agent of c's implementation, whether
-// c's retro started or not, and the architect of LEGION-208 where c has no implementation step,
-// whether its retro started on that claim or not. A plan of one task and a run with no plan rows
-// keep the claim the implementer's row now names, as before.
-//
-// The fault it catches is the retro's agent read off the implementer's row now (its control:
-// retroAgent reading ScopeWorker on a no-plan scope instead of rs, under which the close keeps
-// implementer-2 in each case of the plan of several tasks), and the retro of a task with no
-// implementation step given to the implementer's own claim, A's implementer in the spec's example
-// plan, which never worked that task (its control: removing StepWorkerAt's owner-retro guard,
-// under which the close keeps the implementer's own claim where c has no implementation step
-// and its retro has not started).
+// The retro after a close keeps the immutable worker of the run's merging task (retroAgent):
+// its existing retro run's claim, else the last implementation run's claim, and the issue's own
+// architect (record.OwnerClaim) where the task has no implementation step. Another task's newer
+// implementer entry must not change that worker. On LEGION-208's plan of tasks a and c, c needing a
+// and so holding the retro, a's implementation runs on implementer-2, whose entry came last.
+// The close keeps c's implementer whether c's retro started or not, and the architect where c has
+// no implementation step, whether its retro started on that claim or not. The one-task case
+// keeps its stored implementation worker even when its plan now names the role's own agent.
+// With no plan rows, the latest stored implementer run supplies the worker.
 func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Project: "legion", Phase: phase.Accepting, Generation: 2}
@@ -77,15 +66,16 @@ func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stood := retroStood(issue, issue.Generation)
+			records := taskRecordsAt(t, issue, tc.stored, tc.rows)
 			rs := noPlanScope(stood)
 			if tc.stored != nil {
 				var err error
-				if rs, err = mergingScopeOn(stood, tc.stored); err != nil {
+				if rs, err = mergingScopeOn(stood, records.plan); err != nil {
 					t.Fatal(err)
 				}
 			}
-			e := &Engine{store: taskRecords{rows: tc.rows}}
-			_, got, err := e.retroAgent(context.Background(), nil, issue, rs)
+			e := &Engine{store: records}
+			_, got, err := e.retroAgent(context.Background(), nil, rs)
 			if err != nil {
 				t.Fatalf("retroAgent: %v", err)
 			}

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The daemon state and issue record readers accept the optional `tasks` field.
+  A response from an earlier daemon still parses without it.
+time: 2026-12-04T15:57:17Z
+custom:
+    Issue: pr6145

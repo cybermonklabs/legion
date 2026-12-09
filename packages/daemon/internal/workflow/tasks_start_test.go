@@ -22,9 +22,10 @@ import (
 // e needs d, so e is the task that merges. At the first step a and b run and c, d and e wait, and
 // the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
 // names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
-// took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its retro, since e
-// merges. b, c and d each pass on a pull request of its own, on the branch its first start takes
-// (seedTaskPRs gives c and d theirs before they start: the names their starts would give).
+// took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
+// retro beside it, since e merges and the run walks the retro beside the merge (main's #6689). b,
+// c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
+// gives c and d theirs before they start: the names their starts would give).
 //
 // The fault it catches is a task that starts before its needs are done (its control: c's needs
 // taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
@@ -90,9 +91,12 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 
 	taskMoves(t, pool, engine, root.Key, "e", TriggerTesterPassed, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceRetro})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Retro || issue.Hold != nil {
-		t.Fatalf("%s after e passed stands in %s (hold %+v), want retro: e is the task that merges", root.Key, issue.Phase, issue.Hold)
+	assertTask(t, tasks, "e", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Merging || issue.Hold != nil {
+		t.Fatalf("%s after e passed stands in %s (hold %+v), want merging, with the retro beside it: e is the task that merges", root.Key, issue.Phase, issue.Hold)
+	}
+	if row, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s after e passed = %+v (found %t), want the retro beside the merge open", root.Key, row, found)
 	}
 }
 
@@ -101,8 +105,9 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, task := range tasks {
-			if err := record.NewStore().StopTask(t.Context(), tx, key, generation, task, "task "+task+" of "+key+" was stopped by its owner"); err != nil {
+			if err := records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task), "task "+task+" of "+key+" was stopped by its owner"); err != nil {
 				return err
 			}
 		}
@@ -280,8 +285,8 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // (startReady, Walk.endingRole), the step's own role.
 //
 // The fault it catches is a gate's opening that starts no worker where the phase of the first step
-// names no role (its control: startReady reading the role of the phase alone,
-// phase.RoleFor(steps[0]), which is none at step, so no critic starts).
+// names no role (its control: startReady reading the role today's line gives the phase alone,
+// record.TodaysRole(steps[0]), which is none at step, so no critic starts).
 func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")

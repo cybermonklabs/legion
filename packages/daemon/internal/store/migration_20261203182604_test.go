@@ -23,7 +23,7 @@ const podResumeClaimRelease = "the release that keys a pod resume by its claim"
 // every row the table holds from the role's own token ('legion-' || project || '-' || lower(issue)
 // || '-' || role), since the release before took every wake for the worker of a role, the role's own
 // claim. It drops the one-open-resume-per-role index and makes one of one open resume per claim, so a
-// second claim of one role (record.WorkerClaim) takes a wake of its own. The way back, the last
+// second claim of one role takes a wake of its own. The way back, the last
 // paragraph of the migration's header (migrations.WayBack), closes every open resume of a role but
 // the newest, puts the one-open-per-role index back, drops the per-claim index and the column and
 // deletes the version row. The negative control is the store before the migration, whose resumes
@@ -58,7 +58,7 @@ func TestThePodResumeClaimBackfillsFromTheRoleAndTheWayBackClosesTheOlderOpenRes
 		t.Fatalf("the backfilled claims = %v, want the role's own token for each resume", got)
 	}
 
-	// A second claim of the implementer role, a numbered agent on its step (record.WorkerClaim), takes
+	// A second claim of the implementer role, a numbered agent on its step, takes
 	// a wake of its own: a second open resume of the role, which the one-open-per-claim index now
 	// allows. The way back closes the older open resume of the role (the role's own, the lower id)
 	// and keeps the newest (the numbered agent's), so its re-creation of the one-open-per-role index

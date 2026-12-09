@@ -14,12 +14,12 @@ import (
 // releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// runTheReleaseHoldsWayBack runs only this migration's way back on conn, deleting its version
-// row. The done-by-checks fixture calls it after runTheClaimTokenWaysBack and the ways back of
-// 20261205212853_claim_launch_failure_times, 20261205154717_claim_starting_since and
-// 20261204085751_cap_prompt, and before the stacked-merge-snapshot block, since the ways back of a
-// rollback run newest shipped first. It is one block of that fixture's selected higher-stamped
-// migrations, not the guide's full release rollback.
+// runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
+// on conn: a test that walks the ways back of every migration above an older one down to that one
+// runs it after the three of runTheClaimTokenWaysBack, whose releases reached main later, then
+// 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times, before the way back of
+// 20261205154717_claim_starting_since and the older ones, since a rollback runs the ways back
+// newest release first.
 func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
@@ -34,8 +34,8 @@ const heldFailure = "a provider error that cannot clear ended a turn this claim'
 
 // 20261205174728 releases every claim the release before held for OpenAI's cyber-policy refusal
 // and takes the outbox key `decided` off every supervise row (dispatch://LINUX-2309). The
-// test database holds every stamp below releaseHoldsVersion. Its rows are written by plain SQL
-// in the older claim-store and outbox forms: a failed
+// database is one the release before wrote, migrated through every version below this one, with
+// its rows written by plain SQL as that release's claim store and outbox wrote them: a failed
 // claim it held (failure_cause `provider_error` beside held_for `cyber_policy`, with its session
 // and its sentence), a held claim an operator stopped after it failed, and the control, a claim
 // failed under `provider_error` that it never held; a start someone decided, carrying `decided`

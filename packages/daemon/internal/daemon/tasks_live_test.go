@@ -1,12 +1,15 @@
 //go:build e2e
 
 // The live proof's driver of a plan of several tasks: the owner of an issue gives Legion a plan
-// whose tasks need each other, and the whole daemon runs each task once the tasks it needs are
-// done, two at one time where neither needs the other; holds a step whose agent works a step of
-// another task until that agent is free; takes a later version of the plan by the state of each
-// task; and refuses a plan whose needs form a cycle. A person reads each task, its needs and the
-// state of each planned step with the real `dispatch steps`, while two tasks run and once the
-// issue is done. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
+// whose tasks need each other, and the whole daemon runs each task once the tasks it needs have
+// passed their own steps, two at one time where neither needs the other; holds a step whose agent
+// works a step of another task until that agent is free; takes a later version of the plan by the
+// state of each task; and refuses a plan whose needs form a cycle. A person reads each task, its
+// needs and the state of each planned step with the real `dispatch steps`, while two tasks run and
+// once the issue is done. The joined case (tasks_joined_live_test.go) runs two implementation
+// tasks at one time and a third that tests and reviews their joined work, whose attestation of
+// that work gates the merge, across restarts of the daemon, beside an issue of one task the
+// release before left. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
 // nats-server and the PostgreSQL it runs against.
 //
 // The rig is the package's rig of a plan of several tasks (tasksRig, tasks_rig_test.go), booted
@@ -19,13 +22,15 @@
 // envelope there. The walk plays each agent of the issue it walks as the rig's walk plays it
 // (walkUntil), and no agent of another issue of the run. The reader of the steps is the real CLI
 // as a person of the project, with the personal token Dispatch minted for that person
-// (stepRecordsLive).
+// (stepRecordsLive). The joined case runs on a run of its own, a second daemon on the same broker
+// and Dispatch, booted once the first has stopped (joinedCase).
 //
 // What is stood in for lies outside the plan: GitHub's REST API, the Apps' tokens, Envoy's
 // listener, and the panes, which the rig's fake runtime launches into each issue's one pod and the
 // driver plays. TASKS_CONTROL names one control, a change of the driver's input that one check
-// must fail on (tasksControls); a run with a control never passes. task_copies_live_test.go's
-// driver runs on the same run around its checks (liveTasksRun).
+// must fail on, or a change of the daemon's own code that tasks.sh makes before it builds this
+// driver (tasksControls); a run with a control never passes. task_copies_live_test.go's driver
+// runs on the same run around its checks (liveTasksRun).
 package daemon
 
 import (
@@ -51,18 +56,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // tasksControlEnv names the control a run of tasks.sh makes; unset or empty, it makes none.
 const tasksControlEnv = "TASKS_CONTROL"
 
+// joinedControlPrefix begins the name of each control of the joined case (tasksControls): a run
+// with one walks the joined case before the four issues (TestTasksLive).
+const joinedControlPrefix = "joined-"
+
 // tasksControls is each control of tasks.sh, by its value of tasksControlEnv, and the check it must
-// fail, as the script's header names them.
+// fail, as the script's header names them. A control marked "tasks.sh" is a change of the daemon's
+// own code that the script makes before it builds the driver, which reads no change of its own for
+// it; every other is the driver's own change of its input.
 var tasksControls = map[string]string{
-	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b is
-	// done. c's needs taken out alone would leave b needed by no task, a second last task, which
-	// Legion refuses for the reason of one last task.
+	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b has
+	// passed its own steps. c's needs taken out alone would leave b needed by no task, a second
+	// last task, which Legion refuses for the reason of one last task.
 	"c-needs-nothing": "tasks-at-one-time",
 	// the example issue's plan rows deleted once its plan is given: the check reads no task and
 	// ends UNKNOWN, never ok.
@@ -77,31 +89,111 @@ var tasksControls = map[string]string{
 	"v3-changes-g": "later-version",
 	// the cycle cut: a needs nothing.
 	"cycle-cut": "cycle-refused",
+	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
+	"joined-shared-agent": "joined-concurrent",
+	// tasks.sh: a need counts for the task that needs it only once it is done (workflow's
+	// needsDone), which under the rules of task attestations is once it is attested, not at the
+	// pass of its own steps; c, the one task that attests a and b, then never starts.
+	"joined-needs-attested": "joined-start-after-own-pass",
+	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one
+	// the branch holds already, merging nothing, and a compare from it as ahead, so c's first
+	// joined head lacks b's work.
+	"joined-first-need-only": "joined-initial-ancestry",
+	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
+	// (workflow's returnAttested), so b returns beside a.
+	"joined-return-both": "joined-only-a-returned",
+	// c's tester's working copy stands at the first joined head for its second run, which lacks
+	// a's fix.
+	"joined-old-rejoin": "joined-fix-ancestry",
+	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session, naming
+	// its step as another agent's (workflow's started), which a live claim leaves its session
+	// behind for (the outbox's prepareClaimForStep, supervise's revive).
+	"joined-tester-new-session": "joined-tester-session",
+	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
+	// on to its next step as a pass would, with no test again (workflow's settleAttestations), so
+	// c's reviewer starts before a corrected test passed.
+	"joined-review-early": "joined-review-sequence",
+	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
+	// that delivery, as a daemon that took it would hold it.
+	"joined-stale-evidence": "joined-stale-rejected",
+	// tasks.sh: the attestation-validity predicate (workflow's attesterCovered, under taskAttested)
+	// takes an input's own-step pass, at its recorded implementation commit, for a missing
+	// certificate, every other rule of a certificate kept.
+	"joined-own-pass-is-attested": "joined-merge-gated",
+	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
+	// implementation commit, the commit its read head was proved to hold, every other rule kept.
+	"joined-old-pass-attests": "joined-post-fix-unattested",
+	// tasks.sh: the merge gate (workflow's mergeAttested) asks every task of the plan to be done,
+	// the task that merges too, which is not done before it merges, so the gate stays closed.
+	"joined-merge-never": "joined-merge-ready",
+	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
+	// (workflow's handRetroTask), the move into merging written as before.
+	"joined-retro-start-lost": "joined-retro-start",
+	// tasks.sh: no merger's start of a plan of several tasks is enqueued (workflow's started), the
+	// move into merging written as before.
+	"joined-merger-start-lost": "joined-merger-start",
+	// tasks.sh: each boot counts one more start of each running step of a plan of several tasks
+	// (workflow's booted), as a boot that repeated that work would.
+	"joined-replay-state-lost": "joined-restart-replay",
+	// the old issue's task given a branch of its own in the store once the upgrade has run.
+	"joined-one-task-replaced": "joined-old-one-task",
 }
 
-// tasksLive is one run of tasks.sh's proof: the run over its four issues, the person's CLI over
-// the same rig (reads), and what `dispatch steps` printed while a and b both ran (overlap), with
-// what its read found wrong in it (overlapWrong, nil for nothing), which steps-read judges.
+// tasksLive is one run of tasks.sh's proof: the run over its four issues (nil until fourIssues
+// boots it), what both of the proof's runs are made from (the broker and configuration of the
+// proof, the Dispatch this checkout builds, the checkout, the control the run makes), the person's
+// CLI over the four issues' rig (reads), and what `dispatch steps` printed while a and b both ran
+// (overlap), with what its read found wrong in it (overlapWrong, nil for nothing), which
+// steps-read judges.
 type tasksLive struct {
 	*liveTasksRun
+	test         *testing.T
+	proof        liveProof
+	dispatch     *scratchDispatch
+	root         string
+	runsControl  string
+	announced    bool
 	reads        *stepRecordsLive
 	overlap      string
 	overlapWrong error
 }
 
-// TestTasksLive drives the proof's checks against one booted daemon and one Dispatch, over four
-// issues of one project: the first walks the example plan to its merge and is read with `dispatch
-// steps` while a and b both run and once it is done, the second runs two tasks whose steps are of
-// the one key k, the third is given two later versions while its first task runs, and the fourth
-// is given a plan whose needs form a cycle.
+// TestTasksLive drives the proof's checks against one Dispatch, over two runs one after another:
+// four issues of one project on one daemon (fourIssues), and the joined case on a daemon of its own
+// (joinedCase). Of the four, the first walks the example plan to its merge and is read with
+// `dispatch steps` while a and b both run and once it is done, the second runs two tasks whose
+// steps are of the one key k, the third is given two later versions while its first task runs, and
+// the fourth is given a plan whose needs form a cycle. A run whose control is the joined case's
+// walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
+// plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
+// does), and the check the control names must be the one that fails.
 func TestTasksLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
 	// (fixtureenv.Live, in newTasksLive).
 	l := newTasksLive(t)
+	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
+		l.joinedCase()
+		l.fourIssues()
+		return
+	}
+	l.fourIssues()
+	l.joinedCase()
+}
+
+// fourIssues boots the run over the four issues (newLiveTasksRun), mints the person's CLI over it,
+// runs their five checks and stops that run's daemon, so the broker serves one daemon at a time.
+func (l *tasksLive) fourIssues() {
+	t := l.test
+	t.Helper()
+	run := newLiveTasksRun(t, l.proof, l.dispatch, 4, (*tasksRig).boot)
+	run.variable, run.controls, run.control = tasksControlEnv, tasksControls, l.runsControl
+	l.liveTasksRun = run
+	l.reads = &stepRecordsLive{stepRecordsRig: run.stepRecordsRig, root: l.root, cliHome: t.TempDir()}
+	l.reads.mintReader("tasks-reader")
 	example, agents, change, cycle := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
 	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s and %s; daemon at dispatch_url %s",
 		l.dispatch.base, l.cfg.Project, liveRepo, example, agents, change, cycle, l.cfg.DispatchURL)
-	l.announce()
+	l.announceOnce(run)
 	l.check("tasks-at-one-time", func() {
 		l.startWalk(example, false)
 		l.tasksAtOneTime()
@@ -122,30 +214,36 @@ func TestTasksLive(t *testing.T) {
 		l.startWalk(cycle, false)
 		l.cycleRefused()
 	})
+	l.d.stop()
 }
 
-// newTasksLive is the run around tasks.sh's checks: the broker the script names (or a skip naming
+// announceOnce prints the control the proof makes and the check it must fail, through run, the
+// first of the proof's runs to boot.
+func (l *tasksLive) announceOnce(run *liveTasksRun) {
+	if !l.announced {
+		run.announce()
+		l.announced = true
+	}
+}
+
+// newTasksLive is what tasks.sh's runs are made from: the broker the script names (or a skip naming
 // the script), the control it names, the checkout its script runs from and bun on PATH
-// (liveCLICheckout), the run over four issues on a Dispatch this checkout builds, and the
-// person's CLI with a personal token Dispatch minted for that person.
+// (liveCLICheckout), and a Dispatch this checkout builds. Neither run boots here.
 func newTasksLive(t *testing.T) *tasksLive {
 	t.Helper()
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/tasks.sh")
 	control := liveControlOf(t, tasksControlEnv, tasksControls)
 	root := liveCLICheckout(t)
-	run := newLiveTasksRun(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, (*tasksRig).boot)
-	run.variable, run.controls, run.control = tasksControlEnv, tasksControls, control
-	l := &tasksLive{liveTasksRun: run, reads: &stepRecordsLive{stepRecordsRig: run.stepRecordsRig, root: root, cliHome: t.TempDir()}}
-	l.reads.mintReader("tasks-reader")
-	return l
+	return &tasksLive{test: t, proof: proof, dispatch: startHandoffDispatch(t, root).scratchDispatch, root: root, runsControl: control}
 }
 
 // tasksAtOneTime is the check tasks-at-one-time, on the spec's example plan (examplePlan):
 // once the gate opens, a and b both run, their first steps taken by two agents in two
 // directories, while c, d and e wait; steps-read's first read is made then (readOverlap). The walk
-// then plays every step to e's merge: c starts once b is done, d once a and c are, e once d is,
-// the issue reaches done, and every agent of the issue started in its one pod (onePodOf).
+// then plays every step to e's merge: c starts once b has passed its own steps, d once a and c
+// have, e once d has (startedAfter), the issue reaches done, and every agent of the issue started
+// in its one pod (onePodOf).
 func (l *tasksLive) tasksAtOneTime() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -166,7 +264,7 @@ func (l *tasksLive) tasksAtOneTime() {
 	}
 	for _, task := range []string{"c", "d", "e"} {
 		if tasks[task].state != string(record.TaskWaiting) {
-			l.t.Fatalf("task %s of %s stands %s while a and b run and neither is done, want waiting: c starts once b is done, d once a and c are, e once d is",
+			l.t.Fatalf("task %s of %s stands %s while a and b run and neither has passed its own steps, want waiting: c starts once b has passed its own steps, d once a and c have, e once d has",
 				task, l.key, tasks[task].state)
 		}
 	}
@@ -186,7 +284,7 @@ func (l *tasksLive) tasksAtOneTime() {
 	l.startedAfter("c", "b")
 	l.startedAfter("d", "a", "c")
 	l.startedAfter("e", "d")
-	l.note("c started once b was done, d once a and c were, e once d was; e's pull request merged and %s is done", l.key)
+	l.note("c started once b had passed its own steps, d once a and c had, e once d had; e's pull request merged and %s is done", l.key)
 	launches, creates := l.podLaunches()
 	l.onePodOf(l.key, launches, creates, l.rt.Calls())
 }
@@ -595,13 +693,15 @@ func liveControlOf(t *testing.T, variable string, controls map[string]string) st
 // liveTasksRun is one run of a live driver over the tasks rig: the rig over the run's issues on one
 // daemon and one Dispatch; the control the run makes (control, a value of variable, which controls
 // maps to the check it must fail, "" for none); why the running check read nothing to judge
-// (unknown); and each claim that took a step of a task, by issue (played).
+// (unknown); the check whose judgment the walk made, and failed, before that check's own turn
+// (failedAs, failAs); and each claim that took a step of a task, by issue (played).
 type liveTasksRun struct {
 	*tasksRig
 	variable string
 	controls map[string]string
 	control  string
 	unknown  string
+	failedAs string
 	played   map[string]map[claim.Token]bool
 }
 
@@ -637,9 +737,10 @@ func (l *liveTasksRun) announce() {
 
 // check runs one of the proof's checks between its `== <name>` line and its one line of outcome:
 // `ok <name> (<s>s)`; `UNKNOWN <name> (<s>s): <why>` when it read nothing to judge (nothingRead); or
-// `FAIL <name> (<s>s)` when it failed the test. Either of the last two ends the run. The check the
-// run's control names must fail: when it passes, the run ends after its ok line with `FAIL control
-// <variable>=<control>`.
+// `FAIL <name> (<s>s)` when it failed the test. Either of the last two ends the run. A check whose
+// walk failed another check's judgment (failAs) prints no line of outcome of its own: that check's
+// FAIL line ends the run. The check the run's control names must fail: when it passes, the run ends
+// after its ok line with `FAIL control <variable>=<control>`.
 func (l *liveTasksRun) check(name string, body func()) {
 	l.t.Helper()
 	started := time.Now()
@@ -648,6 +749,7 @@ func (l *liveTasksRun) check(name string, body func()) {
 	defer func() {
 		switch {
 		case passed || !l.t.Failed():
+		case l.failedAs != "":
 		case l.unknown != "":
 			fmt.Printf("UNKNOWN %s (%ds): %s\n", name, int(time.Since(started).Seconds()), l.unknown)
 		default:
@@ -668,6 +770,20 @@ func (l *liveTasksRun) nothingRead(format string, args ...any) {
 	l.t.Helper()
 	l.unknown = fmt.Sprintf(format, args...)
 	l.t.Fatal("UNKNOWN: " + l.unknown)
+}
+
+// failAs ends the run at the check name, whose judgment the walk makes before that check's own
+// turn, where what it judges happens (the joined case's restarts, the stale deliveries while a's fix
+// is pending, and the start of c's review): it prints that check's `== <name>` line, what it saw
+// and its `FAIL <name>` line, and fails the test. The check running now prints no line of its own
+// (check), so the run's last check line is the one that failed.
+func (l *liveTasksRun) failAs(name, format string, args ...any) {
+	l.t.Helper()
+	l.failedAs = name
+	fmt.Printf("== %s\n", name)
+	l.note(format, args...)
+	fmt.Printf("FAIL %s, judged where the walk reached it\n", name)
+	l.t.Fatalf("%s: "+format, append([]any{name}, args...)...)
 }
 
 // controlled is form with each old text of pairs (old, new, old, new, ...) replaced by its new,
@@ -865,10 +981,11 @@ func (l *liveTasksRun) roleLaunches(role claim.Role) []string {
 
 // attachOn is the rig's attach (tasksRig.attach) over the launches of the walk's issue alone: an
 // agent of each claim of that issue the daemon launched that the rig plays none of yet, a new pane
-// of a claim whose pane the test ended at that claim's next launch, the pane of a reviewer the
-// daemon started again at a new head (restartsReviewer), in which its agent goes on in its session
-// (paneAgain), and a failure for every other launch again of a claim whose pane the rig plays and
-// the test did not end.
+// of a claim whose pane the test ended, or whose relaunch it awaits, at that claim's next launch,
+// once the pane the rig played, which that launch stopped, is closed (closeConn), the pane of a
+// reviewer the daemon started again at a new head (restartsReviewer), in which its agent goes on
+// in its session (paneAgain), and a failure for every other launch again of a claim whose pane the
+// rig plays and the test did not end.
 func (l *liveTasksRun) attachOn() {
 	l.t.Helper()
 	calls := l.rt.Calls()
@@ -892,6 +1009,7 @@ func (l *liveTasksRun) attachOn() {
 		case c.bootToken == spec.BootToken:
 		case l.ended[token]:
 			delete(l.ended, token)
+			c.closeConn()
 			l.agentOf(spec)
 		case restartsReviewer(calls, c, spec):
 			l.paneAgain(c)
@@ -902,57 +1020,84 @@ func (l *liveTasksRun) attachOn() {
 }
 
 // nextPromptOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
-// alone (attachOn): a prompt held back first (queue), then the issue's agents in token order. A run
-// walks its issues one after another on one daemon, and an agent of an issue walked before may
-// still be given something once that walk ended, which no walk of another issue takes; the rig's
-// own reads every agent it plays, of one issue in its own tests.
+// alone (attachOn, promptOn): a prompt held back first (queue), then the issue's agents in token
+// order. A run walks its issues one after another on one daemon, and an agent of an issue walked
+// before may still be given something once that walk ended, which no walk of another issue takes;
+// the rig's own reads every agent it plays, of one issue in its own tests.
 func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt) {
 	l.t.Helper()
-	if len(l.queue) > 0 {
-		next := l.queue[0]
-		l.queue = l.queue[1:]
-		return next.agent, next.prompt
-	}
 	var got takenPrompt
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		l.attachOn()
-		l.observe()
-		var tokens []claim.Token
-		for token, c := range l.claims {
-			if c.issue == l.key {
-				tokens = append(tokens, token)
-			}
-		}
-		slices.Sort(tokens)
-		for _, token := range tokens {
-			select {
-			case prompt := <-l.claims[token].prompts:
-				got = takenPrompt{agent: l.claims[token], prompt: prompt}
-				return true
-			default:
-			}
-		}
-		return false
+		var ok bool
+		got, ok = l.promptOn()
+		return ok
 	}) {
 		l.tasksNow("when no agent had been given " + what)
 		l.t.Fatalf("no agent of %s was given %s within %s", l.key, what, stepRecordsWait)
 	}
-	first, _, _ := strings.Cut(got.prompt.Message, "\n")
-	step, _ := taskStepOf(got.prompt)
-	l.prompts = append(l.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
-	l.observe()
 	return got.agent, got.prompt
 }
 
-// takeStartsOf is the rig's takeStarts of tasks, each taken by its own agent, which it counts as an
-// agent of a step of the walk's issue (played).
+// promptOn is one look for a prompt of the walk's issue: a prompt held back first (queue), then,
+// once every launch of the issue is met (attachOn), the first prompt an agent of the issue holds,
+// in token order, kept among the prompts the walk saw. ok is false where none is there now.
+func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
+	l.t.Helper()
+	if len(l.queue) > 0 {
+		next := l.queue[0]
+		l.queue = l.queue[1:]
+		return next, true
+	}
+	l.attachOn()
+	l.observe()
+	var tokens []claim.Token
+	for token, c := range l.claims {
+		if c.issue == l.key {
+			tokens = append(tokens, token)
+		}
+	}
+	slices.Sort(tokens)
+	for _, token := range tokens {
+		select {
+		case prompt := <-l.claims[token].prompts:
+			got := takenPrompt{agent: l.claims[token], prompt: prompt}
+			first, _, _ := strings.Cut(prompt.Message, "\n")
+			step, _ := taskStepOf(prompt)
+			l.prompts = append(l.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
+			l.observe()
+			return got, true
+		default:
+		}
+	}
+	return takenPrompt{}, false
+}
+
+// takeStartsOf is the rig's takeStarts of tasks over the agents of the walk's issue alone
+// (nextPromptOn): the first steps of tasks, each given to its own agent, taken (take), every other
+// prompt given meanwhile held back (queue), and the state of every task once all are taken kept
+// (together). It counts each agent as an agent of a step of the walk's issue (played). A prompt
+// an agent of another issue of the run holds stays with that agent, for the walk of its issue.
 func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	l.t.Helper()
-	starts := l.takeStarts(tasks...)
-	for _, taken := range starts {
-		l.played[l.key][taken.agent.token] = true
+	taken := map[string]takenPrompt{}
+	var held []takenPrompt
+	for len(taken) < len(tasks) {
+		c, prompt := l.nextPromptOn("the first steps of tasks " + strings.Join(tasks, ", "))
+		step, ok := taskStepOf(prompt)
+		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			continue
+		}
+		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
 	}
-	return starts
+	l.queue = append(held, l.queue...)
+	for _, task := range tasks {
+		step, _ := taskStepOf(taken[task].prompt)
+		l.take(taken[task].agent, taken[task].prompt, step)
+		l.played[l.key][taken[task].agent.token] = true
+	}
+	l.together = l.taskStates()
+	return taken
 }
 
 // nextStepOn is the rig's nextStep (tasksRig.nextStep) over the agents of the walk's issue alone
@@ -1001,6 +1146,92 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 		l.t.Fatalf("%s reached done before the walk was given %s", l.key, what)
 	}
 	return nil, taskStep{}
+}
+
+// drainKinds are the kinds of outbox row that start or join a step's work: a row of one of them
+// still queued for the walk's issue is work the daemon has yet to give (queuedWork).
+var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}
+
+// drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
+// walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,
+// with true; or until the daemon has no more work for the issue to give, with false: no agent of
+// the issue was given a prompt, and the daemon held no work of the issue on its way to an agent
+// (queuedWork), for liveSettle together. Each named start a check asserts is judged once the drain
+// has ended so, never at the end of a wait for it. A daemon that still holds such work once
+// stepRecordsWait has passed fails the check naming it.
+func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
+	l.t.Helper()
+	deadline := time.Now().Add(stepRecordsWait)
+	var quiet time.Time
+	for !l.done {
+		if got, ok := l.promptOn(); ok {
+			quiet = time.Time{}
+			step, isStep := taskStepOf(got.prompt)
+			if !isStep {
+				l.passOver(got.agent, got.prompt)
+				continue
+			}
+			l.take(got.agent, got.prompt, step)
+			l.played[l.key][got.agent.token] = true
+			if stop(step) {
+				return got.agent, step, true
+			}
+			l.workStep(got.agent, step)
+			continue
+		}
+		queued := l.queuedWork()
+		switch {
+		case len(queued) > 0:
+			quiet = time.Time{}
+		case quiet.IsZero():
+			quiet = time.Now()
+		case time.Since(quiet) >= liveSettle:
+			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
+				l.key, what, liveSettle)
+			return nil, taskStep{}, false
+		}
+		if time.Now().After(deadline) {
+			l.tasksNow("when the drain for " + what + " ended")
+			l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
+				queued, l.key, stepRecordsWait, what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, taskStep{}, false
+}
+
+// queuedWork is the work of the walk's issue on its way to an agent: each row the outbox holds of
+// the issue that starts or joins a step's work (drainKinds) and is due within liveSettle, `<kind>
+// attempt <n>: <last error>`; each claim of the issue the daemon is launching, `<claim> launching`;
+// and each delivery to a claim of the issue that no turn of its agent has taken yet,
+// `<claim> owes <delivery>`.
+func (l *liveTasksRun) queuedWork() []string {
+	l.t.Helper()
+	rows, err := l.st.Pool().Query(context.Background(), `
+		select format('%s attempt %s: %s', kind, attempts, last_error) from outbox
+			where issue = $1 and kind = any($2) and next_at <= now() + make_interval(secs => $3)
+		union all
+		select format('%s launching', token) from claims where issue = $1 and state = $4
+		union all
+		select format('%s owes %s', d.claim_token, d.delivery_id) from pending_task_deliveries d join claims c on c.token = d.claim_token
+			where c.issue = $1 and d.confirmed_at is null`,
+		l.key, drainKinds, liveSettle.Seconds(), string(supervise.StateLaunching))
+	if err != nil {
+		l.t.Fatalf("read the work of %s on its way to an agent: %v", l.key, err)
+	}
+	defer rows.Close()
+	var queued []string
+	for rows.Next() {
+		var work string
+		if err := rows.Scan(&work); err != nil {
+			l.t.Fatal(err)
+		}
+		queued = append(queued, work)
+	}
+	if err := rows.Err(); err != nil {
+		l.t.Fatal(err)
+	}
+	return queued
 }
 
 // issuePart is the part of each claim token of issue that every claim of the issue shares

@@ -27,14 +27,15 @@ import (
 // StartWork is the work a workflow start brings its claim back for: the phase, run and optional
 // task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
 // rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
-// The start's runner judges it on its own read of the issue, which the workflow's move of the
+// The start's runner judges it on its own read of the record, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
 // would leave a process started for work the issue has left, which nothing then stops, since no
 // move stops a worker. So the machine judges it again under its own lock, with the one answer a
-// queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
-// and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
-// keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
-// request, a start of no phase — is judged by nothing.
+// queued task is judged by (Deps.StepStands: the claim's run of that phase and run still stands):
+// where the request brings the claim back (startHolds), and where each wait of the launch it
+// raised ends (startLeftWhileParked), for which the claim keeps it, written with its launching
+// write (Claim.Start). The zero StartWork — an operator's request, a start of no phase — is judged
+// by nothing.
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
@@ -56,18 +57,18 @@ func (start StartWork) kept() StartWork {
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase or the run the start was queued for. The decision
-// changes nothing of the claim and starts no process; the start's runner starts no process
-// either, and finishes its row once the claim has taken any re-admission the row carries
+// (startHolds): the step of the phase and the run the start was queued for no longer stands. The
+// decision changes nothing of the claim and starts no process; the start's runner starts no
+// process either, and finishes its row once the claim has taken any re-admission the row carries
 // (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
 // outbox).
-var ErrStartLeft = errors.New("the issue has left the phase or the run this start was queued for")
+var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
-// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
-// it is or names none, and the read's error where the record could not be read. It runs under the
-// machine's lock, before anything of the claim changes.
+// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now
+// (stepStands), nil where it is or names none, and the read's error where the record could not be
+// read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}

@@ -37,19 +37,30 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 	round := reviewround.Sentences("head-a", 0)
 	send := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()
-		step, ok := issue.StepOfClaimAgent("reviewer")
-		if !ok {
+		records := taskRecordsAt(t, issue, stored, rows)
+		var step record.RunningStep
+		for _, candidate := range issue.Running {
+			if candidate.Task == "a" && candidate.Role == claim.RoleReviewer {
+				step = candidate
+				break
+			}
+		}
+		if step.Task == "" {
 			t.Fatalf("%s runs no step of a's reviewer: %+v", issue.Key, issue.Running)
 		}
-		s, err := scopeOfStepOn(issue, stored, step)
+		s, err := scopeOfStepOn(issue, records.plan, step)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var queued []record.OutboxRow
-		e := New(startRecords{taskRecords: taskRecords{issue: &issue, plan: stored, rows: rows}, queued: &queued}, Config{},
+		e := New(startRecords{taskRecords: records, queued: &queued}, Config{},
 			slog.New(slog.DiscardHandler))
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
-			return e.sendOwedEntry(ctx, tx, s, claim.RoleReviewer, owed, nil, startMarks{})
+			run, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+			if err != nil {
+				return err
+			}
+			return e.sendOwedEntry(ctx, tx, s, claim.RoleReviewer, run, nil, startMarks{})
 		})
 		return oneQueuedStart(t, queued)
 	}
@@ -79,7 +90,7 @@ func TestAnOwedEntrySentToAReviewerNamesTheRoundOfItsOwnTask(t *testing.T) {
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
 		}
 		issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1, Tree: roundKey}
-		issue.Running = record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
+		issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
 			Agent: "reviewer", At: 3}})
 		start := send(t, issue, stored)
 		if start.Entry != 2 || !start.RoundNamed || !strings.HasSuffix(start.Task, round) {

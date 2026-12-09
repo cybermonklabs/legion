@@ -93,7 +93,7 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"an approval of a head GitHub has not been read for", reviewing, approved(head), pullRequest(record.MergeStateUnread), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := RoundWaitsOnMergeState(tc.issue, tc.reviewer, tc.pr); got != tc.want {
+			if got := RoundWaitsOnMergeState(tc.issue.Phase, tc.reviewer, tc.pr); got != tc.want {
 				t.Fatalf("RoundWaitsOnMergeState = %v, want %v: %s", got, tc.want, tc.name)
 			}
 		})

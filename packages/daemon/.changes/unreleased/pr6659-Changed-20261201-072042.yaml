@@ -13,12 +13,10 @@ body: |-
   (`<role>-2`, the first free number, `record.NameAgents`), which starts on a claim and in a
   session of its own; a task the version keeps keeps its stored steps and their names. The
   project's default steps are named the same way, and a key of `projects.<KEY>.default_steps`
-  keeps its name on every issue that runs them. In a plan of one task, a planned step that is not
-  the owner's runs on the claim of its stored agent where that agent is of the step's own role — a
-  second agent of the role, `<role>-<n>` — and on that role's own claim where it is a keyed agent
-  of another role; in a plan of several tasks it runs on the claim of its stored agent, whatever
-  role that agent is of (`record.PlanStep.RunsAsAgent`, `record.ClaimsByTask`,
-  `record.PlaceClaim`); a step of the key `owner` runs on the claim
+  keeps its name on every issue that runs them. A planned step that is not the owner's runs on the
+  claim of its stored agent where that agent is of the step's own role — a second agent of the
+  role, `<role>-<n>` — and on that role's own claim where it is a keyed agent of another role
+  (`record.StepRunClaim`); a step of the key `owner` runs on the claim
   of the issue's own architect and names none. The record of what a step's agent took of the
   approved design is kept under the name of the claim the step runs on (`record.PlaceAgents`,
   `record.RunningStep.RunsAsAgent`), so a second agent of a role keeps its worker's design news on

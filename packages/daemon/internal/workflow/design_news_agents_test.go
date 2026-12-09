@@ -40,20 +40,15 @@ func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[cla
 // The architect of an accepting step holds the issue in the holder form, so the move into
 // accepting writes the record of that step's agent by the fresh agent's rule (startNamedStep,
 // Engine.baselineTold), under the name agentOf gives the agent of the accepting step's place: the
-// name of the claim the issue's running step there carries (record.RunningStep.RunsAsAgent) and the
-// one the gate's opening settles for it (acceptingStepAgent). On an issue with no plan rows that is
-// the architect's own name, the role phase.RoleFor answers at accepting, and its record is written
-// from the issue's own record at version 3, since no step of the task ran before it under an agent
-// with a record of its own. agentOf is never asked at admitted, where no step stands
-// (TestAnIssueAtAdmittedRunsNoStep). A record written under the accepting step's own role,
-// acceptance, would leave the architect's step reading the issue's own record, which every agent
-// with no record of its own reads and credits too.
+// claim name the stored run carries. On the default plan, seedAt writes the key owner's
+// acceptance step. Its unnamed agent keeps the issue's own record at version 3. Its open run
+// names the issue's architect claim. No separate architect-agent record is written.
 func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
+		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1,
 		Summary: "looks right"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -73,32 +68,42 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 		issue, err = record.NewStore().Issue(t.Context(), tx, key)
 		return err
 	})
-	architect := claim.Agent(claim.RoleArchitect)
-	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != architect {
-		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
-			key, agent, issue.Running, architect)
+	if agent := acceptingStepAgent(*issue); agent != "" || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != "" {
+		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the key owner's step, which names no agent",
+			key, agent, issue.Running)
 	}
-	if got, held := holderRecords(t, pool, key, key)[architect]; !held || !reflect.DeepEqual(got.Versions, took3) {
-		t.Fatalf("the record of %s's architect after the move into accepting = %v (held %t), want its own at %v: the issue's own record",
-			key, got.Versions, held, took3)
+	owner, err := record.OwnerClaim(*issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepting []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		open, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		for _, run := range open {
+			if at, ok := run.Phase(); ok && at == phase.Accepting {
+				accepting = append(accepting, run)
+			}
+		}
+		return err
+	})
+	if len(accepting) != 1 || accepting[0].Claim != owner || accepting[0].Role != claim.RoleArchitect {
+		t.Fatalf("%s's open accepting runs = %+v, want one run of its own architect's claim %s", key, accepting, owner)
+	}
+	records := holderRecords(t, pool, key, key)
+	if got, held := records[""]; !held || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the issue's own record of %s after the move into accepting = %v (held %t), want it at %v", key, got.Versions, held, took3)
+	}
+	if got, held := records[claim.Agent(claim.RoleArchitect)]; held {
+		t.Fatalf("%s holds a record of the architect's name %+v beside its own, want none: the key owner's step keeps the issue's own", key, got)
 	}
 }
 
 // Each open step settles the opening of its own agent. LEGION-208, the root of its tree, runs task
 // a at the implementer's step 1, worked by implementer-a, and task b at the reviewer's step 2,
-// worked by reviewer-b (twoRunningTasks): claims go by task on that plan of several tasks, so each
-// step runs on the claim of the agent the plan names for it, and its agent's record is that
-// claim's name (record.PlaceAgents, record.RunningStep.RunsAsAgent). The issue's own record took
-// version 2 of the spec, each agent's entry wrote its own record from it, and reviewer-b's record
-// has since taken version 3, which the gate stands approved at. The gate's opening of version 3
-// reaches each open step's agent on that
-// agent's own record (tellGateMoved): implementer-a, owed 2 to 3, is told the opening by the task
-// that carries that news, so its record owes the opening and it is sent no role message;
-// reviewer-b, owed nothing, is sent the opened message on its own claim, which works the reviewer's
-// step, and not on the reviewer's own token, which works no step of this plan; its record owes
-// none. Each record takes the next opening number of its own and keeps its own versions. With one
-// record for the issue, both settlements land on one row the two agents read alike, and the
-// implementer's record could not owe the opening while the reviewer's owes none.
+// worked by reviewer-b (twoRunningTasks). Each stored run names its own agent's claim. The
+// issue's record took version 2, and reviewer-b's record then took version 3. The opening of
+// version 3 reaches each worker's record: implementer-a owes it through its news task, while
+// reviewer-b gets the opened message on its own claim. The two records settle independently.
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	const implementer, reviewer = claim.Agent("implementer-a"), claim.Agent("reviewer-b")
@@ -106,6 +111,8 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 4, Status: "in_progress", Rank: "U"})
 	twoRunningTasks(t, pool, gatedRoot, 4)
+	seedRun(t, pool, gatedRoot, 4, "a", 1, agentClaim(t, gatedRoot, implementer), true)
+	seedRun(t, pool, gatedRoot, 4, "b", 2, agentClaim(t, gatedRoot, reviewer), true)
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 3,
 		ApprovedVersion: new(3), EverOpened: true})
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
@@ -189,6 +196,8 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{implementerB}, state: record.TaskRunning, place: stepPlace(1)})
 	seedPhase(t, pool, record.PhaseRow{Issue: gatedRoot, Role: claim.RoleImplementer, Claim: agentClaim(t, gatedRoot, implementerB),
 		StepTask: "b", StepPlace: 1, Entry: 1})
+	seedRun(t, pool, gatedRoot, 4, "a", 1, agentClaim(t, gatedRoot, implementerA), true)
+	seedRun(t, pool, gatedRoot, 4, "b", 1, agentClaim(t, gatedRoot, implementerB), true)
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 3,
 		ApprovedVersion: new(3), EverOpened: true})
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
@@ -281,6 +290,9 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer:k"}, agents: []claim.Agent{"k"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "other"),
 		StepTask: "historical", StepPlace: 1, Entry: 1})
+	for _, task := range []string{"a", "b"} {
+		seedRun(t, pool, root.Key, root.Generation, task, 1, agentClaim(t, root.Key, "k"), true)
+	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -296,16 +308,8 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	})
 }
 
-// One key on two roles runs each of its steps on the claim of that step's role, and the entry of
-// each keeps its worker's design news on the record of that claim's name, for that claim's
-// session. The owner's plan `implementer:a tester:a reviewer` names key a implementer, the role of
-// its first step, and the tree's gate stands approved at version 3. The implementer's entry writes
-// the record implementer for the session of the implementer's claim; the implementer's completion
-// starts the tester on the tester's claim, whose entry writes the record tester for that claim's
-// session, from the implementer's before it, and leaves the implementer's record to the
-// implementer's own session. The fault: both entries name key a's name implementer, so the
-// tester's finds the record implementer held by another session and writes it again for the
-// tester's, and the tester has no record of its own.
+// A newly registered key shared by two roles keeps both steps' news on its one stored claim.
+// The tester's own unused claim must not receive or overwrite that shared session's record.
 func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -332,12 +336,19 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 
 	records := holderRecords(t, pool, key, key)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	for _, c := range claims {
-		if got, held := records[claim.Agent(c.role)]; !held || got.Session != c.session || !reflect.DeepEqual(got.Versions, took3) {
-			t.Fatalf("the record %s after the tester's entry = %+v (held %t), want its own for the session %s at %v; the holder records are %+v",
-				c.role, got, held, c.session, took3, records)
-		}
+	if got, held := records["implementer"]; !held || got.Session != "ses-implementer" || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the shared key's record = %+v (held %t), want ses-implementer at %v", got, held, took3)
 	}
+	if got, held := records["tester"]; held {
+		t.Fatalf("the unused tester claim acquired a news record %+v", got)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		run, found, err := record.NewStore().RunOfClaim(t.Context(), tx, key, gen, agentClaim(t, key, "implementer"))
+		if err == nil && (!found || run.Role != claim.RoleTester || run.Ref.Place() != stepPlace(2).StepPlace("a")) {
+			t.Fatalf("the shared key works %+v (found %t), want the stored tester run at a/2", run, found)
+		}
+		return err
+	})
 }
 
 // The entry of a step on a claim whose session is another agent's writes the step's agent's record

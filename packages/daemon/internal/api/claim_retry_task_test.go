@@ -22,8 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// heldTaskSeed supplies the issue's standing, the steps of tasks a, b and c, their places and
-// holds, and the reviewer claim a retry reaches. Task c needs a and b and waits.
+// heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
+// steps of its plan's tasks a, b and c, where c needs a and b and waits (heldTasks stamps each
+// step with the issue and its generation), the step each of a and b runs at and whether a failed
+// claim held it there, and the agent of LEGION-209's reviewer claim a retry reaches.
 type heldTaskSeed struct {
 	phase   phase.Phase
 	hold    *record.Hold
@@ -32,7 +34,8 @@ type heldTaskSeed struct {
 	retried claim.Agent
 }
 
-// heldTaskAt is a task's step and whether a failed claim held it there.
+// heldTaskAt is where a task of heldTaskSeed runs: the place of its step, and whether a failed
+// claim held it there.
 type heldTaskAt struct {
 	task  string
 	place int
@@ -65,8 +68,8 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	t.Helper()
 	const root, key = "LEGION-208", "LEGION-209"
 	parent := root
-	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"})
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+		Title: key, Parent: &parent, Phase: seed.phase, Hold: seed.hold, Generation: 1, Status: "in_progress"}
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
@@ -82,14 +85,33 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 		if err := records.PutPlan(ctx, tx, v, tasks, seed.steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, at := range seed.at {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
+			row, _ := stored.TaskOf(at.task)
+			task := row.ID
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
+			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+				return err
+			}
+			step, _ := record.StepAt(stored.Steps[at.task], place)
+			worker, err := record.StepRunClaim(testProject, key, claim.Role(step.Role), step, true)
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
+						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
+				}}); err != nil {
 				return err
 			}
 			if !at.held {
 				continue
 			}
-			if err := records.HoldTask(ctx, tx, key, 1, at.task, ""); err != nil {
+			if err := records.HoldTask(ctx, tx, task, ""); err != nil {
 				return err
 			}
 		}
@@ -97,6 +119,8 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
+	h.recordIssue(issue)
 }
 
 // heldTasks registers the reviewer claim named by seed, seeds the child and stops the claim

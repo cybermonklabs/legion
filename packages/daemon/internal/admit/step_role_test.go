@@ -19,13 +19,13 @@ import (
 // (record.Issue.Running).
 const checker claim.Role = "checker"
 
-// runAtCheckerStep writes key's plan `implementer checker` at generation, its task a running at
-// step 2, so the role the store reads with key is the checker wherever key stands at step.
+// runAtCheckerStep writes key's plan `implementer checker` at generation before its phase seed
+// places task a at step 2 and opens the checker's run.
 func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
-		project, err := claim.ProjectToken(testProject)
+		project, err := claim.ProjectToken(claim.ProjectOfKey(key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,32 +39,28 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
 		}
-		for _, put := range []error{
-			records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps),
-			records.MoveTask(ctx, tx, key, generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning),
-		} {
-			if put != nil {
-				t.Fatalf("seed the checker's step of %s: %v", key, put)
-			}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("seed the checker's plan of %s: %v", key, err)
 		}
 	})
 }
 
 // The admission's repairs over phase workers select the workers of an issue's steps that take work
 // with the issue (phaseWorkersOf, workflow.OpenStepsOf), so at step it is the role of the running step, which
-// no phase of Legion's names (phase.RoleFor answers none for step): the tick's silent list
+// no phase of Legion's names (record.TodaysRole answers none for step): the tick's silent list
 // (silentWorkers) names a silent checker of an issue at step, and the entry repair
-// (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its phases
-// row names.
+// (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its run
+// stands on.
 func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+	t.Parallel()
 	t.Run("the silent list names the checker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		admission.UseWorkerSilence(silenceBound, backgroundBound)
 		registerController(t, pool)
 		const key = "LEGION-720"
+		runAtCheckerStep(t, pool, key, 1)
 		working := seedQuietRoot(t, pool, key, "A", phase.Step)
-		runAtCheckerStep(t, pool, key, working.Generation)
 		silentStep := fixedNow.Add(-2 * time.Hour)
 		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady, ""), silentStep)
 
@@ -79,9 +75,9 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {
 		pool := migratedPool(t)
 		const root, key = "LEGION-740", "LEGION-741"
+		runAtCheckerStep(t, pool, key, 1)
 		seedTreeAndMember(t, pool, root, key, phase.Step, 1, false)
 		takeSlot(t, pool, key)
-		runAtCheckerStep(t, pool, key, 1)
 		project, err := claim.ProjectToken(testProject)
 		if err != nil {
 			t.Fatal(err)
@@ -90,12 +86,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: checker, Claim: token,
-				Entry: seededEntry, EntryTask: seededEntryTask(key), EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the checker's phases row of %s: %v", key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 		tick(t, pool, quiet(t, 1), "converge-pass-1")
 

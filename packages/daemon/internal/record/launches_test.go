@@ -299,11 +299,11 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 	}
 }
 
-// A step's start keeps what it read of its agent on its row (KeepStartTotals), and the end reads
-// it back with the start (StepStarts, EndStepStart). The next start of that place is another run,
-// so it clears what the run before kept: its end must not count from an earlier run's read. So
+// A step's start keeps what it read of its agent on its run (KeepStartTotals), and the end reads
+// it back with the run (LatestRun, EndRun). The next start of that place is another run, which
+// keeps nothing of what the run before kept: its end must not count from an earlier run's read. So
 // does the boot's open of a run no start counted, which read nothing. Keeping start totals for a
-// place no start raised is refused.
+// run the store does not hold is refused.
 func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -314,9 +314,9 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	kept := StartTotals{Generation: 2, Live: true, Read: &read, FromZero: 3}
 	startTotalsOf := func(tx pgx.Tx) *StartTotals {
 		t.Helper()
-		start, err := store.StepStarts(t.Context(), tx, "LEGION-1", testing3)
+		latest, _, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
 		must(t, err)
-		return start.StartTotals
+		return latest.StartTotals
 	}
 	sameStart := func(what string, got *StartTotals, want *StartTotals) {
 		t.Helper()
@@ -326,33 +326,33 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		raise(t, tx, "LEGION-1", testing3, tester, at)
+		first := start(t, tx, "LEGION-1", testing3, tester, at)
 		sameStart("a start that kept none", startTotalsOf(tx), nil)
-		must(t, store.KeepStartTotals(t.Context(), tx, "LEGION-1", testing3, kept))
+		must(t, store.KeepStartTotals(t.Context(), tx, first.Ref, kept))
 		sameStart("the start's own read", startTotalsOf(tx), &kept)
-		ended, closed, err := store.EndStepStart(t.Context(), tx, "LEGION-1", testing3)
-		if err != nil || !closed {
-			t.Fatalf("EndStepStart = %t, %v; want the run ended now", closed, err)
-		}
-		sameStart("the end's read of its start", ended.StartTotals, &kept)
-		raise(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
+		sameStart("the end's read of its run", end(t, tx, first.Ref).StartTotals, &kept)
+		second := start(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
 		sameStart("the next start", startTotalsOf(tx), nil)
 
-		must(t, store.KeepStartTotals(t.Context(), tx, "LEGION-1", testing3, kept))
-		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1'`); err != nil {
-			t.Fatalf("mark the place uncounted, as the roll forward of a rollback does: %v", err)
+		must(t, store.KeepStartTotals(t.Context(), tx, second.Ref, kept))
+		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and run = 'open'`); err != nil {
+			t.Fatalf("mark the place's latest run uncounted, as the roll forward of a rollback does: %v", err)
 		}
-		opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, func(starts int64) StepRecord {
-			return StepRecord{ID: fmt.Sprint(starts), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1}
-		})
+		opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, RunStart{Claim: tester,
+			Record: func(ref StepRef) StepRecord {
+				return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1}
+			}})
 		if err != nil || !opened {
 			t.Fatalf("OpenUncountedStep = %t, %v; want the uncounted run opened", opened, err)
 		}
 		sameStart("the boot's open of an uncounted run", startTotalsOf(tx), nil)
 
-		err = store.KeepStartTotals(t.Context(), tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, kept)
-		if err == nil || !strings.Contains(err.Error(), "no start") {
-			t.Fatalf("KeepStartTotals of a place no start raised = %v, want a refusal naming no start", err)
+		missing := start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, tester, at)
+		_, err = tx.Exec(t.Context(), `delete from step_starts where `+runKey, missing.Ref.keyArgs()...)
+		must(t, err)
+		err = store.KeepStartTotals(t.Context(), tx, missing.Ref, kept)
+		if err == nil || !strings.Contains(err.Error(), "no such run") {
+			t.Fatalf("KeepStartTotals of a run no start began = %v, want a refusal naming no such run", err)
 		}
 	})
 }

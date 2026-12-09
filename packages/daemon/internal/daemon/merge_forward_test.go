@@ -287,7 +287,10 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			ctx := context.Background()
 			logs := &syncBuffer{}
 			publisher := &holderPublisher{}
-			runner, _, pool := runnerIn(t, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			seedCheckerStep(t, pool, records, "LEGION-208", 1)
+			runner, _ := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 			runner.deployment = config.Config{Roles: tc.roles}.Deployment()
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",

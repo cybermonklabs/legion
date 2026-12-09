@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -20,7 +21,9 @@ import (
 
 // A phase worker's move carries the entry its claim serves (PhaseEntry), which the workflow holds
 // to the worker's phases row under the fact's lock: 0 for a claim that took no task of an entry,
-// and 2 for the tester that took entry 2's task.
+// and 2 for the tester that took entry 2's task. It names the task of the step the tester's run is
+// of, the default plan's one task, which the seed writes for a run whose owner gave none
+// (recordtest.SeedAt; the route's taskOfAgent).
 func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -45,7 +48,8 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("the tester's move = %d %s, want 200", answer.Code, answer.Body)
 			}
-			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token, PhaseEntry: tc.entry}}
+			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token,
+				PhaseEntry: tc.entry, Task: plan.DefaultTask}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}
@@ -56,10 +60,10 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 // A tester claim keyed to a reviewer's step moves that step back as the reviewer, at its own
 // served entry 2, even after retiring both that task and tester entry 4. The route applies that
 // move in both rows, and the real workflow takes it at reviewer entry 2 and refuses it once that
-// row advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
-// tasks and the reviewer's phases row stand as they stood before the move. The harness's recorder
-// is a handler run after the workflow whatever it answered (intake.ApplyHandlers), so it holds the
-// refused move too.
+// run advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
+// tasks, the reviewer's phases row and its entry's run stand as they stood before the move. The
+// harness's recorder runs after the workflow whatever it answered (intake.ApplyHandlers), so it
+// holds the refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 	const key = "LEGION-212"
 	for _, tc := range []struct {
@@ -89,10 +93,10 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 					return err
 				}
-				if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 					return err
 				}
-				return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+				return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 			}); err != nil {
 				t.Fatalf("seed the plan of %s: %v", key, err)
 			}
@@ -108,8 +112,20 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				t.Fatalf("the retired claim = %+v, want no pending task, tester entry 4 and reviewer entry 2", c)
 			}
 			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, key, 1, "b")
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+				if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{
+					Claim: keyed.token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: tc.entry, Task: "Review task b."},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: "b", Step: 2,
+							Kind: record.PlaceStep, Role: string(claim.RoleReviewer), Type: "review", Agent: string(keyed.token),
+							Generation: 1, StartedAt: &version.GivenAt}
+					},
+				}); err != nil {
+					return err
+				}
 				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: keyed.token,
-					StepTask: "b", StepPlace: 2, Entry: tc.entry, EntryTask: "Review task b."})
+					StepTask: "b", StepPlace: 2})
 			}); err != nil {
 				t.Fatalf("seed the reviewer's entry: %v", err)
 			}
@@ -121,20 +137,22 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				GrantID: other.grant(t), To: request.To, Reason: request.Reason, Task: "b"}, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
 			request.GrantID, request.Task = keyed.grant(t), ""
 			phaseBefore, reviewerBefore := recordedPhase(t, h, key), phaseRowOf(t, h, key, claim.RoleReviewer)
-			if reviewerBefore == nil || reviewerBefore.Entry != tc.entry {
-				t.Fatalf("the reviewer's row before the move = %+v, want it on entry %d", reviewerBefore, tc.entry)
+			reviewerRunBefore := entryRunOf(t, h, key, claim.RoleReviewer)
+			if reviewerBefore == nil || reviewerRunBefore.Entry.Entry != tc.entry {
+				t.Fatalf("the reviewer's row before the move = %+v and its entry's run = %+v, want it on entry %d", reviewerBefore, reviewerRunBefore, tc.entry)
 			}
 			answer := h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil)
 			wantPlace := 1
 			if tc.entry > 2 {
-				refusedSaying(t, answer, http.StatusConflict, "BACKWARD_REFUSED",
-					key+" handed the reviewer phase reviewing again: this move back is of entry 2, which is 1 behind the entry 3 the phase is on, so it changed nothing. "+
-						"End this turn without moving the issue. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself: judge that task's work at the head it names, and move the issue back in its turn if that work calls for it")
+				refused(t, answer, http.StatusConflict, "BACKWARD_REFUSED")
 				if got := recordedPhase(t, h, key); got != phaseBefore {
 					t.Fatalf("%s after the refused move stands in %s, want %s, where it stood", key, got, phaseBefore)
 				}
 				if got := phaseRowOf(t, h, key, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerBefore) {
 					t.Fatalf("the reviewer's row after the refused move = %+v, want it as it stood, %+v", got, reviewerBefore)
+				}
+				if got := entryRunOf(t, h, key, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerRunBefore) {
+					t.Fatalf("the reviewer's entry's run after the refused move = %+v, want it as it stood, %+v", got, reviewerRunBefore)
 				}
 				wantPlace = 2
 			} else if answer.Code != http.StatusOK {

@@ -35,13 +35,16 @@ var (
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
-		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing, Planned: true,
+			Running: []pods.RunningRow{{Task: "default", Kind: "step", Position: 2, Role: "implementer", Agent: "implementer"}}},
+		Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State: supervise.StateIdle, PluginContract: idleContract, ServingGeneration: 3,
 				ServingEntry: 3, RowEntry: 3,
+				WorkTask: "default", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
@@ -62,6 +65,8 @@ func idleRoot() pods.IdleView {
 	view.Claims = view.Claims[:1]
 	view.Claims[0].Token, view.Claims[0].Role = "legion-legion-legion-208-architect", claim.RoleArchitect
 	view.Claims[0].ServingGeneration = 2
+	view.Planned, view.Running = false, nil
+	view.Claims[0].WorkTask, view.Claims[0].WorkRole, view.Claims[0].WorkPhase = "", "", ""
 	return view
 }
 
@@ -119,12 +124,12 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 			if want := tc.want == IdleHoldNone; got.Release != want {
 				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
 			}
-			if len(got.Claims) != len(tc.roles) {
-				t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
+			if len(got.Roles()) != len(tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 			}
 			for i, role := range tc.roles {
-				if got.Claims[i].Role != role {
-					t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
+				if got.Roles()[i] != role {
+					t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 				}
 			}
 		})
@@ -379,6 +384,7 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			view: func() pods.IdleView {
 				v := idleChild()
 				v.Phase = phase.Reviewing
+				v.Running = []pods.RunningRow{{Task: "default", Kind: record.PlaceStep, Position: 4, Role: "reviewer", At: 4}}
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -589,8 +595,8 @@ func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
 	if !got.Release || got.Hold != IdleHoldNone {
 		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
 	}
-	if len(got.Claims) != 1 || got.Claims[0].Role != claim.RoleImplementer {
-		t.Fatalf("claims = %v, want the live implementer's claim", got.Claims)
+	if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleImplementer {
+		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles())
 	}
 }
 
@@ -619,8 +625,8 @@ func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
 					tc.role, idleContract-1, got.Release, got.Hold)
 			}
-			if len(got.Claims) != 1 || got.Claims[0].Role != tc.role {
-				t.Fatalf("claims = %v, want the live %s's claim", got.Claims, tc.role)
+			if len(got.Roles()) != 1 || got.Roles()[0] != tc.role {
+				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), tc.role)
 			}
 		})
 	}
@@ -644,8 +650,8 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 	if name := got.Hold.String(); name != "image" {
 		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
 	}
-	if len(got.Claims) != 0 {
-		t.Fatalf("claims = %v, want none: the pod is not released", got.Claims)
+	if len(got.Roles()) != 0 {
+		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles())
 	}
 }
 
@@ -710,8 +716,10 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				// The merger's own claim, which the record gives its phase (record.WorkerClaim).
+				// The merger's stored open run supplies its work projection.
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
+				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
+				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
 				v.Claims[0].MergedInMerging = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
@@ -723,6 +731,8 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			view: func() pods.IdleView {
 				v := idleChild()
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
+				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
+				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -766,9 +776,9 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	const issue = "OTHER-8"
-	seedIssue(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issue, Project: "OTHER", Title: "OTHER's root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -791,7 +801,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil
 		}
-		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Claims[0].Role, Rows: []store.IdleReleaseRow{
+		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles()[0], Rows: []store.IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},

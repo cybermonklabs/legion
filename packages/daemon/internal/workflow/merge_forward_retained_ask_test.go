@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +17,8 @@ import (
 // step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
 // even though b has the implementer's newer row. A child-held restart tells that same worker the
 // ask was dropped. The new line still cannot make a fresh ask.
+// The child-held case starts from the state the owner migration leaves, because no register_plan
+// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -27,11 +30,11 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 			const key = "LEGION-208"
+			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 
 			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, key, "a")
+				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 				if err != nil {
 					return err
 				}
@@ -43,8 +46,8 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk}) {
 				t.Fatalf("a's merge-forward asks = %+v, want %+v", got, wantAsk)
 			}
-			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, "impl-b"),
-				StepTask: "b", StepPlace: 1, Entry: 3})
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
 			b := ownTaskPullRequest(t, pool, "b")
 			applyRefusingNothing(t, pool, engine, ownersStop(t, storedIssue(t, pool, key), "a"))
 			before := ownTaskPullRequest(t, pool, "a")
@@ -52,13 +55,35 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				t.Fatalf("a's stopped pull request holds %+v, want its open, unwithdrawn ask", before.MergeForward)
 			}
 			if tc.child {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return engine.store.DeletePlan(t.Context(), tx, key, 1)
+				})
+				seedTasks(t, pool, key, 1,
+					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
+					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
+				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
+				// Apply the held-start entry's effects to the migrated owned wait. The old
+				// implementer's ended run still identifies the recipient of the dropped ask.
+				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
+						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
+				})
+				migrated := issueOf(t, pool, engine, key)
+				if migrated.Phase != phase.Implementing || !sameOwnedWait(migrated.ChildrenWait, &wait) {
+					t.Fatalf("the held entry left %s in %s under %+v, want b's implementing phase beside a's unchanged wait %+v",
+						key, migrated.Phase, migrated.ChildrenWait, wait)
+				}
+				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
+				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
+			} else {
+				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
+					keyed(t, "a", "", []string{"reviewer"}),
+					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
+					keyed(t, "c", "", []string{"implementer"}, "a", "b")))
 			}
-
-			applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
-				keyed(t, "a", "", []string{"reviewer"}),
-				keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-				keyed(t, "c", "", []string{"implementer"}, "a", "b")))
 
 			tasks := tasksOf(t, pool, engine, key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -72,9 +97,12 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if got := childrenRoleMessageRecords(t, pool); !reflect.DeepEqual(got, want) {
 					t.Fatalf("the child-held restart told %+v, want %+v: a's previous worker alone", got, want)
 				}
-				if tasks["a"].HeldStart.Start != phase.Reviewing {
-					t.Fatalf("a holds the start %+v, want its new reviewer step held for the child", tasks["a"].HeldStart)
-				}
+				onTask(t, pool, engine, key, "a", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+					if !record.StartHeldByChildren(s.issue, s.plan, "a", phase.Reviewing) {
+						t.Fatalf("a's reviewer start is not held by its issue's child wait: %+v", s.issue.ChildrenWait)
+					}
+					return nil
+				})
 				if got := ownTaskPullRequest(t, pool, "a").MergeForward; got != nil {
 					t.Fatalf("a's child-held restart kept %+v, want its old ask dropped", got)
 				}
@@ -101,7 +129,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if err := engine.mergeForwardOnEntry(ctx, tx, s); err != nil {
 					return err
 				}
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, key, "a")
+				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 				if err != nil {
 					return err
 				}
@@ -132,29 +160,49 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Reviewing)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{tc.worker}, state: record.TaskWaiting},
+				planTask{id: "a", steps: []string{"implementer", "implementer", "reviewer"}, agents: []claim.Agent{"impl-old", "impl-a", tc.worker}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, root.Key, "impl-old"), record.RunEntry{Entry: 1}, stepClock, false)
+			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				agentClaim(t, root.Key, "impl-a"), record.RunEntry{Entry: 2}, stepClock.Add(time.Second), false)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				records := record.NewStore()
+				stored, err := records.Plan(t.Context(), tx, root.Key, 1)
+				if err != nil {
+					return err
+				}
+				version := stored.Version
+				version.Version = 2
+				var steps []record.PlanStep
+				for i := range stored.Tasks {
+					task := &stored.Tasks[i]
+					task.PlanVersion = 2
+					if task.Task == "a" {
+						steps = append(steps, record.PlanStep{Issue: root.Key, Generation: 1, Task: "a", Position: 1,
+							Role: "reviewer", Type: "review", Agent: tc.worker})
+					} else {
+						steps = append(steps, stored.Steps[task.Task]...)
+					}
+				}
+				if err := records.PutPlan(t.Context(), tx, version, stored.Tasks, steps); err != nil {
+					return err
+				}
 				for _, task := range []string{"a", "b"} {
-					if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+					if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 						return err
 					}
-					if err := records.MoveTask(t.Context(), tx, root.Key, root.Generation, task, stepPlace(1), record.TaskRunning); err != nil {
+					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(1), record.TaskRunning); err != nil {
 						return err
 					}
 				}
 				return nil
 			})
-			for _, row := range []record.PhaseRow{
-				{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "impl-old"), StepTask: "a", StepPlace: 1, Entry: 1},
-				{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "impl-a"), StepTask: "a", StepPlace: 2, Entry: 2},
-				{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "impl-b"), StepTask: "b", StepPlace: 1, Entry: 3},
-				{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, tc.worker), StepTask: "a", StepPlace: 1, Entry: 1},
-			} {
-				seedPhase(t, pool, row)
-			}
+			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, root.Key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(2*time.Second), true)
+			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, root.Key, tc.worker), record.RunEntry{Entry: 1}, stepClock.Add(3*time.Second), true)
 			ask := ownTaskAsk(phase.Testing)
 			ask.Head = ownTaskHeadA
 			ask.Earlier = []record.LandedMergeForward{{Head: "head-before", Landed: ownTaskHeadA}}
@@ -162,19 +210,19 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				Branch: claim.IssueBranch(root.Key), HeadSHA: ownTaskHeadA, Base: "main", Failing: []string{}, MergeForward: &ask})
 
 			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, root.Key, "a")
+				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 				if err != nil {
 					return err
 				}
-				workers, err := engine.workersOf(ctx, tx, s.issue)
+				runs, err := engine.store.Runs(ctx, tx, []string{s.issue.Key})
 				if err != nil {
 					return err
 				}
-				hold, err := engine.holdOf(ctx, tx, s, *pr, &workers)
+				hold, err := engine.holdOf(ctx, tx, s, *pr, runs)
 				if err != nil {
 					return err
 				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s.issue, claim.RoleReviewer, phase.Reviewing, "head-before", pr)
+				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleReviewer, phase.Reviewing, "head-before", pr)
 				if err != nil {
 					return err
 				}
@@ -185,7 +233,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				if hold.own != tc.own || hold.holds() == tc.own || !fenced || fence.Wait != hold.holds() || fence.Own != wantOwn {
 					t.Fatalf("hold %+v and completion fence %+v (fenced %t), want own %t, wait %t, asked role %q", hold, fence, fenced, tc.own, !tc.own, wantOwn)
 				}
-				return engine.holdStartedWorker(ctx, tx, s, pr, &workers)
+				return engine.holdStartedWorker(ctx, tx, s, pr, runs)
 			})
 			var want []record.MergeForwardMessage
 			if !tc.own {
@@ -205,8 +253,8 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	s := TaskScope{issue: record.Issue{Key: key, Project: "LEGION", Phase: phase.Reviewing},
-		walk: Walk{Stored: true, Task: "a", Place: stepPlace(1), Steps: []record.PlanStep{{Task: "a", Position: 1, Role: "reviewer"}}}}
+	// A phase row without a claim supplies no run: every stored run's claim is nonempty.
+	// Keep those rows as decoys, and read the candidate workers only from the stored runs.
 	for _, tc := range []struct {
 		name string
 		rows []record.PhaseRow
@@ -220,12 +268,58 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := append(tc.rows,
-				record.PhaseRow{Role: claim.RoleImplementer, StepTask: "b", StepPlace: 1, Entry: 3, Claim: agentClaim(t, key, "impl-b")},
-				record.PhaseRow{Role: claim.RoleImplementer, Entry: 4, Claim: agentClaim(t, key, "implementer")})
-			if token, err := mergeForwardAskedWorker(s, claim.RoleImplementer, rows); err == nil || token != "" {
-				t.Fatalf("an ask without a recorded task worker resolved to %s with error %v, want no recipient and an error", token, err)
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Reviewing)
+			seedTasks(t, pool, key, 1,
+				planTask{id: "a", steps: []string{"implementer", "implementer"}, agents: []claim.Agent{"impl-old", "impl-a"},
+					state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "other", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
+			for _, row := range tc.rows {
+				row.Issue = key
+				seedPhase(t, pool, row)
+				if row.Claim == "not-a-claim" {
+					seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: row.StepPlace},
+						row.Claim, record.RunEntry{Entry: max(row.Entry, 1)}, stepClock.Add(time.Duration(row.StepPlace)*time.Second), false)
+				}
 			}
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(3*time.Second), true)
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "other", Kind: record.PlaceStep, Place: 1},
+				agentClaim(t, key, "implementer"), record.RunEntry{Entry: 4}, stepClock.Add(4*time.Second), true)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				stored, err := records.Plan(t.Context(), tx, key, 1)
+				if err != nil {
+					return err
+				}
+				version := stored.Version
+				version.Version = 2
+				var steps []record.PlanStep
+				for i := range stored.Tasks {
+					task := &stored.Tasks[i]
+					task.PlanVersion = 2
+					if task.Task == "a" {
+						steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 1,
+							Role: "reviewer", Type: "review", Agent: "rev-a"})
+					} else {
+						steps = append(steps, stored.Steps[task.Task]...)
+					}
+				}
+				return records.PutPlan(t.Context(), tx, version, stored.Tasks, steps)
+			})
+			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, "implementer"), Entry: 4})
+			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				runs, err := engine.store.Runs(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				if token, err := mergeForwardAskedWorker(s, claim.RoleImplementer, runs); err == nil || token != "" {
+					t.Fatalf("an ask without a recorded task worker resolved to %s with error %v, want no recipient and an error", token, err)
+				}
+				return nil
+			})
 		})
 	}
 }

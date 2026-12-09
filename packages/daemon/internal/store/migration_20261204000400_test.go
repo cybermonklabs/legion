@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// treeRunVersion is the migration's stamp, so tests can build a database through it or stop just
-// below it without assuming which migrations shipped in the same release.
+// treeRunVersion is the version of the migration this file tests, so the tests can name the store
+// of the release before it whatever lands beside it.
 const treeRunVersion = 20261204000400
 
 // treeRunRelease names the release whose way back the migration's header carries, as a failure to
@@ -41,14 +41,12 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 	}
 }
 
-// runTheClaimTokenWaysBack runs three ways back on conn in this order:
-// 20261203182606_release_suspends_claims, which marks a release's claims by their tokens;
-// 20261203182604_pod_resume_claim, which keys a pod resume by its claim; and
-// 20261203131223_step_suspension_and_delivery_agent, which marks a claim's step suspension and
-// records a delivery's agent. Callers run these before their other selected ways back.
-// This helper does not run the guide's full rollback sequence: #6145's release, including
-// 20261128145838_idle_decline_claim and 20261128145835_pod_wake_backstop_claim, shipped after these
-// three, so the guide runs its ways back before them.
+// runTheClaimTokenWaysBack runs on conn the ways back of three releases, in the order
+// docs/kubernetes.md gives them: the release that marks a release's claims by their tokens
+// (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
+// (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
+// records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A rollback past
+// them runs them before the way back of every older release, whatever their stamps.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
@@ -58,14 +56,14 @@ func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	)
 }
 
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs these ways back on conn in the order
-// given: tree run, delivery branch, waited starts, step wait, held task, claim session agent,
-// phase step key, outbox kinds, stacked merge record, branch refusals, pull requests by task, then
-// task copies. Each caller runs runTheClaimTokenWaysBack before this helper.
-// These are selected higher-stamped migrations, not the guide's full rollback sequence: the
-// lower-stamped claim backstop and idle decline migrations remain applied. The tree run's way
-// back must precede block B of the done-by-checks way back, which drops issues.tree_generation,
-// a column the functions the tree run's migration writes read.
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest release first, the ways
+// back from the tree run's down to the task copies', as a rollback past them runs them
+// (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
+// session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
+// by task, then task copies. A rollback runs the three of runTheClaimTokenWaysBack before all of
+// these, since their releases reached main later, so each caller runs that helper first. The tree
+// run's way back runs before block B of the done-by-checks way back, which drops
+// issues.tree_generation, a column the functions the tree run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
@@ -91,10 +89,10 @@ func treeRunCredits(t *testing.T, store *Store, carried string) []string {
 }
 
 // The migration sets each row's tree_generation again from its generation, and has the design
-// news functions and the step's run witness read the tree's run on the root. The test migrates
-// through treeRunVersion-1 and seeds rows that simulate a daemon from before 20261201223437
-// leaving tree_generation behind generation: the root stands at generation 3 with tree_generation
-// 1, and its child at generation 2 with tree_generation 1. After the
+// news functions and the step's run witness read the tree's run on the root. The store is migrated
+// to the release before it, where a daemon of a release before 20261201223437 left a root's
+// tree_generation behind its generation, as it names no such column: the root stands at generation
+// 3 with tree_generation 1, and its child at generation 2 with tree_generation 1. After the
 // migration each row's tree_generation is its generation. A next change of the root then raises
 // the root's generation to 4 and leaves its tree's run at 3. An item told to the tree's architect on
 // the root at the tree's run counts, and so does a holder's item on the child at its own generation
@@ -141,14 +139,14 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
 // pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
-// and every issue as it was, tree_generation included, and leaves the schema of every migration
-// below treeRunVersion, including the four from 20261204000100_task_held to
-// 20261204000300_delivery_branch. The test migrates through treeRunVersion, runs only this
-// migration's way back twice, and compares against treeRunVersion-1. Both databases keep the
-// lower-stamped claim backstop and idle decline migrations; this is not a full release rollback.
-// The second run checks that the block leaves the same store with no error. The roll forward
-// then reapplies only this migration, and each row's tree_generation is set again from its
-// generation.
+// and every issue as it was, tree_generation included, and leaves the store exactly the store the
+// release before migrated, every migration below this one, the four from
+// 20261204000100_task_held to 20261204000300_delivery_branch among them. The store is migrated
+// through 20261204000400 and no migration above it, whose own way back would run before this one.
+// The header says each statement runs again with no error, so the block runs a second time and
+// must leave the store as the first run left it. The roll forward then applies this migration
+// again, and no migration above it: the schema is the one this release migrated, and each row's
+// tree_generation is set again from its generation.
 func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

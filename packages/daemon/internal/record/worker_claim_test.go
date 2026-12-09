@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,215 +14,226 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// The claim of a role's worker is the claim its row names while that row runs a step of the
-// issue's plan: a second agent of the tester role works the tester's step in its own numbered
-// claim, `…-tester-2`, the one its row names beside the tester's own token. Every other row gives
-// the role's own token: a row a new generation cleared, a row of the release before with no claim
-// on it, a row naming another project's claim (a row of that project's issue on a shared database,
-// whose claim this daemon does not run), and a role with no row at all.
-func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
+func runFixtureTx(t *testing.T) pgx.Tx {
+	t.Helper()
+	st := migratedStore(t)
+	tx, err := st.Pool().BeginTx(t.Context(), pgx.TxOptions{})
+	must(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+// openRun mints a stored reference, ends that row immediately, and returns an in-memory open
+// run worked by role for pure readers. Its stored row is not an OpenRuns answer.
+func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, token claim.Token) Run {
+	t.Helper()
+	run := start(t, tx, issue, StepPlace{Task: "t", Kind: PlaceStep, Place: place}, token, planGivenAt)
+	end(t, tx, run.Ref)
+	run.Role = role
+	return run
+}
+
+// The claim of a role's worker is the claim of the open run the role works: a second agent of the
+// tester role works the tester's step in its own numbered claim, `…-tester-2`, the one its run
+// names beside the tester's own token. A run of another project's issue on a shared database names
+// that project's claim, which this daemon does not run, so it gives none of this project's, and a
+// role that works no open run, or works one only of another issue, has none: such a caller builds
+// the role's own token (claim.NewToken).
+func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const second claim.Token = "legion-legion-infra-12-tester-2"
-	const own claim.Token = "legion-legion-infra-12-tester"
 	const implementer claim.Token = "legion-legion-infra-12-implementer"
 	for _, tc := range []struct {
 		name string
-		rows []PhaseRow
+		runs []Run
 		want claim.Token
 	}{
-		{name: "the row of a step names its agent's claim", want: second,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: second}}},
-		{name: "a row a new generation cleared", want: own,
-			rows: []PhaseRow{{Role: claim.RoleTester, Claim: second}}},
-		{name: "a row of the release before, whose entry no completion wrote a claim on", want: own,
-			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 3}}},
-		{name: "a row naming another project's claim", want: own,
-			rows: []PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: "legion-acme-infra-12-tester"}}},
-		{name: "no row of the role", want: own,
-			rows: []PhaseRow{{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: implementer}}},
+		{name: "the open run of a step names its agent's claim", want: second,
+			runs: []Run{openRun(t, tx, "INFRA-12", 2, claim.RoleTester, second)}},
+		{name: "a run naming another project's claim",
+			runs: []Run{openRun(t, tx, "INFRA-12", 2, claim.RoleTester, "legion-acme-infra-12-tester")}},
+		{name: "no open run of the role",
+			runs: []Run{openRun(t, tx, "INFRA-12", 1, claim.RoleImplementer, implementer)}},
+		{name: "an open run of the role on another issue",
+			runs: []Run{openRun(t, tx, "INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := WorkerClaim("legion", "INFRA-12", claim.RoleTester, tc.rows)
-			if err != nil {
-				t.Fatalf("WorkerClaim: %v", err)
+			var got claim.Token
+			if run, works := RunOfRole(tc.runs, "INFRA-12", claim.RoleTester); works {
+				got, _ = run.ClaimOf("legion")
 			}
 			if got != tc.want {
-				t.Fatalf("WorkerClaim(tester) = %q, want %q", got, tc.want)
+				t.Fatalf("the claim of the tester's open run = %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-// Rows that hold several of one role are read by every reader with no walk as one row, the row
-// with the highest entry, whichever step it runs and whatever order the rows come in: a row no
-// entry was raised on is below one that was, and of two rows on one entry the later step is above,
-// by task and then place (RowAbove). The claim of the role's worker is that row's (WorkerClaim).
-// The rows here are written as a reader is handed them.
-func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
+// entryRun mints and ends a stored run, then returns an in-memory ended run with the requested
+// role and entry for pure readers. The stored row does not hold that entry.
+func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, entry int64) Run {
+	t.Helper()
+	token, err := claim.NewToken("legion", issue, role)
+	must(t, err)
+	run := openRun(t, tx, issue, place, role, token)
+	run.Entry, run.Mark = RunEntry{Entry: entry}, RunEnded
+	return run
+}
+
+// Rows that hold several of one role are read by every reader with no walk as one row, the role's
+// row now (RoleRowNow): the row of the step whose run raised the role's highest entry, whichever
+// step it runs and whatever order the rows come in, so a row of a step no run of the role raised
+// an entry at is below one whose run did. A phase worker's row holds no entry of its own but the
+// one a release before this one raised there (PhaseRowsEntry): where the role's runs hold none
+// above it, the row of that entry is the row now, and of two rows on one such entry the later
+// step is above, by task and then place. The rows and runs here are written as a reader is handed
+// them.
+func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const first, second claim.Token = "legion-legion-infra-12-implementer", "legion-legion-infra-12-reviewer"
+	run := func(place int, entry int64) Run {
+		return entryRun(t, tx, "INFRA-12", place, claim.RoleImplementer, entry)
+	}
 	for _, tc := range []struct {
 		name  string
 		rows  []PhaseRow
+		runs  []Run
 		place int
 	}{
-		{name: "the later step's entry is the highest", place: 3, rows: []PhaseRow{
-			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 1},
-			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
-		{name: "the earlier step's entry is the highest", place: 1, rows: []PhaseRow{
-			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 4},
-			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
-		{name: "a row no entry was raised on loses", place: 3, rows: []PhaseRow{
+		{name: "the later step's entry is the highest", place: 3, runs: []Run{run(1, 1), run(3, 3)}, rows: []PhaseRow{
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first},
-			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
-		{name: "two rows on one entry, the earlier step read first", place: 3, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second}}},
+		{name: "the earlier step's entry is the highest", place: 1, runs: []Run{run(1, 4), run(3, 3)}, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second}}},
+		{name: "a row no entry was raised on loses", place: 3, runs: []Run{run(3, 3)}, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second}}},
+		{name: "a run above the entry a release before raised on a row", place: 3, runs: []Run{run(3, 5)}, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 4},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second}}},
+		{name: "the entry a release before raised on a row above every run", place: 1, runs: []Run{run(3, 3)}, rows: []PhaseRow{
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 4},
+			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second}}},
+		{name: "two rows a release before raised on one entry, the earlier step read first", place: 3, rows: []PhaseRow{
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3},
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3}}},
-		{name: "two rows on one entry, the later step read first", place: 3, rows: []PhaseRow{
+		{name: "two rows a release before raised on one entry, the later step read first", place: 3, rows: []PhaseRow{
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3, Claim: second, Entry: 3},
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3}}},
-		{name: "two rows on one entry, the later task above the later place", place: 1, rows: []PhaseRow{
+		{name: "two rows a release before raised on one entry, the later task above the later place", place: 1, rows: []PhaseRow{
 			{Role: claim.RoleImplementer, StepTask: "s", StepPlace: 3, Claim: second, Entry: 3},
 			{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 1, Claim: first, Entry: 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := PhaseRowOf(tc.rows, claim.RoleImplementer); got.StepPlace != tc.place {
-				t.Fatalf("PhaseRowOf(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
-			}
-			want := map[int]claim.Token{1: first, 3: second}[tc.place]
-			if got, err := WorkerClaim("legion", "INFRA-12", claim.RoleImplementer, tc.rows); err != nil || got != want {
-				t.Fatalf("WorkerClaim(implementer) = %q, %v, want %q", got, err, want)
+			if got := RoleRowNow(tc.rows, tc.runs, "INFRA-12", claim.RoleImplementer); got.StepPlace != tc.place {
+				t.Fatalf("RoleRowNow(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
 			}
 		})
 	}
 }
 
-// phaseRowsStore is a Store whose Phases answers rows for every issue and whose MergePullRequestRow
-// answers no pull request, so a reader of an issue's phases rows can be handed several rows of one
-// role in any order. Every other method is the embedded store's, nil here: a reader that calls one
-// fails the test.
+// Tied run entries use task byte order and then place, as rowNowOrder does, independent of the
+// order EntryRuns supplies. Every entry here is read from a stored run rather than a phases row.
+func TestTiedRunEntriesChooseTheLaterTaskAndPlace(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	const issue = "LEGION-208"
+	const token claim.Token = "legion-legion-legion-208-implementer"
+	v := PlanVersion{Issue: issue, Generation: 1, Version: 1, Source: PlanSourceOwner,
+		ArtifactID: planAuthor, GivenBy: planOwner, GivenAt: planGivenAt}
+	var tasks []PlanTask
+	var steps []PlanStep
+	for _, task := range []string{"a-c", "ab"} {
+		tasks = append(tasks, PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1,
+			BlockText: task, State: TaskWaiting})
+		for position := 1; position <= 2; position++ {
+			steps = append(steps, PlanStep{Issue: issue, Generation: 1, Task: task,
+				Position: position, Role: string(claim.RoleImplementer), Type: "implementation"})
+		}
+	}
+	putPlan(t, tx, v, tasks, steps)
+	var rows []PhaseRow
+	for _, place := range []StepPlace{
+		{Task: "a-c", Kind: PlaceStep, Place: 2},
+		{Task: "ab", Kind: PlaceStep, Place: 1},
+		{Task: "ab", Kind: PlaceStep, Place: 2},
+	} {
+		start := runStart(place, token, planGivenAt)
+		start.Entry = RunEntry{Entry: 7, Task: "Work."}
+		_, err := NewStore().StartRun(t.Context(), tx, taskOf(t, tx, issue, 1, place.Task).ID, place.TaskPlace(), start)
+		must(t, err)
+		rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: place.Task, StepPlace: place.Place})
+	}
+	runs, err := NewStore().EntryRuns(t.Context(), tx, []string{issue})
+	must(t, err)
+	for range 2 {
+		got, found := RoleEntryRun(runs, issue, claim.RoleImplementer)
+		if !found || got.Ref.Task().String() != "ab" || got.Ref.Position() != 2 {
+			t.Fatalf("the tied entry run = %+v, found %t; want task ab at place 2", got, found)
+		}
+		if row := RoleRowNow(rows, runs, issue, claim.RoleImplementer); row.StepTask != "ab" || row.StepPlace != 2 {
+			t.Fatalf("the row of tied run entries = %+v; want task ab at place 2", row)
+		}
+		slices.Reverse(runs)
+	}
+}
+
+// phaseRowsStore is a Store whose Phases answers rows for every issue, whose EntryRuns answers runs
+// and whose MergePullRequestRow answers no pull request, so a reader of an issue's phases rows can
+// be handed several rows of one role in any order, with the runs whose starts raised its entries.
+// Every other method is the embedded store's, nil here: a reader that calls one fails the test.
 type phaseRowsStore struct {
 	Store
 	rows []PhaseRow
+	runs []Run
 }
 
 func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
 	return s.rows, nil
 }
 
+func (s phaseRowsStore) EntryRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
+	return s.runs, nil
+}
+
+func (s phaseRowsStore) OpenRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
+	return slices.DeleteFunc(slices.Clone(s.runs), func(run Run) bool { return run.Mark != RunOpen }), nil
+}
+
+func (phaseRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]PullRequest, error) {
+	return nil, nil
+}
+
 func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
 	return nil, nil
 }
 
-// The idle view reads the role of a claim that runs no step (here a claim of no token, on an issue
-// of no running step) off its row now (PhaseRowOf), the row with the highest entry: its entry, and
-// whether it records a completion, whatever another row of the role holds. Here the tester's row on
-// entry 3 records none, between two rows on lower entries that do.
+// The idle view reads each claim's role off its row now (RoleRowNow, the row of the step of its
+// run of the highest entry) and that run (RoleEntryRun): its entry, and whether its row records a
+// completion, whatever another row of the role holds. Here the tester's run of step 3 raised entry
+// 3, and that step's row records none, between two rows of steps whose runs raised lower entries
+// that do.
 func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 1, Entry: 1, HandoffRecord: "test-1"},
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 3, Entry: 3},
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 2, HandoffRecord: "test-2"},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 1, HandoffRecord: "test-1"},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 3},
+		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 2, HandoffRecord: "test-2"},
+	}, runs: []Run{
+		entryRun(t, tx, "INFRA-12", 1, claim.RoleTester, 1),
+		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
+		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, Issue{Key: "INFRA-12", Phase: phase.Testing}, claims); err != nil {
+	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
+	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
 		t.Fatalf("FillIdleClaims: %v", err)
 	}
 	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted {
 		t.Fatalf("the tester's claim reads entry %d, completed %t; want entry 3, not completed: its row now", got.RowEntry, got.RowCompleted)
-	}
-}
-
-// Two tasks of a plan of several that each stand at a step of one role run them on claims of
-// their own (PlaceClaim): the idle view reads each claim's entry and completion off the row of the
-// step it runs (Issue.StepOfClaimAgent, RunningStep.RowOf), whatever the other task's row of the
-// role holds. Task a's tester row on entry 3 records its completion; task b's on entry 7, the
-// role's row now, records none.
-//
-// The fault it catches is each claim of the role read on the role's row now (its control:
-// FillIdleClaimsFrom reading PhaseRowOf for every claim, under which task a's tester reads task b's
-// entry 7, not completed, in place of its own entry 3, completed).
-func TestTheIdleClaimsOfTwoTasksOfOneRoleReadEachOwnStepsRow(t *testing.T) {
-	t.Parallel()
-	testerA, err := claim.AgentToken("legion", "INFRA-12", "tester")
-	if err != nil {
-		t.Fatal(err)
-	}
-	testerB, err := claim.AgentToken("legion", "INFRA-12", "tester-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := TaskPlace{Kind: PlaceStep, Position: 2}
-	issue := Issue{Key: "INFRA-12", Phase: phase.Testing, Generation: 1, ClaimsByTask: true, Running: []RunningStep{
-		{Task: "a", Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"},
-		{Task: "b", Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester-2", RunsAsAgent: "tester-2"},
-	}}
-	rows := []PhaseRow{
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Claim: testerA, Entry: 3, HandoffRecord: "test-a"},
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Claim: testerB, Entry: 7},
-	}
-	claims := []pods.IdleClaim{{Token: testerA, Role: claim.RoleTester}, {Token: testerB, Role: claim.RoleTester}}
-	if err := FillIdleClaimsFrom(context.Background(), taskRowsStore{}, nil, issue, rows, claims); err != nil {
-		t.Fatalf("FillIdleClaimsFrom: %v", err)
-	}
-	if got := claims[0]; got.RowEntry != 3 || !got.RowCompleted {
-		t.Errorf("task a's tester reads entry %d, completed %t; want entry 3, completed: its own step's row", got.RowEntry, got.RowCompleted)
-	}
-	if got := claims[1]; got.RowEntry != 7 || got.RowCompleted {
-		t.Errorf("task b's tester reads entry %d, completed %t; want entry 7, not completed: its own step's row", got.RowEntry, got.RowCompleted)
-	}
-}
-
-// A plan of one task still reads its running step's row, even when the task is named default.
-// A synthetic step of a run with no plan rows instead keeps the role-wide lookup. This isolates
-// both the tempting ClaimsByTask-only fix and an unconditional planned lookup for legacy runs.
-func TestTheIdleClaimsDistinguishAPlannedStepFromANoPlanRolesRow(t *testing.T) {
-	t.Parallel()
-	token, err := claim.AgentToken("legion", "INFRA-12", "tester")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := []PhaseRow{
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "default", StepPlace: 2, Entry: 3, HandoffRecord: "test"},
-		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "old-task", StepPlace: 3, Entry: 7},
-	}
-	for _, tc := range []struct {
-		name      string
-		planned   bool
-		entry     int64
-		completed bool
-	}{
-		{"a plan of one task", true, 3, true},
-		{"a run with no plan rows", false, 7, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := Issue{Key: "INFRA-12", Phase: phase.Testing}
-			if tc.planned {
-				issue.Running = []RunningStep{{Task: "default", Place: TaskPlace{Kind: PlaceStep, Position: 2},
-					Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"}}
-			} else {
-				issue.Running = RunningOf(issue, false, nil)
-			}
-			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleTester}}
-			if err := FillIdleClaims(context.Background(), phaseRowsStore{rows: rows}, nil, issue, claims); err != nil {
-				t.Fatal(err)
-			}
-			if got := claims[0]; got.RowEntry != tc.entry || got.RowCompleted != tc.completed {
-				t.Fatalf("the idle claim reads entry %d, completed %t; want entry %d, completed %t",
-					got.RowEntry, got.RowCompleted, tc.entry, tc.completed)
-			}
-		})
-	}
-}
-
-// A key that names no role yields no claim, as claim.NewToken refuses it, so a caller that reads
-// that refusal as "no claim of this key" keeps reading it. A deployment's role is any name of the
-// role grammar, so the name here is outside it.
-func TestWorkerClaimRefusesARoleThatIsNoRole(t *testing.T) {
-	t.Parallel()
-	if got, err := WorkerClaim("legion", "INFRA-12", claim.Role("Operator"), nil); err == nil {
-		t.Fatalf("WorkerClaim(Operator) = %q, want the refusal of a role that is no role", got)
 	}
 }
 
@@ -398,16 +410,17 @@ func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 	}
 }
 
-// WorkerClaimOf reads the same rule over a batched read of many issues' rows (Store.PhaseEntries):
-// the claim an entry names while it runs a step, the role's own token for an entry that runs none
-// and for an issue or role the read holds no entry of, each issue's entries its own.
-func TestWorkerClaimOfReadsTheRuleOverABatchedRead(t *testing.T) {
+// RunOfRole reads one rule over a batched read of many issues' open runs (Store.OpenRuns): the run
+// a role works on an issue, each issue's runs its own, the first in the order the read gives where
+// a role works two, and none for an issue or a role the read holds no run of.
+func TestRunOfRoleReadsTheRuleOverABatchedRead(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const keyed claim.Token = "legion-legion-infra-12-implementer"
-	entries := map[PhaseRole]PhaseEntry{
-		{Issue: "INFRA-12", Role: claim.RoleTester}:   {Entry: 4, Claim: keyed, StepTask: "t"},
-		{Issue: "INFRA-12", Role: claim.RoleReviewer}: {Entry: 5, Claim: keyed},
-		{Issue: "INFRA-13", Role: claim.RoleTester}:   {Entry: 2, Claim: "legion-legion-infra-13-tester", StepTask: "t"},
+	runs := []Run{
+		openRun(t, tx, "INFRA-12", 2, claim.RoleTester, keyed),
+		openRun(t, tx, "INFRA-12", 3, claim.RoleTester, "legion-legion-infra-12-tester"),
+		openRun(t, tx, "INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester"),
 	}
 	for _, tc := range []struct {
 		issue string
@@ -415,27 +428,55 @@ func TestWorkerClaimOfReadsTheRuleOverABatchedRead(t *testing.T) {
 		want  claim.Token
 	}{
 		{"INFRA-12", claim.RoleTester, keyed},
-		{"INFRA-12", claim.RoleReviewer, "legion-legion-infra-12-reviewer"},
-		{"INFRA-12", claim.RoleMerger, "legion-legion-infra-12-merger"},
+		{"INFRA-12", claim.RoleReviewer, ""},
 		{"INFRA-13", claim.RoleTester, "legion-legion-infra-13-tester"},
-		{"INFRA-14", claim.RoleTester, "legion-legion-infra-14-tester"},
+		{"INFRA-14", claim.RoleTester, ""},
 	} {
-		got, err := WorkerClaimOf("legion", tc.issue, tc.role, entries)
-		if err != nil || got != tc.want {
-			t.Errorf("WorkerClaimOf(%s, %s) = %q, %v; want %q", tc.issue, tc.role, got, err, tc.want)
+		run, works := RunOfRole(runs, tc.issue, tc.role)
+		if works != (tc.want != "") || run.Claim != tc.want {
+			t.Errorf("RunOfRole(%s, %s) = %q, %t; want %q", tc.issue, tc.role, run.Claim, works, tc.want)
 		}
 	}
 }
 
-// The worker of a step whose own row does not stand yet is the claim the step's entry will name
-// (StepWorkerAt over PlaceClaim), whether no row of the role stands for the step (NoRowOfTheStep)
-// or the role's row of no step does (RowOfNoStep: a row a new generation cleared, which keeps the
-// claim it named). The task's steps are `implementer reviewer implementer`, the third step's agent
-// implementer-2: its third step and its retro, which the agent of its last step of the type
-// implementation runs, are implementer-2's, and its first step is the implementer's own, whatever
-// claim the cleared row kept. Each cleared row's case names the fault it catches and the control
-// under which it fails, the other case passing.
-func TestTheWorkerOfAStepBeforeItsRowStandsIsTheClaimItsEntryWillName(t *testing.T) {
+// The role that works an issue at a phase is the role of the open run of its running step there:
+// at step, where the plan names the role, the role of the task whose run is open, whichever task
+// comes first; of the task asked where one is named; the role of the step the plan names where no
+// run there is open yet; and the phase's own role where no step runs at it.
+func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	issue := Issue{Key: "INFRA-12", Phase: phase.Step, Running: []RunningStep{
+		{Task: "s", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "linter", Phase: phase.Step},
+		{Task: "t", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step},
+	}}
+	open := []Run{openRun(t, tx, "INFRA-12", 2, "checker", "legion-legion-infra-12-checker")}
+	for _, tc := range []struct {
+		name string
+		runs []Run
+		task string
+		at   phase.Phase
+		want claim.Role
+	}{
+		{"the open run of the second task", open, "", phase.Step, "checker"},
+		{"the task asked, whose run is not open", open, "s", phase.Step, "linter"},
+		{"no open run, the first task's step the plan names", nil, "", phase.Step, "linter"},
+		{"a phase no step runs at", open, "", phase.Testing, claim.RoleTester},
+	} {
+		if got := issue.RunWorkerAt(tc.runs, tc.task, tc.at); got != tc.want {
+			t.Errorf("%s: RunWorkerAt(%q, %s) = %q, want %q", tc.name, tc.task, tc.at, got, tc.want)
+		}
+	}
+}
+
+// The claim a start runs a step on is chosen before any run of the step exists, by one rule
+// (StepRunClaim over the plan step StepOfPlace finds at the place): the token of the name of its
+// claim (PlaceAgents), or the role's own token where that name is "". The task's steps are
+// `implementer reviewer implementer`, the third step's agent implementer-2: its third step and its
+// retro, which the agent of its last step of the type implementation runs, start on
+// implementer-2's claim, and its first step on the implementer's own. No phases row plays a part,
+// a row a new generation cleared among them: the claim a row kept names no step's worker.
+func TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep(t *testing.T) {
 	t.Parallel()
 	const project, issue = "legion", "INFRA-12"
 	token := func(agent claim.Agent) claim.Token {
@@ -452,35 +493,24 @@ func TestTheWorkerOfAStepBeforeItsRowStandsIsTheClaimItsEntryWillName(t *testing
 		{Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 		{Task: "a", Position: 3, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 	}
-	cleared := func(kept claim.Token) PhaseRow {
-		return PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: kept, Entry: 4}
-	}
 	for _, tc := range []struct {
-		name  string
-		row   PhaseRow
-		found RowFound
-		at    TaskPlace
-		want  claim.Token
+		name string
+		at   TaskPlace
+		want claim.Token
 	}{
-		{"no row of a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a", StepPlace: 3}, NoRowOfTheStep,
-			TaskPlace{Kind: PlaceStep, Position: 3}, second},
-		{"no row of the retro after a numbered agent's step", PhaseRow{Role: claim.RoleImplementer, StepTask: "a"}, NoRowOfTheStep,
-			TaskPlace{Kind: PlaceRetro}, second},
-		// The fault: a row of no step read as the step's own row, which names the role's own token
-		// here. Its control: StepWorkerAt reading WorkerClaimOfRow for RowOfNoStep.
-		{"a cleared row of the role's own claim beside a numbered agent's step", cleared(""), RowOfNoStep,
-			TaskPlace{Kind: PlaceStep, Position: 3}, second},
-		// The fault: a read of the cleared row's raw Claim, which names implementer-2 here, where
-		// WorkerClaimOfRow reads no claim of a row of no step. Its control: StepWorkerAt answering
-		// row.Claim for RowOfNoStep where the row names one.
-		{"a cleared row of a numbered agent's claim beside the role's own step", cleared(second), RowOfNoStep,
-			TaskPlace{Kind: PlaceStep, Position: 1}, own},
+		{"a numbered agent's step", TaskPlace{Kind: PlaceStep, Position: 3}, second},
+		{"the retro after a numbered agent's step", TaskPlace{Kind: PlaceRetro}, second},
+		{"the role's own step", TaskPlace{Kind: PlaceStep, Position: 1}, own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := StepWorkerAt(project, issue, claim.RoleImplementer, tc.row, tc.found, tc.at, steps, false)
-			if err != nil || got != tc.want {
-				t.Fatalf("StepWorkerAt(%+v, found %d, at %+v) = %q, %v; want %q, the claim the step's entry will name", tc.row, tc.found, tc.at, got, err, tc.want)
+			step, planned := StepOfPlace(steps, tc.at)
+			got, err := StepRunClaim(project, issue, claim.RoleImplementer, step, planned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("the claim a start runs the step at %+v on = %q, want %q", tc.at, got, tc.want)
 			}
 		})
 	}

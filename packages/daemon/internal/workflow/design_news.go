@@ -468,7 +468,7 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 		owes = "owed " + strings.Join(owed, ", and ")
 	}
 	holder := "the holder of its phase"
-	switch role := phase.RoleFor(member.Phase); {
+	switch role := record.TodaysRole(member.Phase); {
 	case member.Architect == member.Issue:
 		holder = "its own architect"
 	case member.Architect != "":

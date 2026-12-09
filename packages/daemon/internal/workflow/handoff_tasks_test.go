@@ -20,7 +20,7 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 	branches := make([]string, len(tasks))
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for i, task := range tasks {
-			branch, err := records.AssignTaskBranch(t.Context(), tx, key, 1, task)
+			branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, 1, task))
 			if err != nil {
 				return err
 			}

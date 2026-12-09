@@ -64,7 +64,7 @@ func answeredDefect(t *testing.T, recorder *httptest.ResponseRecorder) defectAns
 }
 
 // setIssueColumns runs `update issues set <set> where key = $1` with args after the key: the
-// record written as a test needs it, past the workflow, as acceptPhase does.
+// record written as a test needs it, past the workflow.
 func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 	t.Helper()
 	if _, err := h.store.Pool().Exec(context.Background(), "update issues set "+set+" where key = $1", append([]any{key}, args...)...); err != nil {
@@ -81,8 +81,7 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 	t.Helper()
 	acceptPhase(t, h, statusRoot, phase.Merging)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger,
-			EntryTask: "Merge pull request #42.", Entry: 1}); err != nil {
+		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger}); err != nil {
 			return err
 		}
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: statusRoot, Repo: "acme/widgets",
@@ -90,6 +89,7 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 	}); err != nil {
 		t.Fatalf("stand %s at its merge: %v", statusRoot, err)
 	}
+	seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."})
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
 		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
 		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {
@@ -297,7 +297,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	t.Run("the owning architect's report naming a check that is a reason joins it", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'verifying', status = 'testing'")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 		reason := seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindCheck, Text: "check c-done failed",
 			Check: "c-done", Result: "result-7", ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
@@ -313,7 +313,9 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 	t.Run("the owning architect of a parent held before its retro records the defect", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'held', held_from = 'retro', hold_reason = $2", string(record.HoldForChildren))
+		setIssue(t, h, statusRoot, func(issue *record.Issue) {
+			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		})
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		if answer := answeredDefect(t, reportDefectAs(h, architect.grant(t), statusRoot, defectText, defectHead, "")); answer.State != "recorded" {
 			t.Fatalf("answer = %+v, want recorded", answer)
@@ -432,7 +434,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		h, _, _ := statusHarness(t)
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		grant := architect.grant(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'done', status = 'done'")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 		refused(t, reportDefectAs(h, grant, statusRoot, defectText, defectHead, ""), http.StatusConflict, "DEFECT_ISSUE_CLOSED")
 		if rows := defectRows(t, h, statusRoot); len(rows) != 0 {
 			t.Fatalf("defects = %+v, want none", rows)
@@ -498,7 +500,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	t.Run("the owning architect withdraws a request the controller made with its reason", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'verifying', status = 'testing'")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 		id := seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindRequest, Text: "issue.updated: todo",
 			Role: claim.RoleController, ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		request := strconv.FormatInt(id, 10)
@@ -579,7 +581,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 		t.Run("a "+string(kind)+" reason is refused DEFECT_IS_A_CHECK", func(t *testing.T) {
 			t.Parallel()
 			h, _, _ := statusHarness(t)
-			setIssueColumns(t, h, statusRoot, "phase = 'verifying', status = 'testing'")
+			setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 			// A check's reason names its deciding result, as the record requires of it.
 			reason := record.Defect{Issue: statusRoot, Generation: 1, Kind: kind, Text: "it failed", Check: "c-done",
 				ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)}
@@ -598,7 +600,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	t.Run("a defect a merged change carried is refused DEFECT_IN_MERGED_CHANGE", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'verifying', status = 'testing'")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 		id := seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindDefect, Text: defectText,
 			Role: claim.RoleMerger, Head: defectHead, ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -619,7 +621,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	t.Run("a request of a person is refused DEFECT_REQUEST_OF_A_PERSON", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
-		setIssueColumns(t, h, statusRoot, "phase = 'verifying', status = 'testing'")
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Phase, issue.Status = phase.Verifying, "testing" })
 		id := seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindRequest, Text: "issue.updated: todo",
 			Role: record.RequesterPerson, ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
@@ -653,19 +655,21 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		at       phase.Phase
-		set      string
+		set      func(*record.Issue)
 		reporter claim.Role
 	}{
 		{at: phase.Retro, reporter: claim.RoleImplementer},
-		{at: phase.Verifying, set: "phase = 'verifying', status = 'testing', merger_completion_owed = true", reporter: claim.RoleMerger},
+		{at: phase.Verifying, set: func(issue *record.Issue) {
+			issue.Phase, issue.Status, issue.MergerCompletionOwed = phase.Verifying, "testing", true
+		}, reporter: claim.RoleMerger},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			t.Parallel()
 			h, _, _ := statusHarness(t)
-			if tc.set == "" {
+			if tc.set == nil {
 				acceptPhase(t, h, statusRoot, tc.at)
 			} else {
-				setIssueColumns(t, h, statusRoot, tc.set)
+				setIssue(t, h, statusRoot, tc.set)
 			}
 			reportedAt := time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)
 			var ids []int64

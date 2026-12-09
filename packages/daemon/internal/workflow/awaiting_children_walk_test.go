@@ -93,29 +93,26 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	}
 }
 
-// A held start comes back to the place of its phase on the walk, and the walk's line may hold
-// none: the start is kept apart from the plan's rows (record.ChildrenWait). LEGION-208 waits
-// holding the start of planning on the plan `implementer reviewer`, whose line holds no planning.
-// The return refuses to move its task with the error that names the phase its line does not hold
-// (noPlaceOfStart); it does not read the miss as the place of a task at no act.
+// A return refuses a held start whose phase has no place on the task's line. The plan and its
+// reviewing task are valid; only the wait passed to ReturnFromChildren is inconsistent. Supplying
+// that input directly reaches the defensive guard without asking the seed to certify it.
 func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := cwSeedWaiting(t, pool, cwParent, phase.Planning)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	root := cwSeedParentOn(t, pool, cwParent, phase.Reviewing, 42, func() {
+		seedStepsPlan(t, pool, cwParent, 1, "implementer", "reviewer")
+	})
+	root.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "Plan the parent.", Reason: "its child was open", Since: cwAt})
 
 	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		return engine.ReturnFromChildren(ctx, tx, root)
 	})
-	const want = "move task a of LEGION-208 to planning: its line [implementing reviewing retro merging] holds no such phase"
-	if err == nil || err.Error() != want {
-		t.Fatalf("the return of %s holding planning on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	if err == nil {
+		t.Fatalf("the return of %s holding planning on `implementer reviewer` answered no error, want it refused", root.Key)
 	}
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	assertOutboxKinds(t, pool, []string{})
 }
 
 // A held reviewing that comes back on an open pull request returns to the first step of the walk
@@ -124,21 +121,22 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 // task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
 // the return's own task, and clears the handoff the checker reported for its last round, as a
 // transition into its step clears it. Nobody else is started, and the architect is told nothing:
-// the parent waits on no sign_off. The fault is a role read from the phase alone (RoleFor), which
+// the parent waits on no sign_off. The fault is a role read from the phase alone, which
 // names none at step, so nothing would start and the architect would be told the walk holds no
 // step after the implementer's.
 func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	})
 	seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: deploymentChecker, Claim: "checker-claim", HandoffCommit: "head", Verdict: "pass", Summary: "All clear."})
 
 	returnsFromChildren(t, pool, engine, cwParent)
 
 	assertWalksAt(t, pool, engine, cwParent, phase.Step, stepPlace(2))
-	if got := issueOf(t, pool, engine, cwParent).WorkerAt(phase.Step); got != deploymentChecker {
+	if got := workerAt(t, pool, engine, cwParent, phase.Step); got != deploymentChecker {
 		t.Fatalf("the running role after the return = %q, want the checker", got)
 	}
 	starts := roleStartsOf(t, pool, cwParent, deploymentChecker)

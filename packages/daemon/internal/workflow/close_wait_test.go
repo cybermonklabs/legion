@@ -69,8 +69,8 @@ func (r *waitRig) fact(fact intake.Fact) intake.Result {
 // and its open pull request #42 from legion/LEGION-208 into main at headOne.
 func (r *waitRig) seedRoot(at phase.Phase, status string) {
 	r.t.Helper()
-	seedIssue(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
+	seedAt(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}, at)
 	seedTreeLifecycle(r.t, r.pool, waitRoot)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
@@ -82,8 +82,8 @@ func (r *waitRig) seedRoot(at phase.Phase, status string) {
 func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	parent := waitRoot
-	seedIssue(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: key, Parent: &parent, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V", LastDispatchSeq: 1})
+	seedAt(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: key, Parent: &parent, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V", LastDispatchSeq: 1}, at)
 	if at == phase.Merging {
 		seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: headTwo})
 		seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: waitChildNumber,
@@ -550,8 +550,8 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
-			seedIssue(t, rig.pool, record.Issue{Key: own, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: own, Project: "LEGION",
-				Title: own, Phase: tc.stands, Generation: 1, Status: tc.status, DispatchStatus: tc.status, Rank: "W", LastDispatchSeq: 1})
+			seedAt(t, rig.pool, record.Issue{Key: own, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: own, Project: "LEGION",
+				Title: own, Phase: tc.stands, Generation: 1, Status: tc.status, DispatchStatus: tc.status, Rank: "W", LastDispatchSeq: 1}, tc.stands)
 			rig.mergeRoot()
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: own, Status: tc.status}}, passing("c-after", waitRootMerge)))
 			if !tc.holds {
@@ -681,8 +681,8 @@ func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	until := rig.now.Add(time.Hour)
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")
@@ -743,8 +743,8 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Merging, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, phase.Merging)
 	seedTreeLifecycle(t, rig.pool, waitRoot)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot,
 		Base: "main", HeadSHA: headOne, MergeSHA: waitRootMerge, Failing: []string{}})
@@ -800,6 +800,24 @@ func (r *waitRig) laterMerge() {
 // close stays unread and is read again. A read that names the newest merge decides it.
 func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	t.Parallel()
+	t.Run("C23_recorded_merge_changes_during_collection", func(t *testing.T) {
+		rig := newWaitRig(t, claim.RoleTester)
+		mergedRoot(t, rig)
+		inFlight := answerOf(waitRoot, nil, noResult("c-after", waitChildMerge))
+		inFlight.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitChildMerge}}
+		readAt := rig.now.Add(time.Minute)
+		rig.laterMerge()
+		rig.now = readAt.Add(time.Second)
+		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: readAt, Answer: &inFlight})
+		if wait := rig.stored(waitRoot); wait.Unread == nil || productionCheck(t, rig.pool, waitRoot) != nil {
+			t.Fatalf("an in-flight proof for %s authorized the new recorded merge %s: %+v", waitRootMerge, waitLaterMerge, wait)
+		}
+		inFlight.MergeAncestry[0].RecordedMerge = waitLaterMerge
+		rig.read(waitRoot, inFlight)
+		if check := rig.check(waitRoot); check.MergeSHA != waitLaterMerge || !check.Open() {
+			t.Fatalf("fresh proof for the new recorded merge opened %+v, want its normal check", check)
+		}
+	})
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
@@ -821,7 +839,10 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 // A check Dispatch answers unknown because it could not place a result, or could not make a read,
 // is read again on the backoff (D4): the read queues one more read, due a minute on, and the same
 // answer read again queues the next one further out, as long after the read as the answer has
-// stood. A check with no result waits for evidence, so its read queues no read again.
+// stood. So is such a check at a later merge, one the record does not name, that the read's
+// ancestry proves holds the recorded merge (record.MergeAncestry): the read counts, and the stored
+// wait holds Dispatch's unknown, not an unread read. A check with no result waits for evidence, so
+// its read queues no read again.
 func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
@@ -844,6 +865,37 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 				t.Fatalf("close_read rows after the same answer again = %+v, want one due more than a minute after %s", again, rig.now)
 			}
 		})
+		t.Run("proved later basis "+reason, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.ranOut(waitRoot, "close_read")
+			unknown := answerOf(waitRoot, nil, check("c-after", waitLaterMerge, dispatch.PassStandsUnknown, reason))
+			unknown.MergeAncestry = []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}
+			counted := func(after string) {
+				t.Helper()
+				wait := rig.stored(waitRoot)
+				if wait.Unread != nil || len(wait.Checks) != 1 || wait.Checks[0].ID != "c-after" || wait.Checks[0].When != dispatch.CheckAfterMerge ||
+					wait.Checks[0].Answer != dispatch.PassStandsUnknown || wait.Checks[0].Reason != reason {
+					t.Fatalf("the stored wait after %s: unread %+v, checks %+v; want the read counted at %s, which holds %s, and c-after unknown for %s",
+						after, wait.Unread, wait.Checks, waitLaterMerge, waitRootMerge, reason)
+				}
+			}
+			rig.read(waitRoot, unknown)
+			counted("the proved unknown answer")
+			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(rows) != 1 || !rows[0].nextAt.Equal(rig.now.Add(time.Minute)) {
+				t.Fatalf("close_read rows after the proved unknown answer = %+v, want one due a minute after %s", rows, rig.now)
+			}
+			rig.ranOut(waitRoot, "close_read")
+			rig.now = rows[0].nextAt
+			rig.read(waitRoot, unknown)
+			counted("the same proved answer again")
+			again := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
+			if len(again) != 1 || again[0].nextAt.Sub(rig.now) <= time.Minute {
+				t.Fatalf("close_read rows after the same proved answer again = %+v, want one due more than a minute after %s", again, rig.now)
+			}
+		})
 	}
 	t.Run("no result", func(t *testing.T) {
 		rig := newWaitRig(t, "")
@@ -857,12 +909,9 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 	})
 }
 
-// After a second merge, the production check recorded for the earlier merge decides nothing: the
-// production term reads earlier_merge, and the close waits. A reason waits too, so the read opens
-// no check of the newest merge, which would stand in the term's place. The merger's completion of
-// the merged generation has not landed, so that reason starts no next change yet (changeDue) and
-// the issue stands where this case reads it.
-func TestAProductionCheckOfAnEarlierMergeDecidesNothing(t *testing.T) {
+// A pass for an earlier merge does not replace the newest merge's check. A reason holds the
+// newest check from opening. The merger still owes completion, so the reason starts no change.
+func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Merging, "retro")
@@ -873,8 +922,9 @@ func TestAProductionCheckOfAnEarlierMergeDecidesNothing(t *testing.T) {
 	rig.laterMerge()
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionEarlierMerge {
-		t.Fatalf("the stored wait's production check = %+v, want earlier_merge", stored.Production)
+	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionOpening ||
+		stored.Production.MergeSHA != waitLaterMerge || len(stored.ProductionChecks) != 0 {
+		t.Fatalf("stored production wait = %+v, want a check of the newest merge to open, without relisting the earlier pass", stored)
 	}
 }
 

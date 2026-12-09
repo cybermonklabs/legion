@@ -38,18 +38,19 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 // ownTaskIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose plan
 // holds task b, `implementer tester`, running at the step of at, and task a, `implementer tester`,
 // which needs b and waits, so a is the task that merges and b is not. Each step is its own agent's:
-// b's implementer-2 and test-c, a's implementer and tester. a took the issue's own branch, whose pull
+// b's implementer-2 and tester-2, a's implementer and tester. a took the issue's own branch, whose pull
 // request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
 // ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
-// of its own head. The phases row of each step of b up to at names b's agent of it, as b's entries
-// wrote them. It answers the engine the test drives, returnEngine; each agent is named on its
-// plan step (seedTasks).
+// of its own head. The phases row of each step of b up to at names b's agent of it, and each such
+// step ran under that agent's claim, its start raising the role's entry 1 on its run (b's
+// entries), the step at at open and the earlier one ended. It answers the engine the test drives,
+// returnEngine; each agent is named on its plan step (seedTasks).
 func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, needs: []string{"b"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "test-c"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester-2"}, state: record.TaskWaiting})
 	step := 1
 	if at == phase.Testing {
 		step = 2
@@ -57,15 +58,17 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 				return err
 			}
 		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
-	for i, agent := range []claim.Agent{"implementer-2", "test-c"}[:step] {
+	for i, agent := range []claim.Agent{"implementer-2", "tester-2"}[:step] {
 		role := []claim.Role{claim.RoleImplementer, claim.RoleTester}[i]
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, agent), StepTask: "b", StepPlace: i + 1, Entry: 1})
+		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, agent), StepTask: "b", StepPlace: i + 1})
+		seedRunAt(t, pool, root.Key, root.Generation, place, agentClaim(t, root.Key, agent), record.RunEntry{Entry: 1}, stepClock, i+1 == step)
 	}
 	for _, row := range []struct {
 		number       int
@@ -76,6 +79,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
 			Base: "main", HeadSHA: row.head, ConflictingHead: row.head, Failing: []string{}, MergeForward: &asked})
 	}
+	standAsRows(t, pool, root.Key)
 	return returnEngine()
 }
 
@@ -98,7 +102,8 @@ func ownTaskPullRequest(t *testing.T, pool *pgxpool.Pool, task string) record.Pu
 	t.Helper()
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, "LEGION-208", task)
+		records := record.NewStore()
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, task))
 		return err
 	})
 	if pr == nil {
@@ -180,6 +185,8 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 		pool := migratedPool(t)
 		ask := ownTaskAsk(phase.Testing)
 		engine := ownTaskIssue(t, pool, phase.Testing, ask)
+		seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
 
 		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "test-c"), Launch: 1})
 
@@ -240,20 +247,27 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 }
 
 // The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
-// claim the role's phases row names: LEGION-208's task b stands at its tester's step, whose agent
-// is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds the
-// tester (ownTaskIssue); the tester's phases row runs b's step and names no claim, as the entry of
-// a step no completion of it followed leaves it. The failure of test-c holds b, and the owner's
-// retry starts test-c again and holds it for the merge: one hold, to test-c, naming #45.
+// claim the role's phases row now names: LEGION-208's task b stands at its tester's step, whose
+// agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
+// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later row of
+// a's tester step, on entry 2, is the role's row now (record.PhaseRowOf): a's tester is the role's
+// own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
+// starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
+// holds it for the merge: one hold, to test-c, naming #45.
 //
-// The fault it catches is a hold addressed by the role's phases row (its control: holdOf reading
-// the worker on the tester's step with no plan, stepWorker(…, nil, …), under which the hold goes to
-// the tester's own claim, which works no step of b).
+// The fault it catches is the worker of b's step read from the role's row now, a's row, in place of
+// b's own (its controls: holdOf reading the role's worker, e.stepWorker(ctx, tx, s.issue, worker,
+// workers), in place of e.scopeWorkerOf(ctx, tx, s, worker, workers), under which the hold goes to
+// the tester's own claim, which works no step of b, and the holds differ; and claimWorksOn reading
+// e.workerClaim in place of e.scopeWorkerOf, under which the failure of test-c is no failure of b's
+// worker, so b is not held).
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
+	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))
@@ -277,6 +291,9 @@ func TestALeaveClearsTheMergeForwardOfEachTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
+	if at := issuePhase(t, pool); at != phase.Testing {
+		t.Fatalf("the issue before its leave stands in %s, want testing", at)
+	}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")

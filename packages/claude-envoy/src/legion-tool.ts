@@ -46,12 +46,10 @@ export interface LegionToolRuntime {
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
-  /** What a completion by `role` reports beside its summary for the claim's step, at the step's
-   * phase and on its branch, with its pull request (`findHandoffReport` with the pane's
-   * environment and Dispatch), as `PhaseOpRuntime.handoffReport` says. */
+  /** The daemon supplies the completion phase; the delivered task supplies its working copy. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
-  /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
   readonly branchHead: PhaseOpRuntime["branchHead"]
+  readonly onWaitDeclared?: (id: string) => void | Promise<void>
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -75,6 +73,7 @@ export async function executeLegionTool(
       build: BUILD,
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
+      ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },
@@ -90,10 +89,17 @@ export async function executeLegionTool(
 export async function answerLegionTool(
   runtime: LegionToolRuntime,
   args: Record<string, unknown>,
-  hooks: { readonly updateAnswered: () => void | Promise<void> },
+  hooks: {
+    readonly updateAnswered: () => void | Promise<void>
+    readonly waitDeclared?: (id: string) => void | Promise<void>
+  },
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const answer = await executeLegionTool(runtime, args, signal)
+  const answer = await executeLegionTool(
+    { ...runtime, ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }) },
+    args,
+    signal,
+  )
   if (args["op"] === "ready_for_update") await hooks.updateAnswered()
   return answer
 }

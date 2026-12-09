@@ -250,13 +250,7 @@ type IdleDecision struct {
 	// (record.IssueSuspend). It is never set with Release.
 	Close bool
 	Hold  IdleHold
-	// Claims is the live claims a release or a close suspends, each by its token beside the role it
-	// holds (store.ReleasedClaim), in the order the view read them: the claim token a release or a
-	// close stops, so a role that holds two claims — a numbered agent `<role>-<n>` of it beside the
-	// role's own claim, or the agents two tasks of a plan of several tasks name for it
-	// (record.WorkerClaim) — has an entry for each, and each stop and release row names its own
-	// claim (record.SuperviseClaimNamed) rather than the role's own token alone. A pod no claim owns
-	// has none, as it has no role.
+	// Claims lists every live claim suspended by the release or close, including keyed agents.
 	Claims []store.ReleasedClaim
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the
@@ -448,12 +442,8 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
 	// a claim reported would hold the pod until the issue left its phase.
 	open := IdleOpenSteps(view)
-	var rows []record.PhaseRow
-	if len(open) > 0 {
-		rows = idlePhaseRows(view)
-	}
 	for _, c := range view.Claims {
-		if !c.Live() || !idlePhaseOpenOn(view, open, rows, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
+		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
 			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
 			continue
 		}
@@ -677,9 +667,7 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	return IdleDecision{Close: true, Claims: claims}
 }
 
-// liveReleaseClaims is each live claim of view's pod (pods.IdleClaim.Live), by its token beside
-// the role it holds, in the order the view read them: the claims a release (IdleRelease) or a
-// close (leftPodStops) suspends (IdleDecision.Claims).
+// liveReleaseClaims lists live claims in the snapshot's order.
 func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 	var live []store.ReleasedClaim
 	for _, c := range view.Claims {
@@ -870,60 +858,13 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
 }
 
-// IdleStepWorker is the claim of the worker of step, one of IdleOpenSteps of view, by the one rule
-// of the worker of a running step (record.StepWorkerOfRunning) over the issue's phases rows the
-// view reads (pods.IdleView.Phases, idlePhaseRows): the claim step's own row names where it
-// stands, and otherwise the claim step runs as (record.RunningStep.RunsAsAgent: on a plan of
-// several tasks the agent the plan names for step, whatever its name; the owner's for its step and
-// its retro). byAgent is whether the plan holds several tasks (pods.RunningRow.ByTask), where the
-// agent of a step can hold a claim of another role than the step's. The idle release's reminder
-// hold (idlePhaseOpen) and the workspace check's claim (internal/daemon's checkClaim) read it
-// alike.
-func IdleStepWorker(view pods.IdleView, step record.RunningStep) (claim.Token, bool, error) {
-	worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, idlePhaseRows(view))
-	return worker, idleClaimsByTask(view), err
-}
-
-// idlePhaseRows is the issue's phases rows as the view reads them (pods.IdleView.Phases), each
-// with what the worker of a step is read from (record.StepWorkerOfRunning): its role, the claim it
-// names, the step it runs and its entry.
-func idlePhaseRows(view pods.IdleView) []record.PhaseRow {
-	rows := make([]record.PhaseRow, len(view.Phases))
-	for i, p := range view.Phases {
-		rows[i] = record.PhaseRow{Issue: view.Issue, Role: p.Role, Claim: p.Claim, StepTask: p.StepTask, StepPlace: p.StepPlace, Entry: p.Entry}
-	}
-	return rows
-}
-
-// idleClaimsByTask is whether the plan of the view's run holds several tasks, as its running rows
-// say (pods.RunningRow.ByTask, which every row of one run holds alike, record.IssueStanding).
-func idleClaimsByTask(view pods.IdleView) bool {
-	return len(view.Running) > 0 && view.Running[0].ByTask
-}
-
-// idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
-// current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
-// supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
-// of each open step is IdleStepWorker's, over the view's rows read once; where the plan holds one
-// task or none, only a claim of the step's role is its worker. A reminder due on another claim of
-// that role holds no pod. A retro after a close arms the reminder too (api's owedBy owes "the retro
-// after the close of <KEY>"), but its issue is done, so it has no step that takes work
-// (OpenStepsOf) and its reminder holds no pod: its agent is released once its turn ends, for a
-// message to its role to wake it.
+// idlePhaseOpen compares the claim's canonical work projection with an open step of this task.
 func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleClaim) bool {
-	return idlePhaseOpenOn(view, open, idlePhaseRows(view), c)
-}
-
-// idlePhaseOpenOn is idlePhaseOpen over the full phases rows already read for the decision, so
-// the release converts the view's rows once rather than once for every live claim.
-func idlePhaseOpenOn(view pods.IdleView, open []record.RunningStep, rows []record.PhaseRow, c pods.IdleClaim) bool {
-	if c.ServingGeneration != view.Generation || len(open) == 0 {
+	if c.ServingGeneration != view.Generation || c.WorkTask == "" {
 		return false
 	}
-	byAgent := idleClaimsByTask(view)
 	for _, step := range open {
-		worker, err := record.StepWorkerOfRunning(view.Project, view.Issue, step, rows)
-		if err == nil && (byAgent || step.Role == c.Role) && worker == c.Token {
+		if step.Task == c.WorkTask && step.Role == c.WorkRole && step.Phase == c.WorkPhase {
 			return true
 		}
 	}

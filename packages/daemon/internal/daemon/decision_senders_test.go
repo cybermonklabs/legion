@@ -43,29 +43,30 @@ var ruleAskers = map[string]string{
 }
 
 // storedTaskReaders is every function of the three packages that may read the task a phase entry
-// stored when it was raised (record.PhaseRow.EntryTask), with why that read sends no person's
-// review of a design document.
+// stored when it was raised (readsStoredTask: a phase worker's on the run its start opened,
+// record.RunEntry.Task, and the architect's on its phases row, record.PhaseRow.EntryTask), with why
+// that read sends no person's review of a design document.
 var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).sendOwedEntry": "a phase worker's entry, whose task its transition composed from the " +
 		"phase (workflow's task and Engine.ResumeTask) and which names no person's review; a root architect's entry is sent by " +
 		"workflow.Engine.SendArchitectStart, which sends none of it",
-	senderModule + "workflow.entryWork": "StopForChildren reads only a phase worker's entry for the held start; " +
+	"(*" + senderModule + "workflow.Engine).entryWork": "StopForChildren reads only a phase worker's entry for the held start; " +
 		"acceptance uses a separate builder and no architect entry with a person's answered wait comes through here",
-	"(*" + senderModule + "workflow.Engine).enter": "the raise of an entry, which writes the task its caller composed and reads it " +
-		"back only to add a reviewer's round sentences (workflow.namingTheReviewRound) and hand that text to its caller; for a root " +
-		"architect's entry the caller (workflow.Engine.EnterArchitect) keeps the entry's number alone, and a resume's entry is " +
-		"rendered again from its wait at each send (workflow.Engine.SendArchitectStart)",
-	senderModule + "workflow.reviewedCommitStays": "it reads only whether the reviewer's row holds an entry's task, to decide " +
+	"(*" + senderModule + "workflow.Engine).enter": "the raise of a root architect's entry, which writes the task its caller " +
+		"composed on the architect's row and reads it back only to hand it to its caller, which (workflow.Engine.EnterArchitect) " +
+		"keeps the entry's number alone, and a resume's entry is rendered again from its wait at each send " +
+		"(workflow.Engine.SendArchitectStart); a phase worker's raise writes its task on the run it starts and reads none back",
+	senderModule + "workflow.reviewedCommitStays": "it reads only whether the reviewer's run holds an entry's task, to decide " +
 		"whether a review moves the commit the reviewer read, and sends no text",
-	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
+	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's run holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
-	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's row holds an entry's task, the " +
+	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's run holds an entry's task, the " +
 		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
 		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",
-	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
-		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
-		"of a design document",
+	senderModule + "workflow.roundEntry": "it reads only whether the reviewer's run holds an entry's task, to name that " +
+		"entry's number in a reviewer's round sentences (workflow.namingTheReviewRound); it sends no stored text, and a " +
+		"reviewer's task names no person's review of a design document",
 }
 
 // envoyPublishes are the functions that hand a message to Envoy, each as go/types names it: the
@@ -194,15 +195,17 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow the rows of keptLoopReaders.
 //
 // A task a phase entry stored when it was raised is held to more as well: a function that reads
-// record.PhaseRow.EntryTask can send a text rendered at the raise, and no call it makes at the send
-// can ask the predicate about what that text already says. The resume renders a person's review
-// into its architect's entry (workflow.Engine.ResumeAwaitedRoot), so a send of that stored text
-// again names the review whether or not the person's word has moved since, which is how the
-// sweep's send of a lost resume's start named a changes request the person's approval had
-// superseded. The resume still writes that text, which this release never sends, for the release
-// a rollback past contract entry 20261125181104 returns to (record.PhaseRow.EntryTask says so), so
-// the text is there for a new sender to read. Such a function passes only where storedTaskReaders
-// names it, with why its read sends no person's review.
+// one (readsStoredTask: a phase worker's on the run its start opened, record.RunEntry.Task, and the
+// architect's on its phases row, record.PhaseRow.EntryTask) can send a text rendered at the raise,
+// and no call it makes at the send can ask the predicate about what that text already says. The
+// resume renders a person's review into its architect's entry (workflow.Engine.ResumeAwaitedRoot),
+// so a send of that stored text again names the review whether or not the person's word has moved
+// since, which is how the sweep's send of a lost resume's start named a changes request the
+// person's approval had superseded. The resume still writes that text, which this release never
+// sends, for the release a rollback past contract entry 20261125181104 returns to
+// (record.PhaseRow.EntryTask says so), so the text is there for a new sender to read. Such a
+// function passes only where storedTaskReaders names it, with why its read sends no person's
+// review.
 //
 // And the changes-request rule (classify.ReviewSuperseded) is asked by the predicate and by the
 // one reading of an approval request alone (ruleAskers), so the guards the predicate holds, which
@@ -279,7 +282,7 @@ func TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord(t *testing.T) {
 			why, named := storedTaskReaders[f.name]
 			t.Logf("reader of a stored task %s (%s), at %s: %s", f.short(), f.at, strings.Join(f.storedTasks, ", "), why)
 			if !named {
-				t.Errorf("%s (%s) reads the task a phase entry stored when it was raised (record.PhaseRow.EntryTask, at %s): that text was "+
+				t.Errorf("%s (%s) reads the task a phase entry stored when it was raised (record.RunEntry.Task or record.PhaseRow.EntryTask, at %s): that text was "+
 					"rendered at the raise, and the resume of a root a person answered renders the person's review into its architect's "+
 					"entry (workflow.Engine.ResumeAwaitedRoot), so sent again it names that review whether or not the person's word has "+
 					"moved since. Send what the task was built from, which the send renders (record.PhaseRow.EntryAwaiting), or name the "+
@@ -369,8 +372,8 @@ type decisionFunc struct {
 	phrases   []string
 	calls     []string // the FullName of every function the body calls or names
 	keptLoops []keptLoop
-	// storedTasks are the positions where the body reads record.PhaseRow.EntryTask, a task an
-	// entry stored when it was raised.
+	// storedTasks are the positions where the body reads a task an entry stored when it was
+	// raised (readsStoredTask).
 	storedTasks []string
 	// queuesResume is whether the body writes a record.SuperviseRequest that carries a person's
 	// answered wait, whose task the daemon renders at each send (resumeSend).
@@ -648,7 +651,7 @@ func readDecisionFunc(pkg *checkedPackage, fn *ast.FuncDecl) *decisionFunc {
 					f.calls = append(f.calls, resumeSend)
 				}
 			}
-			if sel, ok := node.(*ast.SelectorExpr); ok && !written[sel] && sel.Sel.Name == "EntryTask" && isRecordType(info.TypeOf(sel.X), "PhaseRow") {
+			if sel, ok := node.(*ast.SelectorExpr); ok && !written[sel] && readsStoredTask(info, sel) {
 				f.storedTasks = append(f.storedTasks, pkg.pos(sel))
 			}
 			if call, ok := node.(*ast.CallExpr); ok && publishesNotice(info, call) {
@@ -833,6 +836,20 @@ func isRecordType(typ types.Type, name string) bool {
 	}
 	named, ok := typ.(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == senderModule+"record" && named.Obj().Name() == name
+}
+
+// readsStoredTask is whether sel reads the task a phase entry stored when it was raised: a phase
+// worker's, on the run its start opened (record.RunEntry.Task, where every reader of a worker's
+// entry reads it), or the architect's, on its own phases row (record.PhaseRow.EntryTask), since the
+// architect runs no step.
+func readsStoredTask(info *types.Info, sel *ast.SelectorExpr) bool {
+	switch sel.Sel.Name {
+	case "Task":
+		return isRecordType(info.TypeOf(sel.X), "RunEntry")
+	case "EntryTask":
+		return isRecordType(info.TypeOf(sel.X), "PhaseRow")
+	}
+	return false
 }
 
 // setsField is whether the struct literal lit names field among its keys.

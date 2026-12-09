@@ -103,9 +103,11 @@ func (r SlotRule) OrMain() SlotRule {
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
 // step, where a role of the deployment works; and held, which is reached here only where the
-// record names no earlier phase for the hold (StandsAt). It also lists accepting, retro and
-// merging, which require a live binding (KeepsSlotAt). Every other phase holds none, including
-// verifying, where a merged issue's close waits for its checks and for the issues beneath it;
+// record names no earlier phase for the hold (StandsAt): a hold an earlier release left with no
+// phase, whose origin the step-run upgrade keeps unknown (PlanTask.HoldOriginUnknown), never read
+// as admitted. It also lists accepting, retro and merging, which require a live binding
+// (KeepsSlotAt). Every other phase holds none, including verifying, where a merged issue's close
+// waits for its checks and for the issues beneath it;
 // done, which has finished; and awaiting_children, a parent waiting on its open children, which
 // work under slots of their own. A step after accepting whose phase keeps a slot waits for one
 // (workflow.StartOrOwe).

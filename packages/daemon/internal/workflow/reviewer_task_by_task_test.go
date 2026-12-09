@@ -14,11 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords is a record.Store holding one issue, the plan of its run and its phases rows: what a
-// reader of the round of one task of the issue reads (Issue, Plan, Phases). Every other method is
-// the embedded store's, nil here: a reader that calls one fails the test.
+// taskRecords holds the report snapshot under test and a transaction that minted its runs.
 type taskRecords struct {
 	record.Store
+	tx    pgx.Tx
 	issue *record.Issue
 	plan  *record.StoredPlan
 	rows  []record.PhaseRow
@@ -34,6 +33,42 @@ func (s taskRecords) Plan(context.Context, pgx.Tx, string, uint64) (*record.Stor
 
 func (s taskRecords) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
 	return s.rows, nil
+}
+
+func (s taskRecords) EntryRuns(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.Store.EntryRuns(ctx, s.tx, issues)
+}
+
+func (s taskRecords) OpenRuns(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.Store.OpenRuns(ctx, s.tx, issues)
+}
+
+func (s taskRecords) RunOfClaim(ctx context.Context, _ pgx.Tx, issue string, generation uint64, token claim.Token) (record.Run, bool, error) {
+	return s.Store.RunOfClaim(ctx, s.tx, issue, generation, token)
+}
+
+func (s taskRecords) LastRunOfRole(ctx context.Context, _ pgx.Tx, issue string, generation uint64, task string, role claim.Role) (record.Run, bool, error) {
+	return s.Store.LastRunOfRole(ctx, s.tx, issue, generation, task, role)
+}
+
+func (s taskRecords) RunOfEntry(ctx context.Context, _ pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
+	return s.Store.RunOfEntry(ctx, s.tx, issue, generation, token, role, entry)
+}
+
+func (s taskRecords) LatestRun(ctx context.Context, _ pgx.Tx, issue string, place record.StepPlace) (record.Run, bool, error) {
+	return s.Store.LatestRun(ctx, s.tx, issue, place)
+}
+
+func (s taskRecords) Run(ctx context.Context, _ pgx.Tx, ref record.StepRef) (record.Run, bool, error) {
+	return s.Store.Run(ctx, s.tx, ref)
+}
+
+func (s taskRecords) PullRequestRowOfRun(ctx context.Context, _ pgx.Tx, ref record.StepRef) (*record.PullRequest, error) {
+	return s.Store.PullRequestRowOfRun(ctx, s.tx, ref)
+}
+
+func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.Store.Runs(ctx, s.tx, issues)
 }
 
 // roundKey is the issue of the tests of a review round read by task.
@@ -73,14 +108,14 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 		Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1), "b": roundSteps("b", 2), "c": roundSteps("c", 3)},
 	}
 	at, hold := issuePhaseOfTasks(walksOf(roundKey, stored))
-	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1, ClaimsByTask: true}
+	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1}
 	var running []pods.RunningRow
 	for _, task := range stored.Tasks[:2] {
 		step := stored.Steps[task.Task][task.Place.Position-1]
 		running = append(running, pods.RunningRow{Task: task.Task, Kind: record.PlaceStep, Position: task.Place.Position, Role: step.Role,
-			Agent: string(step.Agent), At: step.Position, ByTask: true})
+			Agent: string(step.Agent), At: step.Position})
 	}
-	issue.Running = record.RunningOf(issue, true, running)
+	issue.Running = record.RunningOf(record.PhaseCopy{Phase: at, Hold: hold}, true, running)
 	return issue, stored
 }
 
@@ -132,7 +167,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := roundIssue(t, tc.aAt, tc.bAt)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: stored, rows: rows}, roundKey, &tc.start)
+			got, err := ReviewerTask(context.Background(), nil, taskRecordsAt(t, issue, stored, rows), roundKey, &tc.start)
 			if err != nil {
 				t.Fatalf("ReviewerTask: %v", err)
 			}
@@ -151,7 +186,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 		{"a plan of one task", &record.StoredPlan{
 			Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(3)}},
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
-		}, []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("a", 4, 2, "head-later")}, reviewround.Sentences("head-later", 2)},
+		}, []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("a", 4, 2, "head-later")}, reviewround.Sentences("head-a", 1)},
 		{"a run with no plan rows", nil, []record.PhaseRow{reviewer(defaultTask, 5, 2, "head-x"), reviewer(defaultTask, 5, 1, "head-y")},
 			reviewround.Sentences("head-x", 2)},
 	} {
@@ -162,8 +197,8 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 			if tc.stored != nil {
 				running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer", Agent: "reviewer", At: 3}}
 			}
-			issue.Running = record.RunningOf(issue, tc.stored != nil, running)
-			got, err := ReviewerTask(context.Background(), nil, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, roundKey, &own)
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, tc.stored != nil, running)
+			got, err := ReviewerTask(context.Background(), nil, taskRecordsAt(t, issue, tc.stored, tc.rows), roundKey, &own)
 			if err != nil {
 				t.Fatalf("ReviewerTask: %v", err)
 			}

@@ -18,43 +18,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots, the phases rows and the queued
-// supervise rows Stranded reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the runs and the queued supervise rows
+// Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
-	phases        map[string][]record.PhaseRow
+	runs          []record.Run
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
 	roleRunCalls  int
 	roleRunsCalls int
 }
 
-// Issues is the fixture's issues as the store reads them. Where the fixture names no running
-// steps, RunningOf derives the one step of its phase with no plan rows, at the phase and the hold
+// Issues is the fixture's issues as the store reads them: each has no plan rows, so one that names
+// no running steps reads the one step of its phase (record.RunningOf), at the phase and the hold
 // the test left it with.
 func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	issues := make([]record.Issue, len(s.issues))
 	for i, issue := range s.issues {
 		if issue.Running == nil {
-			issue.Running = record.RunningOf(issue, false, nil)
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, false, nil)
 		}
 		issues[i] = issue
 	}
 	return issues, nil
 }
 
-// StoppedStep is the store's answer for the fixture's issues, none of which a stop of its task
-// holds: no step a stop ended.
-func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (record.RunningStep, bool, error) {
+// StoppedStep is the store's answer for the fixture's issues, none of whose tasks a stop holds: no
+// step a stop ended.
+func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, string) (record.RunningStep, bool, error) {
 	return record.RunningStep{}, false, nil
 }
 
-// PhasesOf is the fixture's full phases rows, keyed by issue. A fixture that gives none has
-// issues with no plan rows, whose worker of each role is the role's own claim.
-func (s *strandedStore) PhasesOf(context.Context, pgx.Tx, []string) (map[string][]record.PhaseRow, error) {
-	return s.phases, nil
+// OpenRuns is the fixture's open runs, read from a store by the test that gives them (a StepRef is
+// built only by a read of the store); a fixture that gives none has issues whose worker of each
+// role is the role's own claim.
+func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs, nil
+}
+
+// Runs is the latest run of each place Stranded reads its claims' steps from (record.Store.Runs):
+// each of the fixture's runs is open, and so the latest of its place, so it is OpenRuns' answer.
+func (s *strandedStore) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
+	return s.OpenRuns(ctx, tx, issues)
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
@@ -200,13 +207,14 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 }
 
-// Two claims of the tester's role on an issue at testing, both failed: the claim the tester's
-// phases row names while it runs the plan's step, an agent that started as the implementer, and
-// the tester's own claim. Only the step's worker is a worker a start of the phase brings back, so
-// only it is stranded; the other works nothing.
+// Two claims of the tester's role on an issue at testing, both failed: the claim of the open run
+// of the tester's step, an agent that started as the implementer, and the tester's own claim. Only
+// the step's worker is a worker a start of the phase brings back, so only it is stranded; the other
+// works nothing.
 func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
+	issue.Running = []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: claim.RoleTester, Phase: phase.Testing}}
 	keyedToken, err := claim.NewToken("legion", "LEGION-1", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -217,9 +225,7 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	s := &strandedStore{
 		issues: []record.Issue{issue},
 		slots:  slotsOf("LEGION-1"),
-		phases: map[string][]record.PhaseRow{
-			"LEGION-1": {{Issue: "LEGION-1", Role: claim.RoleTester, Entry: 1, Claim: keyedToken, StepTask: "task-1", StepPlace: 1}},
-		},
+		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
 	}
 	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
@@ -233,6 +239,27 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	if !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
 		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
 	}
+}
+
+// strandedRuns is the open runs of key as the store reads them once its tester's step, step 2 of a
+// plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun, over key
+// recorded as strandedIssue records it).
+func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token) []record.Run {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := strandedIssue(key, key, phase.Testing)
+	issue.Generation = generation
+	seedIssue(t, pool, issue)
+	seedStepRun(t, pool, key, generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, token)
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		runs, err = record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		return err
+	})
+	if len(runs) != 1 || runs[0].Claim != token || runs[0].Role != claim.RoleTester {
+		t.Fatalf("the open runs of %s = %+v, want the tester's run under %s", key, runs, token)
+	}
+	return runs
 }
 
 // Each claim nothing will wake is named, and every claim something will still wake, or that
@@ -317,8 +344,8 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		// A finished phase's worker is started again only when its phase comes.
 		strandedClaim(t, "LEGION-1", "LEGION-1", claim.RolePlanner, supervise.StateSuspended),
 		suspendedArchitect,
-		// A failed sub-architect the operator started, and one on a child in accepting, where
-		// phase.RoleFor gives the tree's architect, not the sub-architect.
+		// A failed sub-architect the operator started, and one on a child in accepting, whose
+		// step's role on today's line (record.TodaysRole) is the tree's architect, not the sub-architect.
 		strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-1", "LEGION-12", claim.RoleArchitect, supervise.StateFailed),
 		retro,
@@ -488,84 +515,5 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 	}
 	if store.roleRunCalls != 0 || store.roleRunsCalls != 3 {
 		t.Fatalf("role-run reads = %d single and %d batches, want 0 single and 3 bounded batches", store.roleRunCalls, store.roleRunsCalls)
-	}
-}
-
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, Stranded judges each claim
-// against its own step's worker (worksItsRolesStep, record.StepWorkerOfRunning) and not against the
-// role's phases row:
-//   - when both tasks run and impl-b fails (while the role's own claim also stands failed), impl-b
-//     alone is reported stranded;
-//   - when only task b runs and both impl-a and impl-b stand failed, impl-b alone is reported
-//     stranded and a's impl-a is not.
-//
-// The fault it catches is worksItsRolesStep reading the role's row now. Replace its
-// record.StepWorkerOfRunning call with record.WorkerClaim on the same full rows and the step's
-// role: subtest 1 then misses impl-b and subtest 2 reports impl-a instead of impl-b.
-func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-1"
-	implA, err := claim.AgentToken("legion", key, "impl-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	implB, err := claim.AgentToken("legion", key, "impl-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	failedOf := func(token claim.Token) supervise.Claim {
-		c := strandedClaim(t, key, key, claim.RoleImplementer, supervise.StateFailed)
-		c.Token = token
-		return c
-	}
-	stepA := record.RunningStep{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-a", RunsAsAgent: "impl-a"}
-	stepB := record.RunningStep{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-		Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "impl-b", RunsAsAgent: "impl-b"}
-	phases := map[string][]record.PhaseRow{
-		key: {{Issue: key, Role: claim.RoleImplementer, Entry: 2, Claim: implA, StepTask: "a", StepPlace: 1}},
-	}
-
-	for _, tc := range []struct {
-		name    string
-		running []record.RunningStep
-		claims  []supervise.Claim
-		want    []claim.Token
-	}{
-		{
-			name:    "both tasks run and task b's agent fails beside the role's own claim",
-			running: []record.RunningStep{stepA, stepB},
-			claims:  []supervise.Claim{failedOf(implB), strandedClaim(t, key, key, claim.RoleImplementer, supervise.StateFailed)},
-			want:    []claim.Token{implB},
-		},
-		{
-			name:    "only task b runs and both agents fail while the role's row names task a's",
-			running: []record.RunningStep{stepB},
-			claims:  []supervise.Claim{failedOf(implA), failedOf(implB)},
-			want:    []claim.Token{implB},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := strandedIssue(key, key, phase.Implementing)
-			issue.Running = tc.running
-			issue.ClaimsByTask = true
-			saved := make(map[claim.Token]supervise.Claim, len(tc.claims))
-			for _, c := range tc.claims {
-				saved[c.Token] = c
-			}
-			s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), phases: phases, claims: saved}
-			got, err := Stranded(context.Background(), nil, s, "LEGION", nil, tc.claims, nil, strandedNow)
-			if err != nil {
-				t.Fatalf("Stranded: %v", err)
-			}
-			var tokens []claim.Token
-			for _, c := range got {
-				tokens = append(tokens, c.Token)
-			}
-			if !slices.Equal(tokens, tc.want) {
-				t.Fatalf("stranded tokens = %v, want %v", tokens, tc.want)
-			}
-		})
 	}
 }

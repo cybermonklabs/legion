@@ -71,13 +71,13 @@ func lateChangesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 }
 
-// seedLateIssue seeds LEGION-208 in ph with status, at generation 1, with its reviewer's, tester's
-// and implementer's rows and each of rows, and pr as the pull request of its branch when pr is not
-// nil.
+// seedLateIssue seeds LEGION-208 in ph (seedAt) with status, at generation 1, with its reviewer's,
+// tester's and implementer's rows and each of rows, and pr as the pull request of its branch when
+// pr is not nil.
 func seedLateIssue(t *testing.T, pool *pgxpool.Pool, ph phase.Phase, status string, pr *record.PullRequest, rows ...record.PhaseRow) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1}, ph)
 	for _, row := range append([]record.PhaseRow{
 		{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"},
 		{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"},
@@ -261,11 +261,11 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	}
 }
 
-// A deciding review submitted before the entry the reviewer's row stands at was raised
-// (record.PhaseRow.EntryRaisedAt) is a review of an earlier round, and decides nothing of the round
+// A deciding review submitted before the entry the reviewer's run stands at was raised, the start
+// of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
 // that stands, however late it is applied - a webhook redelivered late, or a message the intake
 // gave up on and replayed: a person's by that time alone, and the review App's when its footer also
-// names an entry other than the row's (intake.PullRequestReview.LegionEntry). It is dropped before
+// names an entry other than the run's (intake.PullRequestReview.LegionEntry). It is dropped before
 // anything is written, so the round records no refusal of it either, even where its footer names
 // a head that is no longer the pull request's. Here round 1 (entry 1) ended undecided at the head
 // it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
@@ -309,9 +309,11 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			// Round 2's entry, raised when the issue came back into reviewing at the same head.
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 2,
-				EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: raised})
+			// Round 2's entry, raised on the reviewer's run when the issue came back into reviewing
+			// at the same head.
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
+			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
+				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."}, raised)
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			if tc.decides == "" {
 				lateChangesNothing(t, pool, apply, "late-review", tc.review)
@@ -323,46 +325,6 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			apply("review", tc.review)
 			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
 				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
-			}
-		})
-	}
-}
-
-// A deciding review no newer than ReviewSeen writes nothing in a later round, refusal included,
-// even when its footer names a stale head or no head (RefusesRound would otherwise record
-// RefusedAtThisHead on the reviewer's row before seeReview drops it). A person's newer review in
-// that round still decides as today.
-func TestASeenReviewWritesNoRefusalInALaterRound(t *testing.T) {
-	t.Parallel()
-	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{name: "a footer naming an earlier head", body: reviewBody("ship it", headOne)},
-		{name: "a footer naming no head", body: reviewBody("ship it", "not-a-sha")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedLateIssue(t, pool, phase.Reviewing, "needs_review", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
-				Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo, HeadUpdatedAt: raised, Failing: []string{},
-				ReviewSeen: record.ReviewOrder{ID: 11, SubmittedAt: raised}})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 2,
-				EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: raised})
-			seedClaimSession(t, pool, claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer)), "ses-reviewer")
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-			lateChangesNothing(t, pool, apply, "seen-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11,
-				SubmittedAt: raised, State: "approved", CommitID: headTwo, Author: testReviewApp, Body: tc.body, ReadFromList: true})
-			if row := reviewerRow(t, pool); row.Decision != nil {
-				t.Fatalf("round 2's reviewer row after a seen review = %+v, want no decision and no refusal", *row.Decision)
-			}
-
-			apply("person-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12,
-				SubmittedAt: raised.Add(time.Minute), State: "changes_requested", CommitID: headTwo,
-				Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"})
-			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "changes_requested" || !row.Decision.Person {
-				t.Fatalf("round 2's reviewer row after a person's newer review = %+v, want changes_requested by a person", row.Decision)
 			}
 		})
 	}
@@ -454,7 +416,7 @@ func latePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	var got *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		got, err = record.NewStore().MergePullRequest(t.Context(), tx, "LEGION-208")
+		got, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		return err
 	})
 	if got == nil {

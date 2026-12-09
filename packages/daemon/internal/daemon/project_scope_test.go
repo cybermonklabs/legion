@@ -235,7 +235,7 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 			of("OTHERPROJECT", "OTHERPROJECT-2", "OTHERPROJECT-1", "in_progress", phase.Implementing),
 			queued("OTHERPROJECT", "OTHERPROJECT-3"),
 		} {
-			if err := raw.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, raw, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -533,15 +533,19 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	})
 	t.Run("DropUnfencedCheckWakes", func(t *testing.T) {
 		unfenced := func(key string) record.OutboxRow {
-			return mustOutboxRow(t, key, record.CheckWakeDue{Look: 1, Reason: "an earlier release's wake"}, now)
+			return mustOutboxRow(t, key, record.CheckWakeDue{Look: 1, OpenedAt: now, Reason: "an earlier release's wake"}, now)
 		}
 		seed(t, unfenced("OTHERPROJECT-10"))
 		before := rowsOf(t, "OTHERPROJECT-10")
-		write(t, func(tx pgx.Tx) error { return records.DropUnfencedCheckWakes(ctx, tx, "OTHERPROJECT-10") })
+		write(t, func(tx pgx.Tx) error {
+			return records.DropUnfencedCheckWakes(ctx, tx, record.ProductionCheck{Issue: "OTHERPROJECT-10", OpenedAt: now})
+		})
 		refused(t, record.OutboxKindCheckWake, "OTHERPROJECT-10", before)
 		seed(t, unfenced("LEGION-10"))
 		seed(t, mustOutboxRow(t, "LEGION-10", record.CheckWakeDue{Look: 1, WakeAt: now.Add(time.Hour), Reason: "this release's wake"}, now))
-		write(t, func(tx pgx.Tx) error { return records.DropUnfencedCheckWakes(ctx, tx, "LEGION-10") })
+		write(t, func(tx pgx.Tx) error {
+			return records.DropUnfencedCheckWakes(ctx, tx, record.ProductionCheck{Issue: "LEGION-10", OpenedAt: now})
+		})
 		if got := rowsOf(t, "LEGION-10"); len(got) != 1 {
 			t.Errorf("the project's own rows keyed LEGION-10 after the drop = %q, want the wake that names its time alone", got)
 		}
@@ -639,7 +643,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			issue record.Issue
 			pr    record.PullRequest
 		}{{ownIssue, ownPR}, {theirIssue, theirPR}} {
-			if err := raw.PutIssue(ctx, tx, seed.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, raw, seed.issue, phase.Merging); err != nil {
 				return err
 			}
 			if err := raw.PutPullRequest(ctx, tx, seed.pr); err != nil {
@@ -665,7 +669,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		if theirs, err = raw.Issue(ctx, tx, theirIssue.Key); err != nil {
 			return err
 		}
-		if check, err = raw.ProductionCheck(ctx, tx, theirIssue.Key); err != nil {
+		if check, err = raw.NewestProductionCheck(ctx, tx, theirIssue.Key); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `select count(*) from outbox where issue = $1`, theirIssue.Key).Scan(&rows)
@@ -722,8 +726,11 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		t.Helper()
 		var refusal *intake.Refusal
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1})
+			entry, err := raw.OpenStep(ctx, tx, "LEGION-1")
+			if err != nil {
+				return err
+			}
+			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
 			return err
 		}); err != nil {
 			t.Fatalf("judge the sign-off of LEGION-1: %v", err)
@@ -733,7 +740,16 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
 		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
 	}
-	if _, err := pool.Exec(ctx, "update issues set phase = $2, status = 'done', dispatch_status = 'done' where key = $1", "OTHR-2", string(phase.Done)); err != nil {
+	// OTHR-2 closes as its own daemon's merge leaves it: done, on the rows its run wrote (seedIssueAt).
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		resting, err := raw.Issue(ctx, tx, "OTHR-2")
+		if err != nil || resting == nil {
+			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		}
+		resting.Status, resting.DispatchStatus = "done", "done"
+		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
+		return err
+	}); err != nil {
 		t.Fatalf("close OTHR-2: %v", err)
 	}
 	if refusal := judged(); refusal != nil {

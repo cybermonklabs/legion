@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,9 +21,9 @@ import (
 const deploymentChecker claim.Role = "checker"
 
 // standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a running at step
-// 2, so the running role read with the issue is the checker. It answers the issue as the store
-// reads it.
+// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
+// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
+// issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
@@ -33,10 +32,7 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 	}
 	seedIssue(t, pool, issue)
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", string(deploymentChecker))
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a",
-			record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-	})
+	seedAt(t, pool, issue, issue.Phase)
 	issue.Running = checkerRunning(issue)
 	return issue
 }
@@ -45,7 +41,8 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 // reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
 // task a.
 func checkerRunning(issue record.Issue) []record.RunningStep {
-	return record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
+	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
+		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
 // An issue whose running step is of a role the deployment defines stands at step, which no role
@@ -132,9 +129,10 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 			})
 
 			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-				rig := newWakeRig(t)
-				standAtStep(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
+				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
+				})
 				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
 
 				rig.apply("settled", settlement("head1", "build"))

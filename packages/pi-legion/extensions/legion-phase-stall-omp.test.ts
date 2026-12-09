@@ -13,8 +13,8 @@ import {
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
-  type Cleanup,
   call,
+  type Cleanup,
   deleteRelayCapturingStreams,
   type LegionPane,
   type LegionPaneOptions,
@@ -324,6 +324,8 @@ const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
 interface StallRecord {
   /** The phase STALL-2 stands in. */
   phase: LegionPhase;
+  /** The phase of the claim's current or latest run, where the record names one. */
+  completionPhase?: LegionPhase;
 }
 
 /**
@@ -654,7 +656,13 @@ async function stallPane(
         // STALL-2's as the stand-in's record holds it now; nothing of this pane asks for the whole
         // project body.
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {
-          const issue = { ...STALL_STATE.issues["STALL-2"], phase: record.phase };
+          const issue = {
+            ...STALL_STATE.issues["STALL-2"],
+            phase: record.phase,
+            ...(record.completionPhase === undefined
+              ? {}
+              : { completionPhase: record.completionPhase }),
+          };
           // A real clock, deliberately: the reader is a real Oh My Pi process, whose own clock
           // decides whether an answer this late is inside any bound it reads with.
           return Bun.sleep(RECORD_ANSWER_MS).then(() => Response.json(issue));
@@ -867,7 +875,8 @@ test.skipIf(skip)(
         .map((request) => request.path)
         .filter(
           (path) =>
-            path.startsWith("/api/v1/issues/STALL-2/handoffs") || path.startsWith("/api/v1/handoffs/")
+            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
+            path.startsWith("/api/v1/handoffs/")
         )
     ).toEqual(["/api/v1/issues/STALL-2/handoffs", `/api/v1/handoffs/${STALL_RECORD.id}`]);
     expect(pane.completions()).toEqual([
@@ -1549,7 +1558,7 @@ test.skipIf(skip)(
         NEVER,
       ],
       {
-        record: { phase: "testing" },
+        record: { phase: "testing", completionPhase: "implementing" },
         complete: refuseNotCurrentPhase,
         env: QUICK_LIMITS,
         settledWhen: SETTLED_WITH_NO_WAKE,
@@ -2276,6 +2285,100 @@ test.skipIf(skip)(
       expect(wake).toBeGreaterThan(300_000);
       expect(wake).toBeLessThanOrEqual(900_000);
     }
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a real declaration stays quiet across a daemon prompt until real Envoy news ends the wait",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const delay = 300;
+    let wait: LegionOwed["wait"];
+    const news: Record<string, unknown>[] = [];
+    const pane = await stallPane(
+      setup(),
+      [
+        [
+          call("legion", {
+            op: "declare_wait",
+            waiting_on: "the check result",
+            wake_at: "2030-01-01T13:00:00Z",
+          }),
+        ],
+        [{ type: "text", text: "The check has not finished." }],
+        [{ type: "text", text: "The daemon prompt changes no work." }],
+        [{ type: "text", text: "The check result arrived." }],
+        COMPLETE,
+        [{ type: "text", text: "The work is complete." }],
+        NEVER,
+      ],
+      {
+        env: {
+          LEGION_STALL_REMINDER_MS: String(delay),
+          LEGION_STALL_RESUME_MS: String(delay),
+        },
+        settledWhen: SETTLED_WITH_NO_WAKE,
+        answer: (url, body) => {
+          if (url.pathname === "/legion/v1/claims/wait") {
+            expect(body.waitingOn).toBe("the check result");
+            const declared = new Date();
+            wait = {
+              id: "real-host-wait",
+              issue: "STALL-2",
+              generation: 1,
+              task: "default",
+              kind: "step",
+              position: 2,
+              attempt: 1,
+              claim: String(body.claimToken),
+              waitingOn: String(body.waitingOn),
+              declaredAt: declared.toISOString(),
+              wakeAt: new Date(declared.getTime() + 3_600_000).toISOString(),
+              takenEntry: 1,
+            };
+            return Response.json({ wait });
+          }
+          if (url.pathname === OWED_ROUTE && wait !== undefined) {
+            return Response.json({ owes: true, work: STALL_WORK, wait });
+          }
+          if (url.pathname === "/legion/v1/claims/wait-news") {
+            news.push(body);
+            expect(body.waitId).toBe("real-host-wait");
+            wait = undefined;
+            return Response.json({ ended: true });
+          }
+          return undefined;
+        },
+        prompt: [
+          "Implement STALL-2.",
+          async () => {
+            // Fake timers cannot advance the clock in the real omp child process.
+            await Bun.sleep(3 * delay);
+            expect(news).toEqual([]);
+            return "Daemon status prompt: continue only the work already given.";
+          },
+          async (scene) => {
+            // This quiet-interval proof must span the child's real reminder delay.
+            await Bun.sleep(3 * delay);
+            expect(news).toEqual([]);
+            await scene.roleMessage("The check result is ready.");
+          },
+        ],
+      }
+    );
+    const quietTurns = pane
+      .turns()
+      .filter((turn) => !userText(turn).includes("The check result is ready."));
+    // The real declaration's tool result and the daemon prompt cause three model requests.
+    // An ordinary reminder during either quiet interval adds another and fails this assertion.
+    expect(quietTurns).toHaveLength(3);
+    expect(news).toHaveLength(1);
+    expect(typeof news[0]?.deliveryKey).toBe("string");
+    expect(
+      pane.turns().some((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+    ).toBe(true);
+    expect(pane.completions()).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );

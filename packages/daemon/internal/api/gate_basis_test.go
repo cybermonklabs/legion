@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -202,21 +203,24 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at, and takes the record
-// away when the test ends.
+// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
+// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
+// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-			Title: basisP, Phase: at, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("record %s in %s: %v", basisP, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
+		Title: basisP, Status: "in_progress",
+	}, at)
 	t.Cleanup(func() {
-		if _, err := h.store.Pool().Exec(context.Background(), "delete from issues where key = $1", basisP); err != nil {
-			t.Errorf("take the record of %s away: %v", basisP, err)
+		for _, statement := range []string{
+			"delete from issues where key = $1",
+			"delete from issue_plans where issue = $1",
+			"delete from step_starts where issue = $1",
+		} {
+			if _, err := h.store.Pool().Exec(context.Background(), statement, basisP); err != nil {
+				t.Errorf("take the record of %s away: %v", basisP, err)
+			}
 		}
 	})
 }
@@ -757,9 +761,7 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam,
 	}).Handler
 	seedTree(t, h, basisR)
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set generation = 1 where key = $1", basisR); err != nil {
-		t.Fatalf("record %s at generation 1: %v", basisR, err)
-	}
+	setIssue(t, h, basisR, func(issue *record.Issue) { issue.Generation = 1 })
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 

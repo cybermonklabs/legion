@@ -18,10 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// noTx is a transaction that runs no statement, the one a pure test's store.TransactWith begins
-// (noTxPool), so that a reader that logs on its commit (logOnCommit) runs over records held in
-// memory. Every statement method is the embedded interface's, nil here: a reader that runs one
-// fails the test.
+// noTx is a transaction that runs no statement, the one a test's store.TransactWith begins
+// (noTxPool). The fixture's record readers use their own transaction. Every statement method
+// is the embedded interface's, nil here: a reader that uses the outer transaction fails the test.
 type noTx struct{ pgx.Tx }
 
 func (noTx) Commit(context.Context) error   { return nil }
@@ -32,9 +31,9 @@ type noTxPool struct{}
 
 func (noTxPool) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) { return noTx{}, nil }
 
-// startRecords is taskRecords that also answers run for the run of any claim (RoleRun), holds no
-// pull request (TaskPullRequestRows) and keeps each row a start writes in queued (Enqueue,
-// EnqueueStart): what a ready worker's start and the send of an owed entry read and write.
+// startRecords is taskRecords that also answers run for the run of any claim (RoleRun) and
+// keeps each row a start writes in queued (Enqueue, EnqueueStart): what a ready worker's
+// start and the send of an owed entry read and write.
 type startRecords struct {
 	taskRecords
 	run    record.RoleRun
@@ -43,10 +42,6 @@ type startRecords struct {
 
 func (s startRecords) RoleRun(context.Context, pgx.Tx, claim.Token, record.Issue, claim.Role) (record.RoleRun, error) {
 	return s.run, nil
-}
-
-func (s startRecords) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]record.PullRequest, error) {
-	return nil, nil
 }
 
 func (s startRecords) Enqueue(_ context.Context, _ pgx.Tx, row record.OutboxRow) error {
@@ -84,19 +79,17 @@ func oneQueuedStart(t *testing.T, rows []record.OutboxRow) record.SuperviseReque
 	return start
 }
 
-// The ready of a reviewer level with its entry is given its phase's resume task naming the round of
-// its own step's task (readyWorkerTask): where claims go by task, at the phase the copy of that task
-// stands in, with the reviewer's row where that task stands (taskReviewer), as a reviewer's start
-// queued without its round names it (ReviewerTask); never at the phase the issue stands in, the
-// phase of whichever running task comes first in today's order. On roundKey's plan (roundIssue),
-// a's reviewer reviewed head-a at entry 1, which its claim was given, and b's reviewer-2 head-b at
-// entry 2. With both tasks at their reviewer's step the ready of a's reviewer names head-a and
-// entry 1, and it still does with b back at its tester's step, where the issue stands in testing.
-// A plan of one task names the round at the issue's phase, as before.
+// The ready of a reviewer level with its entry is given its phase's resume task naming the round
+// of its stored run's task (readyWorkerTask): at that task's own phase and reviewer's report row,
+// as a reviewer's start queued without its round names it (ReviewerTask); never at the issue's
+// aggregate phase or another task's round. On roundKey's plan (roundIssue), a's reviewer reviewed
+// head-a at entry 1, which its claim was given, and b's reviewer-2 head-b at entry 2. With both
+// tasks at their reviewer's step, a's ready names head-a and entry 1, and it still does with b back
+// at its tester's step, where the issue stands in testing. A plan of one task names that task's
+// own round too.
 //
-// The fault it catches is the round named at the phase the issue stands in (its control:
-// readyWorkerTask's `if scope.walk.ClaimsByTask {` read as `if false {`, under which the ready
-// of a's reviewer while b tests names none for both).
+// Reading the round at the issue's phase instead of the reviewer's task would name no round for
+// a's ready while b tests.
 func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	token := agentClaim(t, roundKey, "reviewer")
@@ -109,18 +102,21 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 	ready := func(t *testing.T, issue record.Issue, stored *record.StoredPlan) record.SuperviseRequest {
 		t.Helper()
 		var queued []record.OutboxRow
-		records := startRecords{taskRecords: taskRecords{issue: &issue, plan: stored, rows: rows}, run: level, queued: &queued}
+		records := startRecords{taskRecords: taskRecordsAt(t, issue, stored, rows), run: level, queued: &queued}
 		e := New(records, Config{}, slog.New(slog.DiscardHandler))
 		inNoTx(t, func(ctx context.Context, tx pgx.Tx) error {
-			workers := stepWorkers{issue: roundKey, project: "legion", rows: rows}
-			scope, stepped, works, err := readyStepOf(issue, stored, claim.RoleReviewer, token, workers)
+			runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			scope, stepped, works, err := readyStepOf(issue, records.plan, claim.RoleReviewer, token, runs)
 			if err != nil {
 				return err
 			}
 			if !stepped || !works {
 				t.Fatalf("a's reviewer ready selects a step %t and works it %t, want both", stepped, works)
 			}
-			return e.readyWorkerTask(ctx, tx, issue, scope, intake.ClaimReady{Issue: roundKey, Role: claim.RoleReviewer, Launch: 2}, token, workers)
+			return e.readyWorkerTask(ctx, tx, issue, scope, intake.ClaimReady{Issue: roundKey, Role: claim.RoleReviewer, Launch: 2}, token, rows)
 		})
 		return oneQueuedStart(t, queued)
 	}
@@ -150,7 +146,7 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
 		}
 		issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1, Tree: roundKey}
-		issue.Running = record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
+		issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
 			Agent: "reviewer", At: 3}})
 		start := ready(t, issue, stored)
 		round := reviewround.Sentences("head-a", 1)

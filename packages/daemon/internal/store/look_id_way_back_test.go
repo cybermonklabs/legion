@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The way back of the release whose look report gives its look id, the last paragraph of the
@@ -41,9 +42,7 @@ import (
 //
 // docs/kubernetes.md carries the same block under "Rolling back the release whose look report gives
 // its look id", and internal/textcheck's TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide holds
-// the two to one text. This file reads the header alone, so the guide stays out of this package's
-// CI filter: a test that read the guide would start the whole daemon Go lane on an edit of the
-// guide alone.
+// the two to one text. This file reads the header alone.
 func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -80,8 +79,7 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 		{"OTHER-301", "OTHER", "OTHER-300", phase.Implementing, "in_progress", false},
 	} {
 		issue := record.Issue{Key: fixture.key, Project: fixture.project, Tree: fixture.tree, Repo: "acme/widgets",
-			GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "look id", Phase: fixture.phase, Generation: 3,
-			Status: fixture.status}
+			GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "look id", Generation: 3, Status: fixture.status}
 		check := record.ProductionCheck{Issue: fixture.key, Project: fixture.project, Tree: fixture.tree, Repo: "acme/widgets",
 			Number: 42, MergeSHA: "merge", OpenedAt: opened, BoundAt: opened.Add(14 * 24 * time.Hour), Role: claim.RoleTester,
 			Looks: 2, LookOpen: true, LastWakeKind: "merge", LookID: "LOOKIDOF" + strings.ReplaceAll(fixture.key, "-", ""),
@@ -90,7 +88,7 @@ func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t
 			check.LookOpen, check.ClosedAt, check.Outcome = false, &closed, record.CheckRecorded
 		}
 		if err := Transact(ctx, s.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := record.NewStore().PutIssue(ctx, tx, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), issue, fixture.phase); err != nil {
 				return err
 			}
 			return record.NewStore().PutProductionCheck(ctx, tx, check)

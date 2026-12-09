@@ -71,7 +71,7 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 // attempt 1), and stands up the executor, which applies the end of each join through the real
 // workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
 // rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
-// took. No step is named an agent, so no step waits for one.
+// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -83,19 +83,19 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	}})
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api}
 	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())}
-	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)
+	steps = record.NameAgents(nil, nil, nil, steps)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := rig.records.PutPlan(ctx, tx, v, rows, steps); err != nil {
 			return err
 		}
 		for _, task := range tasks {
-			if _, err := rig.records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.id); err != nil {
+			if _, err := rig.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id)); err != nil {
 				return err
 			}
-			if err := rig.records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, task.id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
 			if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.id, time.Now()); err != nil {
@@ -106,6 +106,7 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	}); err != nil {
 		t.Fatalf("store the plan of %s: %v", issue.Key, err)
 	}
+	putOutboxIssue(t, rig.pool, rig.records, taskBranchIssue)
 	return rig
 }
 

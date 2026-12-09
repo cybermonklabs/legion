@@ -1669,11 +1669,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// Tell each open step's worker, then the root architect. Keep the claim and its news record's
-	// name (RunsAsAgent) together: another task of the same role may own the role's row now.
-	// StepWorkerOfRunning uses the approved-news holder's rule (record.PhaseHolder), on full rows
-	// including StepPlace. addressRoles deduplicates shared claims. OpenStepsOf excludes held
-	// steps and the architect's accepting step.
+	// Keep each open step's claim and news identity together. A shared claim is told once.
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
 		return err
@@ -1682,7 +1678,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	for i, member := range members {
 		memberKeys[i] = member.Key
 	}
-	rows, err := e.store.PhasesOf(ctx, tx, memberKeys)
+	runs, err := e.store.OpenRuns(ctx, tx, memberKeys)
 	if err != nil {
 		return err
 	}
@@ -1692,17 +1688,20 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
 			to := roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent}
-			if to.claim, err = record.StepWorkerOfRunning(project, member.Key, running, rows[member.Key]); err != nil {
+			if to.worker, err = StepWorker(project, member.Key, running, runs); err != nil {
 				if err := unnamable(to, err); err != nil {
 					return err
 				}
 				continue
 			}
+			if to.agent != "" {
+				to.agent = tokenAgent(to.worker)
+			}
 			recipients = append(recipients, to)
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients, unnamable, nil)
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients, unnamable, runs)
 	if err != nil {
 		return err
 	}

@@ -257,6 +257,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 // come back then, in the registration's own fact and with no daemon restart. A later pass starts
 // none of them again. On 2026-11-23 INFRA-3118's members waited from 18:30:41Z to 20:33:51Z.
 func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -284,6 +285,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 // brings the members back as it always has, and the registration after it starts none of them
 // again. It passes before and after the change.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -306,6 +308,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 // waits. Once the cleanup has confirmed, the promotion opens the tree's next epoch and brings the
 // members back.
 func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, true)
@@ -313,6 +316,12 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	// start a lease hid from finishFencedStarts through the close does: it stands for the start the
 	// promotion would make (workflow.StartFor), and it must not put the member in the line first.
 	oweStart(t, pool, rmRoot, rmImplementing, phase.Implementing)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, rmImplementing); err != nil {
+			t.Fatalf("keep the member's start leased through the closed tree's registration: %v", err)
+		}
+	})
 	before := membersStarted(t, pool)
 
 	registerApprovedSpec(t, pool, admission, "root-gate")
@@ -359,6 +368,10 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
 		}
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
+			where issue = $1 and lease_token = 'member-start-lane'`, rmImplementing); err != nil {
+			t.Fatalf("release the member's start before its root's promotion: %v", err)
+		}
 	})
 	promoteRoot(t, pool, admission)
 	assertMembersBack(t, pool, admission, lines)
@@ -370,6 +383,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 // (store's TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun), which is the
 // record this test starts from.
 func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
@@ -397,6 +411,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 // first phase of its own, which would take a slot and start its work before its members' return.
 // The mark stands, and the members come back when the label does.
 func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -429,6 +444,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 // pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
 // summary's position brings the members back.
 func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
@@ -462,6 +478,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 // wait mark. Once the root's gate has opened, the first pass of this release clears the
 // promotion mark and brings nothing back a second time.
 func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// movedOn is where the root stands after the earlier release's promotion: holding its
@@ -472,11 +489,15 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
 			releaseForWait(t, pool, rmRoot)
 		}},
+		// The root moves on into accepting as its walk leaves it there (putIssue): the task default
+		// at the owner's acceptance, its run open, and its slot given back.
 		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			if _, err := pool.Exec(context.Background(), `with released as (delete from slots where issue = $1)
-				update issues set phase = 'accepting' where key = $1`, rmRoot); err != nil {
-				t.Fatalf("move %s on into accepting: %v", rmRoot, err)
+			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {
+				t.Fatalf("give back the slot of %s: %v", rmRoot, err)
 			}
+			root := issue(t, pool, rmRoot)
+			root.Phase = phase.Accepting
+			putIssue(t, pool, root)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -576,6 +597,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 // earlier release left and strand the members; a member's slot would fill the cap of one, so the
 // root would never be promoted.
 func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// before is how the running tree stands when the pause comes.

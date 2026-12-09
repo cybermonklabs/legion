@@ -45,7 +45,9 @@
  * answer, an answer whose status no response carries (below 200, or a body on a status that has
  * none), and a stand-in started without `--label` or `--dispatch`: it never answers a plan on its
  * own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
- * answered 502.
+ * answered 502. A version Dispatch answers with a stored file's bytes, a 2xx whose
+ * `Content-Disposition` names an attachment, is refused unread 409 `PLAN_VERSION_STORED_FILE`, as
+ * the label's route refuses it (`api/plan.go` planAt), and runs no entry.
  *
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
  * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
@@ -280,7 +282,7 @@ const TREE_ISSUES: ReadonlySet<string> = new Set([
 
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
- * its role works, `workflow.RoleFor` through daemon-pane.go, or the ninth argument's).
+ * its role works, `rolePhases` through runDaemonPane, or the ninth argument's).
  * `capabilities` is the deployment's capability report, `strandedClaims` the claims nothing will
  * wake, `heldOutboxRows` the lifecycle rows held behind their issues' running ones, `consumers`
  * the lag of the daemon's durable consumers and `repositories` the repositories the live records
@@ -338,8 +340,8 @@ const STATE = stateParse.data;
  * (below), where the tool's `read_build` reads it. */
 const HEALTH = LegionHealthResponse.parse({ status: "ok", project });
 
-/** The role that works each phase a phase worker is owed in, the daemon's `phase.RoleFor` for
- * those phases; a phase no phase worker works is in no row. */
+/** The local phase-to-role table for phases in which a phase worker is owed work.
+ * A phase no phase worker works is in no row. */
 const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   planning: "planner",
   implementing: "implementer",
@@ -349,15 +351,21 @@ const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   merging: "merger",
 };
 
+/** Whether `handoff/complete` answered 200 for the claim. The real daemon moves the phase on a
+ * completion, so a deployment's worker owes nothing after it; the stand-in moves no phase, and
+ * keeps this instead. */
+let completed = false;
+
 /** `POST /legion/v1/claims/owed`'s answer for the one claim, as the daemon's `owedBy`
  * (`api/owed.go`) reads it from the record: owed exactly while the record holds the claim's issue
- * in the phase its role works, named as the daemon names that work, which the stand-in never
- * moves. A phase worker's answer names the architect that owns the claim, the end of the daemon's
- * owner walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
+ * in the phase its role works, named as the daemon names that work, and until a completion of that
+ * phase answered 200 (`completed`), which the real daemon would follow by moving the phase. A
+ * phase worker's answer names the architect that owns the claim, the end of the daemon's owner
+ * walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
  * architect. An architect's answer names none. */
 function owedAnswer(): LegionOwed {
   const phase = STATE.issues?.[issue]?.phase ?? "";
-  const owes = ROLE_FOR_PHASE[phase] === role;
+  const owes = !completed && ROLE_FOR_PHASE[phase] === role;
   return LegionOwedResponse.parse({
     owes,
     work: owes ? `the ${phase} phase of ${issue}` : "",
@@ -449,12 +457,17 @@ const DispatchVersion = z.object({
 });
 
 /** One read of the run's Dispatch with its bearer, parsed with `schema`, or the 502 naming what
- * Dispatch answered, and whether Dispatch answered that it has no such thing (404). */
+ * Dispatch answered, whether Dispatch answered that it has no such thing (404), and whether it
+ * answered a stored file's bytes, which the label's Dispatch client refuses unread
+ * (`dispatch.ErrStoredFile`). */
 async function dispatchRead<T>(
   dispatch: { readonly url: string; readonly token: string },
   route: string,
   schema: z.ZodType<T>
-): Promise<{ readonly data: T } | { readonly refusal: Response; readonly missing: boolean }> {
+): Promise<
+  | { readonly data: T }
+  | { readonly refusal: Response; readonly missing: boolean; readonly storedFile: boolean }
+> {
   let answered: Response;
   try {
     answered = await fetch(`${dispatch.url}${route}`, {
@@ -464,6 +477,19 @@ async function dispatchRead<T>(
     return {
       refusal: failure(502, "DISPATCH_FAILED", `the read of GET ${route} failed: ${error}`),
       missing: false,
+      storedFile: false,
+    };
+  }
+  if (answered.ok && attachment(answered.headers)) {
+    await answered.body?.cancel();
+    return {
+      refusal: failure(
+        502,
+        "DISPATCH_FAILED",
+        `the run's Dispatch answered GET ${route} with ${answered.status} and a stored file's bytes (Content-Disposition: attachment), not its JSON`
+      ),
+      missing: false,
+      storedFile: true,
     };
   }
   const text = await answered.text();
@@ -481,9 +507,17 @@ async function dispatchRead<T>(
         `the run's Dispatch answered GET ${route} with ${answered.status} and a body the stand-in cannot read: ${text}`
       ),
       missing: answered.status === 404,
+      storedFile: false,
     };
   }
   return { data: parsed.data };
+}
+
+/** Whether `headers` name the disposition type `attachment`, with or without parameters and in
+ * any letter case, as the label's Dispatch client reads it (`attachment`). */
+function attachment(headers: Headers): boolean {
+  const [disposition = ""] = (headers.get("Content-Disposition") ?? "").split(";");
+  return disposition.trim().toLowerCase() === "attachment";
 }
 
 /** The blocks of one version as the label's Dispatch client cuts them (`PlanDocument`): each
@@ -557,6 +591,13 @@ async function planCheck(request: {
   if (request.version <= latestVersion) {
     const route = `${documentRoute}/versions/${request.version}?blocks=true`;
     const version = await dispatchRead(DISPATCH, route, DispatchVersion);
+    if ("refusal" in version && version.storedFile) {
+      return failure(
+        409,
+        "PLAN_VERSION_STORED_FILE",
+        `Dispatch serves version ${request.version} of ${artifactId} as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown`
+      );
+    }
     if ("refusal" in version) return version.refusal;
     const cut = cutBlocks(version.data, request.version);
     if ("error" in cut) {
@@ -746,6 +787,15 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
       if ("refusal" in parsed) return { response: parsed.refusal };
       const refused = resolveGrant(parsed.data.grantId);
       if (refused) return { response: refused };
+      if (parsed.data.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
+        return {
+          response: failure(
+            409,
+            "FAILED_TASKS_UNEXPECTED",
+            "this step attests no implementation inputs; nothing was recorded"
+          ),
+        };
+      }
       const { handoffId, handoffVersion } = parsed.data;
       if (HANDOFF_WORD !== "" && (handoffId === undefined || handoffVersion === undefined)) {
         const write = `\`dispatch handoff-write --issue ${issue} --phase ${HANDOFF_WORD} --body-file <file>\``;
@@ -766,6 +816,7 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
           ),
         };
       }
+      completed = true;
       return { response: json(200, {}) };
     }
     case "/legion/v1/plans/register": {

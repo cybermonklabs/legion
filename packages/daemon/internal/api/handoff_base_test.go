@@ -81,10 +81,10 @@ func (g *baseGitHub) opens(branch string, pull openPull) {
 // implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
 // merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
 // and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
-// implementer's step while z waits. The step of completing is of the agent implementer, which the
-// implementer's claim of the issue runs (record.Issue.StepOfClaimAgent); each other step is of an agent
-// of its own. So the base of c's pull request is b's branch, d's is its join branch
-// legion/<KEY>.d.join, and a's and b's are the default branch (record.StoredPlan.BaseOf).
+// implementer's step while z waits. The completing task's stored run names the implementer's
+// own claim; each other run names its step's agent. So the base of c's pull request is b's branch,
+// d's is its join branch legion/<KEY>.d.join, and a's and b's are the default branch
+// (record.StoredPlan.BaseOf).
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -108,16 +108,26 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 			return err
 		}
 		for _, task := range []string{"a", "b", "c", "d"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, key, 1, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task)); err != nil {
 				return err
 			}
-			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	for _, step := range steps {
+		if step.Task == "z" {
+			continue
+		}
+		token, err := claim.AgentToken(testProject, key, step.Agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ranStep(t, h, key, step.Task, step.Position, token, true)
 	}
 }
 
@@ -158,8 +168,8 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 			t.Parallel()
 			github, served := newBaseGitHub(t)
 			h, facts := newHandoffHarness(t, served, nil, nil)
-			seedIssueAt(t, h, tc.key, phase.Implementing)
 			seedTasksOfBases(t, h, tc.key, tc.task)
+			seedIssueAt(t, h, tc.key, phase.Implementing)
 			github.opens(tc.branch, openPull{number: tc.number, base: "main"})
 			complete := completeImplementing(t, h, tc.key)
 
@@ -211,8 +221,10 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		github, served := newBaseGitHub(t)
 		h, facts := newHandoffHarness(t, served, nil, nil)
 		const key = "LEGION-214"
+		// The plan's rows first and the issue seeded over them (recordtest.SeedAt), which starts task
+		// a's implementer step: seeded first, the issue would run the default plan's task instead.
+		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskWaiting})
 		seedIssueAt(t, h, key, phase.Implementing)
-		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 1})
 		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
 
 		completion(t, completeImplementing(t, h, key)())
@@ -226,8 +238,8 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		github, served := newBaseGitHub(t)
 		h, facts := newHandoffHarness(t, served, nil, nil)
 		const key = "LEGION-215"
-		seedIssueAt(t, h, key, phase.Implementing)
 		seedTasksOfBases(t, h, key, "b")
+		seedIssueAt(t, h, key, phase.Implementing)
 		github.opens("legion/LEGION-215.b", openPull{number: 10, base: "legion/LEGION-300"})
 
 		completion(t, completeImplementing(t, h, key)())
@@ -264,8 +276,8 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 				WorkspaceDir: func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/workspaces/" + key }},
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
-			seedIssueAt(t, h, tc.key, phase.Implementing)
 			seedTasksOfBases(t, h, tc.key, tc.task)
+			seedIssueAt(t, h, tc.key, phase.Implementing)
 			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
 
 			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")

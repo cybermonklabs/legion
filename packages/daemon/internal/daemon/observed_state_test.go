@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -144,7 +145,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue LEGION-186. Issue: LEGION-186. Phase: implementing.",
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	// A child at the step of a role the deployment defines: its task's plan, `implementer
-	// checker`, stands at step 2, so the issue's record reads the checker as its step's role.
+	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
+	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
@@ -191,10 +193,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	}
 	rows := []record.PhaseRow{
 		// LEGION-300's architect, implementer and planner rows name claims that stand; its tester
-		// row names a claim that is gone, so it shows nothing.
+		// row names a claim that is gone, so it shows nothing. The architect's entry is its row's;
+		// the implementer's, 4, is its run's (below).
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
-			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3, Entry: 4},
+			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
 		{Issue: "LEGION-300", Role: claim.RolePlanner, Claim: "legion-legion-legion-300-planner", Pass: 1},
 		{Issue: "LEGION-300", Role: claim.RoleTester, Claim: "legion-legion-legion-300-tester-retired-long-ago"},
 		{Issue: "LEGION-301", Role: claim.RolePlanner, Claim: "legion-legion-legion-301-planner"},
@@ -211,7 +214,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-308",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-300-architect", GivenAt: opened}
 		task := record.PlanTask{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+			State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", Position: 2, Role: "checker", Type: "testing"},
@@ -219,10 +222,17 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
+		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
+		// LEGION-308 on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
+		}
+		// LEGION-300's implementer stands on entry 4, raised on the run of its step, where a phase
+		// worker's entry is kept (recordtest.SeedEntry).
+		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
+			return err
 		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},
@@ -404,7 +414,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("%s: AllPhases answers %#v, Phases answers %#v", key, bulk, own)
 			}
 
-			pr, err := r.scoped.MergePullRequest(ctx, tx, key)
+			pr, err := r.scoped.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
@@ -583,8 +593,8 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			issue.Phase = to
-			return records.PutIssue(ctx, tx, *issue)
+			_, err = seedIssueAt(ctx, tx, records, *issue, to)
+			return err
 		})
 		var seq int64
 		if err := r.pool.QueryRow(ctx, `select last_seq from state_publication where project = 'LEGION'`).Scan(&seq); err != nil {

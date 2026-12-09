@@ -33,6 +33,7 @@ import (
 // The carry's new branch is treated as delivered at the same boundary as the other
 // admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
+	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
 	setup := func(t *testing.T, withPlan, member bool) (*pgxpool.Pool, *Admission, record.SlotBinding, record.Slot) {
 		t.Helper()
@@ -363,7 +364,7 @@ func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 // that needs no slot. It finishes the delivery so it cannot be mistaken for a later start.
 func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, needsSlot bool) {
 	t.Helper()
-	role := phase.RoleFor(at)
+	role := record.TodaysRole(at)
 	id, marked := keptWorkerStart(t, pool, key, role)
 	if marked != needsSlot || !keptDue(t, pool, key, id) {
 		t.Fatalf("start %d of %s in %s: marked %t, want due with needsSlot=%t", id, key, at, marked, needsSlot)
@@ -394,7 +395,7 @@ func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, key string) record
 	var pr *record.PullRequest
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if pr, err = record.NewStore().MergePullRequest(t.Context(), tx, key); err != nil || pr == nil {
+		if pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, key, claim.IssueBranch(key)); err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s: %v, %v", key, pr, err)
 		}
 	})

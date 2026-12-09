@@ -791,29 +791,37 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies every embedded migration whose stamp is at most version. This builds
-// a stamp-bounded fixture, not a shipped release: migrations can ship out of stamp order, and
-// the helper does not undo any higher-stamped migration already applied to store.
-func migrateThrough(t *testing.T, store *Store, version int) {
+// migrateThrough applies each embedded migration whose stamp is at most version and returns the
+// count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
+// higher-stamped migration already applied.
+func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	applied := 0
 	for _, migration := range all {
 		if migration.Version > version {
-			return
+			break
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		ran, err := store.apply(ctx, migration)
+		if err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
+		if ran {
+			applied++
+		}
 	}
+	return applied
 }
 
-// phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
-// zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
-// store they migrated and through one reopened as a daemon restart reopens it.
+// phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
+// now where no run raised an entry (record.RoleRowNow over no runs: the row with the highest entry,
+// which the releases these migrations meet raised on the row, of rows level on it the later step),
+// and the zero row stamped with role where it holds none. The migration tests read a row through
+// the store they migrated and through one reopened as a daemon restart reopens it.
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
@@ -825,7 +833,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.PhaseRowOf(rows, role)
+	return record.RoleRowNow(rows, nil, issue, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its
@@ -1183,11 +1191,12 @@ func inThisRelease(version int) bool {
 }
 
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds: cap_prompt (20261204085751_cap_prompt), and
-// task_pull_requests_close and task_copy_remove (20261204104442_task_pull_request_kinds). No kind
-// check that a migration at or below migrations.OutboxKinds writes names one of them.
+// inserting its row into outbox_kinds: cap_prompt (20261204085751_cap_prompt),
+// task_pull_requests_close and task_copy_remove (20261204104442_task_pull_request_kinds), and
+// wait_due (20261208231848_step_run_waits). No kind check that a migration at or below
+// migrations.OutboxKinds writes names one of them.
 var kindsAboveOutboxKinds = []record.OutboxKind{
-	record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove,
+	record.OutboxKindCapPrompt, record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 }
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of

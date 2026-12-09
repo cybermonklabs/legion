@@ -43,7 +43,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			var mu sync.Mutex
 			var judged []supervise.Delivery
-			sup.deps.PhaseHolds = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
+			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				judged = append(judged, d)

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The state and issue record serve the current plan's tasks under `tasks` at the `20261204155717 tasks` contract entry.
+  Each task shows where it stands, what its step waits for, its counts, and its own pull request and merge wait.
+time: 2026-12-04T15:57:17Z
+custom:
+    Issue: pr6145

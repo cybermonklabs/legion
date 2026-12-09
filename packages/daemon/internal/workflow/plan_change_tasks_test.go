@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -381,7 +382,8 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
+					records := record.NewStore()
+					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
@@ -448,7 +450,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
 	if state.RunningOrHeld() {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "c")
+			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "c"))
 			return err
 		})
 	}
@@ -490,4 +492,90 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
 		t.Fatal("refused plan added task d")
 	}
+}
+
+// keyedTesterStep seeds LEGION-208 standing in testing at generation 1, whose plan holds tasks a,
+// `implementer reviewer:k`, which needs b and so is the task that merges, and b, `implementer
+// tester:k`, the agent of key k named k (seedKeyed): a waits, and b runs at its tester's step, step
+// 2, as k, the name the plan stores for it, since claims go by task in a plan of several tasks
+// (record.ClaimsByTask), and its row names k's claim, as its entry wrote it (enter). It answers the
+// engine the test drives, the root and k's claim.
+func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, claim.Token) {
+	t.Helper()
+	root := stepRoot(t, pool, phase.Testing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer", "reviewer:k"}, needs: []string{"b"}, state: record.TaskWaiting},
+		keyedTask{id: "b", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)})
+	k := agentClaim(t, root.Key, "k")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: k, StepTask: "b", StepPlace: 2, Entry: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, k,
+		record.RunEntry{Entry: 1}, stepClock, true)
+	return returnEngine(), root, k
+}
+
+// assertStepAndClaimAgree reads both directions from stored runs: the worker of b's tester
+// step and the current run owned by that claim must identify b's step 2.
+func assertStepAndClaimAgree(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, k claim.Token, when string) {
+	t.Helper()
+	var worker claim.Token
+	var step record.RunningStep
+	var found bool
+	onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
+		if worker, err = engine.taskWorkerOf(ctx, tx, s, claim.RoleTester); err != nil {
+			return err
+		}
+		run, ran, err := claimRun(ctx, engine.store, tx, s.issue, worker)
+		if err != nil {
+			return err
+		}
+		for _, candidate := range s.issue.Running {
+			if _, matches := record.RunOfStep([]record.Run{run}, key, candidate); ran && matches && run.Mark == record.RunOpen {
+				step, found = candidate, true
+			}
+		}
+		return nil
+	})
+	if worker != k || !found || step.Task != "b" || step.Place != stepPlace(2) {
+		t.Fatalf("%s b's tester step reads the claim %s, whose running step is %+v (found %t), want k's claim %s, whose running step is b's step 2",
+			when, worker, step, found, k)
+	}
+}
+
+// A changed task count keeps the running step on its stored claim. Removing an unstarted task
+// leaves b's tester on k, with the same run identity. Adding a task does the same.
+func TestAVersionChangingTaskCountKeepsARunningStepsStoredClaim(t *testing.T) {
+	t.Parallel()
+	t.Run("version 2 removes a while b runs", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine, root, k := keyedTesterStep(t, pool)
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "before version 2,")
+		before := openRunOfScope(t, pool, engine, root.Key, "b", stepPlace(2))
+		apply := applyFacts(t, pool, engine)
+		bAlone := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "b", "", []string{"implementer", "tester:k"}))
+
+		mustTake(t, "version 2", apply("version-2", bAlone))
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "after version 2,")
+		if after := openRunOfScope(t, pool, engine, root.Key, "b", stepPlace(2)); after != before {
+			t.Fatalf("version 2 changed b's stored run from %+v to %+v", before, after)
+		}
+		tasks := tasksOf(t, pool, engine, root.Key)
+		if b, ok := tasks["b"]; len(tasks) != 1 || !ok || b.State != record.TaskRunning {
+			t.Fatalf("the plan after version 2 holds %+v, want b alone, still running", tasks)
+		}
+	})
+	t.Run("a version that keeps several tasks is taken while b runs", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine, root, k := keyedTesterStep(t, pool)
+
+		mustTake(t, "the version that adds c", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "a", "", []string{"implementer", "reviewer:k"}, "b"), keyed(t, "b", "", []string{"implementer", "tester:k"}),
+			keyed(t, "c", "", []string{"implementer"}, "a"))))
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
+		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+		assertStepAndClaimAgree(t, pool, engine, root.Key, k, "after the version that adds c,")
+	})
 }

@@ -19,17 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// rangeRecords is a record.Store holding one issue, the plan of its run and its phases rows, each
-// row kept under the key the phases table gives it (its issue, its role and the step it runs,
-// StepTask and StepPlace). It answers what the raise of a step's entry reads and writes
-// (Engine.enter): the rows (Phases, PutPhase), and of the step's agent and its run no session
-// (ClaimSession), no group (AssignmentsFor) and no open run (StepRuns), keeping nothing of the
-// agent's record of the design (BaselineAgentTold), the count of the step's starts
-// (RaiseStepStarts) or the step's record (Enqueue). A reviewer's start queued for news of a task
-// (ReviewerTask) reads the issue and the plan too (Issue, Plan). Every other method is the
-// embedded store's, nil here: a reader that calls one fails the test.
+// rangeRecords keeps report decisions in memory while the store owns run identities and entries.
+// Its transaction stays open for the case, so every start and entry read uses the same fixture.
 type rangeRecords struct {
-	record.Store
+	taskRecords
 	issue record.Issue
 	plan  *record.StoredPlan
 	rows  []record.PhaseRow
@@ -68,17 +61,8 @@ func (s *rangeRecords) BaselineAgentTold(context.Context, pgx.Tx, string, record
 	return nil
 }
 
-func (s *rangeRecords) StepRuns(context.Context, pgx.Tx, []string) ([]record.IssueStepRun, error) {
-	return nil, nil
-}
-
 func (s *rangeRecords) AssignmentsFor(context.Context, pgx.Tx, []string) (map[string][]record.Assignment, error) {
 	return nil, nil
-}
-
-func (s *rangeRecords) RaiseStepStarts(_ context.Context, _ pgx.Tx, _ string, _ record.StepPlace,
-	run func(starts int64) record.StepRecord) (record.StepRecord, error) {
-	return run(1), nil
 }
 
 func (s *rangeRecords) Enqueue(context.Context, pgx.Tx, record.OutboxRow) error {
@@ -110,14 +94,12 @@ type rangeRig struct {
 	records *rangeRecords
 }
 
-// newRangeRig is roundKey running a plan of three tasks, so claims go by task
-// (record.ClaimsByTask): a, whose steps are aSteps, worked by each role's first agent, and b, whose
-// steps are `implementer reviewer`, worked by each role's second agent, each on a branch of its
-// own and standing at its first step, and c, which needs both and waits.
+// newRangeRig runs three tasks: a and b start independently, and c waits for both.
+// Each task uses its own branch and the agents its stored steps name.
 func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	t.Helper()
 	records := &rangeRecords{
-		issue: record.Issue{Key: roundKey, Project: "legion", Generation: 1, Tree: roundKey, ClaimsByTask: true},
+		issue: record.Issue{Key: roundKey, Project: "legion", Generation: 1, Tree: roundKey},
 		plan: &record.StoredPlan{
 			Tasks: []record.PlanTask{
 				{Task: "a", State: record.TaskRunning, Place: stepPlace(1), Branch: "legion/" + roundKey + ".a"},
@@ -131,6 +113,8 @@ func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 			},
 		},
 	}
+	records.taskRecords = taskRecordsAt(t, records.issue, records.plan, nil)
+	records.plan = records.taskRecords.plan
 	r := &rangeRig{t: t, engine: New(records, Config{ReviewAppLogin: testReviewApp}, slog.New(slog.DiscardHandler)), records: records}
 	r.stands()
 	return r
@@ -161,19 +145,22 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.t.Helper()
 	at := slices.IndexFunc(r.records.plan.Tasks, func(row record.PlanTask) bool { return row.Task == task })
 	left := r.scope(task)
-	from, back := left.issue.Phase, place < left.walk.Place.Position
+	from, back := left.placedAt(), place < left.walk.Place.Position
 	if place == left.walk.Place.Position {
 		from = ""
 	}
 	r.records.plan.Tasks[at].Place = stepPlace(place)
+	if err := r.records.Store.MoveTask(r.t.Context(), r.records.tx, r.records.plan.Tasks[at].ID, stepPlace(place), record.TaskRunning); err != nil {
+		r.t.Fatal(err)
+	}
 	r.stands()
 	s := r.scope(task)
 	role := claim.Role(s.walk.Steps[place-1].Role)
 	var entry int64
 	var sent string
-	inNoTx(r.t, func(ctx context.Context, tx pgx.Tx) error {
+	inNoTx(r.t, func(ctx context.Context, _ pgx.Tx) error {
 		var err error
-		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil)
+		entry, sent, err = r.engine.enter(r.engine.OpenFact(ctx), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil)
 		return err
 	})
 	return entry, sent
@@ -219,9 +206,13 @@ func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
 	s := r.scope(task)
 	reviewer := phaseRowIn(r.records.rows, s.issue, s.walk, claim.RoleReviewer)
+	run, err := r.engine.entryRunOn(r.t.Context(), r.records.tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: reviewBodyOfEntry("The review of "+task+".", "ses-reviewer", head, reviewer.Entry)}
-	if why := reviewedCommitStays(review, reviewer); why != "" {
+		Body: reviewBodyOfEntry("The review of "+task+".", "ses-reviewer", head, run.Entry.Entry)}
+	if why := reviewedCommitStays(review, run); why != "" {
 		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
 	}
 	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
@@ -254,11 +245,11 @@ func (r *rangeRig) decides(task, state, head string) {
 //
 // The faults it catches are the commit of the last review read and written for the issue, not for
 // the task (its control: stepRunRow's
-// `row.ReviewedHead = record.PhaseRowOf(rowsOfTask(rows, w.Task), role).ReviewedHead` with
-// `rows` in place of `rowsOfTask(rows, w.Task)`, under which the second review of a in (a) names
-// Xb); and the commit read for the place of the step, not for the task (its control: that line's
-// right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first run of
-// the review of a at place 4 in (b) names none).
+// `row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead` with
+// `rows` in place of `record.RowsOfTask(rows, w.Task)`, under which the second review of a in (a)
+// names Xb); and the commit read for the place of the step, not for the task (its control: that
+// line's right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first
+// run of the review of a at place 4 in (b) names none).
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

@@ -25,10 +25,6 @@ import (
 // through it, answers one agent in the third case and fails in the fourth).
 func TestTheHoldOfAStartAndTheFenceOfACompletionDecideOneAgentAlike(t *testing.T) {
 	t.Parallel()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
 	shared, other := agentClaim(t, "LEGION-208", "shared"), agentClaim(t, "LEGION-208", "other")
 	rows := func(tester, implementer claim.Token) []record.PhaseRow {
 		return []record.PhaseRow{
@@ -50,12 +46,31 @@ func TestTheHoldOfAStartAndTheFenceOfACompletionDecideOneAgentAlike(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: tc.key, Project: "LEGION", Phase: phase.Testing, Generation: 1}
-			workers := stepWorkers{issue: tc.key, project: project, rows: tc.rows}
-			pr := record.PullRequest{Issue: tc.key, State: record.PullRequestOpen, HeadSHA: "head",
+			stored := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}},
+				Steps: map[string][]record.PlanStep{"a": {
+					{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "shared"},
+					{Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "shared"},
+				}}}
+			scope, _ := scopeOn(issue, stored, "a")
+			runs := []record.Run{}
+			if recordsSteps(issue) {
+				records := taskRecordsAt(t, issue, stored, tc.rows)
+				var err error
+				runs, err = records.Runs(t.Context(), nil, []string{tc.key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ok bool
+				scope, ok = scopeOn(issue, records.plan, "a")
+				if !ok {
+					t.Fatal("the fixture lost task a")
+				}
+			}
+			pr := record.PullRequest{Issue: tc.key, Task: "a", State: record.PullRequestOpen, HeadSHA: "head",
 				MergeForward: &record.MergeForward{Head: "head", Role: claim.RoleImplementer, Phase: phase.Testing}}
 
-			hold, holdErr := (&Engine{}).holdOf(context.Background(), nil, TaskScope{issue: issue}, pr, &workers)
-			fence, fenceErr := oneAgent(issue, nil, workers, claim.RoleTester, claim.RoleImplementer)
+			hold, holdErr := (&Engine{}).holdOf(context.Background(), nil, scope, pr, runs)
+			fence, fenceErr := oneAgent(scope, runs, claim.RoleTester, claim.RoleImplementer)
 
 			if holdErr != nil || fenceErr != nil {
 				t.Fatalf("%s: the hold failed with %v and the fence with %v, want neither to fail", tc.name, holdErr, fenceErr)

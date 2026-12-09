@@ -28,10 +28,10 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	now := time.Date(2026, 11, 18, 23, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Clock: func() time.Time { return now }}, nil)
 	parent := closedRoot
-	seedIssue(t, pool, record.Issue{Key: closedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
-		Project: "LEGION", Title: "closed root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1})
-	seedIssue(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
-		Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
+		Project: "LEGION", Title: "closed root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1}, phase.Done)
+	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
+		Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	root := liveRootOf(t, pool, liveRoot, 0)
 	for _, seeded := range []struct {
 		role        claim.Role

@@ -1331,10 +1331,13 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 		}
 		return bodies
 	case AnswerIssueRecord:
+		// Each record is asked naming askingClaim, as the `legion` tool asks one before its
+		// handoff_complete, so the bodies carry the completion phase the route adds for a caller
+		// that names its claim (issueRecordRoute), which a body asked naming none never carries.
 		bodies := [][]byte{}
 		for i, state := range states {
 			for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-				bodies = append(bodies, caller.askedBody(t, handlers[i], "/legion/v1/issues/"+key+"/record", contract))
+				bodies = append(bodies, caller.askedBody(t, handlers[i], "/legion/v1/issues/"+key+"/record?claim="+string(askingClaim), contract))
 			}
 		}
 		return bodies

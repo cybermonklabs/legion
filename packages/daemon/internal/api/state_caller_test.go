@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -12,8 +13,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -42,11 +47,14 @@ func stateServer(t *testing.T, state State, claims []supervise.Claim) http.Handl
 }
 
 // stateOptions is what that daemon answers from, apart so a test that reads the daemon's own
-// log takes them and adds its logger (narrowing_test.go's stateNarrowed).
+// log takes them and adds its logger (narrowing_test.go's stateNarrowed). Its record store answers
+// the record route's caller that names askingClaim the completion phase each issue of state
+// carries (completionPhasesOf), and reads every other thing as the store does.
 func stateOptions(state State, claims []supervise.Claim) Options {
 	return Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{state: state, claims: claims}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+		Record: runPhases{Store: record.NewStore(), phases: completionPhasesOf(state)},
 		CallerPod: func(addr netip.Addr) (string, bool) {
 			if addr == netip.MustParseAddr(statePodAddr) {
 				return statePodUID, true
@@ -54,6 +62,37 @@ func stateOptions(state State, claims []supervise.Claim) Options {
 			return "", false
 		},
 	}
+}
+
+// askingClaim is the claim the shape gate's caller names on the record route (`?claim=`), as the
+// `legion` tool names its own before a handoff_complete (issueRecordRoute), so the record of the
+// issue record holds the `completionPhase` the route writes for such a caller.
+const askingClaim claim.Token = "legion-legion-legion-208-tester"
+
+// runPhases is a record store whose RunPhase, the read of the phase of the run a claim runs or
+// last ran at an issue's generation, answers from phases, by issue key and then by claim token,
+// and no run for a pair it does not hold; every other read is Store's.
+type runPhases struct {
+	record.Store
+	phases map[string]map[claim.Token]phase.Phase
+}
+
+func (r runPhases) RunPhase(_ context.Context, _ pgx.Tx, issue string, _ uint64, token claim.Token) (phase.Phase, bool, error) {
+	at, ran := r.phases[issue][token]
+	return at, ran, nil
+}
+
+// completionPhasesOf is the phase of askingClaim's run on each issue of state that carries a
+// completion phase (Issue.CompletionPhase): a state source writes none, so a fixture that carries
+// one says what the record route answers that claim, and the state server answers it so.
+func completionPhasesOf(state State) map[string]map[claim.Token]phase.Phase {
+	phases := map[string]map[claim.Token]phase.Phase{}
+	for key, issue := range state.Issues {
+		if issue.CompletionPhase != "" {
+			phases[key] = map[claim.Token]phase.Phase{askingClaim: issue.CompletionPhase}
+		}
+	}
+	return phases
 }
 
 // asked is a GET of target on handler, asked from remote with no credential of any kind, and
@@ -1370,7 +1409,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // (withoutStateMachineFields); and a caller below causeTimesContract is served each claim view
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), and a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start): every row of
-// those tables but the three served this daemon's own body is below both. Every other key of the settings block is
+// those tables but the three served this daemon's own body is below both. A caller below the
+// production-checks entry is served no `productionChecks` on an issue and none in its close wait
+// (withoutProductionChecks). Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
@@ -1386,6 +1427,15 @@ func servedShape(want map[string]any, contract int) {
 			for _, issue := range issues {
 				delete(issue.(map[string]any), "resolvedPriority")
 				delete(issue.(map[string]any), "priorityFrom")
+			}
+		}
+	}
+	if contract < entryNumber(productionChecksContract) {
+		for _, issue := range want["issues"].(map[string]any) {
+			issue := issue.(map[string]any)
+			delete(issue, "productionChecks")
+			if wait, waits := issue["closeWait"].(map[string]any); waits {
+				delete(wait, "productionChecks")
 			}
 		}
 	}

@@ -70,21 +70,14 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
--- goes past newest release first, whatever their stamps. First run
--- 20261205170634_claim_role_entries, 20261204223521_plan_added,
--- 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
--- 20261204062900_join_wait, 20261128145838_idle_decline_claim,
--- 20261128145835_pod_wake_backstop_claim, 20261203182606_release_suspends_claims,
--- 20261203182604_pod_resume_claim and 20261203131223_step_suspension_and_delivery_agent, in that
--- order where the rollback runs them. Next come 20261205224500_pod_releases_issue_suspending,
--- this migration (20261205212853_claim_launch_failure_times) and 20261201154351_admission_rank,
--- then 20261205154717_claim_starting_since, 20261204085751_cap_prompt,
--- 20261205174728_release_cyber_policy_holds and the older releases, in that order.
--- The pod-releases index and admission-rank table have no way back and remain in place.
--- Newest means the newest to reach main, not the largest migration stamp.
--- It touches only these seven columns, the
--- key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Run
+-- 20261206053940_sign_off_wake first only when the rollback runs that recorded migration's way back.
+-- Then run the newer releases' ways back, whatever their stamps: 20261203182606_release_suspends_claims, then
+-- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
+-- the rollback runs them, since their release reached main later, and then
+-- 20261207001429_production_check_of_each_merge; this one runs next, before
+-- 20261205174728_release_cyber_policy_holds and the older ways back. It touches only these seven
+-- columns, the key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
 -- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
 -- which no other way back reads or writes (each that strips a key of a queued row strips its own),
 -- so it changes nothing any other way back depends on. The first update takes `readmission` off

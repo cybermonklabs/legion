@@ -344,11 +344,16 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
-	// out of the workflow without ending a task. The run it leaves keeps its task where it stood,
-	// with that run's step ended above, and the run it enters has started none. A todo runs it
-	// again at a run of its own (ReenterChild).
-	member.Tree, member.Project, member.Generation, member.Phase = root.Tree, root.Project, next, phase.Done
-	member.LingerUntil, member.Hold, member.Ancestry = nil, nil, nil
+	// out of the workflow without ending a task, its own state done (record.IssueDone), which the
+	// one function reads over the admitted of a generation with no task run (derivedStanding). The
+	// run it leaves keeps its task where it stood, with that run's step ended above, and the run it
+	// enters has started none. A todo runs it again at a run of its own (ReenterChild). A wait on its
+	// open children goes with the generation it held a task's start in, owner and all
+	// (record.Issue.SetChildrenWait), as a todo member's fresh record holds none (enterChild): no
+	// task of the next run takes it.
+	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
+	member.LingerUntil, member.Ancestry = nil, nil
+	member.SetChildrenWait(nil)
 	return e.WriteIssue(ctx, tx, member)
 }
 

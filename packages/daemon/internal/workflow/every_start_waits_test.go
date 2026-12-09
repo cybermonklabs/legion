@@ -22,7 +22,7 @@ import (
 // record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
 // a row but k's is of the row's role, so the starts of that role are k's.
 //
-// Engine.start has six callers:
+// Engine.start has six callers, five of which a row drives:
 //   - Engine.startReady (tasks.go): a task's first start ("startReady");
 //   - Engine.transition (engine.go): a transition to the next step ("transition"), a move back
 //     ("move back"), and a retry of a held review whose round settles ("retry");
@@ -31,8 +31,8 @@ import (
 //   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
 //     ("return from children");
-//   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro
-//     ("release of a held retro").
+//   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
+//     no row drives.
 //
 // An ordinary retry (retryOrEscalate -> retryHold -> retryPhase -> restart) does not call
 // Engine.start: a held task still holds its agent in RunningSteps (pods.RunningColumn keeps
@@ -41,18 +41,27 @@ import (
 // held from reviewing whose review round is already decided (retryPhase -> settleRound ->
 // Engine.transition), which the "retry" row drives.
 //
-// In production a parent held before its retro cannot meet another task running its agent: only
-// the unique sink (StoredPlan.MergingTask) has a retro, every other task is needed by it, and
-// issuePhaseOfTasks leaves record.HeldForChildren false while another task runs or is held at an
-// earlier phase. The "release of a held retro" row seeds that held-for-children parent and held
-// retro task directly so the fixture reaches Engine.StartHeldRetro with x running on k.
+// A parent held before its retro cannot meet another task running its agent: only the unique sink
+// (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks
+// leaves record.HeldForChildren false while another task runs or is held at an earlier phase, so
+// no record the daemon writes stands such a parent held for its children with x running on k,
+// and StartHeldRetro, which starts only a parent that stands so, has no row.
 //
 // The fault it catches is any start of a step that bypasses waitForAgent (its controls:
 // Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without waitForAgent,
 // failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
-	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	// These rows seed y already running or stopped, so the issue is past admitted. Start the
+	// waiting x through the ready-task producer, as a plan update does, rather than reopen the
+	// gate, which correctly starts nothing once a task has left admitted.
+	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+		t.Helper()
+		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
+		})
+		joinsEnd(t, pool, engine, key)
+	}
 	for _, tc := range []struct {
 		name           string
 		role           claim.Role
@@ -72,6 +81,29 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				firstStep(t, pool, engine, root.Key)
+				return root
+			},
+		},
+		{
+			name:   "promoted member",
+			role:   claim.RoleImplementer,
+			xPlace: stepPlace(1),
+			yPlace: stepPlace(1),
+			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
+				root := stepRoot(t, pool, phase.Admitted)
+				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+				seedKeyed(t, pool, root.Key, root.Generation,
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+				firstStep(t, pool, engine, root.Key)
+				onTask(t, pool, engine, root.Key, "y", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					held, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
+					if err == nil && held {
+						t.Fatal("promotion held the member for children instead of waiting for its agent")
+					}
+					return err
+				})
 				return root
 			},
 		},
@@ -105,7 +137,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				ownersMoveBack(t, pool, engine, root.Key, "y", "the owner sends the work back")
 				return root
 			},
@@ -123,7 +155,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				stopTasks(t, pool, root.Key, root.Generation, "y")
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				mustTake(t, "version 2 restarts y", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 					plan.Task{ID: "x", Text: "Do x.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
 					plan.Task{ID: "y", Text: "Do y. Again.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
@@ -143,7 +175,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer,
 					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
 					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
@@ -196,49 +228,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 				returnsFromChildren(t, pool, engine, root.Key)
-				return root
-			},
-		},
-		{
-			name:   "release of a held retro",
-			role:   claim.RoleImplementer,
-			xPlace: stepPlace(1),
-			yPlace: retro,
-			drive: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				root := stepRoot(t, pool, phase.Admitted)
-				seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-				seedTreeLifecycle(t, pool, root.Key)
-				seedKeyed(t, pool, root.Key, root.Generation,
-					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
-				// The held retro is a phase of the line of a run whose row of run_retros holds
-				// retro_beside_merge false, which the first step's run start writes true for a run
-				// of this release (markRunStarted): the run walks the retro before the merge.
-				walksTodaysLine(t, pool, root.Key, root.Generation)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					st := record.NewStore()
-					if err := st.MoveTask(t.Context(), tx, root.Key, root.Generation, "y", retro, record.TaskRunning); err != nil {
-						return err
-					}
-					if err := st.HoldTask(t.Context(), tx, root.Key, root.Generation, "y", record.HoldForChildren); err != nil {
-						return err
-					}
-					_, err := tx.Exec(t.Context(), `update issues set phase = 'held', held_from = 'retro', hold_reason = 'children' where key = $1`, root.Key)
-					return err
-				})
-				var started bool
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					issue, err := engine.store.Issue(ctx, tx, root.Key)
-					if err != nil {
-						return err
-					}
-					started, err = engine.StartHeldRetro(ctx, tx, *issue)
-					return err
-				})
-				if !started {
-					t.Fatalf("StartHeldRetro(%s) = false, want true: y's held retro should be released to start and wait for k", root.Key)
-				}
 				return root
 			},
 		},

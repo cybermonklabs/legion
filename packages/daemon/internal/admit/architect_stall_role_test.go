@@ -16,6 +16,7 @@ import (
 // another role on the architect's claim, the implementer's of the owner's retro, is none of it
 // however alike its entry reads: the arm answers nothing of it and reads nothing more.
 func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	queued := now.Add(-2 * workflow.StrandedReleaseWake)
 	root := record.Issue{Key: "LEGION-803", Tree: "LEGION-803", Phase: phase.Retro, Generation: 7}

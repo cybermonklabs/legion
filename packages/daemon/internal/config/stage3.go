@@ -137,31 +137,17 @@ func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
 
-// defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after
-// them, that is today's seven phases. It is the one definition of the default steps.
-var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
-
-// unsetDefaultSteps is defaultStepWords read as steps, once.
-var unsetDefaultSteps = func() []plan.Step {
-	steps, err := plan.ParseSteps(strings.Join(defaultStepWords, " "))
-	if err != nil {
-		panic("config: the default steps are outside the plan's grammar: " + err.Error())
-	}
-	return steps
-}()
-
 // RunsByDefault is the project's default steps: the steps a task whose plan block names neither
 // steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
 // gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none, and for a Project the loader never
-// read, so a configuration built without the field runs today's line rather than no step. The
-// answer is the caller's own.
+// up to the owner's acceptance for a project that names none (plan.DefaultSteps, the one
+// definition of the default steps), and for a Project the loader never read, so a configuration
+// built without the field runs today's line rather than no step. The answer is the caller's own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
 	}
-	return slices.Clone(unsetDefaultSteps)
+	return plan.DefaultSteps()
 }
 
 // ProductionCheckOff is the one word of `production_check` that takes the check away, which the

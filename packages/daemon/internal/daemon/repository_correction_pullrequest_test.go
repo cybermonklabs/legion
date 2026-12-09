@@ -140,7 +140,7 @@ func TestARepositoryCorrectionMovesEachTasksPullRequest(t *testing.T) {
 			return err
 		}
 		for _, task := range tasks {
-			if _, err := r.records.AssignTaskBranch(ctx, tx, key, 1, task.Task); err != nil {
+			if _, err := r.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, r.records, key, 1, task.Task)); err != nil {
 				return err
 			}
 		}

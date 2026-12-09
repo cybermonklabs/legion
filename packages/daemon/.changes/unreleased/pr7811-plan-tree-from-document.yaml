@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The daemon's store keeps no copy of a plan's task tree and no start held on a task. The
+  migration `20261207052831_step_runs` drops `plan_tasks.part_of`, `owner_role` and `parent_ref`:
+  `register_plan` reads the part, the parent and the owner of each task of the version in force
+  from the plan document before a later version's fact, and the workflow compares the later
+  version with that read, refusing a give whose plan in force changed after it (`PLAN_REFUSED`,
+  "the plan in force ... changed while register_plan read it"), which the owner gives again. It
+  drops `plan_tasks.children_wait_start`, `children_wait_task`, `children_wait_reason` and
+  `children_wait_readmission` too, and refuses, naming the task, while one holds a start: every
+  start that open Dispatch children hold is kept on the issue (`issues.children_wait_start`), as a
+  plan of one task kept it. The way back in `docs/rollbacks/20261207052831_step_runs.md` adds the
+  columns again, empty, and restores no parent.
+time: 2026-12-07T10:00:00Z
+custom:
+  Issue: pr7811

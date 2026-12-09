@@ -14,20 +14,9 @@ import (
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
 // (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
-// members, so they take one type.
-//
-// Claim, from the agent-door-claim contract entry, names the agent by its claim token: two claims
-// of one issue can hold one role (record.WorkerClaim), and the issue and the role reach the one
-// that works the role's step, while a notice of provider errors can name the other
-// (record.Notice.Claim). It
-// must be a claim of Issue that holds Role. Without it the request reaches the worker on the role's
-// step, as it did before that entry; a daemon below it refuses the member as unknown.
-// PlanTask, when set, names the task of the issue's plan whose step of Role the request reaches;
-// an issue whose plan holds several tasks needs it, or Claim, where two or more of them run a step
-// of Role (workerToken), and is refused 409 TASK_REQUIRED naming those tasks without either. On
-// such an issue a PlanTask that is no task of the plan, or whose task has no step of Role, is
-// refused 409 PLAN_TASK_NOT_OF_ROLE, naming the plan's tasks or the tasks that have one, with a
-// Claim or without.
+// members, so they take one type. Claim names an agent directly; PlanTask selects a stored task.
+// Without either selector, two open runs of Role are refused with TASK_REQUIRED. A named task
+// must exist and have a step of that role, regardless of the plan's task count.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`

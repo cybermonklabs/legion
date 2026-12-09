@@ -14,22 +14,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// workerToken is the claim that works role's step of issue, read in a standalone read-only
-// transaction. On a plan of several tasks, task selects the request's planTask; without one,
-// exactly one running step of role selects its task. Several matches are refused with the task
-// names (tasksOfRole), and an explicit task must belong to the plan and have a step of role
-// (planTaskOfRole). A running step reads its own worker (record.StepWorkerOfRunning). Otherwise
-// the task's role row and place select the worker through record.RoleRowAt and StepWorkerAt,
-// including a plan of one task. A run with no plan rows, or no selected task, reads the role's
-// current worker (record.WorkerClaim). A sibling task's row never selects a planned step's worker.
-// The operator's spawn and the controller's agent door use this lookup and recheck it before
-// acting (worksStep). Missing record dependencies and read errors return no token.
+// workerToken discovers a stored run for this request. An explicit task is read and validated
+// before selecting its run; without a selector, more than one open run of the role is ambiguous.
+// A planned step not yet started uses the canonical start claim, not another task's report row.
 func (s *server) workerToken(ctx context.Context, issue string, role claim.Role, task string) (claim.Token, error) {
 	if s.pool == nil || s.records == nil {
 		return "", errors.New("record dependencies are unavailable")
 	}
 	return store.ReadOnly(ctx, s.pool, "read the claim that works the "+string(role)+"'s step of "+issue,
 		func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
+			if task == "" {
+				runs, err := s.records.OpenRuns(ctx, tx, []string{issue})
+				if err != nil {
+					return "", err
+				}
+				var selected record.Run
+				found := false
+				var matches []string
+				for _, run := range runs {
+					if run.Role != role {
+						continue
+					}
+					if !found {
+						selected, found = run, true
+					} else {
+						if len(matches) == 0 {
+							matches = append(matches, selected.Ref.Task().String())
+						}
+						matches = append(matches, run.Ref.Task().String())
+					}
+				}
+				if len(matches) > 0 {
+					return "", &tasksOfRole{issue: issue, role: role, tasks: matches}
+				}
+				return record.RunWorker(s.project, issue, role, selected, found)
+			}
 			recorded, err := s.records.Issue(ctx, tx, issue)
 			if err != nil {
 				return "", err
@@ -41,49 +60,45 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 					return "", err
 				}
 			}
-			byTask := record.ClaimsByTask(stored)
-			if byTask {
-				if task == "" {
-					matches := 0
-					for _, step := range recorded.Running {
-						if step.Role == role {
-							task = step.Task
-							matches++
-						}
-					}
-					if matches > 1 {
-						tasks := make([]string, 0, matches)
-						for _, step := range recorded.Running {
-							if step.Role == role {
-								tasks = append(tasks, step.Task)
-							}
-						}
-						return "", &tasksOfRole{issue: issue, role: role, tasks: tasks}
-					}
-				} else if err := planTaskOfRole(issue, role, task, stored, recorded.Running); err != nil {
+			var running []record.RunningStep
+			if recorded != nil {
+				running = recorded.Running
+			}
+			if err := planTaskOfRole(issue, role, task, stored, running); err != nil {
+				return "", err
+			}
+			planned, _ := stored.TaskOf(task)
+			if planned.ID == (record.TaskID{}) {
+				return "", fmt.Errorf("read the worker of task %s of %s: its stored identity is missing", task, issue)
+			}
+			steps := stored.Steps[task]
+			merging, merges := stored.MergingTask()
+			merges = merges && task == merging
+			at, _ := record.StandingOfTask(*recorded, planned, record.Line(steps, merges))
+			place, placed := record.RunPlaceAt(role, task, planned.Place, steps, merges, at)
+			if !placed {
+				run, ran, err := s.records.LastRunOfRole(ctx, tx, issue, recorded.Generation, task, role)
+				if err != nil {
 					return "", err
 				}
-			} else if stored != nil && len(stored.Tasks) == 1 {
-				task = stored.Tasks[0].Task
+				return record.RunWorker(s.project, issue, role, run, ran)
 			}
-			rows, err := s.records.Phases(ctx, tx, issue)
+			run, ran, err := s.records.LatestRun(ctx, tx, issue, place)
 			if err != nil {
 				return "", err
 			}
-			if stored != nil && task != "" {
-				for _, step := range recorded.Running {
-					if step.Task == task && step.Role == role {
-						return record.StepWorkerOfRunning(s.project, issue, step, rows)
-					}
-				}
-				if planned, ok := stored.TaskOf(task); ok {
-					merging, merges := stored.MergingTask()
-					steps := stored.Steps[task]
-					row, at, found := record.RoleRowAt(rows, role, task, planned.Place, steps, merges && task == merging, record.StandsAt(*recorded))
-					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps, byTask)
-				}
+			if !ran || run.Role != role {
+				run = record.Run{}
 			}
-			return record.WorkerClaim(s.project, issue, role, rows)
+			if place.Kind == record.PlaceRetro && record.OwnersRetro(steps) {
+				if token, ours := run.ClaimOf(s.project); ours && run.Ref.Generation() == recorded.Generation {
+					return token, nil
+				}
+				return record.OwnerClaim(*recorded)
+			}
+			return record.EntryWorker(s.project, issue, recorded.Generation, role, run, func() (record.PlanStep, bool) {
+				return record.StepOfPlace(steps, place.TaskPlace())
+			})
 		})
 }
 
@@ -106,6 +121,9 @@ func (e *tasksOfRole) Error() string {
 // one for it, or the issue runs one of role's on it now (running), as the merge and the retro of a
 // task run a role no plan step of the task names. Otherwise it is the planTaskNotOfRole refusal.
 func planTaskOfRole(issue string, role claim.Role, task string, stored *record.StoredPlan, running []record.RunningStep) error {
+	if stored == nil {
+		return &planTaskNotOfRole{issue: issue, role: role, task: task}
+	}
 	if _, ok := stored.TaskOf(task); !ok {
 		planned := make([]string, 0, len(stored.Tasks))
 		for _, of := range stored.Tasks {
@@ -152,9 +170,7 @@ func (e *planTaskNotOfRole) Error() string {
 		e.task, e.issue, e.role, strings.Join(e.tasks, ", "))
 }
 
-// worksStep is the standing of a request on token, the claim the route read as the worker on
-// role's step of task of issue (workerToken): it holds while the record names that claim there
-// still, read again where the request's act on the claim is decided (supervise.Standing).
+// worksStep rechecks this selection under the machine's lock before acting.
 func (s *server) worksStep(issue string, role claim.Role, task string, token claim.Token) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		now, err := s.workerToken(ctx, issue, role, task)

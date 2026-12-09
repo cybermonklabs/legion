@@ -352,7 +352,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 
 // TakePodWake takes one wake of issue's role inside the caller's transaction, and is the whole
 // of what taking a wake is: the mark under the wake's own key, the resume recorded against the
-// release that wake ends, and the woken claim's own backstop cancelled (backstopsOf). It answers whether this call
+// release that wake ends, and only the woken claim's backstop cancelled. It answers whether this call
 // took the wake; false is a wake another pass already took, and then the caller resumes nothing,
 // because the first wake is already bringing the pod back.
 //
@@ -470,8 +470,6 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, t
 	if err != nil || !taken {
 		return false, err
 	}
-	// A wake cancels the backstop of the claim it brings back alone (backstopsOf): another claim
-	// of the role, two of which an issue can hold, keeps its own and stays released.
 	return true, CancelPodBackstops(ctx, tx, p.project, issue, token)
 }
 

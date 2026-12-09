@@ -1,20 +1,21 @@
 package workflow
 
 // Each reader of a role's claim that a merge forward of one task's pull request sends to reads the
-// agent the plan names for that role's step of that task, never the claim the role's phases row
-// names now, which runs whichever task's step entered last: the ask again at a launch (askAgain),
-// the ask again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word
-// that an ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded),
-// the completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
+// stored worker of that role's step of that task, never the claim the role's phases row names now,
+// which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
+// again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
+// ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
+// completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
 // request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
-// (awaitChildren); and so does the task of an agent that runs no step now, whose pull request
-// those readers read (agentTask, through scopeOfClaimOn). Each test stands on twoAgentTasks, where
-// each role's row now names task a's agent, and acts for task b.
+// (awaitChildren). An agent that works no open step still selects the task of its latest stored
+// run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's
+// agent, and acts for task b.
 
 import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,16 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoAgentTasks seeds LEGION-208 standing in at - implementing, testing or reviewing - at
-// generation 1, whose plan holds tasks a and b, each `implementer tester reviewer`, both running at
-// the step of at, and c, `implementer`, which needs both and so merges, waiting. a's steps are
-// impl-a's, test-a's and rev-a's, and b's are bAgents'. a took the issue's own branch, whose pull
-// request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
-// ownTaskHeadB, each open with its head confirmed conflicting with main; #45 holds ask, made of its
-// own head (none where ask is nil). The phases row of each step a and b have started names that
-// step's agent, a's raised after b's, so each role's row now (record.PhaseRowOf) names a's agent:
-// a reader of b's step that reads the role's row reads a's agent. It answers the engine the test
-// drives.
+// twoAgentTasks seeds LEGION-208 at generation 1 with a and b running `implementer tester
+// reviewer` at the step of at, and c waiting for both. Each reached step has a stored run under
+// its own agent; b's runs raise entry 1 and a's raise entry 2. Earlier runs are ended, and each
+// current step's run stays open. a owns #42 on the issue branch and b owns #45 on its task branch,
+// both confirmed conflicting with main. #45 holds ask, if non-nil. The fixture returns the engine.
 func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []claim.Agent, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -48,10 +44,10 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task); err != nil {
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task)); err != nil {
 				return err
 			}
-			if err := records.MoveTask(t.Context(), tx, root.Key, root.Generation, task, stepPlace(place), record.TaskRunning); err != nil {
+			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task), stepPlace(place), record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -59,8 +55,12 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 	})
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	for i := range place {
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: roles[i], Claim: agentClaim(t, root.Key, bAgents[i]), StepTask: "b", StepPlace: i + 1, Entry: 1})
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: roles[i], Claim: agentClaim(t, root.Key, aAgents[i]), StepTask: "a", StepPlace: i + 1, Entry: 2})
+		seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1},
+			agentClaim(t, root.Key, bAgents[i]), record.RunEntry{Entry: 1}, stepClock.Add(time.Duration(2*i)*time.Second), i+1 == place)
+		seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1},
+			agentClaim(t, root.Key, aAgents[i]), record.RunEntry{Entry: 2}, stepClock.Add(time.Duration(2*i+1)*time.Second), i+1 == place)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: roles[i], StepTask: "b", StepPlace: i + 1})
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: roles[i], StepTask: "a", StepPlace: i + 1})
 	}
 	for _, row := range []struct {
 		number       int
@@ -76,6 +76,7 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 		}
 		seedPR(t, pool, pr)
 	}
+	standAsRows(t, pool, root.Key)
 	return returnEngine()
 }
 
@@ -97,7 +98,7 @@ func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeF
 func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error) {
 	t.Helper()
 	onTask(t, pool, engine, "LEGION-208", "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.issue.Key, "b")
+		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 		if err != nil {
 			return err
 		}
@@ -209,7 +210,7 @@ func TestTheFenceOfATasksCompletionReadsTheAgentsOfItsOwnSteps(t *testing.T) {
 	var fenced bool
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 		var err error
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s.issue, claim.RoleTester, phase.Testing, "head-b-before", pr)
+		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleTester, phase.Testing, "head-b-before", pr)
 		return err
 	})
 
@@ -234,10 +235,10 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		var err error
-		if branchC, err = records.AssignTaskBranch(t.Context(), tx, "LEGION-208", 1, "c"); err != nil {
+		if branchC, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "c")); err != nil {
 			return err
 		}
-		return records.MoveTask(t.Context(), tx, "LEGION-208", 1, "c", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "c"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 	})
 	ask := ownTaskAsk(phase.Implementing)
 	ask.Head = ownTaskHeadB
@@ -246,9 +247,13 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 		Branch: branchC, Base: "main", HeadSHA: ownTaskHeadB, ConflictingHead: ownTaskHeadB,
 		Failing: []string{}, MergeForward: &ask,
 	})
+	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 1},
+		agentClaim(t, "LEGION-208", "impl-c"), record.RunEntry{Entry: 1}, stepClock, false)
+	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "c", Kind: record.PlaceMerge},
+		wakeTokenOf(t, "LEGION-208", claim.RoleMerger), record.RunEntry{Entry: 1}, stepClock.Add(time.Second), true)
 
 	onTask(t, pool, engine, "LEGION-208", "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.issue.Key, "c")
+		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 		if err != nil {
 			return err
 		}
@@ -315,14 +320,14 @@ func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
 	k := agentClaim(t, "LEGION-208", "k")
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		ended, err := engine.scopeWorkerOf(ctx, tx, s, claim.RoleTester, nil)
+		ended, err := engine.taskWorkerOf(ctx, tx, s, claim.RoleTester)
 		if err != nil {
 			return err
 		}
 		if ended != k {
 			t.Errorf("the claim of b's tester step is %q, want k's %q", ended, k)
 		}
-		return engine.awaitChildren(ctx, tx, s, childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
+		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
 			Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, Ended: claim.RoleTester, EndedClaim: ended})
 	})
 
@@ -364,14 +369,12 @@ func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 }
 
 // Tasks a and b each stand at their tester's step, so neither implementer agent, impl-a nor
-// impl-b, holds a running step: the task of each, the one whose pull request a merge forward owed
-// to it or a conflict notice it owns is read on (agentTask), is the task whose implementer step
-// the plan names it for (scopeOfClaimOn), b for impl-b and a for impl-a, whatever the implementer's
-// row now names, a's impl-a. This test acts for a too.
+// impl-b, holds an open run. Each still selects the task of its latest stored implementation run
+// (agentTask, through claimRun): b for impl-b and a for impl-a, whatever the implementer's row
+// now names, a's impl-a. This test acts for a too.
 //
-// The fault it catches is the task read from the role's row (its control: scopeOfClaimOn reading
-// ScopeWorker on a no-plan scope, so it names no task's agent and agentTask reads the
-// implementer's row now, which names impl-a: impl-a still reads a, and impl-b reads c).
+// Reading the task from the role's latest report instead of the claim's stored run would lose
+// impl-b's task while still finding impl-a's.
 func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -387,14 +390,18 @@ func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			if step, runs := issue.StepOfClaimAgent(tc.agent); runs {
-				t.Errorf("%s runs the step %+v, want no running step", tc.agent, step)
+			run, ran, err := claimRun(ctx, engine.store, tx, *issue, agentClaim(t, issue.Key, tc.agent))
+			if err != nil {
+				return err
+			}
+			if ran && run.Mark == record.RunOpen {
+				t.Errorf("%s works the open run %+v, want no running step", tc.agent, run)
 			}
 			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
 			if err != nil {
 				return err
 			}
-			task, err = agentTask(ctx, engine.store, tx, *issue, stored, claim.RoleImplementer, agentClaim(t, issue.Key, tc.agent), nil)
+			task, err = agentTask(ctx, engine.store, tx, *issue, stored, claim.RoleImplementer, agentClaim(t, issue.Key, tc.agent))
 			return err
 		})
 		if task != tc.want {

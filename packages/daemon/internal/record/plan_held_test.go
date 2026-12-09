@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -82,19 +82,19 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	second := TaskPlace{Kind: PlaceStep, Position: 2}
 	refusedEach(t, st, []refusedWrite{
 		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, planIssue, 1, "b", HoldEscalated)
+			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
 		}},
 		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, planIssue, 1, "a", HoldTaskStopped)
+			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
 		}},
 		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, planIssue, 1, "z", "")
+			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")
 		}},
 		{name: "a release of a running task", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().ReleaseTask(ctx, tx, planIssue, 1, "a")
+			return NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID)
 		}},
 		{name: "a move into held", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().MoveTask(ctx, tx, planIssue, 1, "a", second, TaskHeld)
+			return NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, second, TaskHeld)
 		}},
 		{name: "a hold reason on a running task", check: "plan_tasks_hold_reason_held_check", write: func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'escalated' where issue = $1 and task = 'a'`, planIssue)
@@ -103,27 +103,27 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "a", HoldEscalated))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.Place != second || a.HoldReason != HoldEscalated {
 			t.Fatalf("task a held as escalated reads %s at %+v for %q, want held at %+v for escalated", a.State, a.Place, a.HoldReason, second)
 		}
-		must(t, NewStore().ReleaseTask(ctx, tx, planIssue, 1, "a"))
+		must(t, NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.Place != second || a.HoldReason != "" {
 			t.Fatalf("task a released reads %s at %+v for %q, want running at %+v for none", a.State, a.Place, a.HoldReason, second)
 		}
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "a", ""))
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "a", HoldEscalated))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, ""))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated {
 			t.Fatalf("task a held for a failed claim, then escalated, reads %s for %q, want held for escalated", a.State, a.HoldReason)
 		}
-		must(t, NewStore().StopTask(ctx, tx, planIssue, 1, "a", "the owner stopped it"))
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it"))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" {
 			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q; want stopped at %+v, no hold reason, for the stop's reason",
 				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
 		}
 
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "c", HoldForChildren))
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "c", second, TaskRunning))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
 			t.Fatalf("held task c moved reads %s at %+v for %q, want running at %+v with no hold reason", c.State, c.Place, c.HoldReason, second)
 		}
@@ -137,7 +137,7 @@ func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "a", HoldEscalated))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
 
@@ -211,31 +211,28 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.StartReason != "the reviewer sent the work back" {
 			t.Fatalf("task a's step was started for %q, want the reason its row holds", a.StartReason)
 		}
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		waits(tx, "a", StepWaitNone, nil)
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.StartReason != "" {
 			t.Fatalf("task a moved reads its step started for %q, want no reason: the move back's reason was of the place it left", a.StartReason)
 		}
 
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, planIssue, 1, "c", "the owner stopped it"))
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, "the owner stopped it"))
 		waits(tx, "c", StepWaitNone, nil)
 	})
 }
 
 // The step that has waited longest for its agent is the one the agent goes to next: of the steps
 // of running tasks that wait for agent k, the one whose wait began first, and of two that began at
-// one moment the first in task id order. The agent of a step is read as a running step's is, at
-// the task's place (stepOfRow): by record.PlaceAgent, the name of the claim that runs it, which on
-// this plan of several tasks, where claims go by task (ClaimsByTask), is the agent the plan names
-// for the step. So tasks v, x and y, whose steps on the implementer's role the plan gives the agent
-// k, wait for k. x and y wait since t2 and t1: the first of AgentWaiters whose agent is k is y;
-// once y waits no more, x; with x and y both waiting since t2, x. A step of another agent (m, on
-// the reviewer's role, since t0) and a step that waited for k before its task was stopped (v, since
-// t0) are never k's answer, and with no step left waiting for k the answer is "". u stands at its
-// second step, the tester's, so its wait, since t1, is the tester's and not that of the agent of
-// its first step, implementer, which would come before y's in task id order. The store itself
-// refuses a wait for the agent with no moment.
+// one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
+// since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
+// x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
+// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
+// waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
+// place (stepOfRow): u stands
+// at its second step, the tester's, so its wait is the tester's and not the agent of its first
+// step. The store itself refuses a wait for the agent with no moment.
 //
 // The fault it catches is a freed agent that goes to a step other than the one that waited longest
 // for it (its control: the read ordered by task id alone, which answers x).
@@ -250,14 +247,11 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 		var steps []PlanStep
 		for _, task := range []struct {
 			id    string
-			role  string
-			typ   plan.Type
 			agent claim.Agent
-		}{{"m", "reviewer", "review", "m"}, {"v", "implementer", "implementation", "k"}, {"x", "implementer", "implementation", "k"},
-			{"y", "implementer", "implementation", "k"}} {
+		}{{"m", "m"}, {"v", "k"}, {"x", "k"}, {"y", "k"}} {
 			tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
 				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
-			steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: task.id, Position: 1, Role: task.role, Type: task.typ,
+			steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation",
 				AgentKey: string(task.agent), Agent: task.agent})
 		}
 		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: "u", PlanVersion: 1, BlockText: "Do u.",
@@ -291,7 +285,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		next(tx, "k", "")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "v", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, planIssue, 1, "v", "the owner stopped it"))
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "v").ID, "the owner stopped it"))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "m", StepWaitAgent, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t2))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))
@@ -323,7 +317,7 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, planIssue, 1, "a", HoldEscalated))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
@@ -344,10 +338,10 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 }
 
 // A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
-// stand at their first step, whose plan agent is k, and z at its second, whose plan agent is r.
-// This plan holds several tasks, so their claim names are k and r too (RunsAsAgent).
-// y waits for k, which runs x. Issue.Running and RunningSteps omit y until its wait ends;
-// StepOfClaimAgent("k") finds x.
+// stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
+// waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
+// steps alone (RunningSteps) hold x's step and z's and not y's, so x's step is the one step of k.
+// Once y's wait ends, its step is among the running steps again, in task id order.
 //
 // The fault it catches is a read of the running steps that keeps a step that waits, which would
 // give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
@@ -359,7 +353,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	issue := issueFixture(planIssue)
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
 		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		var tasks []PlanTask
@@ -377,10 +370,12 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 					AgentKey: "r", Agent: "r"})
 		}
 		putPlan(t, tx, v, tasks, steps)
+		seedAt(t, tx, issue, phase.Implementing)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
-	// A multi-task plan runs even names that belong to no role on their own claims.
+	// k and r are keys, and a keyed agent runs on its own named claim (PlaceAgents' claimAgent),
+	// which the step's second name, RunsAsAgent, names: the key's name, here the plan's name too.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
 		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent,
 			RunsAsAgent: agent}
@@ -396,13 +391,10 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			if !reflect.DeepEqual(read.Running, want) {
 				t.Fatalf("%s reads the running steps %+v, want %+v", issue.Key, read.Running, want)
 			}
-			alone, err := records.RunningSteps(ctx, tx, *read)
+			alone, err := records.RunningSteps(ctx, tx, *read, PhaseCopy{Phase: read.Phase, Hold: read.Hold})
 			must(t, err)
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)
-			}
-			if got, ok := read.StepOfClaimAgent("k"); !ok || got != x {
-				t.Fatalf("StepOfClaimAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
 			}
 		})
 	}

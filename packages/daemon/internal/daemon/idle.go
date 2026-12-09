@@ -969,27 +969,23 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	return mark, nil
 }
 
-// checkClaim is the claim a workspace check reads through and tells of unpushed work: the live
-// claim that works the first of the steps that take work of view's issue, in task id order
-// (workflow.IdleOpenSteps, workflow.IdleStepWorker). If no step's worker is live, it answers the
-// first claim in live. Two live claims may hold one role, and only the claim of an open step does
-// its work. The returned role is the claim's own (store.ReleasedClaim.Role).
+// checkClaim selects a live claim whose stored run works the first open step. With no live
+// worker, the first live claim reads the pod's workspace.
 func checkClaim(view pods.IdleView, live []store.ReleasedClaim) store.ReleasedClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		worker, _, err := workflow.IdleStepWorker(view, step)
-		if err != nil {
-			continue
-		}
-		if i := slices.IndexFunc(live, func(c store.ReleasedClaim) bool { return c.Token == worker }); i >= 0 {
-			return live[i]
+		for _, c := range view.Claims {
+			if c.WorkTask != step.Task || c.WorkRole != step.Role || c.WorkPhase != step.Phase {
+				continue
+			}
+			if i := slices.IndexFunc(live, func(held store.ReleasedClaim) bool { return held.Token == c.Token }); i >= 0 {
+				return live[i]
+			}
 		}
 	}
 	return live[0]
 }
 
-// checkOf is the workspace check a role's shim reads for view (record.IssueWorkspaceCheck): read
-// through checkClaim's claim, which it names where that is not its role's own token
-// (record.SuperviseClaimNamed).
+// checkOf addresses the selected live claim explicitly, including keyed and numbered workers.
 func checkOf(view pods.IdleView, live []store.ReleasedClaim) (record.IssueWorkspaceCheck, error) {
 	told := checkClaim(view, live)
 	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
@@ -1025,10 +1021,8 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 // which queues the stops and the suspension only where its read finds nothing that origin does not
 // hold (checkLeftPodWorkspace), since those delete the disk. A close that is Read runs no role to
 // read through, so its pod's launcher reads the pod (launcherCheck, with Close: R6 of
-// #5285); any other close names its live roles, and is read through checkClaim's claim (the open
-// step's worker where that claim is live, else the first live claim), which it names
-// where that is not its role's own token (checkOf), with those roles as its CloseRoles. The rows
-// carry no release and the store writes them with no mark (store.IdleReleaseMark.Close).
+// #5285). Other closes address a live worker, or the first live claim, through checkOf. No
+// release is recorded for these close rows.
 func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	var check record.IssueWorkspaceCheck
 	if decision.Read {

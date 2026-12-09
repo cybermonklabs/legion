@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `register_plan` refuses a key other than `owner` whose steps in one task name two or more roles
-  (`PLAN_REFUSED`, ending `This release of Legion does not carry it out yet.`), and the
-  architect's embedded prompt (`go/architect-common.md`) updates its plan-key guidance and
-  single-role example (`implementer:a tester reviewer`) to match.
-time: 2026-12-03T16:17:12Z
-custom:
-    Issue: INFRA-4112

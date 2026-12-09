@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,7 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
 		t.Fatalf("the move into accepting told %+v, want one owner-step", told)
@@ -102,6 +104,7 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
@@ -200,7 +203,14 @@ type finishingStore struct {
 
 func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
-		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+		run, ran, err := s.Store.RunOfNotice(ctx, finish, issue, step)
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("finish the owner-step of %s %+v: no stored run", issue, step)
+		}
+		return s.Store.MarkOwnerStepEnded(ctx, finish, run.Ref, s.end)
 	}); err != nil {
 		return false, err
 	}
@@ -254,6 +264,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
+			seedAt(t, pool, root, phase.Reviewing)
 			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
@@ -379,12 +390,21 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is LEGION-209 standing at its acceptance under LEGION-208, its own architect's
-// claim failed with session: "" for a claim whose session no store holds.
-func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
+// failedOwnerChild is LEGION-209 at generation 3 standing at its acceptance under LEGION-208
+// (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
+// holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
+// record first, and today's plan otherwise.
+func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned bool) {
 	t.Helper()
-	stepRoot(t, pool, phase.Implementing)
-	stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	parent := "LEGION-208"
+	child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
+		Title: "LEGION-209", Parent: &parent, Phase: phase.Accepting, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+	if planned {
+		seedIssue(t, pool, child)
+		acceptingChildPlan(t, pool)
+	}
+	seedAt(t, pool, child, phase.Accepting)
 	seedChildPR(t, pool, record.PullRequestOpen)
 	seedArchitectClaimIn(t, pool, "LEGION-208", "LEGION-209", 1, supervise.StateFailed, "")
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
@@ -409,7 +429,7 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			failedOwnerChild(t, pool, tc.session)
+			failedOwnerChild(t, pool, tc.session, false)
 			engine := stepEngine(nil)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
@@ -497,8 +517,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the stop of the child's task", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {
 			failOwner(t, pool, engine, n)
@@ -519,8 +538,7 @@ func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Run("the backlog write where the group runs the default steps", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		failedOwnerChild(t, pool, "ses")
-		acceptingChildPlan(t, pool)
+		failedOwnerChild(t, pool, "ses", true)
 		drawnInto(t, pool, "LEGION-209", "planning", "b", "default")
 		engine := stepEngine(nil)
 		for n := 1; n <= 4; n++ {

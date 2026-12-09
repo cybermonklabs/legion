@@ -72,6 +72,36 @@ func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
 	assertNoNamedFact(t, h, facts)
 }
 
+func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Verifying)
+	seedCheck(t, h, key, claim.RoleTester, false, false)
+	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
+	// The plugin prepares a phase completion from the tester's handoff record when the
+	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
+		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}),
+		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+	if !strings.Contains(message, "serves a look of "+key+"'s production check") ||
+		!strings.Contains(message, "checkOpenedAt") || strings.Contains(message, "no phase of it is open") {
+		t.Fatalf("refusal = %q, want it to say the claim serves a look and ask for checkOpenedAt", message)
+	}
+	assertNoNamedFact(t, h, facts)
+}
+
+func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
+	h, handlers, _ := statusHarness(t)
+	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	takeTask(t, h, merger.token, "outbox:merge-1", "Merge pull request #42.", 1, 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}))
+	var owed bool
+	if err := h.store.Pool().QueryRow(t.Context(), `select merger_completion_owed from issues where key = $1`, statusRoot).Scan(&owed); err != nil || owed {
+		t.Fatalf("merger completion owed after reporting = %t, %v; want false", owed, err)
+	}
+}
+
 func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {
@@ -247,10 +277,11 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	if started {
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token, Entry: 1, EntryTask: "test this change"})
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token})
 		}); err != nil {
 			t.Fatal(err)
 		}
+		seedEntryRun(t, h, c.issue, claim.RoleTester, record.RunEntry{Entry: 1, Task: "test this change"})
 		takeTask(t, h, c.token, "outbox:testing-1", "test this change", 1, 1)
 	}
 	c.worksLook(t, 2, checkOpenedAt)

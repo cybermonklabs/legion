@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -684,6 +685,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/wait", s.wait},
+		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -978,21 +981,48 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // whole-project body is built from makes that equality hold by construction, and a test holds a
 // later change to it.
 //
+// A caller that names a claim (`?claim=<token>`) is answered one key more, the one key of the
+// record the whole-project body never holds, since it names no claim: `completionPhase`, the
+// phase of the run that claim runs, or last ran, at the issue's generation (record.Store.RunPhase,
+// Issue.CompletionPhase), read in the snapshot the state is read in, and absent where that claim
+// runs no run there. The `legion` tool reads it before a handoff_complete, the claim its own. The
+// claim is named by its token in the query rather than by a grant: the route authenticates
+// nobody, a grant is minted by a write and a pane reads the record before it mints the grant of
+// its completion, and a claim's token is no secret, which the whole-project body names for every
+// claim; what the key tells of a claim, the phase of its run, the record's own runs and phases
+// tell anyone who reads the state.
+//
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
 // found the record missing.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
+	key := r.PathValue("key")
+	var completion phase.Phase
+	var completes func(ctx context.Context, tx pgx.Tx, state State) error
+	if asking := claim.Token(r.URL.Query().Get("claim")); asking != "" {
+		completes = func(ctx context.Context, tx pgx.Tx, state State) error {
+			issue, recorded := state.Issues[key]
+			if !recorded {
+				return nil
+			}
+			at, ran, err := s.records.RunPhase(ctx, tx, key, issue.Generation, asking)
+			if ran {
+				completion = at
+			}
+			return err
+		}
+	}
+	state, claims, ok := s.projectState(w, r, completes)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
+	issue.CompletionPhase = completion
 	s.writeAnswerFrom(w, r, AnswerIssueRecord, http.StatusOK, issue, claims)
 }
 

@@ -173,6 +173,12 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, and statuses would show none.
+func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch
 // refuses fails the test.
 func (d *leftDispatch) takes(issue, session string) {
@@ -376,7 +382,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)

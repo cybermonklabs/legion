@@ -51,7 +51,7 @@ func slotMember(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: key, Tree: "LEGION-1", Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: "B",
 		LastDispatchSeq: 3})
-	role := phase.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	if role == "" || role == claim.RoleArchitect {
 		role = claim.RoleImplementer
 	}
@@ -80,7 +80,7 @@ func takeSlot(t *testing.T, pool *pgxpool.Pool, key string) {
 // tree is the issue's own tree, which a root of its own names by its own key.
 func oweStart(t *testing.T, pool *pgxpool.Pool, tree, key string, stands phase.Phase) {
 	t.Helper()
-	role := phase.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: tree,
 			Role: role, Generation: 1, Phase: stands, Task: "Continue " + key + ".", Entry: 1}, fixedNow); err != nil {
@@ -207,6 +207,7 @@ func assertRowHolders(t *testing.T, pool *pgxpool.Pool, want ...string) {
 // A row is accounting and nothing else: the pass suspends no claim, moves no phase and writes
 // no Dispatch status, which the three unchanged reads around each pass pin.
 func TestSlotPerPhase(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	// A cap far above the rows seeded here, so the cap holds nothing back: each issue below
 	// keeps or loses its row because the rule says so, and the two issues that start nothing
@@ -244,11 +245,14 @@ func TestSlotPerPhase(t *testing.T) {
 		// A merger at work: its own merge ends the phase, and it works without a slot because
 		// the issue has no live binding.
 		{key: "LEGION-8", stands: phase.Merging, status: "retro"},
-		{key: "LEGION-9", stands: phase.Held, status: "in_progress"},
+		{key: "LEGION-9", stands: phase.Implementing, status: "in_progress"},
 	} {
 		slotMember(t, pool, member.key, member.stands, member.status)
 		takeSlot(t, pool, member.key)
 	}
+	held := issue(t, pool, "LEGION-9")
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+	putIssue(t, pool, held)
 
 	// Tree 2: a root at work of its own, whose close ends the whole tree in the second reading.
 	putIssue(t, pool, record.Issue{Key: "LEGION-20", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -353,6 +357,7 @@ func TestSlotPerPhase(t *testing.T) {
 // row then, so it waits in the line among the issues whose work came back, and the row its own
 // release left free is the one it takes.
 func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	slotTree(t, pool, true)

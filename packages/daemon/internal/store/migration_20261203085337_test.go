@@ -46,8 +46,10 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0)`); err == nil {
 		t.Fatal("a second row of the implementer was taken before the migration, want the key (issue, role) to refuse it: the fixture is not the old shape")
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the phase step key: %v", err)
+	// Only through this migration: a later one moves a role's row of no step onto its step (the
+	// step runs' stamp of the default task, 20261207052831), which this test does not read.
+	if applied := migrateThrough(t, store, phaseStepKeyVersion); applied != 1 {
+		t.Fatalf("migrate through the phase step key applied %d migrations, want this one", applied)
 	}
 
 	const key = `select string_agg(a.attname, ',' order by k.n) from pg_index i

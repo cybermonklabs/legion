@@ -1,175 +1,117 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// claimRuleKey is the issue of TestEveryReaderOfAStepsClaimAnswersOneToken.
-const claimRuleKey = "LEGION-208"
-
-// claimRuleSteps is the steps of tasks a, b and c of claimRuleKey: a step with no key named for its
-// role (a's implementer), a numbered second agent of that role (b's implementer-2), the key owner's
-// acceptance (b's), an agent of a key named for no role (c's impl-x) and a step the plan's write
-// gave no name (c's tester).
-func claimRuleSteps() map[string][]record.PlanStep {
-	return map[string][]record.PlanStep{
-		"a": {{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
-		"b": {
-			{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
-			{Task: "b", Position: 2, Role: "acceptance", Type: "review", AgentKey: "owner"},
-		},
-		"c": {
-			{Task: "c", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "x", Agent: "impl-x"},
-			{Task: "c", Position: 2, Role: "tester", Type: "testing"},
-		},
-	}
-}
-
-// claimRuleRow is the row of the read of an issue's running steps (pods.RunningColumn) of the task
-// of step at place, which the plan step step works, where claims go by task as byTask says.
-func claimRuleRow(place record.TaskPlace, step record.PlanStep, byTask bool) pods.RunningRow {
-	return pods.RunningRow{Task: step.Task, Kind: place.Kind, Position: place.Position, Role: step.Role, Key: step.AgentKey,
-		Agent: string(step.Agent), At: step.Position, ByTask: byTask}
-}
-
-// claimRuleReads is the claim each reader of the claim a step runs on answers for the step of w's
-// task at place, whose plan step is step, on issue of plan stored with phases rows rows: the
-// workflow's claim before entry (stepRunsOn, record.PlaceClaim), its worker read with the task's
-// own row (ScopeWorker, record.StepWorkerAt), the worker of the running step
-// (record.StepWorkerOfRunning), and the claim named by agentOf (record.PlaceAgents).
-// The owner's step uses the issue's own architect (record.OwnerClaim).
-func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan, w Walk, place record.TaskPlace, step record.PlanStep,
-	rows []record.PhaseRow) map[string]claim.Token {
-	t.Helper()
-	issue.ClaimsByTask = w.ClaimsByTask
-	running := record.RunningOf(issue, true, []pods.RunningRow{claimRuleRow(place, step, w.ClaimsByTask)})
-	if len(running) != 1 {
-		t.Fatalf("the running steps of the row of task %s at %+v = %+v, want one", w.Task, place, running)
-	}
-	role := running[0].Role
-	reads := map[string]claim.Token{}
-	var err error
-	if reads["stepRunsOn"], err = stepRunsOn(issue, w, place, role); err != nil {
-		t.Fatalf("stepRunsOn: %v", err)
-	}
-	s, err := scopeOfStepOn(issue, stored, running[0])
-	if err != nil {
-		t.Fatalf("scopeOfStepOn: %v", err)
-	}
-	if reads["ScopeWorker"], err = ScopeWorker(s, role, rows); err != nil {
-		t.Fatalf("ScopeWorker: %v", err)
-	}
-	if reads["record.StepWorkerOfRunning"], err = record.StepWorkerOfRunning(issue.Project, issue.Key, running[0], rows); err != nil {
-		t.Fatalf("record.StepWorkerOfRunning: %v", err)
-	}
-	if agent := agentOf(w, place); agent != "" {
-		reads["agentOf"], err = claim.AgentToken(issue.Project, issue.Key, agent)
-	} else {
-		reads["agentOf"], err = record.OwnerClaim(issue)
-	}
-	if err != nil {
-		t.Fatalf("the claim of the place's agent: %v", err)
-	}
-	return reads
-}
-
-// Where claims go by task (a plan of several tasks), every reader of the claim a step runs on
-// answers one token for each step (claimRuleReads): the claim before entry (stepRunsOn); the
-// worker the start names (ScopeWorker); the worker of a running step outside the workflow
-// (record.StepWorkerOfRunning); and the claim named by agentOf (record.PlaceAgents).
-// On LEGION-208's plan of tasks a, b and c (claimRuleSteps), c needing
-// both and so holding the retro, the implementer's phases row names b's implementer-2, whose entry
-// came last: a's implementer runs on the implementer's own claim, b's implementer-2 and c's impl-x
-// on their names' claims, c's retro on impl-x's, the step of its last implementation, b's
-// acceptance on the issue's own architect's and c's tester, which the plan's write gave no name, on
-// the tester's own. Where claims do not go by task, task c alone, no answer is the claim of the
-// step's agent: c's impl-x step runs on the implementer's own claim (stepRunsOn). Both worker
-// readers ignore b's unrelated row and use c's missing-row claim. A matching c row remains
-// authoritative for the worker readers.
-//
-// The fault it catches is a multi-task key using its role's own claim rather than its stored
-// name's claim. Control: remove `byTask ||` from PlanStep.RunsAsAgent's stored-name condition;
-// stepRunsOn then answers the implementer's own claim for c's impl-x step and c's retro.
-// For one task, let RoleRowAt or StepWorkerOfRunning read PhaseRowOf instead of StepRowOf:
-// the unrelated b row then supplies implementer-2 instead of c's own missing-row claim.
+// A new start and every reader of that stored run agree, with one task or several. Reports from
+// another task do not change the worker. Empty legacy plan names are covered by the record's
+// TestStepWorkerOfRunningMatchesTheClaimOfItsPlace: they cannot start new work, but keep a run.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
-	issue := record.Issue{Key: claimRuleKey, Project: "legion", Phase: phase.Implementing, Generation: 1}
-	rows := []record.PhaseRow{{Issue: issue.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, issue.Key, "implementer-2"), StepTask: "b", StepPlace: 1, Entry: 3}}
-	steps := claimRuleSteps()
-	stored := &record.StoredPlan{
-		Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}},
-		Steps: steps,
-	}
-	walks := walksOf(issue.Key, stored)
-	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	for _, tc := range []struct {
-		name  string
-		walk  Walk
-		place record.TaskPlace
-		step  record.PlanStep
-		want  claim.Token
+		name   string
+		steps  []string
+		agents []claim.Agent
+		place  record.TaskPlace
+		role   claim.Role
+		want   claim.Agent
 	}{
-		{"a step with no key named for its role", walks[0], stepPlace(1), steps["a"][0], agentClaim(t, issue.Key, "implementer")},
-		{"a numbered second agent of the role", walks[1], stepPlace(1), steps["b"][0], agentClaim(t, issue.Key, "implementer-2")},
-		{"the key owner's acceptance", walks[1], stepPlace(2), steps["b"][1], agentClaim(t, issue.Key, claim.Agent(claim.RoleArchitect))},
-		{"an agent of a key named for no role", walks[2], stepPlace(1), steps["c"][0], agentClaim(t, issue.Key, "impl-x")},
-		{"the retro of that agent's implementation", walks[2], retro, steps["c"][0], agentClaim(t, issue.Key, "impl-x")},
-		{"a step the plan's write gave no name", walks[2], stepPlace(2), steps["c"][1], agentClaim(t, issue.Key, claim.Agent(claim.RoleTester))},
+		{"role-owned", []string{"implementer"}, []claim.Agent{"implementer"}, stepPlace(1), claim.RoleImplementer, "implementer"},
+		{"numbered", []string{"implementer"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleImplementer, "implementer-2"},
+		{"keyed", []string{"implementer:x"}, []claim.Agent{"impl-x"}, stepPlace(1), claim.RoleImplementer, "impl-x"},
+		{"cross-role keyed", []string{"tester:x"}, []claim.Agent{"implementer-2"}, stepPlace(1), claim.RoleTester, "implementer-2"},
+		{"owner acceptance", []string{"acceptance:owner"}, []claim.Agent{""}, stepPlace(1), claim.RoleArchitect, "architect"},
+		{"keyed retro", []string{"implementer:x", "reviewer"}, []claim.Agent{"impl-x", "reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, "impl-x"},
+		{"owner retro", []string{"reviewer"}, []claim.Agent{"reviewer"}, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleArchitect, "architect"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if !tc.walk.ClaimsByTask {
-				t.Fatalf("the walk of task %s does not go by task", tc.walk.Task)
-			}
-			for reader, got := range claimRuleReads(t, issue, stored, tc.walk, tc.place, tc.step, rows) {
-				if got != tc.want {
-					t.Errorf("%s = %s, want %s, the one claim the step runs on", reader, got, tc.want)
+		for _, count := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d tasks", tc.name, count), func(t *testing.T) {
+				pool := migratedPool(t)
+				engine := stepEngine(nil)
+				root := stepRoot(t, pool, phase.Implementing)
+				tasks := []planTask{{id: "a", steps: tc.steps, agents: tc.agents, state: record.TaskRunning, place: tc.place}}
+				if count == 2 {
+					tasks = append(tasks, planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-2"},
+						needs: []string{"a"}, state: record.TaskWaiting})
 				}
-			}
-		})
+				seedTasks(t, pool, root.Key, root.Generation, tasks...)
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: tc.role, Claim: agentClaim(t, root.Key, "other"),
+					StepTask: "b", StepPlace: 1, Entry: 99})
+				want := agentClaim(t, root.Key, tc.want)
+				onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					runs, err := engine.store.OpenRuns(ctx, tx, []string{root.Key})
+					if err != nil {
+						return err
+					}
+					step := record.RunningStep{Task: "a", Place: tc.place, Role: tc.role}
+					run, found := record.RunOfStep(runs, root.Key, step)
+					if !found || run.Ref != s.run {
+						t.Fatalf("task a's scope has %+v and its stored run is %+v (found %t)", s.run, run, found)
+					}
+					plannedStep, planned := stepOf(s.walk, tc.place)
+					started, err := record.StepRunClaim(s.issue.Project, s.issue.Key, tc.role, plannedStep, planned)
+					if err != nil {
+						return err
+					}
+					worker, err := engine.taskWorkerOf(ctx, tx, s, tc.role)
+					if err != nil {
+						return err
+					}
+					outside, err := StepWorker("legion", root.Key, step, runs)
+					if err != nil {
+						return err
+					}
+					entry, err := entryWorker(s, tc.role, run)
+					if err != nil {
+						return err
+					}
+					for reader, got := range map[string]claim.Token{"start": started, "task": worker, "running step": outside, "entry": entry} {
+						if got != want {
+							t.Errorf("%s reads %s, want %s", reader, got, want)
+						}
+					}
+					return nil
+				})
+			})
+		}
 	}
+}
 
-	t.Run("a plan of one task", func(t *testing.T) {
-		one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "c"}}, Steps: map[string][]record.PlanStep{"c": steps["c"]}}
-		walks := walksOf(issue.Key, one)
-		if walks[0].ClaimsByTask {
-			t.Fatal("the walk of a plan of one task goes by task")
+// A release-before run can name a different claim than a future start. Neither a matching report
+// nor another task's newer report can change that run's worker or mint a replacement identity.
+func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation, planTask{id: "a", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"},
+		state: record.TaskRunning, place: stepPlace(1)})
+	own := agentClaim(t, root.Key, "own-worker")
+	run := seedRunAt(t, pool, root.Key, root.Generation, stepPlace(1).StepPlace("a"), own, record.RunEntry{Entry: 1}, stepClock, true)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1,
+		Claim: agentClaim(t, root.Key, "report-worker"), Entry: 99})
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		worker, err := engine.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
+		if err != nil {
+			return err
 		}
-		reads := claimRuleReads(t, issue, one, walks[0], stepPlace(1), steps["c"][0], rows)
-		for reader, want := range map[string]claim.Token{
-			"stepRunsOn":                 agentClaim(t, issue.Key, "implementer"),
-			"ScopeWorker":                agentClaim(t, issue.Key, "implementer"),
-			"record.StepWorkerOfRunning": agentClaim(t, issue.Key, "implementer"),
-			"agentOf":                    agentClaim(t, issue.Key, "implementer"),
-		} {
-			if reads[reader] != want {
-				t.Errorf("%s of c's impl-x step on a plan of one task = %s, want %s: an unrelated task's row cannot supply this planned step's worker",
-					reader, reads[reader], want)
-			}
+		if worker != own || s.run != run.Ref {
+			t.Fatalf("the stored run became %+v on %s, want %+v on %s", s.run, worker, run.Ref, own)
 		}
-	})
-
-	t.Run("a plan of one task reads its own row", func(t *testing.T) {
-		one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "c"}}, Steps: map[string][]record.PlanStep{"c": steps["c"]}}
-		walk := walksOf(issue.Key, one)[0]
-		own := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, issue.Key, "own-worker"), StepTask: "c", StepPlace: 1, Entry: 1}
-		ownRows := append([]record.PhaseRow{own}, rows...)
-		reads := claimRuleReads(t, issue, one, walk, stepPlace(1), steps["c"][0], ownRows)
-		for reader, want := range map[string]claim.Token{
-			"stepRunsOn":                 agentClaim(t, issue.Key, "implementer"),
-			"ScopeWorker":                own.Claim,
-			"record.StepWorkerOfRunning": own.Claim,
-			"agentOf":                    agentClaim(t, issue.Key, "implementer"),
-		} {
-			if got := reads[reader]; got != want {
-				t.Errorf("%s of c's impl-x step with its own row = %s, want %s", reader, got, want)
-			}
+		plannedStep, planned := stepOf(s.walk, stepPlace(1))
+		future, err := record.StepRunClaim(s.issue.Project, s.issue.Key, claim.RoleImplementer, plannedStep, planned)
+		if err == nil && future != agentClaim(t, root.Key, "impl-x") {
+			t.Fatalf("a future start names %s, want the stored plan's impl-x", future)
 		}
+		return err
 	})
 }

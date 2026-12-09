@@ -28,24 +28,23 @@ const (
 	// work. When no open child is left it comes back as the step its return takes (record's
 	// ReturnStep): the start it held, or for a held testing, reviewing or accepting the first step
 	// of its walk after the implementer's. It stands outside Order, so no move into or out of it is
-	// a move back, and outside RoleFor, since no role works it.
+	// a move back. No role works it.
 	AwaitingChildren Phase = "awaiting_children"
 	Planning         Phase = "planning"
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
 	// Step is a step of a role the deployment defines: none of Legion's own roles works it, and
-	// the role that does is the one the issue's plan names for the step it stands at, so RoleFor
-	// names none.
+	// the role that does is the one the issue's plan names for the step it stands at.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
 	Retro     Phase = "retro"
 	Merging   Phase = "merging"
 	// Verifying is an issue whose pull request merged and whose close waits: for a check of its
 	// Verification document that Dispatch does not compute as a pass, for its production check,
-	// for a defect, for an open next change, or for an issue beneath it. No role works it
-	// (RoleFor), it holds no admission slot, and it is in the workflow, so a parent's close and a
-	// root's close wait for it. It stands after Merging in All and outside Order: no move back
+	// for a defect, for an open next change, or for an issue beneath it. No role works it,
+	// it holds no admission slot, and it is in the workflow, so a parent's close and a root's close
+	// wait for it. It stands after Merging in All and outside Order: no move back
 	// reaches it or leaves it, since the merged work never returns.
 	Verifying Phase = "verifying"
 	Done      Phase = "done"
@@ -198,7 +197,8 @@ func buildMovePairSet() map[string]bool {
 // tester's, and the reviewer's, each under the word its role's prompt spells
 // (internal/prompts/roles/*.md), the phase of the record whose newest version the `legion` tool's
 // `handoff_complete` reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
-// role the workflow starts on the phase (RoleFor, whose tests tie the two). Retro and merging
+// role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
+// the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
 // handoff at all; and step, whose role the deployment defines, writes none either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
@@ -214,91 +214,4 @@ func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	default:
 		return "", "", false
 	}
-}
-
-// RoleFor is the role that works a phase: the one a transition starts, and the one whose handoff
-// record the `legion` tool's `handoff_complete` reads for a phase with a handoff (Handoff, whose
-// writer a test holds to this; packages/pi-shared/src/handoff-record.ts). A phase no role works —
-// awaiting_person, awaiting_children, verifying, done, held — has none, and neither has step, whose
-// role is the one the issue's plan names rather than one of the phase's. Admitted and accepting are
-// the architect's, and neither phase starts a worker. On a root both are its own architect's. On a
-// child both are the architect that owns it: its own while that claim holds its role, else the one
-// above. At admitted that is the one above, since the child's own architect has not started yet or
-// a leave suspended or retired it, unless a person set the child back to todo while it ran or was
-// held: that re-entry starts and stops nothing, so a child's own architect that held its role still
-// holds it (workflow's ReenterChild). Every site that starts, resumes or reports a phase's worker
-// skips the architect, so it skips both phases (workflow's start, admit's startMidPhaseMembers,
-// workflow's booted and Stranded).
-//
-// It stands in this package, with the phase vocabulary it reads, rather than in internal/workflow,
-// which starts the roles: the state projection names the role each issue's entry numbers are of
-// (projection.Project), admission starts the mid-phase children of a tree it re-admits on each
-// child's own phase's role, and `legion state` reads the same role back for its line
-// (cmd/legion's entriesBehind). internal/workflow's own tests import internal/projection, so the
-// projection cannot reach a workflow function at all.
-func RoleFor(p Phase) claim.Role {
-	switch p {
-	case Planning:
-		return claim.RolePlanner
-	case Implementing, Retro:
-		return claim.RoleImplementer
-	case Testing:
-		return claim.RoleTester
-	case Reviewing:
-		return claim.RoleReviewer
-	case Admitted, Accepting:
-		return claim.RoleArchitect
-	case Merging:
-		return claim.RoleMerger
-	default:
-		return ""
-	}
-}
-
-// LeftBy is the phase role has left when the issue, standing at at, no longer stands in a phase
-// that role works: RoleFor read the other way round, the one phase each role works, and, for the
-// implementer, which works two, implementing while the issue stands before retro and retro once
-// it stands past it: in merging, which the line places after the retro, and in verifying, where a
-// merged issue's close waits, which stands outside the line but after every phase of it. Every
-// other role a claim can be on (claim.IsDeploymentRole), a role the deployment defines, works step
-// alone, so step is the phase it has left wherever the issue stands. The grammar alone decides that
-// answer, so a name of it that no claim is on, such as `acceptance`, gets it too. A completion that
-// arrives after the issue moved on without its role is of this phase (Of). The architect works
-// admitted and accepting, signs accepting off and completes nothing, so it leaves no phase here,
-// and neither does a name that is no role.
-func LeftBy(role claim.Role, at Phase) Phase {
-	switch role {
-	case claim.RolePlanner:
-		return Planning
-	case claim.RoleTester:
-		return Testing
-	case claim.RoleReviewer:
-		return Reviewing
-	case claim.RoleMerger:
-		return Merging
-	case claim.RoleImplementer:
-		if at == Verifying || MovesBack(at, Retro) {
-			return Retro
-		}
-		return Implementing
-	}
-	if claim.IsDeploymentRole(role) {
-		return Step
-	}
-	return ""
-}
-
-// Of is the phase role's completion is of while the issue stands at at: at when role works it
-// (RoleFor), and otherwise the phase role has left (LeftBy). The workflow records a completion on
-// this phase (workflow's leftItsPhase) and the completion route reads its handoff record against
-// it (api's handoffComplete), so the two read one answer. It is "" for the architect anywhere but
-// admitted and accepting, the two phases it works, since the architect leaves no phase. At
-// admitted that answer is the issue's phase, the one the route read for the architect's
-// completion while RoleFor named no role there, and the workflow refuses an architect's
-// completion before it reads this at all.
-func Of(role claim.Role, at Phase) Phase {
-	if RoleFor(at) == role {
-		return at
-	}
-	return LeftBy(role, at)
 }

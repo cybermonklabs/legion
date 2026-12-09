@@ -152,7 +152,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	var other *record.PullRequest
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		other, err = record.NewStore().MergePullRequest(context.Background(), tx, "CAPTURE-2")
+		other, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "CAPTURE-2", claim.IssueBranch("CAPTURE-2"))
 		return err
 	}); err != nil {
 		t.Fatalf("read CAPTURE-2's pull request: %v", err)
@@ -168,8 +168,8 @@ func seedSecondIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "another root",
-			Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "another root",
+			Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}, phase.Testing); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2", Repo: "acme/widgets",

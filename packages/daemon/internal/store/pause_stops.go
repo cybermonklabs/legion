@@ -188,8 +188,7 @@ type PauseStopRecord struct {
 // RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
 // dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
 // the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
-// stop owes no launch (armPodBackstop) — a claim owed a launch comes back by that launch, whose
-// held wake cancels that claim's backstop alone (PodRecords.TakePodWake, backstopsOf). It answers whether this was
+// stop owes no launch. A held wake cancels only that claim's backstop. It answers whether this was
 // the stop's first record, as RecordPauseStoppedTx does: a stop recorded again writes no second
 // hold and no second backstop. The stop transaction (internal/daemon's projectPause.stopTx) and a
 // cancel of a release made while the project is paused (stopReleasedForPause) record their stops

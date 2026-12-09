@@ -117,6 +117,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "declare_wait",
     "read_build",
   ],
   "phase-worker": [
@@ -125,6 +126,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "declare_wait",
     "read_build",
     "report_defect",
   ],
@@ -651,11 +653,13 @@ function toolSchema(pi: PiApi): unknown {
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
+    waiting_on: phaseOp.waiting_on,
     check_opened_at: phaseOp.check_opened_at,
     look_id: phaseOp.look_id,
     plan_rating: phaseOp.plan_rating,
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
+    failed_tasks: phaseOp.failed_tasks,
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -922,12 +926,10 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
+  readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
-  /** What a completion by `role` reports beside its summary for the claim's step, at the step's
-   * phase and on its branch, with its pull request (`findHandoffReport` with the pane's
-   * environment and Dispatch), as `PhaseOpRuntime.handoffReport` says. */
+  /** The daemon supplies the completion phase; the delivered task supplies its working copy. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
-  /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
   readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
    * the pane has none configured. register_gate looks a document reference up there
@@ -995,42 +997,31 @@ export function createLegionTool(deps: {
         "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
         "of it runs. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
-        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each of its `plan_task` blocks is a task, " +
-        "and names in `steps` the steps that task runs, in the order they run: some of `planner implementer tester reviewer " +
-        "acceptance:owner`, with `implementer` before each `tester`, `reviewer` or `acceptance:owner` step, and in it where the task " +
-        "needs no task: a task that needs other tasks may leave it out where no step of it is of the type implementation, and its " +
-        "steps then read the pull request Legion opens for that task; a step may " +
-        "carry a key after its role, as in `implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting " +
-        "with a letter, at most 32 bytes: acceptance carries `owner` and no other, and any other role any key but `owner` or none. " +
-        "In this release a key names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles " +
-        "(PLAN_REFUSED, with a reason that ends `This release of Legion does not carry it out yet.`). " +
-        "A `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote. This release stores " +
-        "each key and the name of its agent, a key keeping the name it held, any other agent taking the name of its first step's role, " +
-        "and an agent whose role's name another agent of the version took or a key held " +
-        "taking that name with a number, as `implementer-2`. In a plan of several tasks it runs each step on the claim of the agent " +
-        "its plan names. In a plan of one task a step runs on its stored name where that name belongs to its role, including a " +
-        "numbered name, and otherwise on its role's own claim. A task that names none runs the project's default steps. " +
-        "A task's `needs` names each task it needs, each as a reference " +
-        "to that task's block (dispatch://<KEY>/artifact/plan-md#b-<id>): the task starts once those tasks are done, from their " +
-        "joined work, and tasks that need nothing of each other run at one time. Exactly one task is needed by no task, and " +
-        "Legion runs the merge and the retro itself in that task alone: the pass of its last step starts the merger and the retro " +
-        "together, and the retro moves no work back, holds neither the merge nor the close and, where the task has no " +
-        "acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this release keeps " +
-        "the retro before the merge. Where that task has no step of the type implementation, its retro's task comes to you, its " +
-        "owner, and you complete it with handoff_complete, plan_rating and plan_reason. Give it before the issue's " +
+        "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
+        "Its `steps` names the roles in execution order. A task with no needs includes an implementation step; a task that " +
+        "tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
+        "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`; other roles " +
+        "may use another key or no key. A key names one agent, including across roles. Do not assign an implementation " +
+        "agent to pass its own work. A retained key keeps its stored agent name; other agents take free role or numbered " +
+        "names. Each step runs on its named claim. Unkeyed steps have agents of their own. " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
+        "passes its own steps, from their joined work; that pass is not an attestation permitting merge. Independent tasks " +
+        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
+        "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
+        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a need of no task of the plan or of another issue, a task that needs itself, " +
-        "more than one task that no task needs, a version that removes a running task, changes more of it than its text, moves the " +
-        "base of its pull request or makes another task need the running task that no task needs: stop it with stop_task first; " +
-        "and a plan of an issue " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, or a change to a running task " +
+        "beyond its text: stop that task first; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
-        "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
+        "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
+        "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
+        "(PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
         "in force (PLAN_DOCUMENT_CHANGED), a document of another issue (ARTIFACT_NOT_ON_ISSUE), an issue outside your tree " +
         "(ISSUE_OUTSIDE_TREE), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
@@ -1343,6 +1334,7 @@ export function createLegionTool(deps: {
               handoffReport,
               branchHead,
               restart,
+              onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters

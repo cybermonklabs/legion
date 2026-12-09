@@ -15,8 +15,8 @@ import (
 )
 
 // taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry of the phases row of its step's role
-// (record.PhaseRow.Entry), which each entry into a step of that role raises.
+// its counts (record.ReturnCounts) and the entry its step's role stands on, its run's
+// (entryOf, record.RunEntry.Entry), which each entry into a step of that role raises.
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -32,7 +32,7 @@ func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string, role 
 	if !ok {
 		t.Fatalf("the plan of LEGION-208 holds no task %s", task)
 	}
-	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: phaseRowOf(t, pool, role).Entry}
+	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: entryOf(t, pool, "LEGION-208", role).Entry.Entry}
 }
 
 // roleAtPlace is the role of task's step at its place: the role its step names, without the step's
@@ -65,13 +65,12 @@ type factOfB struct {
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
 // sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, each fact
-// of a pull request, a stop, and the end of a join, whose b's step waits for.
+// of a pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its controls: the review's handler reads the task that stands
+// rather than the task its fact names (its control: the review's handler reads the task that stands
 // where the issue stands, a, so the review row's request for changes on b's pull request returns a
-// to its implementer; and the end of a join's handler starts the step of the task the issue's phase
-// derives, a, in place of b's, so a's entry is raised and the check of a's entry fails).
+// to its implementer).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -121,10 +120,13 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			// b's reviewer step runs on reviewer-2's claim. Only that worker's failure holds it
-			// (claimWorksOn), so the failure names that claim.
+			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
+			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
+			// claimWorks), so the failure names that claim.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
-				return failedClaimOf(t, "LEGION-208", claim.RoleReviewer, "reviewer-2")
+				failed := failedClaim("LEGION-208", claim.RoleReviewer)
+				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
+				return failed
 			}, state: record.TaskHeld, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -182,14 +184,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 		{name: "a missing pull request", at: phase.Implementing, a: aTesting, b: bImplementing,
 			fact:  given(intake.PullRequestMissing{Issue: "LEGION-208", Repo: repo, Branch: branch, HandoffCommit: "head-b"}),
 			state: record.TaskRunning, place: stepPlace(1)},
-		// The issue stands at testing, where a stands, so a handler that reads the task the issue's
-		// phase derives reads a and starts a's step, which a's entry shows.
-		{name: "the end of a join", at: phase.Testing, a: aTesting, b: bImplementing,
-			prepare: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
-				joinWaits(t, pool, "LEGION-208", 1, "b")
-			},
-			fact:  given(intake.TaskJoined{Issue: "LEGION-208", Generation: 1, Task: "b", Branch: branch, Attempt: 1}),
-			state: record.TaskRunning, place: stepPlace(1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -221,5 +215,29 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", row.state, row.place)
 		})
+	}
+}
+
+// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
+// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
+// holds no task (heldScope).
+func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedAt(t, pool, root, phase.Admitted)
+	if stood := planStandingOf(t, pool, engine, root.Key, root.Generation); stood.plan != nil || stood.issue == nil || stood.issue.Phase != phase.Admitted {
+		t.Fatalf("%s stands %+v with the plan %+v at generation %d, want it at admitted with no plan rows: the case's own premise",
+			root.Key, stood.issue, stood.plan, root.Generation)
+	}
+	before := standingOf(t, pool, engine, root.Key, false)
+
+	result := applyFacts(t, pool, engine)("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: "try a again"})
+	if want := intake.TaskOfNoPlan(root.Key, "a"); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("the retry naming a = %+v, want %+v", result.Refusal, want)
+	}
+	if after := standingOf(t, pool, engine, root.Key, false); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused retry changed %s:\n before %+v\n after  %+v", root.Key, before, after)
 	}
 }

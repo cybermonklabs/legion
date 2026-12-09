@@ -19,19 +19,13 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration, after the ways
--- back of the releases that reached main later: 20261205170634_claim_role_entries,
--- 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
--- 20261204104442_task_pull_request_kinds, 20261204062900_join_wait,
--- 20261128145838_idle_decline_claim, 20261128145835_pod_wake_backstop_claim,
--- 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim,
--- 20261203131223_step_suspension_and_delivery_agent, 20261205224500_pod_releases_issue_suspending,
--- 20261205212853_claim_launch_failure_times, 20261201154351_admission_rank,
--- 20261205154717_claim_starting_since, 20261204085751_cap_prompt and
--- 20261205174728_release_cyber_policy_holds, in that order where the rollback runs them.
--- The pod-releases index and admission-rank table have no way back and remain in place.
--- Run this one before the way back of 20261204000400_tree_run and the older releases below it,
--- since a rollback runs the ways back newest release first, whatever their stamps. Which ways
+-- database stopped, in a rollback to a release that does not hold this migration. Before the
+-- newer-release sequence below, run 20261206053940_sign_off_wake first only when the rollback
+-- runs that recorded migration's way back. Run this way back after the ways
+-- back of the releases that reached main later, 20261203182606_release_suspends_claims,
+-- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the newer
+-- releases above it, and before the way back of 20261204000400_tree_run and the older ones below
+-- it, since a rollback runs the ways back newest release first, whatever their stamps. Which ways
 -- back run depends on the release the rollback goes to:
 -- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded

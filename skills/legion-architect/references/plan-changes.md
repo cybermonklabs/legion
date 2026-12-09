@@ -14,21 +14,6 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
-- Legion refuses a later version (`PLAN_REFUSED`, its reason naming the task) that keeps the block of a running task but moves the base of that task's pull request, or that makes another task need the running task that no task needs, which would move the merge away from it.
-  Stop that task with `stop_task` first.
-
-- A later version may add tasks, and change or remove a task that waits or is stopped.
-  A version that removes a task another of its tasks still needs is refused, since that need names no task.
-
-- A later version keeps the key rules of `skill://legion-architect/references/plan-task-fields.md`: as in `implementer:a tester reviewer`, a key in this release names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
-  A tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds.
-  This release stores each key and the name of its agent.
-  In a plan of several tasks it runs each step on the claim of the agent its plan names.
-  In a plan of one task a step runs on its stored name where that name belongs to its role, including a numbered name, and otherwise on its role's own claim.
-
-- A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
-  An agent whose role's name another agent of the version took or a key held takes that name with a number, as `implementer-2`, so a name a key held stays that key's: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` keeps `tester` for key `a` and names its fresh tester `tester-2`.
-
 - When a later version adds a task or changes a task's text, follow the line on naming the guides the task's change matches in `skill://legion-architect/references/plan.md#the-task-block`.
 
 ## A decision for an agent
@@ -39,18 +24,16 @@ This reference does not repeat them.
 
 ## The notices
 
-- **`task-stopped`:** Legion stopped the task and holds it, and holds the issue with it only where no other task of the issue runs.
-  The tasks that need the stopped task wait for it, and each other task goes on.
+- **`task-stopped`:** Legion stopped the task and holds the issue.
   Either a step failed and no earlier step of the type implementation can take the work back, and the reason names the task and the step: read the failed step's report.
   Or another architect of your tree stopped it with `stop_task`, and the reason names that architect and the notice carries `stoppedBy`: no step failed.
-  That reason also names each task that needs the stopped task and waits for it.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   Then give a later version that changes the task, or end the work: for a child under your own issue, your own status write in Dispatch, by the rules for ending a child in your role prompt; `dispatch ask` on the root for a root.
   When the stopped task is your own issue's, as a child's architect, send the end of that work to the architect above you with `envoy_publish`: the daemon sets back your status write on your own issue.
   On an issue whose experiment's group runs the project's default steps, Legion takes no later version (`PLAN_NOT_TAKEN`).
   To run such a child under your own issue again, restart it (`backlog`, then `rerun_child`): it starts the default steps at their first step.
 
-- **`retro-held`:** the task of a parent that no task needs passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow and not in `verifying`.
+- **`retro-held`:** a parent's task passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow and not in `verifying`.
   Legion holds it before its merge and its retro, so that it merges after them, and starts the merger and the retro together when the last one leaves the workflow or waits in `verifying`.
   A run that started before this release keeps the retro before the merge: Legion holds it before its retro alone, and the end of the hold starts that retro.
   Run each issue it names to done, or end it by your own status write in Dispatch, by the same rules.

@@ -156,7 +156,12 @@ func (task lookBootTask) openedAt(check record.ProductionCheck) *time.Time {
 // the release before writes).
 func seedLookBootTask(t *testing.T, pool *pgxpool.Pool, issue record.Issue, check record.ProductionCheck, task lookBootTask) {
 	t.Helper()
-	token := seedPhaseWorker(t, pool, issue.Key, check.Role, "")
+	seedLookBootTaskOn(t, pool, issue, check, task, seedPhaseWorker(t, pool, issue.Key, check.Role, ""))
+}
+
+// seedLookBootTaskOn is seedLookBootTask on the claim token, which the caller recorded.
+func seedLookBootTaskOn(t *testing.T, pool *pgxpool.Pool, issue record.Issue, check record.ProductionCheck, task lookBootTask, token claim.Token) {
+	t.Helper()
 	working, text := "", "Production check of LEGION-209: the text of a look."
 	if task.look <= 0 {
 		working, text = string(phase.Testing), "Test the branch."
@@ -164,7 +169,7 @@ func seedLookBootTask(t *testing.T, pool *pgxpool.Pool, issue record.Issue, chec
 	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
 		check_look, check_opened_at, look_id, queued_at) values ($1, 'outbox:57', $2, $3, $4, $5, $6, nullif($7, ''), now())`,
 		string(token), text, working, int64(issue.Generation), task.look, task.openedAt(check), task.id); err != nil {
-		t.Fatalf("seed the %s's pending task: %v", check.Role, err)
+		t.Fatalf("seed the %s's pending task on %s: %v", check.Role, token, err)
 	}
 }
 
@@ -314,8 +319,8 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			if tc.check != nil {
 				seeded = tc.check(seeded)
 			}
-			seedIssue(t, rig.pool, lookBootRoot())
-			seedIssue(t, rig.pool, child)
+			seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
+			seedAt(t, rig.pool, child, child.Phase)
 			putProductionCheck(t, rig.pool, seeded)
 			if tc.older != "" {
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -396,7 +401,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 					start, before.Role, before.Looks, before.OpenedAt, child.Generation)
 			}
 			openedAt := before.OpenedAt.UTC().Format(time.RFC3339Nano)
-			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last, tc.listed, unread); start.Task != want {
+			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last, tc.listed, unread, ""); start.Task != want {
 				t.Fatalf("the boot's task =\n%s\nwant checkTask's text of now:\n%s", start.Task, want)
 			}
 			switch {
@@ -425,6 +430,83 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 				if secret != "" && strings.Contains(journal, secret) {
 					t.Fatalf("the engine's journal of the boot carries %q, a look id or a task:\n%s", secret, journal)
 				}
+			}
+		})
+	}
+}
+
+// The boot reads the look task that the claim of the check's looks holds: the claim of the
+// checking role's run at the check's generation (checkWorker), which after the merge is an ended
+// run. LEGION-209's tester step ran on its numbered agent `…-tester-2`, that run ended, and the
+// child closed at its merge, which opened the check and started its look 1 with a look id of its
+// own (lookLifeSecondAgent). The outbox has run the look's start, so the look's task is the one
+// pending on the numbered claim. Where that task's delivery holds no look id, the boot gives the
+// look a new id and a new start on the numbered claim. The control is the same task giving the
+// look's own id, which changes nothing. The fault it catches is a read of the role's open run
+// (RoleWorker over the open runs), which after the merge finds none and reads the role's own
+// claim, which holds no task, so the first case gives the look no new id.
+func TestTheBootReadsTheLookTaskOfTheChecksEndedNumberedRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		ownID    bool
+		reissues bool
+	}{
+		{name: "a task of the look whose delivery holds no look id", reissues: true},
+		{name: "control: a task of the look whose delivery holds the look's own id", ownID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, numbered := lookLifeSecondAgent(t)
+			child := storedIssue(t, rig.pool, "LEGION-209")
+			before := productionCheck(t, rig.pool, child.Key)
+			own := before.CurrentLookID()
+			if !before.Open() || !before.LookOpen || before.Looks != 1 || own == "" || record.RunsAgain(child) {
+				t.Fatalf("UNKNOWN: the check after the merge is %+v and the child %s stands in %s; want look 1 open with its own id, the child out of the workflow",
+					before, child.Key, child.Phase)
+			}
+			// The outbox ran the look's start: its row is gone, and its task is pending on the claim.
+			if _, err := rig.pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload ? 'checkLook'`,
+				string(record.OutboxKindSupervise), child.Key); err != nil {
+				t.Fatalf("finish the look's start: %v", err)
+			}
+			project, err := claim.ProjectToken(child.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, $2, $3, $4, $5, $6, 'ses-tester-2', '/sessions/ses-tester-2.jsonl', 'ready', 0, 0, 0, 0)
+				on conflict (token) do nothing`,
+				string(numbered), project, child.Tree, child.Key, string(before.Role), int64(child.Generation)); err != nil {
+				t.Fatalf("record the numbered claim %s: %v", numbered, err)
+			}
+			task := lookBootTask{look: before.Looks}
+			if tc.ownID {
+				task.id = own
+			}
+			seedLookBootTaskOn(t, rig.pool, child, *before, task, numbered)
+			held := len(lookStarts(t, rig.pool, child.Key))
+
+			looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
+			after := productionCheck(t, rig.pool, child.Key)
+			starts := lookStarts(t, rig.pool, child.Key)[held:]
+			if !tc.reissues {
+				if looks != 0 || after.CurrentLookID() != own || len(starts) != 0 {
+					t.Fatalf("the boot gave %d looks an id (the look's id %q, was %q) and queued the starts %+v; want nothing changed: the task on %s gives the look's own id",
+						looks, after.CurrentLookID(), own, starts, numbered)
+				}
+				return
+			}
+			if looks != 1 || after.CurrentLookID() == "" || after.CurrentLookID() == own {
+				t.Fatalf("the boot gave %d looks an id (the look's id %q, was %q); want look 1 a new id: the task pending on %s, the claim of the tester's ended run, gives none",
+					looks, after.CurrentLookID(), own, numbered)
+			}
+			if len(starts) != 1 || !starts[0].LookReissue || starts[0].LookID != after.CurrentLookID() {
+				t.Fatalf("the boot queued the look starts %+v, want one reissue giving the new id %q", starts, after.CurrentLookID())
+			}
+			if got, err := starts[0].ClaimOf(project, child.Key); err != nil || got != numbered {
+				t.Fatalf("the boot's start names the claim %q (%v), want %s: the look runs on the claim of the tester's ended run", got, err, numbered)
 			}
 		})
 	}
@@ -487,9 +569,9 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 				seeded = tc.check(seeded)
 			}
 			if tc.issue.Key != "LEGION-208" {
-				seedIssue(t, rig.pool, lookBootRoot())
+				seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
 			}
-			seedIssue(t, rig.pool, tc.issue)
+			seedAt(t, rig.pool, tc.issue, tc.issue.Phase)
 			putProductionCheck(t, rig.pool, seeded)
 			before := productionCheck(t, rig.pool, tc.issue.Key)
 			held := len(outboxKinds(t, rig.pool))
@@ -515,4 +597,25 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The look-task repair passes over a role that cannot hold an issue claim. Replacing its old
+// open-run reader with checkWorker must not turn that case into a failed boot.
+func TestTheBootReadsNoTaskOfARoleThatCannotHoldAnIssueClaim(t *testing.T) {
+	t.Parallel()
+	rig := newCheckRig(t)
+	issue, check := lookBootChild(), lookBootOwnIDOf(lookBootCheck())
+	check.Role = claim.RoleController
+	seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
+	seedAt(t, rig.pool, issue, phase.Done)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		other, err := rig.engine.lookTaskGivesAnotherID(t.Context(), tx, &issue, &check)
+		if err != nil {
+			return err
+		}
+		if other {
+			t.Fatal("the controller has no issue claim, so it holds no look task to replace")
+		}
+		return nil
+	})
 }

@@ -12,9 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 // stepChecker is a role the deployment defines: no phase of Legion's is its, so a step of it runs
 // as the phase step, and the plan rows name it as the role of the issue's running step
@@ -22,8 +32,8 @@ import (
 const stepChecker claim.Role = "checker"
 
 // seedCheckerStep writes key's plan `implementer checker` at generation, of the type
-// implementation and testing, its one task running at the checker's step 2, so the store reads
-// key's running role as the checker.
+// implementation and testing, with its task waiting. The issue's seed (seedIssueAt) then
+// places it at checker's step 2 and opens that step's run.
 func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key string, generation uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,10 +45,7 @@ func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key s
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: string(stepChecker), Type: "testing"},
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return records.MoveTask(ctx, tx, key, generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		t.Fatalf("seed the checker's step of %s: %v", key, err)
 	}
@@ -80,9 +87,9 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
+			seedCheckerStep(t, pool, records, key, 2)
 			putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: key, Title: "root", Phase: phase.Step, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			seedCheckerStep(t, pool, records, key, 2)
 			st := outboxTreeStore(t, pool, key)
 			for _, released := range []struct {
 				role    claim.Role
@@ -123,8 +130,8 @@ func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	records := record.NewStore()
 	issue := podIssueRecord()
 	issue.Phase, issue.Generation = phase.Step, 2
-	putOutboxIssue(t, r.pool, records, issue)
 	seedCheckerStep(t, r.pool, records, pauseIssue, 2)
+	putOutboxIssue(t, r.pool, records, issue)
 	roles := []claim.Role{claim.RoleImplementer, stepChecker}
 	stopped := make([]supervise.Claim, 0, len(roles))
 	for _, role := range roles {

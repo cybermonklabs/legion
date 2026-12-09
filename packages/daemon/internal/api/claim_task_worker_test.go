@@ -27,8 +27,6 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 		t.Fatalf("open the lifecycle of %s: %v", root, err)
 	}
 	parent := root
-	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-		Title: key, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
@@ -51,7 +49,19 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 			return err
 		}
 		for _, task := range running {
-			if err := records.MoveTask(ctx, tx, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+			token, err := claim.AgentToken(testProject, key, claim.Agent("impl-"+task))
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+				record.RunStart{Claim: token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: 1},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: task, Step: 1, Kind: record.PlaceStep, Role: string(claim.RoleImplementer),
+							Agent: string(token), Generation: 1, StartedAt: &v.GivenAt}
+					}}); err != nil {
 				return err
 			}
 		}
@@ -59,6 +69,8 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+		Title: key, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 }
 
 // A request that names a claim by its issue and role reaches the agent of one task's step: on
@@ -148,7 +160,7 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					h, _ := retryHarness(t)
 					const key = "LEGION-209"
-					seedIssueAt(t, h, key, phase.Implementing)
+					seedIssueAt(t, h, key, phase.Admitted)
 					v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 						GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 					tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting}}
@@ -156,6 +168,8 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 					if several {
 						tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting})
 						steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"})
+					} else {
+						steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "stale-worker"})
 					}
 					want, err := claim.AgentToken(testProject, key, "implementer")
 					if err != nil {
@@ -177,15 +191,41 @@ func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 							return err
 						}
 						if running {
-							if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+							if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 								return err
 							}
 						}
-						if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: stale, StepTask: "b", StepPlace: 1, Entry: 50}); err != nil {
-							return err
+						staleTask, stalePlace := "a", 2
+						if several {
+							staleTask, stalePlace = "b", 1
 						}
+						type seededRun struct {
+							task  string
+							place int
+							token claim.Token
+							entry int64
+							open  bool
+						}
+						seeds := []seededRun{{staleTask, stalePlace, stale, 50, false}}
 						if ownRow {
-							return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: want, StepTask: "a", StepPlace: 1, Entry: 2})
+							seeds = append(seeds, seededRun{"a", 1, want, 2, running})
+						}
+						for _, seed := range seeds {
+							run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, seed.task),
+								record.TaskPlace{Kind: record.PlaceStep, Position: seed.place},
+								record.RunStart{Claim: seed.token, StartedAt: v.GivenAt, Entry: record.RunEntry{Entry: seed.entry},
+									Record: func(record.StepRef) record.StepRecord {
+										return record.StepRecord{Task: seed.task, Step: seed.place, Kind: record.PlaceStep,
+											Role: string(claim.RoleImplementer), Agent: string(seed.token), Generation: 1, StartedAt: &v.GivenAt}
+									}})
+							if err != nil {
+								return err
+							}
+							if !seed.open {
+								if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+									return err
+								}
+							}
 						}
 						return nil
 					}); err != nil {

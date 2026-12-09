@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seededEntry is the phase entry a row's phases row is on before the pass, and seededEntryTask
-// the work that entry names. The repair of a slot sends the role the work its entry names, at
-// that entry, raising none (workflow's SendOwedEntry), so a start carrying anything else is a
-// worker given work its record does not name and an entry a completion in flight would be
-// refused for.
+// seededEntry is the phase entry a row's role stands on before the pass, a phase worker's on its
+// run, and seededEntryTask the work that entry names. The repair of a slot sends the role the
+// work its entry names, at that entry, raising none (workflow's SendOwedEntry), so a start
+// carrying anything else is a worker given work its record does not name and an entry a
+// completion in flight would be refused for.
 const seededEntry = 3
 
 func seededEntryTask(issue string) string { return "Carry the work of " + issue + " on." }
@@ -114,7 +114,7 @@ func markStopAfterTheRow(t *testing.T, pool *pgxpool.Pool, issue string, token c
 // markGivenEntry records entry as the phase entry token's claim was last queued a task of
 // (claims.given_entry, which the supervisor writes with the delivery and the outbox writes when
 // it holds a task back: supervise's queue and EntryGiven). It is what the pass weighs the entry
-// the role's phases row names against (workflow.OwedEntry), so a fixture that leaves it at the
+// the role stands on against (workflow.OwedEntry), so a fixture that leaves it at the
 // column's default, 0, is a claim that was given nothing.
 func markGivenEntry(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64) {
 	t.Helper()
@@ -201,15 +201,15 @@ func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root
 }
 
 // slotRepairRow is one row of the repair of a slot whose worker has no task. Every row is the
-// same fixture — a running tree, a member of it holding a slot mid-phase, the phases row that
-// names the role's phase entry and the work of it, and a claim with no task it still works — and
-// each row changes the one thing it is about, which why names.
+// same fixture — a running tree, a member of it holding a slot mid-phase, the role standing on
+// its phase entry with the work of it, a phase worker on its run, and a claim with no task it
+// still works — and each row changes the one thing it is about, which why names.
 type slotRepairRow struct {
 	name string
 	// root and key are the tree's root and the member holding the slot.
 	root, key string
 	// stands is the phase the member is in, which names the role that works it
-	// (phase.RoleFor).
+	// (record.TodaysRole).
 	stands phase.Phase
 	// generation is the member's, which the start names and the claim's task is read against.
 	generation uint64
@@ -227,7 +227,7 @@ type slotRepairRow struct {
 	// for a claim given none: a claim below the row's seededEntry is one the pass owes that
 	// entry's work (workflow.OwedEntry).
 	given int64
-	// queuedStart queues a start of the member's own phase, of the entry its phases row names,
+	// queuedStart queues a start of the member's own phase, of the entry its role stands on,
 	// before the pass: the row that already carries this entry's work.
 	queuedStart bool
 	// repaired is whether the pass starts the member's phase again, and slotGivenBack whether
@@ -240,19 +240,15 @@ type slotRepairRow struct {
 }
 
 // seedSlotRepairRow records row's fixture: its tree, the member holding a slot, the role's phases
-// row and claim, the task the claim holds and the start it already has.
+// row and claim, the role standing on seededEntry (seedStandingEntry), the task the claim holds and
+// the start it already has.
 func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
 	takeSlot(t, pool, row.key)
-	role := phase.RoleFor(row.stands)
+	role := record.TodaysRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state, row.suspendedBy)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key, Role: role,
-			Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key), EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the %s's phases row of %s: %v", role, row.key, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 	if row.given != 0 {
 		markGivenEntry(t, pool, token, row.given)
 	}
@@ -302,7 +298,7 @@ type owedRepairRow struct {
 func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
-	role := phase.RoleFor(row.stands)
+	role := record.TodaysRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, 1, row.state, row.suspendedBy)
 	if row.holdsTask {
 		putWorkerTask(t, pool, token, 1, row.stands, false)
@@ -369,6 +365,7 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 // tick. A row that is passed over is the same fixture as a row that is repaired but for the one
 // field its why names, so no row reads a fixture the repair would never have acted on at all.
 func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("the repair of a slot whose worker has no task", func(t *testing.T) {
 		rows := []slotRepairRow{
 			{name: "a claim the daemon suspended", root: "LEGION-510", key: "LEGION-511", stands: phase.Testing,
@@ -440,7 +437,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 						row.key, got, row.why)
 				}
 				tasked := got
-				role := phase.RoleFor(row.stands)
+				role := record.TodaysRole(row.stands)
 				if tasked[0].role != role || !tasked[0].needsSlot {
 					t.Fatalf("the start %s carries a task on after the pass = %+v, want the %s's, held for the issue's own slot: the repair starts the worker of the phase the issue stands in, and its task waits for the slot, as the start of a worker in a phase that keeps one does (record.SlotRule.PhaseKeepsSlot)",
 						row.key, tasked[0], role)
@@ -452,11 +449,11 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				named := taskedStartEntries(t, pool, row.key)
 				onRow, work := entryOf(t, pool, row.key, role)
 				if onRow != seededEntry || work != seededEntryTask(row.key) {
-					t.Fatalf("the %s's row of %s after the pass is at entry %d naming %q, want the entry %d and work %q it already named: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
+					t.Fatalf("the entry the %s of %s stands on after the pass is %d naming %q, want the entry %d and work %q it already stood on: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
 						role, row.key, onRow, work, seededEntry, seededEntryTask(row.key))
 				}
 				if len(named) != 1 || named[0] != onRow {
-					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its phases row names: %s",
+					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its role stands on: %s",
 						row.key, named, onRow, row.why)
 				}
 			})
@@ -591,6 +588,7 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 // The fixture is the third group's own stopped worker, with the retry's write between the stop
 // and the pass.
 func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
+	t.Parallel()
 	row := owedRepairRow{root: "LEGION-810", key: "LEGION-811", stands: phase.Implementing,
 		state: supervise.StateRetired, stoppedAfterTheRow: true, kept: true,
 		why: "the retry wrote this row after the stop, through the row the issue already owed, so it is the workflow's own next start of this worker"}
@@ -603,7 +601,7 @@ func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 
 	// The retry's own write, before any pass. It is of the entry the role's phases row already
 	// names, as restart is, and carries the task of the phase the worker is to work.
-	retry := record.SuperviseRequest{Op: "start", Tree: row.root, Role: phase.RoleFor(row.stands),
+	retry := record.SuperviseRequest{Op: "start", Tree: row.root, Role: record.TodaysRole(row.stands),
 		Generation: 1, Phase: row.stands, Task: retriedTask, Entry: seededEntry}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, retry, fixedNow); err != nil {

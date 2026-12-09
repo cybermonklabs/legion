@@ -11,14 +11,13 @@ import (
 )
 
 // dueReviewRows is the from and where of the reads of due technical reviews, with the project as
-// $1, the reviewer's role as $2 and the latest completion as $3. Each task of an issue keeps its
-// own reviewer's row now (distinct on issue, step_task), so on a plan of several tasks a due
-// deferred review of one task is not shadowed by another task's newer reviewer row.
-const dueReviewRows = ` from (select distinct on (issue, step_task) * from phases
+// $1, the reviewer's role as $2 and the latest completion as $3.
+// Each task selects its own latest reviewer row using its stored runs' entries.
+var dueReviewRows = ` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase = 'reviewing'
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
-	and role = $2 order by issue, step_task, ` + phaseRowNowOrder + `) phases
+	and role = $2 order by issue, step_task, ` + rowNowOrder("phases") + `) phases
 	where completed_at <= $3 and decision ? 'deferredStuck'`
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {

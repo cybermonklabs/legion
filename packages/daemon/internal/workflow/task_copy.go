@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -31,7 +32,7 @@ import (
 // the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
-	if _, err := e.store.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task); err != nil {
+	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {
 		return err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -77,6 +78,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if !ok {
 		return intake.Result{}, nil
 	}
+	if fact.ReadAttestations {
+		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
+	}
 	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
 		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
@@ -85,11 +89,33 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return intake.Result{}, nil
 	}
 	merging, _ := stored.MergingTask()
-	before := scopeOfRow(*issue, stored, joined, merging)
+	before := scopeOfTask(*issue, stored, joined, merging)
 	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
 		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
+	}
+	if stored.TaskAttestations {
+		current, ready := stored.JoinInputs(fact.Task)
+		if !ready {
+			// An input went back to its implementer before this join's end was applied. The step
+			// never started, so it joins again with its whole kept start, a person's re-admission
+			// included, and the new attempt's row waits until every input has passed again.
+			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
+		}
+		if fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
+			// This operation read a source that changed before its fact acquired the lock.
+			// A new attempt joins the current passed SHAs; the old result starts nobody.
+			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
+		}
+		for id, head := range fact.Inputs {
+			if current[id] != head {
+				return intake.Result{}, nil
+			}
+		}
+		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if err := e.store.SetJoinResult(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts, fact.Unmerged); err != nil {
 		return intake.Result{}, err
@@ -110,17 +136,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	return intake.Result{}, e.start(ctx, tx, s, role, joined.WaitedStart, taskPull{})
 }
 
-// nameStartBranch names start's branch (record.SuperviseRequest.Branch) where the task its step is
-// of works on a branch of its own, reading that task from stored, the plan of the start's run, or
-// from the plan it reads itself where the caller passed none; a run with no plan rows, and a plan
-// none of whose tasks holds a branch other than the issue's own, name none. The task is the plan
-// task the start names; for a start that names none (a news-only start among them), it is the task
-// of its worker's running step (record.Issue.StepOfClaimAgent) where that step is of the start's
-// role and phase. The worker is the agent of the claim the start names, and for a start that names
-// no claim the agent of the claim the role's phases row names (record.ReadWorkerClaim). A claim
-// that names no agent (claim.Token.Cut), a worker that runs no such step, and an issue the record
-// does not hold select no task; the start is then refused, as is a start whose task the plan does
-// not hold: its branch is unknown.
+// nameStartBranch names the stored task's branch on a start. A start naming no task discovers its
+// worker's stored run (startRun). The selected task must belong to this plan; an unknown branch is
+// refused instead of guessing a task from a role.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -141,22 +159,24 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 			return err
 		}
 		if issue != nil {
-			if token == "" {
-				project, err := claim.ProjectToken(issue.Project)
-				if err != nil {
-					return err
-				}
-				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
-					return err
-				}
+			run, ran, err := startRun(ctx, tx, store, *issue, *start)
+			if err != nil {
+				return err
 			}
-			if step, ok := issue.StepOfClaimAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
-				id = step.Task
+			if ran {
+				id, token = run.Ref.Task().String(), run.Claim
 			}
 		}
 	}
 	task, ok := stored.TaskOf(id)
 	if !ok {
+		if token == "" {
+			// A start that names no claim runs under its role's own token
+			// (record.SuperviseRequest.ClaimOf), so that is the claim the refusal names.
+			if project, err := claim.ProjectToken(claim.ProjectOfKey(key)); err == nil {
+				token, _ = start.ClaimOf(project, key)
+			}
+		}
 		return fmt.Errorf("the start of the %s of %s in %s: claim %s runs no step of the plan (task %q); its branch is unknown",
 			start.Role, key, start.Phase, token, id)
 	}
@@ -164,4 +184,41 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		start.Branch = branch
 	}
 	return nil
+}
+
+// startRun is the run a start of start.Role in start.Phase that names no task works, and true: the
+// run of issue its claim runs (record.Store.RunOfClaim: its open run, else its latest run at the
+// issue's generation), and for a start that names no claim, the open run the role works
+// (record.RunOfRole), the claim of the role's worker; in either case only where that run is the
+// role's (record.Run.Role) and runs a step of the start's phase, its running step at the run's place
+// (record.Issue.Running). It is false where none is: a role that works no run now, whose start
+// names no task of the plan.
+func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, start record.SuperviseRequest) (record.Run, bool, error) {
+	var run record.Run
+	if start.Claim != "" {
+		selected, ran, err := claimRun(ctx, store, tx, issue, start.Claim)
+		if err != nil || !ran {
+			return record.Run{}, false, err
+		}
+		if selected.Role != start.Role {
+			return record.Run{}, false, nil
+		}
+		run = selected
+	} else {
+		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return record.Run{}, false, err
+		}
+		selected, ran := record.RunOfRole(runs, issue.Key, start.Role)
+		if !ran {
+			return record.Run{}, false, nil
+		}
+		run = selected
+	}
+	for _, step := range issue.Running {
+		if step.Place.StepPlace(step.Task) == run.Ref.Place() && step.Phase == start.Phase {
+			return run, true, nil
+		}
+	}
+	return record.Run{}, false, nil
 }

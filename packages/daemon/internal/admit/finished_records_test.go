@@ -45,7 +45,7 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		put := func(issue record.Issue, waits ...string) {
 			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project, issue.Title = "acme/widgets", "main", "acme/widgets", testProject, issue.Key
 			issue.Generation, issue.Rank, issue.HandedOver = 1, "M", true
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedPut(ctx, tx, records, issue); err != nil {
 				t.Fatalf("record %s: %v", issue.Key, err)
 			}
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
@@ -104,6 +104,7 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 // slot stands free), and the controller tick — reads the same statements and the same rows with
 // 10,000 finished records as with none.
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
+	t.Parallel()
 	branch := "legion/" + runningChild(0)
 	facts := []struct {
 		name, source string

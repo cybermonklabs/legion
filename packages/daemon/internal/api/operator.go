@@ -88,11 +88,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
 // the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
 // request's issue and role is the claim of the agent that works that role's step now
-// (workerToken, record.WorkerClaim). The claim is read before the
-// machine's lock, so the launch and the task run on its standing (worksStep, supervise.Standing):
-// a step that moved to another claim before the launch is refused 409 on the machine's refusal
-// alone. That request launches nothing and gives no task. If it stored the claim, it retires it
-// only while still unlaunched.
+// (workerToken, record.Run.Claim). The machine rechecks that standing before launching or giving
+// work. A moved step refuses the request without effects; a newly stored claim is retired only
+// if it has not launched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,

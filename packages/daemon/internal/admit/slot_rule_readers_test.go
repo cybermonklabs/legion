@@ -62,11 +62,17 @@ type slotRuleReader struct {
 // outcome under both rules, and its row fails.
 //
 // The choice of which phases keep a slot is read once for each phase of phase.All, taken as data,
-// each row under a rule that flips the phase's membership in KeepsSlotIn alone. Its outcome is
-// whether the seeded issue keeps its slot (KeepsSlotAt), provided it is in the workflow
-// (record.InWorkflow). The three phases past the review start with a live approval binding so
-// the list decides whether the issue keeps its slot; a done issue is out of the workflow either way.
+// each row under a rule that flips the membership in KeepsSlotIn of the phase the seeded issue
+// stands at (record.StandsAt) alone: the phase itself, and for held the phase its hold is from,
+// implementing, a hold whose origin the record knows. Its outcome is whether the seeded issue keeps
+// its slot (KeepsSlotAt), provided it is in the workflow (record.InWorkflow). The three phases past
+// the review start with a live approval binding so the list decides whether the issue keeps its
+// slot; a done issue is out of the workflow either way. The entry held of the list, read where an
+// issue stands at held itself, a hold of no known origin that only the step-run upgrade leaves, is
+// read on the upgrade's own data by workflow's
+// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range slotRuleReaders() {
 		t.Run(row.reader, func(t *testing.T) {
 			for _, run := range []struct {
@@ -93,6 +99,7 @@ func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 // Each row names the fields its rule changes, as data, and the names are held to the rule itself:
 // a row's rule differs from record.MainRule in exactly the fields it names.
 func TestTheChoicesOfARuleAreTheReadersRows(t *testing.T) {
+	t.Parallel()
 	rows := slotRuleReaders()
 	for _, row := range rows {
 		named := slices.Sorted(slices.Values(row.changes))
@@ -277,11 +284,17 @@ func statusIn(stands phase.Phase) string {
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
-		rule := flippingSlotIn(stands)
+		// The phase the seeded issue stands at (record.StandsAt), whose choice the row flips: a held
+		// issue stands at the phase its hold is from.
+		effective := stands
+		if stands == phase.Held {
+			effective = phase.Implementing
+		}
+		rule := flippingSlotIn(effective)
 		const key = "ACME-10"
 		seed := slotPhaseIssue(key, stands)
 		keeps := func(rule record.SlotRule) string {
-			if rule.KeepsSlotAt(seed, stands) && record.InWorkflow(seed) {
+			if rule.KeepsSlotAt(seed, effective) && record.InWorkflow(seed) {
 				return key + " holds a slot"
 			}
 			return key + " holds no slot"
@@ -294,6 +307,14 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				var waiting func(*record.Issue)
+				if stands == phase.Step {
+					runAtCheckerStep(t, pool, key, 1)
+				}
+				if stands == phase.Held {
+					waiting = func(issue *record.Issue) {
+						issue.Hold = &record.Hold{From: effective}
+					}
+				}
 				if stands == phase.AwaitingChildren {
 					// The phase's shape check holds its held start beside it, and an open child
 					// keeps the parent waiting through the pass, which would otherwise take it back.
@@ -421,7 +442,7 @@ func slotRuleReaders() []slotRuleReader {
 				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
 				acmeRoot(t, pool, accepted, phase.Accepting, "needs_review", "b", nil, nil)
 				approvedGate(t, pool, accepted)
-				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, accepted))
+				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, pool, accepted))
 				return phaseWord(t, pool, accepted) + "; " + startsWord(accepted, startsOfForProject(t, pool, acmeProject, accepted)) + "; " +
 					owedWord(t, pool, accepted)
 			},
@@ -481,9 +502,9 @@ func slotRuleReaders() []slotRuleReader {
 				acmeRoot(t, pool, reviewed, phase.Reviewing, "needs_review", "a", nil, nil)
 				approvedGate(t, pool, reviewed)
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
 					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
-					CompletedAt: fixedNow.Add(-time.Hour), Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
+					CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
 				// Seed an earlier release for a wait. The other issue now fills the cap, so the
 				// reviewed issue cannot get a slot through ordinary promotion.
 				takeSlot(t, pool, reviewed)
@@ -557,13 +578,8 @@ func slotRuleReaders() []slotRuleReader {
 				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1, false)
 				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateSuspended,
 					supervise.SuspendedByDaemon)
-				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: member,
-						Role: claim.RoleImplementer, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(member),
-						EntryRaisedAt: fixedNow}); err != nil {
-						t.Fatalf("record the implementer's phases row of %s: %v", member, err)
-					}
-				})
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: token},
+					seededEntry, seededEntryTask(member), fixedNow)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
 				return startsWord(member, startsOfForProject(t, pool, acmeProject, member))
 			},
@@ -859,14 +875,10 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
-// signOffOf is the sign-off of key's own architect, as the route writes it: its claim, the
-// generation these fixtures seed (1) and the run of the step the issue stands in, which is the
-// zero entry for a root no step record of this fixture holds. The workflow judges all three again
-// under the fact lock (intake.ArchitectRequest), so a sign-off that named none of them would be
-// refused as one of an architect outside the tree.
-func signOffOf(t *testing.T, key string) intake.SignOff {
+// signOffOf is the sign-off of key's own architect, naming the stored run its route reads.
+func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 	t.Helper()
-	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1}
+	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key)}
 }
 
 // approvedGate registers root's design gate with a person's approval on its document's current

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // branchClient is the client a write of one of issue's branches is made with, and the repository
@@ -97,21 +99,44 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation)
 		return nil
 	}
+	if payload.ReadAttestations {
+		return r.readTaskAttestations(ctx, payload, issue, stored, task)
+	}
 	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
 		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
 		return nil
 	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
+	var inputs map[string]string
+	var sourceHeads map[string]string
+	if stored.TaskAttestations {
+		var ready bool
+		inputs, ready = stored.JoinInputs(task.Task)
+		if !ready {
+			// An input went back to its implementer: the join waits for it to pass again
+			// (workflow's taskJoined queues this attempt for that), which is no failure.
+			return wait.Errorf("join task %s of %s: its inputs have not passed at recorded heads", task.Task, issue.Key)
+		}
+	}
+	sourceHeads = maps.Clone(inputs)
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
 		if !ok {
 			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
 		}
+		if stored.TaskAttestations {
+			// The legacy join helper reads BranchOf. Give it the recorded SHA rather than a
+			// branch whose head can move during this operation.
+			need.Branch = need.PassedHead
+			if need.JoinedHead != "" {
+				need.Branch = need.JoinedHead
+			}
+		}
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, unmerged, github, repo, err := r.joinBranch(ctx, issue, branch, needs)
+	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, issue, branch, needs, stored.TaskAttestations)
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
@@ -128,8 +153,35 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
 		}
 	}
+	var head string
+	if stored.TaskAttestations {
+		read, cancel := context.WithTimeout(ctx, branchRowTimeout)
+		defer cancel()
+		head, err = ghbranch.Head(read, github, repo, branch)
+		if err != nil {
+			return err
+		}
+		// A branch can include the agent's own commits or a manual conflict repair. Check
+		// every input at the resulting immutable head, outside the fact transaction.
+		for id, source := range inputs {
+			compared, err := github.Compare(read, source, head)
+			if err != nil {
+				return fmt.Errorf("check joined input %s of task %s: %w", id, task.Task, err)
+			}
+			if compared.Status != "ahead" && compared.Status != "identical" {
+				delete(inputs, id)
+			}
+		}
+		// Keep missing coverage explicit; a conflict is the agent's to repair, not a proof.
+		if len(conflicts) == 0 && !unmerged {
+			want, _ := stored.JoinInputs(task.Task)
+			if !maps.Equal(inputs, want) {
+				return fmt.Errorf("join task %s of %s: its resulting head does not contain every input", task.Task, issue.Key)
+			}
+		}
+	}
 	return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task, Branch: branch, Needs: task.Needs,
-		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt})
+		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt, Head: head, Inputs: inputs, SourceHeads: sourceHeads})
 }
 
 // openTaskPullRequest opens the pull request of task of issue, on branch against base
@@ -188,6 +240,10 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 // its writes with (branchClient), which the row's open of a pull request writes with too
 // (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
 func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
+	return r.joinBranchAt(ctx, issue, branch, needs, false)
+}
+
+func (r *outbox) joinBranchAt(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err = r.branchClient(ctx, issue)
@@ -202,7 +258,13 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 	if len(needs) > 0 {
 		base = needs[0].BranchOf(issue.Key)
 	}
-	if err := ghbranch.Create(ctx, github, repo, onto, base, r.privateNameRules); err != nil {
+	create := func(target, from string, atCommit bool) error {
+		if atCommit {
+			return ghbranch.CreateAt(ctx, github, repo, target, from, r.privateNameRules)
+		}
+		return ghbranch.Create(ctx, github, repo, target, from, r.privateNameRules)
+	}
+	if err := create(onto, base, immutable && len(needs) > 0); err != nil {
 		if len(needs) > 0 && githubAnswered(err, http.StatusNotFound) {
 			return nil, false, githubrest.Client{}, ghrepo.Repository{}, &needBranchMissing{need: needs[0].Task, branch: base, err: err}
 		}

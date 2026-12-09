@@ -31,16 +31,17 @@ type mergingIssue struct {
 func mergingTasks(t *testing.T) mergingIssue {
 	t.Helper()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
-	child := stepChild(t, pool, "LEGION-209", phase.Merging, nil)
-	seedTasks(t, pool, child.Key, child.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskRunning,
-			place: record.TaskPlace{Kind: record.PlaceMerge}})
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	child := stepChildOn(t, pool, "LEGION-209", phase.Merging, func() {
+		seedTasks(t, pool, "LEGION-209", 3,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskRunning,
+				place: record.TaskPlace{Kind: record.PlaceMerge}})
+	})
 	branches := map[string]string{}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for _, task := range []string{"b", "a"} {
-			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, child.Key, child.Generation, task)
+			branch, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), child.Key, child.Generation, task))
 			if err != nil {
 				return err
 			}

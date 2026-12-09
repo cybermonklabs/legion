@@ -31,9 +31,9 @@ func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 		Steps: map[string][]record.PlanStep{"a": a, "b": b, "c": roundSteps("c", 3)},
 	}
 	at, hold := issuePhaseOfTasks(walksOf(roundKey, stored))
-	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1, ClaimsByTask: true}
-	issue.Running = record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
-		Agent: "reviewer", At: 3, ByTask: true}})
+	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1}
+	issue.Running = record.RunningOf(record.PhaseCopy{Phase: at, Hold: hold}, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
+		Agent: "reviewer", At: 3}})
 	return issue, stored
 }
 
@@ -68,14 +68,16 @@ func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue, stored := twoRoleKeyIssue(t)
-			if _, runs := issue.StepOfClaimAgent("tester"); runs {
-				t.Fatalf("%s's agent tester runs a step now: %+v", roundKey, issue.Running)
+			for _, step := range issue.Running {
+				if step.Agent == "tester" {
+					t.Fatalf("%s's agent tester runs a step now: %+v", roundKey, issue.Running)
+				}
 			}
 			rows := []record.PhaseRow{
 				{Issue: roundKey, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 4, EntryRaisedAt: tc.testedAt, Claim: tester},
 				{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 3, Entry: 1, EntryRaisedAt: tc.reviewed, Claim: tester},
 			}
-			e := New(taskRecords{issue: &issue, plan: stored, rows: rows}, Config{}, slog.New(slog.DiscardHandler))
+			e := New(taskRecordsAt(t, issue, stored, rows), Config{}, slog.New(slog.DiscardHandler))
 			s, ok, err := e.completionScope(context.Background(), nil, issue, intake.HandoffComplete{Issue: roundKey, Role: claim.RoleReviewer,
 				Claim: tester})
 			if err != nil {

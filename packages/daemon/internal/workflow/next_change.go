@@ -75,14 +75,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	now := e.now()
 	next := issue.Generation + 1
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
-	if err != nil {
+	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
 		return err
-	}
-	if check != nil && check.Open() {
-		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
-			return err
-		}
 	}
 	ids := make([]int64, 0, len(reasons))
 	for _, reason := range reasons {
@@ -91,16 +85,19 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
 		return err
 	}
-	// The status write is read against the status the record holds now, before the field below
-	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
-	// re-enters nothing (dispatchIssue).
-	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
+	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
+	// at the status the record holds now, before the field below moves it. The outbox commits a
+	// UUID of the row before it sends the write, and Dispatch stores that UUID on the write's own
+	// event, so dispatchIssue matches the event by it and records it with no move, however far
+	// the record has gone on by the time the event comes back.
+	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return err
 	}
 	started := issue
 	started.Generation, started.NextChange, started.NextChangeFollows = next, next, issue.Merge.Number
 	started.NextChanges++
-	started.Phase, started.Hold, started.Awaiting, started.ChildrenWait = phase.Admitted, nil, nil, nil
+	started.SetChildrenWait(nil)
+	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
 	started.MergerCompletionOwed = false
 	started.StandingToldAt = nil
@@ -147,6 +144,18 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	return e.tellChangeCount(ctx, tx, started, reasons)
+}
+
+// nextChangeStatus queues the Dispatch write of the todo that starts issue's next change, as status
+// queues an ordinary move: none where the record already reads todo, and otherwise one row
+// observed at the status the record holds. The row is of its own kind
+// (record.NextChangeStatusWrite), so its event is told apart from any other todo by the UUID the
+// outbox gives it, whatever start of a change queued it.
+func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Status == "todo" {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
@@ -414,16 +423,21 @@ func changeResolved(issue record.Issue, view closeView) bool {
 // is queued, and a production check of this generation opens at the retained merge where the
 // project runs one and nothing beneath it is in the workflow. A start row of the change's phases
 // is stale from then on, since the phase changed. Each task of the change's run ends where it
-// stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue stands in verifying
-// over the done of its tasks (derivedStanding), whatever the change's plan's count of tasks.
+// stands, done (endTasks, as a leave ends them: endTaskWithLeave), which gives the issue its own
+// state verifying once each task is done, so the issue stands in verifying over the done of its
+// tasks (derivedStanding), whatever the change's plan's count of tasks. The close's wait is read
+// on the issue as that write puts it (writeIssue), standing in verifying, so the issues beneath it
+// are read with the issue already there, and the issue is written again with the wait stored.
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
 	ended.NextChange = 0
-	// The change's held start goes with it, whichever phase held it: the hold, a wait on a person,
-	// and a start held in awaiting_children (ChildrenWait), which issues_children_wait_shape refuses
-	// outside that phase, as StartNextChange clears them at the change's start.
-	ended.Phase, ended.Hold, ended.Awaiting, ended.ChildrenWait = phase.Verifying, nil, nil, nil
+	// The change's held start goes with it, whichever phase held it: the hold, which the end of
+	// each task ends on its row (endTasks), a wait on a person, and a start held on the wait on open
+	// children (ChildrenWait), owner and all, whose task the end of the change ends, as
+	// StartNextChange clears them at the change's start.
+	ended.SetChildrenWait(nil)
+	ended.Awaiting = nil
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
 	}
@@ -432,6 +446,10 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	}
 	if status := PhaseStatus(phase.Verifying); status != "" {
 		ended.Status = status
+	}
+	ended, err := e.writeIssue(ctx, tx, ended)
+	if err != nil {
+		return err
 	}
 	after, err := e.closeWaitFrom(ctx, tx, ended, now)
 	if err != nil {
@@ -496,11 +514,11 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return issue, &record.WaitChangeEnd{Generation: carried, PullRequest: number, At: at}, nil
 }
 
-// mergedEntry writes s's copy of the issue, s being the task that merges, as its merge leaves it
+// mergedEntry writes the stored issue held by s, the task that merges, as its merge leaves it
 // entering verifying: the change it merged ended (changeMerged), at GitHub's merged_at where the
 // snapshot holds it and at now otherwise, and whether the merger's completion of the generation
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
-// merge of s's task (an entry's task stands on its phases row, read on s's walk), and its
+// merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
 // table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
@@ -522,7 +540,11 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = merger.EntryTask != "" && !merger.Completed()
+	entry, err := e.entryRunOn(ctx, tx, issue, s.walk, claim.RoleMerger)
+	if err != nil {
+		return nil, err
+	}
+	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
 	s.issue = issue
 	return ended, nil
 }

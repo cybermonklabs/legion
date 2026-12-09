@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -466,7 +463,8 @@ type recorded struct {
 	moved  time.Time
 }
 
-// putRecorded writes each of rs: the mirror row first, then the record and its movement.
+// putRecorded writes each of rs: the mirror row first, then the record standing at its Phase on
+// the rows the daemon computes it from (seedIssueAt), and its movement.
 func (s *seeding) putRecorded(rs ...recorded) {
 	s.t.Helper()
 	for _, r := range rs {
@@ -474,7 +472,7 @@ func (s *seeding) putRecorded(rs ...recorded) {
 			if err := s.records.PutDispatchIssue(ctx, tx, r.mirror); err != nil {
 				return err
 			}
-			if err := s.records.PutIssue(ctx, tx, r.issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, s.records, r.issue, r.issue.Phase); err != nil {
 				return err
 			}
 			return s.records.MarkIssueMoved(ctx, tx, r.issue.Key, r.moved)
