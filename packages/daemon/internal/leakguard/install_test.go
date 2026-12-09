@@ -649,25 +649,25 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 				_, installErr = InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
 				close(done)
 			}()
-			pid := testwait.Until(t, "the --help run to write its pid", func() (int, bool) {
+			endedEarly := func() {
+				t.Helper()
 				select {
 				case <-done:
 					t.Fatalf("install ended before the test ended its --help run: %v", installErr)
 				default:
 				}
+			}
+			pid := testwait.Until(t, "the --help run to write its pid", func() (int, bool) {
+				endedEarly()
 				written, err := os.ReadFile(pidFile)
 				n, convErr := strconv.Atoi(strings.TrimSpace(string(written)))
 				return n, err == nil && convErr == nil && n > 0
 			})
-			select {
-			case <-done:
-				t.Fatalf("install ended before the test ended its --help run: %v", installErr)
-			default:
-			}
+			endedEarly()
 			row.end(t, pid, cancel)
 			testwait.Receive(t, "the install to refuse its ended --help run", done)
-			if err := installErr; err == nil || err.Error() != row.want {
-				t.Fatalf("install with its --help run ended = %v, want %q", err, row.want)
+			if installErr == nil || installErr.Error() != row.want {
+				t.Fatalf("install with its --help run ended = %v, want %q", installErr, row.want)
 			}
 			if _, statErr := os.Lstat(dir); !errors.Is(statErr, fs.ErrNotExist) {
 				t.Errorf("the refused install left %s (%v), want nothing there", dir, statErr)
