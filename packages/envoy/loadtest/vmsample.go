@@ -428,9 +428,7 @@ func runVMSample(args []string) error {
 	return sampleVMs(ctx, args)
 }
 
-// sampleVMs is vm-sample under ctx: it samples until ctx ends or -until passes. A test ends it
-// by ending ctx once the file holds the readings it waits for, not after a span that a loaded
-// machine can use up before the first reading.
+// sampleVMs is vm-sample under ctx: it samples until ctx ends or -until passes.
 func sampleVMs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("vm-sample", flag.ExitOnError)
 	out := fs.String("out", "", "the cgroup.jsonl to append every sample to (required)")

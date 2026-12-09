@@ -22,6 +22,17 @@ func TestDecidableIsTheDeploymentRowsInTableOrder(t *testing.T) {
 	}
 }
 
+// Every deployment row says what the daemon measures it from, which the probe's table prints in
+// its place (CheckImage), and no other row says so: a row added without it would print an empty
+// source.
+func TestEveryDeploymentRowSaysWhatTheDaemonMeasuresItFrom(t *testing.T) {
+	for _, row := range Table {
+		if deployment := row.Site == SiteDeployment; deployment != (row.MeasuredFrom != "") {
+			t.Errorf("row %s at site %s is measured from %q, want a source on every deployment row and none elsewhere", row.Name, row.Site, row.MeasuredFrom)
+		}
+	}
+}
+
 // The live rows are what each claimed session measures while it runs, in the table's order.
 func TestLiveIsTheLiveRowsInTableOrder(t *testing.T) {
 	if got, want := Live(), []Name{Subagents, WebSearch, MCP, RepositoryExtensions, DispatchEnvoyTools, GitHub}; !slices.Equal(got, want) {

@@ -221,6 +221,8 @@ jobs:
 
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
+      - name: Test deletion of superseded cache entries
+        run: .github/scripts/harness-pool.sh start .github/scripts/cache-superseded.test.sh .github/scripts/cache-superseded.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)

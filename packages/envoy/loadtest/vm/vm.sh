@@ -2927,7 +2927,4 @@ main() {
   esac
 }
 
-# vm.test.sh sources this file for its functions.
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  main "$@"
-fi
+main "$@"

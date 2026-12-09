@@ -116,7 +116,7 @@ cat >>"$bin/ssh" <<'EOF'
 # leaves behind is the waiter's, killing it leaves the command running exactly as killing an ssh
 # leaves a `loadgen run` running on the load machine (dispatch://INFRA-988), and -w keeps the
 # command's own exit status as ssh keeps it. A driver that means to stop remote work has to say
-# so over a second connection, and the cases below hold it to that.
+# so over a second connection.
 set -u
 printf '%s\n' "$*" >>"$FAKE_DIR/ssh.log"
 target=""
@@ -142,9 +142,7 @@ cat >>"$bin/docker" <<'EOF'
 # The fake docker: one registry per ssh target under FAKE_DIR/docker. `run` records what docker
 # itself would record of the arguments it was given -- NanoCpus, Memory, the image, the network
 # mode and the entrypoint -- and `inspect` answers the five formats vm.sh reads. A container is
-# `running` from the moment it is started; a case that wants a Dispatch that died writes
-# `exited` into its .state file and its last words into its .log, which `logs` prints, as the
-# deployment's own Dispatch did when it refused to start.
+# `running` from the moment it is started.
 set -u
 # print_file FILE: FILE's bytes, as cat prints them, by the read builtin, which reads to the end
 # of the file and answers 1 there.
@@ -231,11 +229,6 @@ case $verb in
     [ -f "$file" ] || { echo "Error: No such object: $name" >&2; exit 1; }
     print_file "$file"
     ;;
-  logs)
-    name=${!#}
-    [ -f "$dir/$name.main" ] || { echo "Error: No such object: $name" >&2; exit 1; }
-    [ ! -f "$dir/$name.log" ] || print_file "$dir/$name.log"
-    ;;
   *)
     echo "fake docker: no subcommand $verb" >&2
     exit 2
@@ -273,7 +266,6 @@ case $url in
   *importSshPublicKey*)
     [ ! -f "$FAKE_DIR/import-refuses" ] ||
       { printf 'curl: (22) The requested URL returned error: 400\n' >&2; exit 22; }
-    printf '%s\n' "$*" >>"$FAKE_DIR/import.log"
     printf '{"loginProfile": {"posixAccounts": []}}\n'
     ;;
   *loginProfile*)

@@ -76,8 +76,7 @@ type pgSession interface {
 }
 
 // coverageReader is what the embedding gate reads meaning-search coverage through, as pgSession
-// is what the waits above read Postgres through: a test fakes the reader rather than serving the
-// report over HTTP.
+// is what the waits above read Postgres through.
 type coverageReader interface {
 	readCoverage(ctx context.Context) (model.SearchCoverage, error)
 }

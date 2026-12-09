@@ -650,6 +650,18 @@ harness_test(
     ],
 )
 
+# Job test: cache-superseded.sh's commit-batch mode over shared per-platform repository caches and
+# per-job disk caches, using a stand-in gh on PATH.
+harness_test(
+    name = "cache_superseded_test",
+    src = "cache-superseded.test.sh",
+    data = [
+        "cache-superseded.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the check that every checksum a root workspace download needs is committed, and that
 # go work sync changes no go.mod of the modules go.work uses. Not a harness: the check itself,
 # over a copy of the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
