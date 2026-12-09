@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Stale git lock notes now scan across physical line breaks and evaluate the full capture before nested-opening suffixes using a single stat per candidate, matching stale lock paths that contain line breaks, follow an earlier non-File-exists errno line, or embed the report's own opening text.
+time: 2026-12-09T06:53:46Z
+custom:
+  Issue: pr8362
