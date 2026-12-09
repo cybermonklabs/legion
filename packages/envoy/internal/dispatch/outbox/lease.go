@@ -795,11 +795,12 @@ type lanes struct {
 	// statements is the outbox pool's one statement at a time. The pool has two connections, one
 	// of them the publisher hold's renewal, so a renewal would queue behind two batches running a
 	// statement each. It is held around a statement, the drain of its rows included, around the
-	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
-	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
-	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (store.ErrNestedAcquire) - and never
-	// across a send.
+	// sequence of statements one lookup read makes (loadLookups), and around a settle of an
+	// abandoned mention (mentionComment.settleAbandoned): its wait for the comment owner's lock,
+	// made before its transaction begins on the connection that then runs it, and that
+	// transaction - every use of the pool a batch makes, since the batches of one scan share one
+	// mark of its one-connection-per-caller rule (store.ErrNestedAcquire) - and never across a
+	// send.
 	statements    sync.Mutex
 	afterGateWait func()
 	// wake is the scan's wake (Outbox.signal), given when an owner is released, so its next events

@@ -346,6 +346,7 @@ type rulesGitHub struct {
 	loseUnstoredAnswer bool
 	loseCloseAnswer    bool // Close the pull request on the next PATCH, then answer 502.
 	commentCreatedAt   time.Time
+	beforeClose        func() // Runs at each PATCH, with mu held, before it is answered.
 }
 
 func (f *rulesGitHub) requests() []rulesRequest {
@@ -551,6 +552,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			encodeFixture(f.t, w, stored)
 			return
 		case "PATCH " + pull.pullPath():
+			if f.beforeClose != nil {
+				f.beforeClose()
+			}
 			if pull.refuseClose {
 				w.WriteHeader(http.StatusForbidden)
 				return

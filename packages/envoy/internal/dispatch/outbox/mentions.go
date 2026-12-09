@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // fallbackClaim is how long one fallback pass's claim keeps a comment_fallback_copies row out of
@@ -1097,13 +1098,21 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // claim takes it as settled and sends nothing. The receipts reach the event log in the same
 // commit, so a reader sees the attempt fail, and the outbox publishes them like any event.
 //
-// The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
-// it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it
-// reading or recording meanwhile on the scan's one tracked context would be refused a second
-// connection (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
-// way round, fails this settle and backs its event off. The gate is a no-op for a batch run by
-// itself and for the fallback pass, neither of which has lanes. The receipts are published once
-// the transaction has committed, outside the gate.
+// It waits for that owner lock before its transaction begins (store.Pool.BeginHolding), in
+// session-level tries on the connection that then runs the transaction, so a settle behind a
+// sender's claim holds no transaction open while it queues; the transaction's own LockOwners then
+// returns at once. The hold is the owner of the comment's event (store.OwnerOf, the owner
+// events.Broker.LockOwners takes for it), which nothing can move, so there is nothing for it to
+// check again before the transaction begins.
+//
+// The settle runs inside the statement gate the batches of one scan share (lanes.statement), its
+// wait for the owner's lock included: it waits for as long as whoever holds that lock takes,
+// holding a connection of the pool under the scan's one tracked context throughout, and a batch
+// beside it reading or recording meanwhile on that context would be refused a second connection
+// (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other way round,
+// fails this settle and backs its event off. The gate is a no-op for a batch run by itself and for
+// the fallback pass, neither of which has lanes. The receipts are published once the transaction
+// has committed, outside the gate.
 func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state mentionState, err error) {
 	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
 	defer func() {
@@ -1111,9 +1120,13 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 			err = fmt.Errorf("settle the abandoned mention attempts of comment %q for %q: %w", commentID, key, err)
 		}
 	}()
+	hold := store.HoldOwners()
+	if locked := store.OwnerOf(event.IssueKey, event.ArtifactID); locked != nil {
+		hold = store.HoldOwners(*locked)
+	}
 	var receipts []model.Event
 	if err := deps.lanes.statement(func() error {
-		tx, err := deps.Store.Pool.Begin(ctx)
+		tx, err := deps.Store.Pool.BeginHolding(ctx, pgx.TxOptions{}, hold)
 		if err != nil {
 			return err
 		}

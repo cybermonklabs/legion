@@ -296,8 +296,15 @@ func (row candidate) commentBody() string {
 
 // recordClose commits the completed attempt and the event together (R3, R4). A repair uses the
 // same write when GitHub closed the pull request but the previous pass did not record it.
+//
+// It waits for the issue's owner lock before its transaction begins (store.Pool.BeginHolding), in
+// session-level tries on the connection that then runs the transaction, so a close behind the
+// issue's own writers holds no transaction open while it queues; the transaction's own LockOwner
+// then returns at once. The hold names the attempt's issue, which is the lock the transaction
+// takes, so nothing it was built from can move before the transaction begins: the update's guard
+// decides whether the close is still unrecorded.
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(store.IssueOwner(row.issue)))
 	if err != nil {
 		return false, err
 	}

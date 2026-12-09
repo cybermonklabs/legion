@@ -2,8 +2,13 @@ package prclose
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestCloseAttemptAnswers covers the cells in records.go that need a particular stored state.
@@ -125,4 +130,43 @@ func TestCloseAttemptAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A close's record waits for its issue's owner lock before its transaction begins
+// (recordClose). The fake pauses the pass in the PATCH that closes the pull request, after every
+// earlier step of the pass, and the test then takes the issue's owner lock from another
+// connection and holds it past several session-level tries (storetest.HoldPastTries): the
+// record's wait is the one backend queued behind it, and every sample of that backend must show
+// the hold's own statement and no transaction older than one try. A record that begins first and
+// takes the lock inside its transaction holds no transaction id for the wait either, so only the
+// transaction's age tells the two apart. Once the lock is let go, the pass records the close and
+// its event once.
+func TestACloseRecordWaitsForItsIssuesOwnerLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
+	r := newRulesRig(t)
+	key := r.seedClose(1, "done", r.now)
+	closing, release := make(chan struct{}, 1), make(chan struct{})
+	var released sync.Once
+	releaseClose := func() { released.Do(func() { close(release) }) }
+	defer releaseClose()
+	r.github.mu.Lock()
+	r.github.beforeClose = func() {
+		closing <- struct{}{}
+		<-release
+	}
+	r.github.mu.Unlock()
+	passed := make(chan error, 1)
+	go func() { passed <- r.closePass() }()
+	testwait.Receive(t, "the pass to send the pull request's close", closing)
+	held := storetest.HeldOwner(store.IssueOwner(key), store.OwnerHoldStatement)
+	err, samples := storetest.HoldPastTries(t, &store.Store{Pool: r.pool}, 0, held, func() error {
+		releaseClose()
+		return <-passed
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if err != nil {
+		t.Fatalf("the close pass once the lock was released: %v", err)
+	}
+	r.assertGitHubState(1, "closed")
+	r.assertCloseCounts(1, key, 1, 1, 1)
 }
