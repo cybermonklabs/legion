@@ -1,5 +1,6 @@
 /** @stack real delivery through the fake Envoy and the listener's own refusals */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { KEYSTROKE_DEBOUNCE_MS } from "../web/src/features/search/useTieredSearch";
 
 import {
   type FakeSession,
@@ -22,6 +23,8 @@ import {
   retryCommentDelivery,
 } from "./api";
 import { barAction, documentEditor, selectEditorText } from "./editor";
+import { watchWrites } from "./keyed-writes";
+import { pauseClock } from "./page-clock";
 import { pickReference } from "./ref-picker";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -122,6 +125,117 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
     await alice.close();
   }
 });
+
+// The docked form changes edges at `sm`, not at the phone thread's `md` breakpoint. The thread
+// has its own bottom-fixed frame and keeps the non-docked composer's before-Send reference order.
+for (const { bottom, name, thread, width } of [
+  { bottom: false, name: "the top-sticky desktop composer", thread: false, width: 1440 },
+  { bottom: false, name: "the top-sticky 720 px composer", thread: false, width: 720 },
+  { bottom: true, name: "the bottom-fixed phone composer", thread: false, width: 390 },
+  { bottom: true, name: "the bottom-fixed phone thread", thread: true, width: 390 },
+]) {
+  // SLOW(>=2s): warms a real reference pick before splitting a native press at its preview timer.
+  test(`a native Send press survives a delayed reference preview in ${name}`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([planner]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Send under a reference preview" });
+    const parent = thread ? await createComment(issue.key, { body: "Earlier comment" }) : undefined;
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      await page.clock.install();
+      const posts = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      if (parent !== undefined) {
+        await page
+          .locator(`[data-turn="comment:${parent.id}"]`)
+          .getByRole("button", { exact: true, name: "Reply" })
+          .click();
+      }
+      const host = thread ? page.getByRole("dialog", { name: "Thread" }) : page;
+      const form = host.getByRole("form", { name: "Comment composer" });
+      await expect(form).toHaveCount(1);
+      const field = form.getByRole("textbox", { exact: true, name: "Comment" });
+      const send = form.getByRole("button", { exact: true, name: "Send" });
+      const previews = form.getByRole("region", { name: "References" });
+      const links = previews.getByRole("link");
+      // Warm the parser and this reference's data through the reader's own picker. Only the
+      // existing settled-preview timer, not a cold load or a search, remains in the press.
+      await pickReference(field, "Heads up @", "role-x");
+      const body = await field.inputValue();
+      expect(body).toBe("Heads up [@role-x](dispatch://role/role-x)");
+      await expect(previews).toHaveCount(1);
+      await expect(links).toHaveText(["@role-x"]);
+      // Record secondary checks now, but assert them after the native press and its POST so
+      // an unfixed layout reaches the down/up boundary rather than failing during warm-up.
+      await field.press("Tab");
+      const firstTab = await (bottom ? links : send).evaluate(
+        (node) => node === document.activeElement
+      );
+      await page.keyboard.press("Tab");
+      const secondTab = await (bottom ? send : links).evaluate(
+        (node) => node === document.activeElement
+      );
+
+      // install() runs at real speed. Pause while the preview is settled, before arming the
+      // next edit's timer, so pauseClock's one-second lead fires no preview timer.
+      await pauseClock(page);
+      await field.fill("No reference now");
+      await expect(previews).toHaveCount(1);
+      const beforeRemoval = await send.boundingBox();
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS);
+      await expect(previews).toHaveCount(0);
+      const afterRemoval = await send.boundingBox();
+      await expect(send).toBeEnabled();
+
+      await field.fill(body);
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS - 1);
+      await expect(previews).toHaveCount(0);
+      await expect(send).toBeEnabled();
+      const beforePress = await send.boundingBox();
+      if (beforePress === null) throw new Error("expected a visible Send before the native press");
+      await page.mouse.move(
+        beforePress.x + beforePress.width / 2,
+        beforePress.y + beforePress.height / 2
+      );
+      await page.mouse.down();
+      let afterPreview: typeof beforePress | null;
+      try {
+        await page.clock.runFor(1);
+        await expect(previews).toHaveCount(1);
+        await expect(links).toHaveText(["@role-x"]);
+        await expect(send).toBeEnabled();
+        afterPreview = await send.boundingBox();
+        expect(posts).toHaveLength(0);
+      } finally {
+        // Release at the original coordinates, without a locator's actionability wait or retry.
+        await page.mouse.up();
+      }
+      await page.clock.resume();
+      expect(afterPreview).toEqual(beforePress);
+      await expect.poll(() => posts.length).toBe(1);
+      await expect
+        .poll(async () =>
+          (await listComments(issue.key))
+            .filter((comment) => comment.body === body)
+            .map((comment) => ({ body: comment.body, reply_to: comment.reply_to }))
+        )
+        .toEqual([{ body, reply_to: parent?.id ?? null }]);
+      await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
+      expect(posts).toHaveLength(1);
+      expect(firstTab, "the first Tab follows visual order").toBe(true);
+      expect(secondTab, "the second Tab follows visual order").toBe(true);
+      expect(beforeRemoval).not.toBeNull();
+      expect(afterRemoval).toEqual(beforeRemoval);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("E2b: a project-document comment preserves the canonical mention and strips /aside", async ({
   browser,

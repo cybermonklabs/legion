@@ -26,6 +26,12 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The Conversation's noncompact docked composer keeps Send still when a reference preview appears or disappears during a native press.
+Previews follow Send and its hint while the composer is top-sticky from `sm`, and precede Send while it is bottom-fixed below `sm`.
+Non-docked composers, including the phone thread and margin composer, keep their existing before-Send reference order.
+Compact replies, edits and the outline's writing line still show no previews.
+Reference links appear once, in matching DOM, visual and keyboard order.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
