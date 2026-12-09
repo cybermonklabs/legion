@@ -77,6 +77,9 @@ type loadRun struct {
 	LiveReads     loadStatementSum  `json:"liveReads"`
 	StageLines    int               `json:"stageLines"`
 	RefreshLines  int               `json:"refreshLines"`
+	// BootFree is the free slots the state route showed at the first boot's settle, which the
+	// seed's free must equal (freeAtBoot).
+	BootFree int `json:"bootFree"`
 }
 
 // loadStatementSum is the live records read's counter over the run.
@@ -98,6 +101,7 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	r.step("boot", func() {
 		r.boot()
 		r.settleBoot()
+		run.BootFree = r.freeAtBoot()
 	})
 	return r, run
 }
@@ -116,6 +120,39 @@ func (r *loadRig) settleBoot() {
 		return true
 	})
 	r.note("the boot settled in %s (consumers caught up: %t)", time.Since(started).Round(time.Second), settled)
+}
+
+// freeAtBoot is the free slots the state route shows once the first boot's own passes have run
+// (one settle after the consumers caught up): its admission block's cap, less the slots in use,
+// plus the P0 slots, which start outside the cap. Only the roots a step mints may take a free
+// slot, since every root of the seeded line waits on a blocker, so the count must be the seed's
+// free on both arms; a run where it is not fails, naming the count.
+func (r *loadRig) freeAtBoot() int {
+	time.Sleep(loadSettle)
+	var state struct {
+		Admission struct {
+			Slots *struct {
+				InUse int `json:"inUse"`
+				Cap   int `json:"cap"`
+				P0    int `json:"p0"`
+			} `json:"slots"`
+		} `json:"admission"`
+	}
+	if err := json.Unmarshal(r.state(), &state); err != nil {
+		r.t.Fatalf("decode the state route: %v", err)
+	}
+	slots := state.Admission.Slots
+	if slots == nil {
+		r.t.Fatal("the state route names no admission.slots, so the free slots at the boot cannot be read")
+	}
+	free := slots.Cap - slots.InUse + slots.P0
+	r.note("at the boot's settle %d slot(s) stand free (cap %d, %d in use, %d P0); the seed holds %d free", free, slots.Cap, slots.InUse,
+		slots.P0, r.seed.shape.free)
+	if free != r.seed.shape.free {
+		r.t.Fatalf("at the boot's settle %d slot(s) stand free, want the seed's %d: a root of the blocked line took a slot, or a seeded holder gave one back",
+			free, r.seed.shape.free)
+	}
+	return free
 }
 
 // finish writes the run's common readings onto run at the run's end.
@@ -240,10 +277,11 @@ func (r *loadRig) passBound() time.Duration {
 }
 
 // driveListed drives c-coalesce's listed facts in their order (loadListedFacts): the operator's P0
-// bound set to the P0 holders seeded, the controller's next tick, a root of the line moved under a
-// running tree, Dispatch's project.updated, a restart with one root of the line whose listing is
-// ahead of its record and behind the stream, so the boot's reconcile holds it, the rank read the
-// boot asks for, and the Dispatch consumer position that releases the hold.
+// bound set to the P0 holders seeded, the controller's next tick, the first unblocked root of the
+// line (firstWaiting) moved under a running tree, Dispatch's project.updated, a restart with a new
+// root published while the daemon is down, so the boot's catch-up holds it until the consumer reads
+// the stream, the rank read the boot asks for, and the Dispatch consumer position that releases
+// the hold.
 func (r *loadRig) driveListed() []loadListed {
 	var listed []loadListed
 	record := func(fact, eventID string, driven time.Time, bound time.Duration) {
@@ -280,7 +318,8 @@ func (r *loadRig) driveListed() []loadListed {
 	r.awaitProcessed("dispatch", 2*time.Minute, project)
 	record(loadListedFacts[3], project, driven, r.passBound())
 
-	held := r.seed.byKey[r.seed.line[1]]
+	// The held root is a root the step mints while the daemon is down, so no blocker holds it.
+	held := r.seed.newRoot(false)
 	r.stop()
 	behind := r.publishIssue(held)
 	driven = time.Now()
@@ -657,7 +696,7 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 		return root(true)
 	})
 	step("a-catch-up-hold-and-its-release", func() string {
-		held := r.seed.byKey[r.seed.line[2]]
+		held := r.seed.newRoot(false)
 		r.stop()
 		id := r.publishIssue(held)
 		r.boot()
@@ -672,7 +711,7 @@ func TestAdmissionPassLoadSameDecisions(t *testing.T) {
 		return holder.key
 	})
 	step("a-queued-root-moved-under-a-live-tree-and-back", func() string {
-		moved := r.seed.byKey[r.seed.line[3]]
+		moved := r.issue(r.firstWaiting())
 		tree := r.nonP0Holder(1)
 		moved.parent = tree.key
 		there := r.publishIssue(moved)
@@ -717,6 +756,20 @@ func (r *loadRig) nonP0Holder(n int) *loadIssue {
 // line in, waits for the event's commit, and stops the daemon at once. After the boot it publishes
 // nothing, and reads whether the root was admitted and, on the head, by which pass.
 func (r *loadRig) restartOwed() loadRestartReading {
+	// Queue an unblocked non-P0 root for the slot this step releases. If the preceding parent
+	// move left capacity, fill it one root per settle first, so stopping with debt cannot merely
+	// find the target already admitted. At most cap holders can take slots before one waits.
+	for n := 0; n <= r.seed.shape.cap; n++ {
+		root := r.seed.newRoot(false)
+		r.awaitProcessed("dispatch", 2*time.Minute, r.publishIssue(root))
+		time.Sleep(loadSettle)
+		if !r.slotted(root.key) {
+			break
+		}
+		if n == r.seed.shape.cap {
+			r.t.Fatal("no scripted root waits after filling the cap one root per settle")
+		}
+	}
 	holder := r.nonP0Holder(0)
 	waiting := r.firstWaiting()
 	reading := loadRestartReading{Root: waiting, Released: holder.key}
@@ -762,7 +815,9 @@ func (r *loadRig) restartOwed() loadRestartReading {
 	return reading
 }
 
-// firstWaiting is the first root of the admission line as the state route shows it.
+// firstWaiting is the first non-P0 root of the admission line, as the state route shows it, that
+// waits on no blocker: a root a step minted, never a root of the seeded line. A P0 root held at
+// its bound cannot use the non-P0 slot the restart step releases.
 func (r *loadRig) firstWaiting() string {
 	var state struct {
 		Admission struct {
@@ -772,10 +827,13 @@ func (r *loadRig) firstWaiting() string {
 	if err := json.Unmarshal(r.state(), &state); err != nil {
 		r.t.Fatal(err)
 	}
-	if len(state.Admission.Waiting) == 0 {
-		r.t.Fatal("no root waits in the line")
+	for _, key := range state.Admission.Waiting {
+		if i := r.issue(key); i != nil && !i.p0 && len(i.blockers) == 0 {
+			return key
+		}
 	}
-	return state.Admission.Waiting[0]
+	r.t.Fatalf("no unblocked non-P0 scripted root waits in the line (%d issues wait)", len(state.Admission.Waiting))
+	return ""
 }
 
 // dump is the step's dump (loadDump), the notices those published since the sent-th.

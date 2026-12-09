@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -117,14 +118,16 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
-// test gave none, and its board rank and event sequence, "" and 0 for an issue the test gave none
-// (sequence), which the board answers as rank U at sequence 1.
+// test gave none, its board rank and event sequence, "" and 0 for an issue the test gave none
+// (sequence), which the board answers as rank U at sequence 1, and the keys its blocked_by links
+// name, nil for an issue the test linked to none (block), whose answer then carries no such key.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
 	rank           string
 	seq            int64
+	blockedBy      []string
 }
 
 // liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
@@ -180,7 +183,8 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	held := b.issues[key]
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: held.priority, rank: held.rank, seq: held.seq}
+	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: held.priority, rank: held.rank, seq: held.seq,
+		blockedBy: held.blockedBy}
 }
 
 // sequence gives key, which the board holds, the board rank and the sequence of its newest event
@@ -193,6 +197,18 @@ func (b *liveDispatch) sequence(key, rank string, seq int64) {
 		b.t.Fatalf("sequence %s, an issue the Dispatch stand-in does not hold", key)
 	}
 	issue.rank, issue.seq = rank, seq
+	b.issues[key] = issue
+}
+
+// block gives key, which the board holds, the blocked_by links its reads answer from then on.
+func (b *liveDispatch) block(key string, blockedBy []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("block %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	issue.blockedBy = slices.Clone(blockedBy)
 	b.issues[key] = issue
 }
 
@@ -406,6 +422,9 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())
+	}
+	if issue.blockedBy != nil {
+		body["blocked_by"] = slices.Clone(issue.blockedBy)
 	}
 	return body
 }

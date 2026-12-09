@@ -223,6 +223,10 @@ type loadIssue struct {
 	pr                int
 	completion        bool
 	session           string
+	// blockers is the open issues the root's blocked_by links name: each root of the seeded line
+	// waits on one, so only the roots a step mints compete for the free slots. Every event of the
+	// root carries them unchanged, and nil is an issue that names none.
+	blockers []string
 }
 
 // loadSeed is the generated list both the records and the board are seeded from, and the next key
@@ -238,13 +242,16 @@ type loadSeed struct {
 }
 
 // loadHolderPhases is the phase each non-completion slot holder takes, in turn, and the worker
-// whose claim the seed records for it.
+// whose claim the seed records for it. Each is a phase that keeps its slot with no binding: a
+// holder in merging keeps one only with a live binding of its review approval (record.MainRule),
+// which the seed holds none of, so the boot would give that slot back and the free count at the
+// boot's settle would not be the seed's.
 var loadHolderPhases = []struct {
 	at   phase.Phase
 	role claim.Role
 }{
 	{phase.Implementing, claim.RoleImplementer}, {phase.Testing, claim.RoleTester},
-	{phase.Implementing, claim.RoleImplementer}, {phase.Merging, claim.RoleMerger},
+	{phase.Implementing, claim.RoleImplementer}, {phase.Testing, claim.RoleTester},
 	{phase.Implementing, claim.RoleImplementer}, {phase.Testing, claim.RoleTester},
 }
 
@@ -306,6 +313,11 @@ func newLoadSeed(shape loadShape) *loadSeed {
 		i := add(&loadIssue{class: classOther, parent: root.key, tree: root.key, phase: phase.Implementing, status: "in_progress",
 			role: claim.RoleImplementer, recorded: true})
 		s.others = append(s.others, i.key)
+	}
+	// The background line waits on running work that no step finishes, so the scripted roots
+	// alone compete for the free slots, while every pass still reads and judges the whole line.
+	for n, key := range s.line {
+		s.byKey[key].blockers = []string{s.others[n%len(s.others)]}
 	}
 	for range shape.unrecorded {
 		s.outOfTodo = append(s.outOfTodo, add(&loadIssue{class: classOutOfTodo, status: "in_progress"}).key)
@@ -600,6 +612,9 @@ func (r *loadRig) startBoard() {
 func (r *loadRig) placeOnBoard(i *loadIssue) {
 	r.board.place(i.key, i.status, i.parent, i.handed)
 	r.board.sequence(i.key, i.rank, i.seq)
+	if i.blockers != nil {
+		r.board.block(i.key, i.blockers)
+	}
 	level := 2
 	if i.p0 {
 		level = 0
@@ -651,6 +666,12 @@ func (r *loadRig) seedRecords() {
 	ctx := t.Context()
 	records := record.NewStore()
 	started := time.Now()
+	blocking := map[string]bool{}
+	for _, key := range r.seed.line {
+		for _, blocker := range r.seed.byKey[key].blockers {
+			blocking[blocker] = true
+		}
+	}
 	// The state directory is a short directory of its own: the worker stream's unix socket is
 	// bound under it, and a socket path is bounded at 108 bytes (shortTempDir).
 	r.home, r.stateDir = shortTempDir(t), shortTempDir(t)
@@ -690,6 +711,14 @@ func (r *loadRig) seedRecords() {
 			}
 			if err := records.PutIssue(ctx, tx, issue); err != nil {
 				return err
+			}
+			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
+			// writes it from an event: the boot listing and every later event say the same.
+			if len(i.blockers) > 0 || blocking[i.key] {
+				if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: i.key, Project: loadProject, Seq: i.seq,
+					Status: record.Carry(i.status), Parent: record.Carry(i.parent), Blockers: record.Carry(slices.Clone(i.blockers))}); err != nil {
+					return err
+				}
 			}
 			if i.role != "" {
 				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
@@ -1115,6 +1144,8 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 	number, _ := strconv.Atoi(strings.TrimPrefix(i.key, loadProject+"-"))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	labels := liveDispatchLabels(i.handed)
+	// Every event keeps the issue's links as seeded: no step unblocks a background root.
+	blockedBy := append([]string{}, i.blockers...)
 	id := int64(number)*100000 + seq
 	event, err := json.Marshal(map[string]any{
 		"id": id, "issue_key": i.key, "artifact_id": nil, "project": loadProject, "seq": seq, "type": "issue.updated",
@@ -1122,7 +1153,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 		"payload": map[string]any{
 			"key": i.key, "rank": i.rank, "claim": nil, "labels": labels, "number": number, "parent": parent, "status": i.status,
 			"changed": []string{"updated_at"}, "project": loadProject, "last_seq": seq, "priority": level, "resolved_priority": level,
-			"priority_from": i.key, "ancestors": ancestors, "closed_at": nil, "blocked_by": []string{}, "created_at": now,
+			"priority_from": i.key, "ancestors": ancestors, "closed_at": nil, "blocked_by": blockedBy, "created_at": now,
 			"updated_at": now, "resolved_repo": liveRepo, "title": i.key,
 		},
 	})

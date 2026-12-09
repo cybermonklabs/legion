@@ -30,6 +30,9 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
   Each running issue has a phase row and a matching claim.
   The fixture's bare origin holds the seed commit by a full fetch: a shallow origin makes the daemon's `jj git clone` take no `main`, and every launch is then refused for an untracked `main@origin`.
   The five reviewers have entry tasks and matching claims, and the GitHub stand-in serves their pull requests and merge state so their approvals can settle.
+  Each of the 300 seeded roots of the line has a `blocked_by` link to a running issue that no step finishes, and every event of such a root keeps that link, so only the roots a step mints compete for the free slots; the first boot's settle fails the run unless the state route's free count (`cap - inUse + p0`) equals the seed's.
+  The blocked roots stay in the line, so every pass still reads and judges all 300, and the `c-same-decisions` dump holds them, identical on both arms.
+  Every seeded slot holder is in a phase that keeps its slot without a review binding, so the boot gives none back.
 
 - starts the arm's `legion start` on a held socket with runtime tmux and the OMP stand-in, a loopback HTTPS GitHub through a CONNECT proxy, Envoy's listener stand-in, the controller's wake every 30 seconds, and its database reached through a TCP proxy that delays each round trip by `LOAD_DELAY_MS`;
 
