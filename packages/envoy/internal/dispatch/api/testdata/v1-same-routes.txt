@@ -56,6 +56,7 @@ GET /api/v1/issues/{key}/handoffs | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/handoffs/bodies | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/handoffs/{phase}/latest | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/legion | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/issues/{key}/map | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/messages | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/messages/{id} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/issues/{key}/proposed | trees=0,1 | as_of=refuses | forms=plain
