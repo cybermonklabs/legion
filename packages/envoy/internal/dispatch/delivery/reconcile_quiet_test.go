@@ -86,7 +86,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
 	})
 	noRuns(t, fake)
-	github := fake.newTestClient(movedPageRetries(t))
+	github := fake.newTestClient()
 	NewReconcile(pool, github, events.NewBroker(), unrenamed()).runOnce(ctx)
 
 	before := timelineRows(t, ctx, pool)

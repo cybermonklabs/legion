@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -34,6 +33,16 @@ const githubPageRetryWait = time.Second
 // holds a caller more than 2 s. With githubPageAttempts at 3 the cap is the second and last wait.
 var githubPageBackoff = retry.Backoff{Base: githubPageRetryWait, Cap: 2 * githubPageRetryWait}
 
+// pageClock is the part of a clock a page read waits on between its tries (askGitHubPage), a
+// narrowing of clock.Clock: clock.Real in production, and a test's clocktest.Fake, on which a page
+// is asked again only once the test moves the fake past the wait before it. The reconcile passes
+// its own (Reconcile.clock) and the intakes theirs (heldDurable.clock) down through every reader
+// below them; a read the results routes make through an exported reader that takes no clock
+// (Attributor.ReadCommitPulls, PullRequestOpenOrMerged and their kin) waits on clock.Real.
+type pageClock interface {
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
 // readGitHubPage performs one GET of a list page, retrying a timeout or one of GitHub's own
 // timeout answers up to githubPageAttempts times. Returns the last attempt's answer exactly as
 // githubapp.Client.Read would, so a caller's own status handling (a 404 that means "gone", a
@@ -49,46 +58,47 @@ var githubPageBackoff = retry.Backoff{Base: githubPageRetryWait, Cap: 2 * github
 // one or two requests (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two
 // requests take at most about two minutes.
 //
-// Each try runs in a held scope of the pass's attempt, and the waits between tries run on the
-// client's retry clock (askGitHubPage, githubapp.Client.RetryClock).
-func readGitHubPage(ctx context.Context, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, client.RetryClock(), func(asked context.Context) ([]byte, int, http.Header, error) {
+// Each try runs in a held scope of the pass's attempt (askGitHubPage), and the wait before each
+// try asked again is on waits, the caller's clock (pageClock).
+func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.Read(asked, token, path)
 	})
 }
 
 // readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
 // client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
-// whose caller decodes only part of it (commitPageLimit).
-func readGitHubPageWithin(ctx context.Context, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, client.RetryClock(), func(asked context.Context) ([]byte, int, http.Header, error) {
+// whose caller decodes only part of it (commitPageLimit). Its waits between tries are on waits,
+// as readGitHubPage's are.
+func readGitHubPageWithin(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ReadWithin(asked, token, path, limit)
 	})
 }
 
-// queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry, each try
-// held the same way. A GraphQL query is a read however GitHub spells it, so retrying one repeats
-// nothing.
-func queryGitHubPage(ctx context.Context, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, client.RetryClock(), func(asked context.Context) ([]byte, int, http.Header, error) {
+// queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry on the same
+// clock, each try held the same way. A GraphQL query is a read however GitHub spells it, so
+// retrying one repeats nothing.
+func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.GraphQL(asked, token, query, variables)
 	})
 }
 
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
 // worth asking again for, and returns the last try's answer. Before each retry it waits
-// githubPageBackoff on c; a caller's context that ends during that wait ends the page with the
-// last try's answer.
+// githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
+// that wait ends the page with the last try's answer.
 //
 // Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
 // notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
 // try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
 // and one it answers 502 every try is the last try's 502.
-func askGitHubPage(ctx context.Context, c clock.Clock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		asked, held := githubreads.Hold(ctx)
 		body, status, header, err := ask(asked)
-		if retryGitHubPage(ctx, attempt, status, err) && c.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
+		if retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}

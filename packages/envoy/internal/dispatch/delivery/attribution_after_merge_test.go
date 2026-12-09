@@ -24,7 +24,7 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	}
 	fake := newFakeGitHub(t)
 	serveFirstSourcePull(t, fake, number, &pull)
-	client := fake.newTestClient(movedPageRetries(t))
+	client := fake.newTestClient()
 
 	// The merge as Dispatch stores it: the head row read from GitHub, and the delivery row completed
 	// from the same answer, both credited to the issue the body's trailer names.
@@ -64,6 +64,7 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testing.T) {
 	t.Parallel()
 	t.Run("an edit after the merge", func(t *testing.T) {
+		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issues := seedFirstSourceIssues(t, ctx, pool)
 		seedRenamedGadgets(t, ctx, pool)
@@ -75,7 +76,7 @@ func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testi
 		}
 		fake := newFakeGitHub(t)
 		serveFirstSourcePull(t, fake, number, &pull)
-		client := fake.newTestClient(movedPageRetries(t))
+		client := fake.newTestClient()
 		if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, number, time.Now()); err != nil {
 			t.Fatalf("read #%d: %v", number, err)
 		}
@@ -112,6 +113,7 @@ func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testi
 	})
 
 	t.Run("a merge", func(t *testing.T) {
+		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issues := seedFirstSourceIssues(t, ctx, pool)
 		seedRenamedGadgets(t, ctx, pool)
@@ -126,7 +128,7 @@ func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testi
 		payload := firstSourceEnvelope(t, number, "closed", pull)
 		payload["repo"] = gadgetsOldRepo
 		settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
-		intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(movedPageRetries(t)), events.NewBroker(), nil, attributor)
+		intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, attributor)
 		wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
 		if err != nil || !wrote {
 			t.Fatalf("handle the merge envelope of #%d under %s = stored a delivery row %v, %v; want true, nil", number, gadgetsOldRepo, wrote, err)

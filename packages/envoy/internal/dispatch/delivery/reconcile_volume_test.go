@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -24,96 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// movedClockStart is where a movedClock, and the plain fake of a test that moves its own page
-// retries, stand before anything moves them.
+// movedClockStart is where the settings-cache and page-retry tests' fake clocks stand before a
+// test moves them.
 var movedClockStart = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-
-// movedClock is a fake clock (clocktest.Fake) for code whose waits on it no step of the test
-// stands between: a goroutine of the test moves the fake to each wait's deadline as the wait is
-// armed, until the test ends, so each wait ends at once on the wall clock and its span is read off
-// the fake (moves). A page retry waits on one (movedPageRetries), and so does the window
-// reconcile's pace in a test of a whole pass (windowHeavyPass).
-//
-// Sleep arms its timer on the fake and only then signals armed, whose one slot keeps a signal the
-// mover has not taken yet. At each signal the mover moves the fake to the earliest deadline armed
-// on it, and again until none is armed, each time reading the deadlines and moving under one hold
-// of the fake's lock (SetWhen): a wait armed after the mover found none armed leaves a signal for
-// the mover's next round, so no wait is left armed.
-type movedClock struct {
-	*clocktest.Fake
-	armed chan struct{}
-
-	mu sync.Mutex
-	// spans holds each move's span, from where the fake stood to the deadline it moved to.
-	spans []time.Duration
-}
-
-// newMovedClock is a movedClock standing at movedClockStart, whose mover runs until t ends.
-func newMovedClock(t *testing.T) *movedClock {
-	t.Helper()
-	c := &movedClock{Fake: clocktest.New(movedClockStart), armed: make(chan struct{}, 1)}
-	ended := t.Context().Done()
-	go func() {
-		for {
-			select {
-			case <-ended:
-				return
-			case <-c.armed:
-			}
-			for c.moveToTheEarliestWait() {
-			}
-		}
-	}()
-	return c
-}
-
-// Sleep is the fake's Sleep, with the mover signalled once its timer is armed. A wait of zero or
-// less fires as it is armed, and its signal finds nothing to move.
-func (c *movedClock) Sleep(ctx context.Context, d time.Duration) error {
-	timer := c.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case c.armed <- struct{}{}:
-	default:
-	}
-	select {
-	case <-timer.C():
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// moveToTheEarliestWait moves the fake to the earliest deadline armed on it, records the move's
-// span, and reports whether one was armed.
-func (c *movedClock) moveToTheEarliestWait() bool {
-	_, moved := c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 {
-			return now, false
-		}
-		c.mu.Lock()
-		c.spans = append(c.spans, armed[0].Sub(now))
-		c.mu.Unlock()
-		return armed[0], true
-	})
-	return moved
-}
-
-// moves is the span of every move the mover has made, in order: each wait it moved the fake past.
-func (c *movedClock) moves() []time.Duration {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.spans)
-}
-
-// movedPageRetries is the retry clock (githubapp.WithRetryClock) of a client whose test reads
-// pages GitHub may answer with its own timeout: a movedClock, so each wait of githubPageBackoff
-// before a page is asked again ends as it is armed, rather than a second or two later on the wall
-// clock.
-func movedPageRetries(t *testing.T) githubapp.Option {
-	t.Helper()
-	return githubapp.WithRetryClock(newMovedClock(t))
-}
 
 // pageAnswer is what one page read answered: its status and its error.
 type pageAnswer struct {
@@ -121,14 +34,14 @@ type pageAnswer struct {
 	err    error
 }
 
-// TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock: a page GitHub answers with its own
-// timeout (a 504) is asked again after 1 s and then after 2 s, each wait armed on the client's
-// retry clock (WithRetryClock), a fake that moves only where the test moves it, so no wait ends on
-// any other clock. A page read at the third try is that read; a page answered 504 at every try is
+// TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock: a page GitHub answers with its own
+// timeout (a 504) is asked again after 1 s and then after 2 s, each wait armed on the caller's
+// page clock, a fake that moves only where the test moves it, so no wait ends on any other
+// clock. A page read at the third try is that read; a page answered 504 at every try is
 // the third answer, after the two waits; and a context that ends during a wait ends the page with
 // the answer before the wait. The schedule the reads take (githubPageBackoff) is capped at 2 s, so
 // a retry past the three attempts a page has would wait 2 s too.
-func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
+func TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock(t *testing.T) {
 	t.Parallel()
 	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 2 * time.Second, 4: 2 * time.Second} {
 		if got := githubPageBackoff.Ceiling(attempt); got != want {
@@ -136,7 +49,7 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 		}
 	}
 	// page serves one page that GitHub answers 504 at its first timeouts asks, and reads at each
-	// ask after them. It answers the client, its retry clock and the asks made so far; read reads
+	// ask after them. It answers the client, the page clock and the asks made so far; read reads
 	// the page on ctx, on a goroutine of its own.
 	page := func(t *testing.T, timeouts int32) (*githubapp.Client, *clocktest.Fake, *atomic.Int32) {
 		t.Helper()
@@ -150,12 +63,12 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 			mustEncode(t, w, []any{})
 		})
 		retries := clocktest.New(movedClockStart)
-		return fake.newTestClient(githubapp.WithRetryClock(retries)), retries, &asks
+		return fake.newTestClient(), retries, &asks
 	}
-	read := func(ctx context.Context, client *githubapp.Client) <-chan pageAnswer {
+	read := func(ctx context.Context, retries pageClock, client *githubapp.Client) <-chan pageAnswer {
 		answered := make(chan pageAnswer, 1)
 		go func() {
-			_, status, _, err := readGitHubPage(ctx, client, "ghs_page_retry", "/repos/acme/widgets/pulls")
+			_, status, _, err := readGitHubPage(ctx, retries, client, "ghs_page_retry", "/repos/acme/widgets/pulls")
 			answered <- pageAnswer{status, err}
 		}()
 		return answered
@@ -176,7 +89,7 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 	t.Run("a page answered 504 twice is read at the third try", func(t *testing.T) {
 		t.Parallel()
 		client, retries, asks := page(t, 2)
-		answered := read(t.Context(), client)
+		answered := read(t.Context(), retries, client)
 		wantArmed(t, retries, asks, first, 1)
 		retries.Advance(time.Second)
 		wantArmed(t, retries, asks, second, 2)
@@ -191,7 +104,7 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 	t.Run("a page answered 504 at every try is the third answer", func(t *testing.T) {
 		t.Parallel()
 		client, retries, asks := page(t, 3)
-		answered := read(t.Context(), client)
+		answered := read(t.Context(), retries, client)
 		wantArmed(t, retries, asks, first, 1)
 		retries.Advance(time.Second)
 		wantArmed(t, retries, asks, second, 2)
@@ -207,7 +120,7 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 		t.Parallel()
 		client, retries, asks := page(t, 1)
 		ctx, cancel := context.WithCancel(t.Context())
-		answered := read(ctx, client)
+		answered := read(ctx, retries, client)
 		wantArmed(t, retries, asks, first, 1)
 		cancel()
 		if got := testwait.Receive(t, "the page read", answered); got.status != http.StatusGatewayTimeout || got.err != nil || asks.Load() != 1 {
@@ -217,6 +130,43 @@ func TestAPageRetryWaitsOneThenTwoSecondsOnTheClientsRetryClock(t *testing.T) {
 			t.Fatalf("armed on the retry clock after the cancel = %v, want the retry stopped", armed)
 		}
 	})
+}
+
+// movePastPageRetries runs read on a goroutine of its own, its GitHub page reads waiting between
+// their tries on waits (githubPageBackoff), moves waits past each such wait once read has armed it,
+// and returns once read has, with the span of each wait it moved past, in the order it moved:
+// githubPageBackoff.Ceiling of the attempt the wait follows. Nothing but those waits is armed on
+// waits. A read that neither arms a wait nor returns fails the row at testwait's give-up, naming
+// where the fake stands.
+func movePastPageRetries(t *testing.T, waits *clocktest.Fake, read func()) []time.Duration {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		read()
+	}()
+	var spans []time.Duration
+	for {
+		var armed []time.Time
+		done := false
+		testwait.Until(t, "the read to arm its wait before asking a page again, or to return", func() (string, bool) {
+			select {
+			case <-returned:
+				done = true
+				return "the read returned", true
+			default:
+			}
+			if armed = waits.Armed(); len(armed) > 0 {
+				return fmt.Sprintf("waits armed until %v, the fake at %v", armed, waits.Now()), true
+			}
+			return fmt.Sprintf("the read has neither returned nor armed a wait; the fake stands at %v", waits.Now()), false
+		})
+		if done {
+			return spans
+		}
+		spans = append(spans, armed[0].Sub(waits.Now()))
+		waits.Set(armed[0])
+	}
 }
 
 // TestWalkWindowedVisitsAWindowItCannotHalveWhole pins the one case where visit receives more
@@ -287,15 +237,21 @@ func maximalRun(id int64, created time.Time) map[string]any {
 
 // runsPage serves one page of a runs listing the way GitHub does: the runs created inside the
 // request's own created=A..B window, newest first, cut to its per_page and page, with the
-// window's whole count as total_count.
+// window's whole count as total_count. A request whose window it cannot read is refused
+// (refuseRequest): it runs on the fake server's goroutine.
 func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[string]any) {
 	t.Helper()
-	since, until := parseCreatedWindow(t, r.URL.Query().Get("created"))
+	since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
+	if err != nil {
+		refuseRequest(t, w, "%v", err)
+		return
+	}
 	var inWindow []map[string]any
 	for _, run := range runs {
 		created, err := time.Parse(time.RFC3339, run["created_at"].(string))
 		if err != nil {
-			t.Fatalf("parse fixture created_at: %v", err)
+			refuseRequest(t, w, "parse fixture created_at: %v", err)
+			return
 		}
 		if !created.Before(since) && !created.After(until) {
 			inWindow = append(inWindow, run)
@@ -317,22 +273,21 @@ func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[s
 	mustEncode(t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 
-// parseCreatedWindow reads back the created=ISO..ISO qualifier the run listing sends.
-func parseCreatedWindow(t *testing.T, created string) (time.Time, time.Time) {
-	t.Helper()
+// parseCreatedWindow reads back the created=ISO..ISO qualifier the run listing sends, and answers
+// an error naming what it could not read: a fake's handler refuses the request with it
+// (refuseRequest), since it runs on the server's goroutine.
+func parseCreatedWindow(created string) (since, until time.Time, err error) {
 	bounds := strings.SplitN(created, "..", 2)
 	if len(bounds) != 2 {
-		t.Fatalf("created qualifier = %q, want ISO..ISO", created)
+		return since, until, fmt.Errorf("created qualifier = %q, want ISO..ISO", created)
 	}
-	since, err := time.Parse(time.RFC3339, bounds[0])
-	if err != nil {
-		t.Fatalf("parse created since %q: %v", bounds[0], err)
+	if since, err = time.Parse(time.RFC3339, bounds[0]); err != nil {
+		return since, until, fmt.Errorf("parse created since %q: %w", bounds[0], err)
 	}
-	until, err := time.Parse(time.RFC3339, bounds[1])
-	if err != nil {
-		t.Fatalf("parse created until %q: %v", bounds[1], err)
+	if until, err = time.Parse(time.RFC3339, bounds[1]); err != nil {
+		return since, until, fmt.Errorf("parse created until %q: %w", bounds[1], err)
 	}
-	return since, until
+	return since, until, nil
 }
 
 // TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit is the deploy-run failure
@@ -359,7 +314,7 @@ func TestListWorkflowRunsPagesABusyDeployRepositoryUnderTheResponseLimit(t *test
 		}
 	})
 
-	got, err := collectWorkflowRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "deploy.yml", since, until)
+	got, err := collectWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml", since, until)
 	if err != nil {
 		t.Fatalf("ListWorkflowRuns over a busy deploy repository: %v", err)
 	}
@@ -386,7 +341,9 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout is the PR-checks failure: a page
 // that failed once failed the whole pass, which then restarted its 28-day window from the
-// beginning and failed again. GitHub reports a query it gave up on as a 502 or a 504.
+// beginning and failed again. GitHub reports a query it gave up on as a 502 or a 504. The page is
+// asked again after one wait of githubPageRetryWait, on a fake clock the row moves past it once
+// the read has armed it.
 func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -415,7 +372,12 @@ func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T
 		runsPage(t, w, r, runs)
 	})
 
-	got, err := collectWorkflowRuns(t.Context(), fake.newTestClient(movedPageRetries(t)), "acme", "widgets", "deploy.yml", since, until)
+	client, waits := fake.newTestClient(), clocktest.New(until)
+	var got []FetchedRun
+	var err error
+	spans := movePastPageRetries(t, waits, func() {
+		got, err = collectWorkflowRuns(t.Context(), waits, client, "acme", "widgets", "deploy.yml", since, until)
+	})
 	if err != nil {
 		t.Fatalf("ListWorkflowRuns across one page GitHub timed out on: %v", err)
 	}
@@ -424,6 +386,9 @@ func TestListWorkflowRunsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T
 	}
 	if !timedOut {
 		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
+	}
+	if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
+		t.Fatalf("the listing waited %v between its tries, want %v: one wait of githubPageRetryWait before page 2 is asked again", spans, want)
 	}
 }
 
@@ -452,6 +417,7 @@ func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *test
 		{http.StatusTooManyRequests, false},
 	} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			t.Parallel()
 			fake := newFakeGitHub(t)
 			var mu sync.Mutex
 			failed, secondPages := false, 0
@@ -472,7 +438,12 @@ func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *test
 				}
 				runsPage(t, w, r, runs)
 			})
-			got, err := collectWorkflowRuns(t.Context(), fake.newTestClient(movedPageRetries(t)), "acme", "widgets", "deploy.yml", since, until)
+			client, waits := fake.newTestClient(), clocktest.New(until)
+			var got []FetchedRun
+			var err error
+			spans := movePastPageRetries(t, waits, func() {
+				got, err = collectWorkflowRuns(t.Context(), waits, client, "acme", "widgets", "deploy.yml", since, until)
+			})
 			if !failed {
 				t.Fatalf("the fake never answered %d, so the row is blind", tc.status)
 			}
@@ -480,10 +451,13 @@ func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *test
 				if err != nil || len(got) != 25 || secondPages != 2 {
 					t.Fatalf("ListWorkflowRuns across a page answered %d once = %d runs, %v, page 2 asked %d times; want 25 runs, page 2 asked twice", tc.status, len(got), err, secondPages)
 				}
+				if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
+					t.Fatalf("ListWorkflowRuns across a page answered %d once waited %v between its tries, want %v", tc.status, spans, want)
+				}
 				return
 			}
-			if err == nil || secondPages != 1 {
-				t.Fatalf("ListWorkflowRuns across a page answered %d = %d runs, %v, page 2 asked %d times; want the failure, page 2 asked once", tc.status, len(got), err, secondPages)
+			if err == nil || secondPages != 1 || len(spans) != 0 {
+				t.Fatalf("ListWorkflowRuns across a page answered %d = %d runs, %v, page 2 asked %d times after waits %v; want the failure, page 2 asked once, no wait", tc.status, len(got), err, secondPages, spans)
 			}
 			if _, limited := githubapp.AsRateLimit(err); limited != (tc.status == http.StatusTooManyRequests) {
 				t.Fatalf("ListWorkflowRuns across a page answered %d = %v; want GitHub's rate limit for a 429 alone", tc.status, err)
@@ -505,7 +479,8 @@ func smallRun(id int64, created time.Time) map[string]any {
 
 // TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout is the merged-PR search
 // failure: one slow search page failed the whole installation's search, and with no progress kept
-// the next pass restarted the same 28-day window.
+// the next pass restarted the same 28-day window. The page is asked again after one wait of
+// githubPageRetryWait, on a fake clock the row moves past it once the search has armed it.
 func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -515,13 +490,11 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 	var mu sync.Mutex
 	timedOut := false
 	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Variables map[string]any `json:"variables"`
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode GraphQL request: %v", err)
-		}
-		after, _ := body.Variables["after"].(string)
+		after, _ := variables["after"].(string)
 		mu.Lock()
 		first := after != "" && !timedOut
 		if first {
@@ -539,7 +512,12 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 		mustEncode(t, w, searchAnswer(2, "cursor-2", false, []any{searchNode(2, "2024-01-01T02:00:00Z")}))
 	})
 
-	found, err := SearchMergedPullRequests(t.Context(), fake.newTestClient(movedPageRetries(t)), "acme", "widgets", []string{"octocat"}, since, until)
+	client, waits := fake.newTestClient(), clocktest.New(until)
+	var found []FetchedPullRequest
+	var err error
+	spans := movePastPageRetries(t, waits, func() {
+		found, err = SearchMergedPullRequests(t.Context(), waits, client, "acme", "widgets", []string{"octocat"}, since, until)
+	})
 	if err != nil {
 		t.Fatalf("SearchMergedPullRequests across one page GitHub timed out on: %v", err)
 	}
@@ -548,6 +526,9 @@ func TestSearchMergedPullRequestsRetriesAPageGitHubAnswersWithItsOwnTimeout(t *t
 	}
 	if !timedOut {
 		t.Fatal("the fake never answered a timeout, so the retry was never exercised")
+	}
+	if want := []time.Duration{githubPageRetryWait}; !slices.Equal(spans, want) {
+		t.Fatalf("the search waited %v between its tries, want %v: one wait of githubPageRetryWait before the page is asked again", spans, want)
 	}
 }
 
@@ -577,6 +558,7 @@ func searchNode(number int, merged string) map[string]any {
 // Timeout asks only the error it directly wraps, so a rule that stops at the *url.Error misses
 // the second shape, and the page is then not asked again.
 func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
+	t.Parallel()
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, tc := range []struct {
 		name string
@@ -614,7 +596,7 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 		}
 	}
 
-	start := time.Now().UTC().Add(-27 * 24 * time.Hour)
+	start := finished.Add(-27 * 24 * time.Hour)
 	runs := make([]map[string]any, 0, 300)
 	for i := range 300 {
 		runs = append(runs, smallRun(int64(3000+i), start.Add(time.Duration(i)*2*time.Hour)))
@@ -634,7 +616,11 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	failing := true
 	var windowStarts []time.Time
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		since, _ := parseCreatedWindow(t, r.URL.Query().Get("created"))
+		since, _, err := parseCreatedWindow(r.URL.Query().Get("created"))
+		if err != nil {
+			refuseRequest(t, w, "%v", err)
+			return
+		}
 		mu.Lock()
 		windowStarts = append(windowStarts, since)
 		refuse := failing && !since.Before(failFrom)
@@ -646,7 +632,7 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 		runsPage(t, w, r, runs)
 	})
 
-	reconcile := NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
 	reconcile.runOnce(ctx)
 
 	settings, err := GetSettings(ctx, pool)
@@ -733,7 +719,7 @@ func TestReconcilePrunesProgressOfAnInstallationThatNoLongerExists(t *testing.T)
 
 	fake := newFakeGitHub(t)
 	fake.installations = []fakeInstallation{{id: live, repos: []string{"acme/widgets"}}}
-	NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
 
 	rows, err := pool.Query(ctx, `select step from delivery_reconcile_progress where starts_with(step, $1) order by step`, mergedPullRequestsStepPrefix)
 	if err != nil {

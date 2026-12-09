@@ -34,7 +34,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 
 	fake := newFakeGitHub(t)
 	serveFirstSourcePull(t, fake, number, &pull)
-	reconcile := NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}

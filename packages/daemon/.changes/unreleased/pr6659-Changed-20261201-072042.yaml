@@ -1,0 +1,34 @@
+kind: Changed
+body: |-
+  A step of a plan may carry any key but `owner` on a role but acceptance (`plan.Supported`): the
+  key `owner` stays on `acceptance` alone, and `acceptance` takes no other key. A key holds
+  lowercase letters, digits and hyphens, starting with a letter, as before (`plan.ParseSteps`),
+  and at most 32 bytes, the most an agent's name holds (`plan.MostKeyBytes`), and `plan.Validate`
+  refuses a longer one. The steps of one key are named as one agent (`record.NameAgents`), and
+  every name a key's agent held on an issue is kept in a lasting record, `plan_key_names` (store
+  migration `20261201072042_plan_key_names`, `record.KeyName`, `record.Postgres.KeyNames`), which
+  `record.PutPlan` writes and no deletion of a plan removes. An owner's later version in which the
+  agent of a step of a task it writes anew would take a name another agent of the plan holds, a
+  key's from an earlier version among them, is taken, that agent given a name of its own instead
+  (`<role>-2`, the first free number, `record.NameAgents`), which starts on a claim and in a
+  session of its own; a task the version keeps keeps its stored steps and their names. The
+  project's default steps are named the same way, and a key of `projects.<KEY>.default_steps`
+  keeps its name on every issue that runs them. A planned step that is not the owner's runs on the
+  claim of its stored agent where that agent is of the step's own role — a second agent of the
+  role, `<role>-<n>` — and on that role's own claim where it is a keyed agent of another role
+  (`record.PlanStep.RunsAsAgent`, `record.PlaceClaim`); a step of the key `owner` runs on the claim
+  of the issue's own architect and names none. The record of what a step's agent took of the
+  approved design is kept under the name of the claim the step runs on (`record.PlaceAgents`,
+  `record.RunningStep.RunsAsAgent`), so a second agent of a role keeps its worker's design news on
+  a record of its own, and none of it on the issue's own. The release before refuses
+  `409 PLAN_REFUSED` each later version of a plan that keeps a key but `acceptance:owner`'s, and
+  each that drops one from a running task, so a running task whose steps hold such a key runs on
+  there with no new text. So each such task finishes before a rollback past this release, or, once
+  the release before runs, its architect stops it (`stop_task`) and gives the plan again without its
+  keys, which that release takes and which starts the task again at its first step. The rollback
+  also removes each key but `acceptance:owner`'s from each project's `default_steps`, which the
+  release before refuses with the whole `legion.yaml`, and runs that migration's way back, the last
+  paragraph of its header, with every daemon of the database stopped.
+time: 2026-12-01T07:20:42.000000000Z
+custom:
+  Issue: pr6659

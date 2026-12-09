@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -45,22 +45,19 @@ func pullRequestStateEvent(issue, action, state string, number int, updatedAt st
 }
 
 // stateIntake is an intake whose head writes the tests below drive one envelope at a time, as
-// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope). options are the
-// options of every GitHub client it builds, the intake's and each reconcile pass's
-// (reconcileAnswering).
+// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope).
 type stateIntake struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *store.Pool
-	inner   *Intake
-	options []githubapp.Option
+	t     *testing.T
+	ctx   context.Context
+	pool  *store.Pool
+	inner *Intake
 }
 
-func newStateIntake(t *testing.T, options ...githubapp.Option) stateIntake {
+func newStateIntake(t *testing.T) stateIntake {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	return stateIntake{t: t, ctx: ctx, pool: pool, options: options,
-		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(options...), events.NewBroker(), nil, unrenamed())}
+	return stateIntake{t: t, ctx: ctx, pool: pool,
+		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, unrenamed())}
 }
 
 // deliver records the head of the envelope the listener's normalizer makes of body.
@@ -95,7 +92,8 @@ func (s stateIntake) subjects(issue string) []int {
 // reconcileAnswering runs one pass of the reconcile's read of the heads
 // (ListStalePullRequestHeads), with GitHub answering every pull request of acme/widgets as
 // issue's, in state, last updated at updatedAt, and answers how many pull requests the pass read
-// from GitHub.
+// from GitHub. The pass's page reads wait between their tries on a fake the row moves past each
+// wait once the read has armed it (movePastPageRetries), so a retry costs the row no time.
 func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	s.t.Helper()
 	fake := newFakeGitHub(s.t)
@@ -108,7 +106,15 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(s.t, w, []any{})
 	})
-	if err := NewReconcile(s.pool, fake.newTestClient(s.options...), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
+	reconcile := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed())
+	// The pass's moment, read once: the stamp of each row it reads, and where the fake its page
+	// reads wait on starts.
+	now := time.Now()
+	waits := clocktest.New(now)
+	reconcile.clock = waits
+	var err error
+	movePastPageRetries(s.t, waits, func() { err = reconcile.reconcilePullRequestHeads(s.ctx, now) })
+	if err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	return reads.Load()
@@ -336,7 +342,7 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 // then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	t.Parallel()
-	intake := newStateIntake(t, movedPageRetries(t))
+	intake := newStateIntake(t)
 	const number = 6465
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
@@ -378,7 +384,7 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
-	intake := newStateIntake(t, movedPageRetries(t))
+	intake := newStateIntake(t)
 	const number = 6475
 	const at = "2026-11-23T21:10:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -427,7 +433,7 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 // open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
-	intake := newStateIntake(t, movedPageRetries(t))
+	intake := newStateIntake(t)
 	const number, merged = 6485, 6486
 	const at = "2026-11-23T21:20:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -478,7 +484,7 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 // row unread, and the next pass reads it.
 func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 	t.Parallel()
-	intake := newStateIntake(t, movedPageRetries(t))
+	intake := newStateIntake(t)
 	const number = 6487
 	const at = "2026-11-23T21:30:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -512,7 +518,7 @@ func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 // (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	t.Parallel()
-	intake := newStateIntake(t, movedPageRetries(t))
+	intake := newStateIntake(t)
 	const number = 6470
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	eventAt := time.Date(2026, 11, 23, 21, 59, 0, 0, time.UTC)
@@ -544,7 +550,7 @@ func TestTheIntakesStoreNoEventWithoutTheAppTheReconcileReadsWith(t *testing.T) 
 	stop, err := startIntakes(t.Context(), tuningFor(t), func(string) (*bus.Client, error) {
 		connected = true
 		return nil, errors.New("an intake connected with no GitHub App client")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil)
+	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed(), nil, nil)
 	if err != nil || connected {
 		t.Fatalf("startIntakes with no GitHub App client: connected %v, error %v; want it idle", connected, err)
 	}

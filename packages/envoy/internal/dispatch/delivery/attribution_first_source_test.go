@@ -214,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(movedPageRetries(t)), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -428,6 +428,8 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every stored row of which each
+			// row's batch (AttributePullRequests) reads.
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -484,10 +486,12 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every unread row of which each
+			// row's reconcile pass (runOnce) reads.
 			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
-			client := fake.newTestClient(movedPageRetries(t))
+			client := fake.newTestClient()
 			credited := ""
 			if tc.earlier != "" {
 				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
@@ -545,6 +549,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 	t.Parallel()
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			const number = 4028
@@ -574,7 +579,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 				t.Fatalf("stamp the row with rule 8: %v", err)
 			}
 
-			NewReconcile(pool, fake.newTestClient(movedPageRetries(t)), broker, unrenamed()).runOnce(ctx)
+			NewReconcile(pool, fake.newTestClient(), broker, unrenamed()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
 			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
