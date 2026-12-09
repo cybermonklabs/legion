@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -190,5 +191,110 @@ func TestLaterNativeWorkDoesNotInventTheEarlierRunAnchor(t *testing.T) {
 		return span.State == window.WorkflowAnchorUnknown && span.Field == "first workflow-run start anchor"
 	}) {
 		t.Errorf("a retained phase silently supplied the unestablished earlier anchor: %+v", in.Workflow)
+	}
+}
+
+func TestSelfReadmissionQueuedHistoryRequiresTheEarlierHandoverToBeCleared(t *testing.T) {
+	t.Parallel()
+	for _, cleared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("earlier queued-root grant=%v", cleared), func(t *testing.T) {
+			t.Parallel()
+			manifest := shortWindow(t)
+			manifest.Parts[0].Rule = "legion-v22.14.1"
+			lines := []string{
+				bootLine,
+				`{"time":"2001-03-05T09:10:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+				`{"time":"2001-03-05T09:15:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`,
+			}
+			if cleared {
+				lines = append(lines,
+					`{"time":"2001-03-05T09:20:00Z","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`)
+			}
+			lines = append(lines,
+				`{"time":"2001-03-05T09:30:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
+				`{"time":"2001-03-05T09:30:01Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+				`{"time":"2001-03-05T09:45:00Z","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`,
+				`{"time":"2001-03-05T09:46:00Z","msg":"workflow: a person's decision on a tree waiting for its slot is kept for its architect's start","issue":"ACME-1","root":"ACME-1","ask":"ask-1","decision":"ask-reply","ref":"dispatch://ACME-1/comment/reply-1","actor":"user:person-1"}`,
+				`{"time":"2001-03-05T09:47:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":2}`,
+				`{"time":"2001-03-05T09:48:00Z","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-architect","generation":2}`,
+				`{"time":"2001-03-05T10:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)
+			dir := writeRawDir(t, manifest, map[string]string{
+				RawLogFile: jsonLines(lines...),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "09:05:00", "todo", "ACME-9", nil) +
+					stateEvent("ACME-1", 2, "09:30:00", "backlog", "ACME-9", nil) +
+					stateEvent("ACME-1", 3, "09:40:00", "todo", "ACME-9", nil),
+				RawEventsDir + "/ACME-9.jsonl": stateEvent("ACME-9", 1, "09:00:00", "todo", "", nil),
+			})
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			if len(in.Entries) != 2 || in.Entries[1].Generation != 2 ||
+				len(in.Handovers) != 1 || !in.Handovers[0].RunningBy.IsZero() || len(in.QueuedDecisions) != 1 {
+				t.Fatalf("fixture lost its self-readmission, zero running bound or queued decision: %+v", in)
+			}
+			want := window.WorkflowUnknown
+			if cleared {
+				want = window.WorkflowPreStart
+			}
+			if !slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
+				return span.Generation == 2 && span.State == want && span.From.Equal(in.Entries[1].At) &&
+					span.To.Equal(mustAt(t, "2001-03-05T10:30:00Z"))
+			}) {
+				t.Errorf("second generation lacks %s before its first work: %+v", want, in.Workflow)
+			}
+			unknownAnchor := slices.ContainsFunc(in.Workflow, func(span window.WorkflowSpan) bool {
+				return span.Generation == 2 && span.State == window.WorkflowAnchorUnknown
+			})
+			if unknownAnchor == cleared {
+				t.Errorf("unknown first-run anchor = %v after earlier clear=%v: %+v", unknownAnchor, cleared, in.Workflow)
+			}
+			if cleared && slices.ContainsFunc(w.Unreadable, func(input window.UnreadableInput) bool {
+				return input.Subject == "ACME-1" && (input.Kind == "workflow-start" || input.Kind == "filing-anchor")
+			}) {
+				t.Errorf("proved pre-start history was reported unreadable: %+v", w.Unreadable)
+			}
+		})
+	}
+}
+
+func TestAWithinGenerationHandoverStillSuppressesQueuedStartEvidence(t *testing.T) {
+	t.Parallel()
+	start := mustAt(t, "2001-03-05T10:00:00Z")
+	handover := mustAt(t, "2001-03-05T10:15:00Z")
+	first := mustAt(t, "2001-03-05T10:30:00Z")
+	iss := issueTrace{
+		key: "ACME-1",
+		entries: []window.Entry{{At: start, Tree: "ACME-9", Generation: 1,
+			Trees: []window.TreeAt{{At: handover, Tree: "ACME-1"}}}},
+		handovers: []window.RootHandover{{At: handover, From: "ACME-9"}},
+		slots:     []window.SlotSpan{{Start: first, Kind: "queued_root"}},
+		queued:    []time.Time{mustAt(t, "2001-03-05T10:05:00Z")},
+		turns:     []window.Turn{{Start: mustAt(t, "2001-03-05T10:10:00Z"), Generation: 1}},
+		visits:    []visit{{workerStart: first}},
+	}
+	b := traceBuilder{t: &traceResult{from: start, start: start}}
+	b.workflowHistory(&iss)
+	if len(iss.workflow) != 2 || iss.workflow[0].State != window.WorkflowUnknown ||
+		iss.workflow[1].State != window.WorkflowAnchorUnknown {
+		t.Errorf("a later handover's grant was treated as a clear by the earlier entry: %+v", iss.workflow)
+	}
+}
+
+func TestWorkflowHistoryKeepsEstablishedInitialWorkWithZeroLookback(t *testing.T) {
+	t.Parallel()
+	start := mustAt(t, "2001-03-05T10:00:00Z")
+	iss := issueTrace{
+		key:     "ACME-1",
+		entries: []window.Entry{{At: mustAt(t, "2001-03-05T08:00:00Z"), Tree: "ACME-1", Generation: 1}},
+		turns:   []window.Turn{{Start: mustAt(t, "2001-03-05T09:30:00Z"), Generation: 1}},
+		visits:  []visit{{workerStart: start, before: true}},
+	}
+	b := traceBuilder{t: &traceResult{from: start, start: start}}
+	b.workflowHistory(&iss)
+	if len(iss.workflow) != 0 || len(b.t.unplaced) != 0 {
+		t.Errorf("zero lookback turned established carried work into an unknown start: history=%+v unreadable=%+v",
+			iss.workflow, b.t.unplaced)
 	}
 }

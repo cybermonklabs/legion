@@ -2130,7 +2130,7 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 		// is promotion evidence, not evidence that this run never started.
 		for _, handover := range iss.handovers {
 			if (until.IsZero() || handover.At.Before(until)) &&
-				(handover.RunningBy.IsZero() || handover.RunningBy.After(entry.At)) {
+				!window.HandoverCleared(iss.key, handover, iss.entries, iss.slots, entry.At) {
 				queued = false
 			}
 		}

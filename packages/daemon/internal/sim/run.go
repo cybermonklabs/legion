@@ -1618,8 +1618,8 @@ func (r *run) statusOf(iss *issueRun) window.StatusAt {
 
 // rootHandover reads the source-fenced HandedOverFrom mark. A within-window set is known and
 // this run owns its clear. A self-readmission does not clear an earlier mark. A pre-window set
-// needs a native running bound or queued-root grant; legacy ownership identifies a possible
-// mark without pretending to establish its state.
+// needs a native clear or proof that promotion still required an ungranted slot; legacy
+// ownership identifies a possible mark without pretending to establish its state.
 func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 	entry := iss.entryAt(r.now)
 	if entry == nil {
@@ -1652,6 +1652,41 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 	}
 	if window.HandoverCleared(iss.key, handover, iss.in.Timeline.Entries, iss.in.Timeline.Slots, r.w.From) {
 		return window.RootHandover{}, true
+	}
+	if evidenced && !handover.At.Before(r.w.From.Add(-time.Duration(r.w.Before))) {
+		for _, slot := range iss.in.Timeline.Slots {
+			if !slot.Start.After(r.w.From) && (slot.End.IsZero() || !slot.End.Before(handover.At)) {
+				return handover, false
+			}
+		}
+		initial := iss.entryAt(r.w.From)
+		if initial == nil {
+			return handover, false
+		}
+		// Read recorded physical evidence, not the simulated phase or an admitted default.
+		// A prior generation's last phase cannot establish this generation's initial phase.
+		course := iss.ancestorPhaseCourse()
+		p := phase.Phase("")
+		for at, from := range course.from {
+			if from.After(r.w.From) {
+				break
+			}
+			if !from.Before(initial.At) {
+				p = course.what[at]
+			}
+		}
+		for _, span := range iss.in.Timeline.Workflow {
+			if span.Generation == initial.Generation && standing(span.From, span.To, r.w.From) {
+				if span.Phase != "" {
+					p = phase.Phase(span.Phase)
+				} else if span.State == window.WorkflowPreStart {
+					p = phase.Admitted
+				}
+			}
+		}
+		if r.rule.keepsSlot(p) && !pastReviewSlotPhase(p) {
+			return handover, true
+		}
 	}
 	return handover, false
 }

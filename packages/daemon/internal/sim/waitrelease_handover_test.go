@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
@@ -151,6 +152,132 @@ func TestNativeInitialHandoverProofClearsBeforeTheWindow(t *testing.T) {
 	root := got.Issues["ACME-1"]
 	if len(root.Slots) != 1 || !root.Slots[0].Given.Equal(w.From) || !got.Issues["ACME-3"].FirstStart.Equal(w.From) {
 		t.Errorf("proved-running root retained a queued-root exclusion: root %+v, next %+v", root, got.Issues["ACME-3"])
+	}
+}
+
+func TestNativeSlotlessInitialHandoverRequiresAKnownSlotKeepingPhase(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		phase  phase.Phase
+		change func(*testing.T, *window.Window, *window.Issue)
+		known  bool
+	}{
+		{name: "planning", phase: phase.Planning, known: true},
+		{name: "implementing", phase: phase.Implementing, known: true},
+		{name: "testing", phase: phase.Testing, known: true},
+		{name: "reviewing", phase: phase.Reviewing, known: true},
+		{name: "held", phase: phase.Held, known: true},
+		{
+			name: "admitted before any worker segment", known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Workflow = []window.WorkflowSpan{{
+					From: at(t, "08:00"), To: at(t, "11:00"), Generation: 1, State: window.WorkflowPreStart,
+				}}
+			},
+		},
+		{
+			name: "handover exactly at reach", phase: phase.Planning, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				w.Before = window.Duration(30 * time.Minute)
+			},
+		},
+		{name: "accepting", phase: phase.Accepting},
+		{name: "retro", phase: phase.Retro},
+		{name: "merging", phase: phase.Merging},
+		{
+			name: "legacy ownership only", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				putNativeHandover(t, root, "", "", "")
+			},
+		},
+		{
+			name: "handover before reach", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				w.Before = window.Duration(29 * time.Minute)
+			},
+		},
+		{
+			name: "slot granted and released after handover", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:05"), End: at(t, "10:15")}}
+			},
+		},
+		{
+			name: "slot already held at handover", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00"), End: at(t, "10:15")}}
+			},
+		},
+		{
+			name: "slot released exactly at handover", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00"), End: at(t, "10:00")}}
+			},
+		},
+		{
+			name: "slot granted exactly at From", phase: phase.Planning,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: w.From}}
+			},
+		},
+		{
+			name: "slot released before handover", phase: phase.Planning, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00"), End: at(t, "09:59")}}
+			},
+		},
+		{
+			name: "slot granted after From", phase: phase.Planning, known: true,
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:31")}}
+			},
+		},
+		{name: "unknown phase at From"},
+		{
+			name: "previous generation phase is not initial evidence",
+			change: func(t *testing.T, w *window.Window, root *window.Issue) {
+				root.Timeline.Segments = append([]window.WorkSegment{work(t, phase.Planning, "09:00", "10:10")},
+					root.Timeline.Segments...)
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "10:20"), Tree: root.Key, Generation: 2, Reopen: true})
+				root.Timeline.Leaves = append([]window.Leave{{At: at(t, "10:10"), Status: "backlog"}},
+					root.Timeline.Leaves...)
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			w.From, w.Before = at(t, "10:30"), window.Duration(2*time.Hour)
+			root := w.Issues["ACME-1"]
+			root.Timeline.Slots = nil
+			if row.phase == "" {
+				root.Timeline.Segments = []window.WorkSegment{work(t, phase.Planning, "11:00", "13:00")}
+			} else {
+				root.Timeline.Segments = []window.WorkSegment{work(t, row.phase, "09:00", "13:00")}
+			}
+			if row.change != nil {
+				row.change(t, &w, root)
+			}
+			opts := Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1}
+			r, err := prepare(w, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued := r.carriedRootQueued(r.issues[root.Key]); queued != row.known {
+				t.Errorf("queued = %v, want %v; incomplete = %+v", queued, row.known, r.incomplete)
+			}
+			got, err := Run(w, opts)
+			if row.known {
+				if err != nil {
+					t.Fatalf("established queued handover refused: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "unknown-initial-handover") ||
+				!reflect.DeepEqual(got, Result{}) {
+				t.Errorf("unestablished initial handover returned result %+v, error %v", got, err)
+			}
+		})
 	}
 }
 
@@ -393,7 +520,10 @@ func TestNativeQueuedRootGrantStaysClearedAcrossSelfReadmission(t *testing.T) {
 			`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
 			`{"time":"2001-03-05T09:30:01Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":1}`,
 			`{"time":"2001-03-05T09:45:00Z","level":"INFO","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`,
-			`{"time":"2001-03-05T09:50:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":1}`,
+			`{"time":"2001-03-05T09:46:00Z","msg":"workflow: a person's decision on a tree waiting for its slot is kept for its architect's start","issue":"ACME-1","root":"ACME-1","ask":"ask-1","decision":"ask-reply","ref":"dispatch://ACME-1/comment/reply-1","actor":"user:person-1"}`,
+			`{"time":"2001-03-05T09:47:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-architect","generation":2}`,
+			`{"time":"2001-03-05T09:48:00Z","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-architect","generation":2}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":1}`,
 			"",
 		}, "\n"),
 		raw.RawEventsDir + "/ACME-9.jsonl": `{"id":1,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":[],"changed":["status"]}}` + "\n",
@@ -411,23 +541,43 @@ func TestNativeQueuedRootGrantStaysClearedAcrossSelfReadmission(t *testing.T) {
 	}
 	slots := root.Timeline.Slots
 	if len(slots) != 2 || slots[0].Kind != "queued_root" || !slots[0].Start.Equal(at(t, "09:20")) ||
-		!slots[1].Start.Equal(at(t, "09:50")) || !slots[1].End.IsZero() {
-		t.Fatalf("fixture lost its first promotion or carried second-generation slot: %+v", slots)
+		!slots[1].Start.Equal(at(t, "10:30")) || !slots[1].End.IsZero() {
+		t.Fatalf("fixture lost its first promotion or second-generation slot: %+v", slots)
 	}
 	for _, input := range w.Unreadable {
 		if input.Kind == "queued-root" || input.Kind == "unplaced-queued-root" {
 			t.Fatalf("reader forgot the earlier promotion: %+v", input)
 		}
 	}
+	preStart := false
+	for _, span := range root.Timeline.Workflow {
+		if span.Generation != 2 {
+			continue
+		}
+		if span.State != window.WorkflowPreStart || !span.From.Equal(root.Timeline.Entries[1].At) ||
+			!span.To.Equal(at(t, "10:30")) {
+			t.Errorf("cleared handover lost the second generation's pre-start interval or filing anchor: %+v", span)
+		}
+		preStart = true
+	}
+	if !preStart {
+		t.Fatal("the second generation lost its positive pre-start evidence")
+	}
+	root.Holds = []window.HoldSpan{{Start: w.From, End: at(t, "11:00")}}
+	root.Children = []window.ChildFiling{{Child: "ACME-2", At: at(t, "10:45")}}
+	w.Issues["ACME-2"] = fixtureIssue(t, "ACME-2", "10:45", work(t, phase.Planning, "10:45", "11:00"))
 	for _, admission := range recordedReleases[1:] {
 		t.Run(admission, func(t *testing.T) {
 			t.Parallel()
-			got, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			got, err := Run(w, Options{Admission: admission + "+cap=2", Merge: "recorded", Priority: "rank", Seed: 1})
 			if err != nil {
 				t.Fatalf("reader accepted the cleared mark but the run refused it: %v", err)
 			}
-			if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Taken.Equal(w.From) {
-				t.Errorf("run lost the re-admitted root's carried slot: %+v", slots)
+			if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Taken.Equal(at(t, "11:00")) {
+				t.Errorf("run lost the re-admitted root's first start after its hold: %+v", slots)
+			}
+			if !got.Issues["ACME-2"].FirstStart.Equal(at(t, "11:15")) {
+				t.Errorf("filing lost its 15-minute offset from the second generation's first run: %+v", got.Issues["ACME-2"])
 			}
 		})
 	}
