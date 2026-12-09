@@ -82,6 +82,7 @@ import {
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
+  MAX_REPLY_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
   POST_HISTORY_PAGE_LIMIT,
@@ -680,6 +681,13 @@ const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 // drift apart.
 const MaxThreadPageLimit = ${MAX_THREAD_PAGE_LIMIT}
 const DefaultThreadPageLimit = ${DEFAULT_THREAD_PAGE_LIMIT}
+
+// MaxReplyPageLimit is the most replies one read of a thread answers under replies_limit: GET
+// /api/v1/comments/{id}, GET /api/v1/messages/{id} and GET /api/v1/asks/{id}, whose
+// replies_limit is 1 to it, and the page Threads' opened record reads its replies in. Generated
+// from MAX_REPLY_PAGE_LIMIT in packages/contracts so the server's bound and the page the client
+// reads cannot drift apart.
+const MaxReplyPageLimit = ${MAX_REPLY_PAGE_LIMIT}
 
 // PostHistoryPageLimit is the most rows one answer of GET /api/v1/comments/{id}/history or
 // GET /api/v1/messages/{id}/history holds, newest first. Generated from POST_HISTORY_PAGE_LIMIT

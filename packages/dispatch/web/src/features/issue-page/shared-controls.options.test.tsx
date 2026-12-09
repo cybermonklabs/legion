@@ -399,10 +399,8 @@ test("an approval entry links its document at the version the request asks about
   }
 });
 
-// A gate has two steps, so the stale approval the case above has no step left for is a gate of
-// its own: Details' entry for a verification approved at a version before its latest links the
-// version the review approved, not the latest, and the header's copy draws its chip and links
-// nothing.
+// A gate has two steps, so a stale approval has a gate of its own: the version link opens the
+// version the review approved, not the latest, and the header's copy draws its chip and no link.
 test("an approval entry links a stale document at the version the review approved", () => {
   const entries = [
     specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" }),
@@ -680,6 +678,7 @@ test("ApprovalSteps with layout contents keeps each entry's two actions in one b
       const list = within(line).getByRole("list", { name: "Approvals" });
       expect(list.dataset.testid).toBe("issue-header-approval-steps");
       const entries = within(list).getAllByRole("listitem");
+      expect(entries.map((entry) => entry.dataset.approvalStep)).toEqual(["spec", "criteria"]);
       const [spec, verification] = entries;
       if (spec === undefined || verification === undefined) {
         throw new Error("an entry is missing");

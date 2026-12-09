@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -19,7 +19,7 @@ import {
 import { tableFilterActive } from "../theme/classes";
 import { primaryButtonBg } from "../theme/shell-classes";
 import type { BarActionProps } from "./BarAction";
-import { ControlRow, type ControlRowProps } from "./ControlRow";
+import { ControlRow, type ControlRowFit, type ControlRowProps } from "./ControlRow";
 import { CONTROL, controlIn } from "./control-names";
 import type { DisplayMenuSection } from "./DisplayMenu";
 import type { FilterChip } from "./filter-chips";
@@ -2129,5 +2129,382 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
   } finally {
     view.unmount();
     restoreLayout();
+  }
+});
+
+// --- O22: the bar fits its own width (dispatch://INFRA-6935, content O22, SF-1, LS-4) ----------
+//
+// Threads' bar, laid out as a browser lays a flex line out, at the widths the designer measured on
+// `main`'s bar (content O22): its wide line needs 869 px with a filter on and "+1 more" whole, its
+// narrow line 589 px. The model (`layOutThreadsBar`) gives each part of the line its width - the
+// search box's placeholder 240 px, the switch 260 px (200 px with its short labels), the divider
+// 1 px, Filter with its count and × 110 px (its glyph 36 px), View and New thread 150 px (their
+// glyphs 72 px), a chip 90 px and "+N more" 60 px, 8 px apart - and shares the line's free room out
+// as the bar's classes do: the search slot grows from its 256 px basis and the chips' box from
+// none, each by half, neither below its least width (the placeholder's, and the box's own
+// `min-width`), and the line runs past the bar where those least widths do not fit it.
+
+/** The width of each fixed part of Threads' bar in the model, by what it draws. */
+const THREADS_PARTS = {
+  chip: 90,
+  divider: 1,
+  end: { narrow: 72, wide: 150 },
+  gap: 8,
+  more: 60,
+  placeholder: 240,
+  switch: { narrow: 200, wide: 260 },
+  trigger: { narrow: 36, wide: 110 },
+} as const;
+
+const THREADS_PLACEHOLDER = "Search threads";
+
+/** The row's own children, each with its laid-out width in the model, from the bar's start. */
+interface ThreadsLine {
+  readonly chips: number;
+  readonly end: number;
+  readonly search: number;
+}
+
+/** Whether `element` is the chips' box: the box whose first child is the strip. */
+function isChipsBox(element: Element): boolean {
+  return element.firstElementChild?.hasAttribute("data-chip-strip") === true;
+}
+
+/** Whether `element` is the search slot: the slot that holds the search box. */
+function isSearchSlot(element: Element): boolean {
+  return element.hasAttribute("data-row-slot") && controlIn(element, CONTROL.searchBox) !== null;
+}
+
+/** The width of a fixed part of the line in the model, or undefined for any other element. */
+function fixedWidth(element: Element): number | undefined {
+  if (element.hasAttribute("data-bar-divider")) return THREADS_PARTS.divider;
+  if (!element.hasAttribute("data-row-slot") || isSearchSlot(element)) return undefined;
+  if (controlIn(element, CONTROL.segmentedControl) !== null) {
+    return (element.textContent ?? "").includes("Waiting on me")
+      ? THREADS_PARTS.switch.wide
+      : THREADS_PARTS.switch.narrow;
+  }
+  if (controlIn(element, CONTROL.panelTrigger) !== null) {
+    return within(element as HTMLElement).queryByRole("button", { name: "Clear filters" }) === null
+      ? THREADS_PARTS.trigger.narrow
+      : THREADS_PARTS.trigger.wide;
+  }
+  const main = within(element as HTMLElement).queryByRole("button", { name: "New thread" });
+  if (main !== null) {
+    return main.textContent === "" ? THREADS_PARTS.end.narrow : THREADS_PARTS.end.wide;
+  }
+  return undefined;
+}
+
+/** The line as the model lays it out in a bar `width` px wide (see above). */
+function threadsLine(bar: HTMLElement, width: number): ThreadsLine {
+  const children = Array.from(bar.children);
+  const box = children.find(isChipsBox);
+  const least = box instanceof HTMLElement ? Number.parseFloat(box.style.minWidth) || 0 : 0;
+  const fixed = children.reduce((sum, child) => sum + (fixedWidth(child) ?? 0), 0);
+  const gaps = THREADS_PARTS.gap * Math.max(0, children.length - 1);
+  const hasSearch = children.some(isSearchSlot);
+  const floor = hasSearch ? THREADS_PARTS.placeholder : 0;
+  const free = width - fixed - gaps - (hasSearch ? 256 : 0);
+  let chips = Math.max(free / 2, least);
+  let search = hasSearch ? Math.max(width - fixed - gaps - chips, floor) : 0;
+  if (free < 0) {
+    chips = least;
+    search = hasSearch ? Math.max(width - fixed - gaps - chips, floor) : 0;
+  }
+  const end = children.reduce((sum, child) => {
+    const own = isSearchSlot(child) ? search : isChipsBox(child) ? chips : (fixedWidth(child) ?? 0);
+    return sum + own;
+  }, gaps);
+  return { chips, end, search };
+}
+
+/** The width the model gives `element` in `width` px of available space (see above), the row's
+ *  root including its negative margins. */
+function threadsWidth(element: Element, width: number): number {
+  if (element.getAttribute("data-control") === CONTROL.controlRow) {
+    const style = getComputedStyle(element);
+    return (
+      width -
+      (Number.parseFloat(style.marginLeft) || 0) -
+      (Number.parseFloat(style.marginRight) || 0)
+    );
+  }
+  if (
+    element.getAttribute("aria-hidden") === "true" &&
+    element.textContent === THREADS_PLACEHOLDER
+  ) {
+    return THREADS_PARTS.placeholder;
+  }
+  const fixed = fixedWidth(element);
+  if (fixed !== undefined) return fixed;
+  const line = element.parentElement?.closest(`[data-control="${CONTROL.controlRow}"]`);
+  if (line instanceof HTMLElement && isChipsBox(element)) return threadsLine(line, width).chips;
+  if (line instanceof HTMLElement && isSearchSlot(element)) return threadsLine(line, width).search;
+  const words = wordsOf(element);
+  if (/^\+\d+ more$/.test(words)) return THREADS_PARTS.more;
+  if (element.getAttribute("data-control") === CONTROL.chip && words === "Kind: Note") {
+    return THREADS_PARTS.chip;
+  }
+  return 0;
+}
+
+/** Lays Threads' bar out in `bar.width` px of available space in the model (see above), including
+ *  the phone root's negative margins and padding. Answers what puts happy-dom's layout back. */
+function layOutThreadsBar(bar: { width: number }): () => void {
+  const removeCss = withCss(
+    ".gap-2{column-gap:8px}" +
+      String.raw`.-mx-2\.5{margin-left:-10px;margin-right:-10px}.px-2\.5{padding-left:10px;padding-right:10px}`
+  );
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return new DOMRect(0, 0, threadsWidth(this, bar.width), 28);
+  });
+  return () => {
+    boxes.mockRestore();
+    removeCss();
+  };
+}
+
+/** Threads' bar: the search box, the four choices with Waiting on me's count, Filter counting one
+ *  field with its × and its chip, View and New thread, with the fit `fit` and, where `phone` holds,
+ *  the page's phone bar handed at every width. */
+function ThreadsBar({ fit, phone = false }: { fit?: ControlRowFit; phone?: boolean }): ReactNode {
+  return (
+    <MemoryRouter future={FUTURE}>
+      <ControlRow
+        chips={[{ label: "Kind: Note", remove: () => undefined }]}
+        clear={() => undefined}
+        display={{ label: "View", onOpenChange: () => undefined, open: false, sections: [SORT] }}
+        fit={fit}
+        main={{ icon: ICON, label: "New thread", onPress: () => undefined }}
+        phone={
+          phone
+            ? {
+                bar: ({ main, options, search }) => (
+                  <header data-testid="threads-phone-bar">
+                    {search}
+                    <button {...options} type="button">
+                      Thread options
+                    </button>
+                    {main}
+                  </header>
+                ),
+                label: "Thread options",
+              }
+            : undefined
+        }
+        search={{
+          label: "Search threads",
+          onChange: () => undefined,
+          placeholder: THREADS_PLACEHOLDER,
+          value: "",
+        }}
+        switch={{
+          label: "Thread list",
+          onChange: () => undefined,
+          parts: [
+            { count: 23, label: "Waiting on me", short: "Waiting", value: "waiting" },
+            { label: "Mine", value: "mine" },
+            { label: "All", value: "all" },
+            { label: "Agents", value: "agents" },
+          ],
+          value: "all",
+        }}
+        trigger={{
+          children: () => <p>The fields.</p>,
+          count: 1,
+          label: "Filter",
+          onOpenChange: () => undefined,
+          open: false,
+        }}
+      />
+    </MemoryRouter>
+  );
+}
+
+/** Every fit Threads turns on. */
+const THREADS_FIT: ControlRowFit = { narrow: true, phone: true, wholeMore: true };
+
+/** Whether the bar draws its narrow layout: Filter, View and New thread as their glyphs. */
+function drawsNarrow(): boolean {
+  return (
+    within(row()).getByRole("button", { name: "Filter · 1" }).textContent === "1" &&
+    within(row()).getByRole("button", { name: "View" }).textContent === "" &&
+    within(row()).getByRole("button", { name: "New thread" }).textContent === ""
+  );
+}
+
+test("with no fit, a 700 px bar with a filter keeps its wide layout and its line runs past the bar, as main draws it", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 700 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar />);
+  try {
+    expect(drawsNarrow()).toBe(false);
+    // View and New thread stand past the bar's edge: the fault the narrow step answers.
+    expect(threadsLine(row(), bar.width).end).toBeGreaterThan(bar.width);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with the narrow step, a 700 px bar with a filter takes its narrow layout, and View and the main action stand inside it", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 700 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={{ narrow: true, wholeMore: true }} />);
+  try {
+    expect(drawsNarrow()).toBe(true);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
+    // Wide again where the wide line fits.
+    bar.width = 934;
+    sizes.resize();
+    expect(drawsNarrow()).toBe(false);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with the phone step, the bar handed its phone form at every width draws wide at 934 px, narrow at 700 px and its phone form at 560 px", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 934 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={THREADS_FIT} phone />);
+  try {
+    expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
+    expect(drawsNarrow()).toBe(false);
+    bar.width = 700;
+    sizes.resize();
+    expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
+    expect(drawsNarrow()).toBe(true);
+    bar.width = 560;
+    sizes.resize();
+    // The narrow line needs 589 px: the bar is the page's phone bar, its controls in its panel.
+    expect(screen.getByTestId("threads-phone-bar")).toBeInTheDocument();
+    expectSameElements(Array.from(row().children), [screen.getByTestId("threads-phone-bar")]);
+    bar.width = 934;
+    sizes.resize();
+    expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
+    expect(drawsNarrow()).toBe(false);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a fitted bar keeps the same usable width when the phone form extends into the page margin", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 700 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={THREADS_FIT} phone />);
+  try {
+    expect(drawsNarrow()).toBe(true);
+    // The narrow line needs 589 px. At 580 px the phone root is 600 px wide, but its padding
+    // leaves the same 580 px for controls: changing form must not make the narrow line fit.
+    bar.width = 580;
+    sizes.resize();
+    const phone = screen.getByTestId("threads-phone-bar");
+    expect(row().getBoundingClientRect().width).toBe(600);
+    expect(within(phone).getByRole("searchbox", { name: "Search threads" })).toBeVisible();
+    expect(within(phone).getByRole("button", { name: "New thread" })).toBeVisible();
+    const options = within(phone).getByRole("button", { name: "Thread options" });
+    expect(options).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Filter · 1" })).toBeNull();
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name: "Thread options" });
+    expect(within(panel).getByRole("button", { name: "Filter · 1" })).toBeVisible();
+    expect(within(panel).getByRole("button", { name: "View" })).toBeVisible();
+    expect(within(panel).getByRole("button", { name: "Waiting on me 23" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(options).toHaveFocus();
+    // Repeated observations preserve the phone form; the narrow line returns at its existing
+    // half-pixel slack boundary, not 20 px early because of the phone root's padding.
+    sizes.resize();
+    expect(screen.getByTestId("threads-phone-bar")).toBe(phone);
+    bar.width = 588.49;
+    sizes.resize();
+    expect(screen.getByTestId("threads-phone-bar")).toBe(phone);
+    bar.width = 588.5;
+    sizes.resize();
+    expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
+    expect(drawsNarrow()).toBe(true);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width + 0.5);
+    bar.width = 934;
+    sizes.resize();
+    expect(drawsNarrow()).toBe(false);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with +N more whole, at 870 and 934 px +1 more stands whole and the search box at or above its floor", () => {
+  for (const width of [870, 934]) {
+    const sizes = installResizeObserver();
+    const bar = { width };
+    const restore = layOutThreadsBar(bar);
+    const view = render(<ThreadsBar fit={THREADS_FIT} />);
+    try {
+      expect(drawsNarrow()).toBe(false);
+      expect(lineChips()).toEqual([]);
+      expect(within(row()).getByRole("button", { name: "1 more filter" })).toHaveTextContent(
+        "+1 more"
+      );
+      const line = threadsLine(row(), bar.width);
+      // The box holds "+1 more" and the gap before it whole, and the search slot gave way first.
+      expect(line.chips).toBeGreaterThanOrEqual(THREADS_PARTS.gap + THREADS_PARTS.more);
+      expect(line.search).toBeGreaterThanOrEqual(THREADS_PARTS.placeholder);
+      expect(line.end).toBeLessThanOrEqual(bar.width);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("with a fit, a chips box squeezed to zero moves the chips out before it can overlap View", () => {
+  const sizes = installResizeObserver();
+  const bar = { width: 810 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={THREADS_FIT} />);
+  try {
+    expect(drawsNarrow()).toBe(true);
+    expect(lineChips()).toEqual([]);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with no fit, at 870 and 934 px the chips' box takes half the free room and cuts +1 more, as main draws it", () => {
+  for (const width of [870, 934]) {
+    const sizes = installResizeObserver();
+    const bar = { width };
+    const restore = layOutThreadsBar(bar);
+    const view = render(<ThreadsBar />);
+    try {
+      expect(within(row()).getByRole("button", { name: "1 more filter" })).toBeTruthy();
+      expect(threadsLine(row(), bar.width).chips).toBeLessThan(
+        THREADS_PARTS.gap + THREADS_PARTS.more
+      );
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
   }
 });

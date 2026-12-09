@@ -352,6 +352,8 @@ export function DecisionCard({
         : decision.kept_by === undefined
           ? undefined
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
+  // The host receives the complete text and reading, then removes the decision's own heading
+  // with `textBelowHeading` once. An ask's question is not a heading of the person's answer.
   const text: DecisionText =
     decision.kind === "person" && decision.answer !== undefined
       ? { markdown: decision.answer }

@@ -359,6 +359,13 @@ const SpecCheckResultBound = 60000 * time.Millisecond
 const MaxThreadPageLimit = 100
 const DefaultThreadPageLimit = 20
 
+// MaxReplyPageLimit is the most replies one read of a thread answers under replies_limit: GET
+// /api/v1/comments/{id}, GET /api/v1/messages/{id} and GET /api/v1/asks/{id}, whose
+// replies_limit is 1 to it, and the page Threads' opened record reads its replies in. Generated
+// from MAX_REPLY_PAGE_LIMIT in packages/contracts so the server's bound and the page the client
+// reads cannot drift apart.
+const MaxReplyPageLimit = 200
+
 // PostHistoryPageLimit is the most rows one answer of GET /api/v1/comments/{id}/history or
 // GET /api/v1/messages/{id}/history holds, newest first. Generated from POST_HISTORY_PAGE_LIMIT
 // in packages/contracts so the page the server reads and the full page on which the

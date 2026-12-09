@@ -1,156 +1,185 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
-import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { Message, MessageDeliveryMode } from "../../../api/types";
-import { SearchBox } from "../../../components/SearchBox";
-import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import type { IssueDetails, Message } from "../../../api/types";
+import { Chip } from "../../../components/Chip";
+import { dsCardFrame, dsCardHead } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import {
+  type AgentChoiceWords,
+  AgentRecipientList,
+  type ChosenAgent,
+} from "../../agents/AgentRecipientList";
 import { plainDelivery } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
-import { authorText, pageChrome } from "../../issue/text-marks";
-import { useAgentText } from "../../refs/AgentName";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
-import { DetailAndSeen } from "../../refs/RefPickerList";
-import { EVENT_FRESH } from "../../refs/reference-target";
-import { THREADS_WORDS } from "../page-words";
+import { pageChrome } from "../../issue/text-marks";
+import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
+import { PostBox } from "./CommentBox";
 import { MessageBox } from "./MessageBox";
+import { listedRecipient, MessageRecipient } from "./message-recipient";
 
-/** One party the chooser offers, and the mode a message to it goes in (R10). */
-interface Party {
-  readonly option: MentionOption;
-  readonly delivery: MessageDeliveryMode;
-}
+/** What New thread sent, which the view opens: the message Dispatch answered, or the id of the
+ *  post's comment. */
+export type NewThreadSent =
+  | { readonly kind: "message"; readonly message: Message }
+  | { readonly kind: "post"; readonly id: string };
+
+/** What New thread writes (content NEW-3): a message to the chosen agent, or a post on the
+ *  issue. */
+type Writes = "message" | "post";
+
+/** The chooser's words, in Threads' words file (content NEW-4 to NEW-15). */
+const CHOOSER_WORDS: AgentChoiceWords = {
+  choose: THREADS_WORDS.choose_agent,
+  failed: `${ANSWER_LINES.threads_agents_unreadable} ${ANSWER_LINES.threads_agents_retry}`,
+  label: THREADS_WORDS.chooser,
+  loading: THREADS_WORDS.loading_agents,
+  none: EMPTY_STATE_LINES.threads_no_agents,
+  noMatch: (words) => `${THREADS_ANSWERS.no_agent.before}${words}${THREADS_ANSWERS.no_agent.after}`,
+  search: THREADS_WORDS.chooser_filter,
+  states: {
+    "not-running": THREADS_WORDS.agent_states["not-running"],
+    running: THREADS_WORDS.agent_states.running,
+    unresponsive: THREADS_WORDS.agent_states.unresponsive,
+  },
+};
 
 /**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the main column: the chooser of
- * the agent, then the box, which holds the caret once New thread opens. It writes a message to an
- * agent, and nothing else.
+ * New thread (dispatch://INFRA-6935, spec R4 and content section 11;
+ * dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the record's column, in the card's frame
+ * under its head band "New thread", as a record's frame is drawn. Its groups, in their order:
  *
- * The chooser lists the parties the `@` picker offers on `main` (`useRefPicker.ts`): the live
- * sessions and the roles they hold (`mentionOptions`), then the issue's Legion roles that no live
- * session holds (`stoppedRoleOptions`), which a list that is not current leaves out, as the picker
- * does. Each is drawn by its name and its detail, both values of the registry, and a live party,
- * after them, by when its session was last seen, the line the `@` picker draws there
- * (`DetailAndSeen`). A field above them filters them by the name and the detail. It reads what the
- * picker reads for its parties and nothing else (R15): the agent registry (`useAgents`, kept fresh
- * by the shell's poller while New thread is open) and the issue's collaborators. Both go out as
- * New thread opens, not before, and the chooser draws its parties once both have answered, so it
- * never lists the live ones alone.
+ * 1. The two-way choice of what it writes (content NEW-3): "Message to the agent", on as it opens,
+ *    or "Post on the issue", the page's ghost switch (`Chip`'s `ghost-control` shape). In post mode a line
+ *    under it says where the words go: "On the issue", or "On the issue, naming" and the chosen
+ *    agent.
+ * 2. The chooser of the agent, labelled "Agent" ("Agent (optional)" in post mode, where a post may
+ *    name no agent): the single choice of the one list of agents a page writes to
+ *    (`AgentRecipientList`'s `choice`, spec R4), a trigger reading "Choose an agent" whose list
+ *    stands open as New thread opens, with the caret in its filter, the shared `SearchBox`
+ *    (NEW-5). A press on an option, or Enter on the option the arrows mark, chooses that agent,
+ *    shuts the list, names the agent on the trigger and puts the caret in the box (NEW-11); one
+ *    Tab from the filter reaches the box too.
+ * 3. The box: in message mode this part's own `MessageBox` ("Message", `threads-new-thread` in
+ *    `DISPATCH_WRITING_BOXES`), whose "To ‹agent›" says where the message goes, so `@` offers
+ *    nothing (R11); in post mode the comment box `PostBox` ("Post"), with its `@` (BOX-6). Each
+ *    keeps its own draft under its own send name.
  *
- * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
- * `@` offers nothing and stores no mention (R11). It offers Send once an agent is chosen and it
- * holds words. Send writes a root message of the issue with the chosen party's target, in the mode
- * `plainDelivery` gives its live session's capabilities, or `aside` for a role no live session
- * holds, as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no
- * delivery mode, the box says before the send that a send to it records a failed attempt, from the
- * registry the chooser read (`MessageBox`). `onSent` takes Dispatch's answer, which the view opens
- * the new thread from.
+ * Send in message mode writes a root message of the issue with the chosen agent's address, in the
+ * mode `plainDelivery` gives the capabilities of the live session that receives it, or `aside` for
+ * a role no live session holds, as `features/search/new-issue.ts` sends one; it waits for an agent
+ * and words. Where the receiving session advertises no delivery mode, the box says before the send
+ * that a send to it records a failed attempt (`MessageBox`). Send in post mode writes a comment on
+ * the issue that names the chosen agent, if any, and waits for words alone (NEW-17, NEW-18).
+ * `onSent` takes what was sent, which the view opens the new thread from.
  */
 export function NewThread({
-  issueKey,
+  issue,
   onSent,
 }: {
-  readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly issue: IssueDetails;
+  readonly onSent: (sent: NewThreadSent) => void;
 }): ReactNode {
-  const text = useAgentText();
-  const live = useAgents(true, true);
-  const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
-  const [chosen, setChosen] = useState<string>();
-  const [filter, setFilter] = useState("");
-  const listId = useId();
-  const settled = !live.isPending && !collaborators.isPending;
-  const parties = useMemo((): readonly Party[] => {
-    if (!settled) return [];
-    const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
-      : [];
-    return [
-      ...mentionOptions(live.agents, text).map((option) => ({
-        delivery: plainDelivery([option.capabilities]),
-        option,
-      })),
-      ...stopped.map((option) => ({ delivery: "aside" as const, option })),
-    ];
-  }, [collaborators.data, live.agents, live.current, settled, text]);
-  const party = parties.find((one) => one.option.target === chosen);
-  // The filter keeps a party whose title or detail holds its words, in any case (R10).
-  const needle = filter.trim().toLocaleLowerCase();
+  const [writes, setWrites] = useState<Writes>("message");
+  const headId = useId();
+  const [chosen, setChosen] = useState<ChosenAgent>();
+  const [displayName, setDisplayName] = useState<string>();
+  // The registry the chooser reads, from the cache: who receives the chosen address now.
+  const { agents } = useAgents(false);
+  const box = useRef<HTMLDivElement>(null);
+  const post = writes === "post";
+  const receiver = chosen === undefined ? undefined : listedRecipient(agents, chosen.target);
+  // The chooser owns the live/last-listed display label. The pick's original name stays separate
+  // because it is still the name written into a post's mention.
+  const recipientNames = chosen === undefined ? undefined : { chosen: displayName ?? chosen.name };
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
-      <div className="flex min-w-0 flex-col gap-2">
-        <span
-          className={`text-sm font-medium ${pageInkText}`}
-          id={`${listId}-name`}
-          {...pageChrome}
+    <section
+      aria-labelledby={headId}
+      className={`min-w-0 w-full rounded-lg border ${dsCardFrame}`}
+      data-new-thread=""
+    >
+      {/* The card's frame and its head band, as a record's frame is drawn, the head its words
+          alone (the layouts' `new-open` and `new-chosen`). */}
+      <header
+        className={`flex min-h-11 min-w-0 items-center rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
+      >
+        <h2 className={`text-sm font-semibold ${pageInkText}`} id={headId} {...pageChrome}>
+          {THREADS_WORDS.new_thread}
+        </h2>
+      </header>
+      <div className="flex min-w-0 flex-col gap-3 px-4 pt-3 pb-4 max-md:px-3">
+        <fieldset
+          aria-label={THREADS_WORDS.writes}
+          className="m-0 flex flex-wrap gap-1 border-0 p-0"
         >
-          {THREADS_WORDS.chooser}
-        </span>
-        <SearchBox
-          className="w-full"
-          combobox={{ controls: listId, expanded: true }}
-          label={THREADS_WORDS.chooser_filter}
-          maxLength={null}
-          onChange={setFilter}
-          placeholder={THREADS_WORDS.chooser_filter}
-          size="compact"
-          value={filter}
+          <Chip onClick={() => setWrites("message")} pageShape="ghost-control" selected={!post}>
+            {THREADS_WORDS.write_message}
+          </Chip>
+          <Chip onClick={() => setWrites("post")} pageShape="ghost-control" selected={post}>
+            {THREADS_WORDS.write_post}
+          </Chip>
+        </fieldset>
+        {post ? (
+          <p className={`text-sm ${pageMutedText}`}>
+            {chosen === undefined ? (
+              <span {...pageChrome}>{THREADS_WORDS.on_issue}</span>
+            ) : (
+              <>
+                <span {...pageChrome}>{THREADS_WORDS.on_issue_naming} </span>
+                <MessageRecipient names={recipientNames} target={chosen.target} />
+              </>
+            )}
+          </p>
+        ) : null}
+        <AgentRecipientList
+          choice={{
+            chosen,
+            opened: true,
+            issue,
+            label: post ? THREADS_WORDS.chooser_optional : undefined,
+            onChoose: (next) => {
+              setChosen(next);
+              setDisplayName(next.name);
+              box.current?.querySelector("textarea")?.focus();
+            },
+            onDisplayNameChange: setDisplayName,
+            words: CHOOSER_WORDS,
+          }}
         />
-        <div
-          aria-labelledby={`${listId}-name`}
-          className="flex max-h-72 min-w-0 flex-col overflow-y-auto"
-          id={listId}
-          role="listbox"
-        >
-          {parties
-            .filter(
-              ({ option }) =>
-                needle === "" ||
-                option.title.toLocaleLowerCase().includes(needle) ||
-                option.detail.toLocaleLowerCase().includes(needle)
-            )
-            .map(({ option }) => (
-              <button
-                aria-selected={option.target === chosen}
-                className={`flex min-w-0 flex-col items-start rounded-[7px] px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? pageFocusedRow : pageRowHoverBg}`}
-                data-thread-party={option.target}
-                key={option.target}
-                onClick={() => setChosen(option.target)}
-                role="option"
-                type="button"
-              >
-                <span
-                  className={`min-w-0 text-sm font-medium [overflow-wrap:anywhere] ${pageInkText}`}
-                  {...authorText}
-                >
-                  {option.title}
-                </span>
-                <span
-                  className={`min-w-0 text-xs [overflow-wrap:anywhere] ${pageMutedText}`}
-                  {...authorText}
-                >
-                  <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
-                </span>
-              </button>
-            ))}
+        <div data-thread-box="new" ref={box}>
+          {post ? (
+            <PostBox
+              issueKey={issue.key}
+              mention={
+                chosen === undefined ? undefined : { target: chosen.target, title: chosen.name }
+              }
+              onSent={(id) => onSent({ id, kind: "post" })}
+              sendKey={["threads-new-post", issue.key]}
+            />
+          ) : (
+            <MessageBox
+              address={
+                chosen === undefined
+                  ? undefined
+                  : {
+                      thread: {
+                        delivery:
+                          receiver === undefined
+                            ? "aside"
+                            : plainDelivery([receiver.capabilities ?? []]),
+                        target: chosen.target,
+                      },
+                    }
+              }
+              issueKey={issue.key}
+              label={THREADS_WORDS.message_box}
+              onSent={(message) => onSent({ kind: "message", message })}
+              recipientNames={recipientNames}
+              sendKey={["threads-new-thread", issue.key]}
+            />
+          )}
         </div>
       </div>
-      <div data-thread-box="new">
-        <MessageBox
-          address={
-            party === undefined
-              ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
-          }
-          autoFocus
-          issueKey={issueKey}
-          label={THREADS_WORDS.message_box}
-          onSent={onSent}
-          sendKey={["threads-new-thread", issueKey]}
-        />
-      </div>
-    </div>
+    </section>
   );
 }

@@ -67,6 +67,7 @@ jobs:
         //packages/envoy/deploy/scripts:all
         //packages/envoy/infra/scripts:operator_token_minters_test
         //packages/envoy/scripts/approve:bun_test
+        //packages/dispatch:bun_test_threads_look
         //packages/envoy/scripts:all
         -//packages/envoy/scripts:callout_check_stack_test
         -//packages/envoy/scripts:database_skips_test
@@ -131,7 +132,8 @@ jobs:
           job: envoy-go-checks
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
-      # infra/scripts, scripts) and the approve-check scan Bun suite.
+      # infra/scripts, scripts), the approve-check scan Bun suite, and the Threads preview judge
+      # stand-in test.
       - name: Run the reached envoy script harnesses with Bazel
         uses: ./.github/actions/bazel-test
         with:

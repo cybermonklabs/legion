@@ -385,8 +385,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not texts: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an artifact event's `name`. */
+ *  An issue claim event's `reason`, while it holds one of the words `claimReasons` lists, and an
+ *  artifact event's `name` are words, not stored texts. An anchor's or reply block's `quote` is an
+ *  excerpt of another document or post, not event-owned text (`isEventQuote`). Response quotes
+ *  still demand their own trees; only these exact event paths are excepted. */
 const storedTextFields = new Set(demandedPairs.map(({ field }) => field));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -410,6 +412,20 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
 function isArtifactName(event: RecordedEvent, at: string): boolean {
   return (
     (at === "payload.name" || at === "payload.artifact.name") && event.type.startsWith("artifact.")
+  );
+}
+
+/** Whether `at` is a quote of another text carried by this event's payload: a document anchor
+ *  on an ask, comment or suggestion, or the block a comment, suggestion or message replies to
+ *  (model.Ask, CommentEventPayload and MessageEventPayload). `eventPayloadTexts` reads neither:
+ *  it visits the post's body and ask_question, or an ask's own texts, never these excerpts.
+ *  `quote` also names response text paired with a tree, so only these paths and families are
+ *  excepted, not another field with that name or a written text beside a quote. */
+function isEventQuote(event: RecordedEvent, at: string): boolean {
+  const comment = event.type.startsWith("comment.") || event.type.startsWith("suggestion.");
+  return (
+    (at === "payload.anchor.quote" && (comment || event.type.startsWith("ask."))) ||
+    (at === "payload.reply_block.quote" && (comment || event.type.startsWith("message.")))
   );
 }
 
@@ -516,7 +532,9 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", [])) {
-        if (isClaimReason(event, at) || isArtifactName(event, at)) continue;
+        if (isClaimReason(event, at) || isArtifactName(event, at) || isEventQuote(event, at)) {
+          continue;
+        }
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -608,6 +626,61 @@ describe("every committed recording answers what the generated contract declares
     expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
   });
 
+  test("only document-anchor and reply-block quotes of their own event families carry no event tree", () => {
+    for (const type of ["ask.opened", "comment.created", "suggestion.accepted"]) {
+      expect(isEventQuote({ id: 1, payload: {}, type }, "payload.anchor.quote"), type).toBe(true);
+    }
+    for (const type of ["comment.created", "suggestion.rejected", "message.answered"]) {
+      expect(isEventQuote({ id: 1, payload: {}, type }, "payload.reply_block.quote"), type).toBe(
+        true
+      );
+    }
+    for (const [type, path] of [
+      ["message.created", "payload.anchor.quote"],
+      ["ask.opened", "payload.reply_block.quote"],
+      ["artifact.created", "payload.anchor.quote"],
+      ["issue.updated", "payload.reply_block.quote"],
+      ["commentary.created", "payload.anchor.quote"],
+      ["messages.created", "payload.reply_block.quote"],
+      ["comment.created", "payload.quote"],
+      ["comment.created", "payload.previous.anchor.quote"],
+      ["comment.created", "payload.anchor.other.quote"],
+      ["message.created", "payload.reply_block.other.quote"],
+      ["ask.opened", "payload.options.0.quote"],
+    ]) {
+      expect(isEventQuote({ id: 1, payload: {}, type }, path), `${type}: ${path}`).toBe(false);
+    }
+  });
+
+  test("a written text beside an event quote, or a quote at another path, still demands its tree", () => {
+    const event = {
+      id: 1,
+      payload: {
+        anchor: { body: "A written body beside the quote.", quote: "Document excerpt" },
+        body: "The comment's own words.",
+        quote: "A new written quote field.",
+        reply_block: { quote: "Parent post excerpt" },
+        resolution: { reason: "A written reason." },
+      },
+      type: "comment.created",
+    };
+    const paths = eventTextPaths(event.payload, "payload", []);
+    expect(paths).toEqual([
+      "payload.anchor.body",
+      "payload.anchor.quote",
+      "payload.body",
+      "payload.quote",
+      "payload.reply_block.quote",
+      "payload.resolution.reason",
+    ]);
+    expect(paths.filter((path) => !isEventQuote(event, path))).toEqual([
+      "payload.anchor.body",
+      "payload.body",
+      "payload.quote",
+      "payload.resolution.reason",
+    ]);
+  });
+
   // A layout row reads what the page draws, and an answer whose body the recording never read
   // (`bodyUnread`) replays as an empty body the page cannot parse: the shell then draws "Could not
   // load navigation." in place of its sidebar, and the reading measures that page
@@ -691,6 +764,7 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       "AcceptSuggestionResponse.body",
       "AgentConversationMessage.body",
+      "Anchor.quote",
       "ArchitectureComponentRead.prose",
       "ArchitectureTreeNoneRead.reason",
       "ArtifactApprovalWithTrees.reason",
@@ -730,10 +804,59 @@ describe("every committed recording answers the display tree of every stored tex
       "Priority.description",
       "PriorityRow.description",
       "ReferenceLink.name",
+      "ReplyBlockWithTrees.quote",
       "ReplyBlockWithTrees.text",
       "RequirementCoverage.text",
       "SearchResult.snippet",
     ]);
+  });
+
+  test("response anchor and reply-block quotes still demand trees that hold content", () => {
+    const quoted = [
+      {
+        body: {
+          artifact_id: "doc-1",
+          block_id: null,
+          mark_id: "mark-1",
+          orphaned: false,
+          quote: "Words in the document.",
+          version: 1,
+        },
+        schema: "Anchor",
+      },
+      {
+        body: {
+          block_id: "b1",
+          node: "comment/post-1#b1",
+          occurrence: 0,
+          quote: "Words in the parent post.",
+          removed: false,
+          text: "",
+        },
+        schema: "ReplyBlockWithTrees",
+      },
+    ];
+    for (const { body, schema } of quoted) {
+      const validate = withTrees.getSchema(`trees#/components/schemas/${schema}`);
+      expect(validate, schema).toBeDefined();
+      if (validate === undefined) continue;
+      expect(validate(body), `${schema}: a quote with no tree`).toBe(false);
+      expect(
+        validate({ ...body, quote_tree: { type: "doc" } }),
+        `${schema}: a quote with an empty tree`
+      ).toBe(false);
+      expect(
+        validate({
+          ...body,
+          quote_tree: {
+            content: [{ content: [{ text: body.quote, type: "text" }], type: "paragraph" }],
+            type: "doc",
+          },
+        }),
+        `${schema}: a quote with its tree`
+      ).toBe(true);
+      expect(validate({ ...body, quote: "" }), `${schema}: an empty quote`).toBe(true);
+    }
   });
 
   // The event branch of `checkTrees` is reached through `isEventList`, and that is derived from the

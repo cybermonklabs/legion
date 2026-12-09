@@ -267,7 +267,9 @@ export const AskSchema = z.strictObject(askFields).readonly();
 /** The ask row without the trees a dashboard read carries: the body the route table holds
  *  (`AskWithTrees`) with each shaped field back to the shape the bus payload carries. One family,
  *  so an `Ask` is an `AskWithTrees` wherever one is wanted and the zod schemas above stay the
- *  reading of a frame rather than a second spelling of the row. */
+ *  reading of a frame rather than a second spelling of the row. Its anchor's optional
+ *  `quote_tree` is read-only: a payload carries none, and the card that draws an anchor's quote
+ *  under full references draws it from that tree where the read sent one. */
 export type Ask = Omit<AskWithTrees, "question_tree" | "options" | "answer" | "resolution"> & {
   readonly options: AskOption[] | null;
   readonly answer: AskAnswer | null;

@@ -557,7 +557,7 @@ test("an Inbox read opts in on every attempt for its press and joins the answeri
     startBrowserVisit("/", "/", "inbox", undefined);
     expect((await client.getAsk("fixture")).ask.id).toBe(answer.ask.id);
     const fresh = press();
-    expect((await client.getAsk("fixture", fresh)).ask.id).toBe(answer.ask.id);
+    expect((await client.getAsk("fixture", undefined, fresh)).ask.id).toBe(answer.ask.id);
     expect(fresh?.request).toEqual({
       attempts: 1,
       fields: {
@@ -568,7 +568,7 @@ test("an Inbox read opts in on every attempt for its press and joins the answeri
     });
     // The transport asks again after a no-route answer, and that attempt is timed too.
     const retried = press();
-    expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
+    expect((await client.getAsk("fixture", undefined, retried)).ask.id).toBe(answer.ask.id);
     expect(retried?.request).toEqual({
       attempts: 2,
       fields: {

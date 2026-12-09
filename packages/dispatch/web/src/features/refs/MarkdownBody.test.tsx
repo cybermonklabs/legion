@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { pictureRun } from "../../__tests__/picture-runs";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -529,6 +530,75 @@ describe("Dispatch pictures", () => {
       expect(image).toHaveAttribute("src", "https://example.com/a.png");
       expect(image.closest("a")).toBeNull();
       expect(image.getAttribute("loading")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  /** Four pictures of one paragraph with a line break and nothing else between each two, after
+   *  a line of words: a run (content REC-19). */
+  const RUN = ["Before and after:", pictureRun(["one", "two", "three", "four"], "\n")].join("\n");
+
+  test("a run of pictures stands each under the last by default", async () => {
+    const view = render(withQueries(<MarkdownBody markdown={RUN} softBreaks="line" />));
+    try {
+      await within(view.container).findByRole("img", { name: "four.png" });
+      expect(view.container.querySelector("[data-picture-run]")).toBeNull();
+      // One line each: a line break after the words and between each two pictures.
+      const paragraph = view.container.querySelector("p");
+      expect(
+        Array.from(paragraph?.childNodes ?? [], (node) =>
+          node instanceof HTMLElement && node.hasAttribute("data-dispatch-picture")
+            ? (node.querySelector("img")?.getAttribute("alt") ?? "")
+            : node.nodeName === "BR"
+              ? "|"
+              : (node.textContent ?? "")
+        )
+      ).toEqual([
+        "Before and after:",
+        "|",
+        "one.png",
+        "|",
+        "two.png",
+        "|",
+        "three.png",
+        "|",
+        "four.png",
+      ]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a run of pictures stands in rows where its host asks for runs side by side, each at its own size", async () => {
+    const view = render(
+      withQueries(<MarkdownBody markdown={RUN} pictureRuns="side-by-side" softBreaks="line" />)
+    );
+    try {
+      await within(view.container).findByRole("img", { name: "four.png" });
+      const runs = view.container.querySelectorAll<HTMLElement>("[data-picture-run]");
+      expect(runs).toHaveLength(1);
+      const run = runs[0];
+      if (run === undefined) throw new Error("no run of pictures");
+      // In a row that wraps where the column ends, 8 px apart, the pictures and nothing else.
+      expect(run).toHaveClass("flex", "flex-wrap", "gap-2");
+      expect(
+        Array.from(run.children, (child) => child.getAttribute("data-picture-caption"))
+      ).toEqual(["one.png", "two.png", "three.png", "four.png"]);
+      expect(run.querySelector("br")).toBeNull();
+      // Each at its own size, scaled down only to the column, and still opening its own page.
+      for (const name of ["one", "two", "three", "four"]) {
+        const picture = within(run).getByRole("img", { name: `${name}.png` });
+        expect(picture).toHaveClass("max-w-full", "w-auto", "h-auto");
+        expect(picture.closest("a")?.getAttribute("href")).toBe(
+          `/issues/CORE-1/artifacts/${name}-png?v=1`
+        );
+      }
+      // The words before the run keep their own line, outside it.
+      const paragraph = run.parentElement;
+      expect(paragraph?.firstChild?.textContent).toBe("Before and after:");
+      expect(paragraph?.firstChild?.nextSibling?.nodeName).toBe("BR");
+      expect(paragraph?.lastChild).toBe(run);
     } finally {
       view.unmount();
     }

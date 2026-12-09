@@ -105,6 +105,24 @@ export const controlPadding: Record<ControlSize, string> = {
   toolbar: `min-h-11 ${controlSidePadding.toolbar} py-1 ${toolbarHeight}`,
 };
 
+/** A size beside `ControlSize`'s that a shared control outside the control bar may take:
+ *  `page`, the new issue page's control height: 36 px below 768 px or with a coarse pointer,
+ *  and 28 px on a fine-pointer desktop, with a 44 px press square under a coarse pointer that
+ *  draws nothing and takes no room (`ds-control`). `MultiSelect`, `StepButton` and `Pager` take
+ *  it, none by default; Threads passes it (content U8, O6 and O13). */
+export type PageControlSize = ControlSize | "page";
+
+/** The page size's height and padding (`PageControlSize`): 36 px below 768 px or with a coarse
+ *  primary pointer, and 28 px on a fine-pointer desktop, as Threads' own controls are sized.
+ *  `ds-control` keeps the invisible 44 px press target without adding height. There is no vertical
+ *  padding: a 20 px line with a border and 4 px above and below would make a 30 px control. */
+export const pageControlPadding = `ds-control min-h-7 max-md:min-h-9 pointer-coarse:min-h-9 ${controlSidePadding.comfortable}`;
+
+/** The height and padding of a control at `size`: `controlPadding`'s, or the page size's. */
+export function paddingOf(size: PageControlSize): string {
+  return size === "page" ? pageControlPadding : controlPadding[size];
+}
+
 /** A glyph's touch target at each size, a chip's link and a table column's funnel: 44 px each
  *  way, which the compact size keeps wherever a finger is the pointer and gives up only from
  *  `md`, where a mouse is, for 32 px. */

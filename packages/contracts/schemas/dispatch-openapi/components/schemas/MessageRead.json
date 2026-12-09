@@ -1,5 +1,11 @@
 {
   "properties": {
+    "authors": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
+    },
     "message": {
       "$ref": "#/components/schemas/MessageWithTrees"
     },
@@ -11,6 +17,24 @@
         "array",
         "null"
       ]
+    },
+    "replies_before": {
+      "type": "string"
+    },
+    "replies_remaining": {
+      "type": "integer"
+    },
+    "reply_parents": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "object"
+    },
+    "thread_writers": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
     }
   },
   "required": [

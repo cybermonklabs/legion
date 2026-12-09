@@ -189,6 +189,7 @@ import { sql } from "./psql";
 import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import {
   type Browser,
   type BrowserContext,
@@ -5324,7 +5325,9 @@ test("on a phone history navigation keeps its host and leaves file and Reply des
       expect(pressed.same, "a turn's time mounted a new history host").toBe(true);
       expect(pressed.hidden, "the live history was transiently hidden").toEqual([]);
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
-      const destination = await file.getAttribute("href");
+      const destination = await settledValue("the history file's destination", () =>
+        file.getAttribute("href")
+      );
       if (destination === null) throw new Error("the history's file has no destination");
       await file.click();
       await page.mouse.move(0, 0);

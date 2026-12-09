@@ -417,7 +417,8 @@ function drawMeasured(
     font: "",
     measureText: (text: string) => ({ width: text.length * CHARACTER }),
   })) as unknown as HTMLCanvasElement["getContext"]);
-  // Spy on the owning prototype so restoration leaves no inherited-method shadow.
+  // On Element, which owns the method: a spy on HTMLElement leaves an own property behind once
+  // restored, which hides every later spy on Element (`docs/testing.md`).
   const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {

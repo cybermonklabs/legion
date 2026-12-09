@@ -108,6 +108,21 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 // transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
 // blocks are read for who.
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	var replies map[string][]model.Comment
+	if len(askIDs) > 0 {
+		var err error
+		if replies, err = s.loadInboxAskReplyChains(ctx, s.deps.Store.Pool, who, askIDs); err != nil {
+			return nil, err
+		}
+	}
+	return s.askThreadsWith(ctx, askIDs, replies, reader)
+}
+
+// askThreadsWith is each ask's thread as loadAskThreads reads it, with the replies replies holds
+// under its id in place of its whole reply chain: every reply where loadAskThreads read the
+// chains, and each thread's newest replies under a page's replies=row (askThreadRows), whose
+// edits, followers and reach it reads as it reads every thread's.
+func (s *server) askThreadsWith(ctx context.Context, askIDs []string, replies map[string][]model.Comment, reader *displayTreeReader) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
 		threads[askID] = askThread{
@@ -122,10 +137,6 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	}
 
 	q := s.deps.Store.Pool
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
-	if err != nil {
-		return nil, err
-	}
 	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
 	if err != nil {
 		return nil, err

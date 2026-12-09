@@ -5,27 +5,37 @@
  * `../address-target.test.tsx`): the issue the captured fixtures were read from
  * (`fixtures/README.md`), the server's answers to every read Threads sends, Threads drawn at an
  * address under what the app and the page provide, with the router's
- * address and its Back, and a window whose width a case sets.
+ * address and its Back and Forward, and a window whose width a case sets.
  */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  type NavigateFunction,
+  type NavigateOptions,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { compareTimestamps } from "../../../lib/timestamps";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
+import { ProvidersSlot } from "../slots/providers";
+import { StageSlot } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import eventsBody from "./fixtures/events.json";
@@ -35,6 +45,7 @@ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
+import { type ThreadSource, threadRecords } from "./thread-records";
 
 /** The seeded issue the fixtures were read from, and its project. */
 export const KEY = "PDFD720CB-1";
@@ -59,6 +70,55 @@ export interface SentReads {
   messages: number;
   unread: number;
   limited: number;
+}
+
+/** The existing whole-thread fixture served through a requested bounded window. */
+export function threadWindow(source: ThreadSource, request: Request) {
+  const limit = new URL(request.url).searchParams.get("replies_limit");
+  if (limit === null) return source;
+  const replies =
+    "ask" in source || "comment" in source || "message" in source
+      ? (source.replies ?? [])
+      : (source.thread?.replies ?? []);
+  const records = threadRecords(source);
+  const writes = records
+    .flatMap((record) => record.writes)
+    .sort((one, two) => compareTimestamps(one.at, two.at));
+  const authors = [
+    ...new Map(
+      writes.map((write) => [`${write.author.kind}:${write.author.id}`, write.author])
+    ).values(),
+  ];
+  const root =
+    "ask" in source
+      ? source.ask
+      : "comment" in source
+        ? source.comment
+        : "message" in source
+          ? source.message
+          : source;
+  const personal = [
+    { at: root.created_at, author: root.author },
+    ...replies.map((reply) => ({ at: reply.created_at, author: reply.author })),
+    ...("answer" in root && root.answer !== null
+      ? [{ at: root.answer.at, author: { id: root.answer.user, kind: "user" as const } }]
+      : []),
+  ]
+    .filter((write) => write.author.kind === "user")
+    .sort((one, two) => compareTimestamps(one.at, two.at));
+  const threadWriters = [
+    ...new Map(
+      personal.map((write) => [`${write.author.kind}:${write.author.id}`, write.author])
+    ).values(),
+  ];
+  const start = Math.max(0, replies.length - Number(limit));
+  return {
+    ...source,
+    authors,
+    replies: replies.slice(start),
+    replies_remaining: start,
+    thread_writers: threadWriters,
+  };
 }
 
 /** Answers every read Threads sends with the server's captured answers, a route of All its own
@@ -101,14 +161,21 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
+    http.get("/api/v1/comments/:id", ({ params, request }) => {
+      const id = String(params.id);
+      if (id === commentReplyToBody.comment.id) {
+        return Response.json(threadWindow(commentReplyToBody as ThreadSource, request));
+      }
+      return undefined;
+    }),
     // The card's own thread read, which it sends again after a write in its thread
     // (`ask-body/ask-writes.ts`'s `getAskThread`): the captured row's thread, the same shape
     // the card is seeded from.
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v1/asks/:id", ({ params, request }) => {
       const row = asksThreadBody.threads.find((one) => one.id === String(params.id));
       return row === undefined
         ? new Response(null, { status: 404 })
-        : Response.json({ ask: row, ...row.thread });
+        : Response.json(threadWindow({ ask: row, ...row.thread } as ThreadSource, request));
     }),
     // What the card's "Reaches N" reads beside the ask's own followers
     // (`inbox/AskRecipients.tsx`). No capture holds it, and the fixtures' issue has no
@@ -142,18 +209,27 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
 interface Held {
   navigate?: NavigateFunction;
   pathname?: string;
+  search?: string;
 }
 
 /** Threads at the address the router holds, as the stage draws it, with the router's navigation
  *  and address handed out in `held`. */
-function AtAddress({ held }: { held: Held }): ReactNode {
+function AtAddress({ held, stage }: { held: Held; stage: boolean }): ReactNode {
   // The page's keys stand in its scope, which the page pushes (`useIssueKeymap`).
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   held.pathname = pathname;
+  held.search = search;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
+  if (route === undefined) return null;
+  return stage ? (
+    <ProvidersSlot issue={ISSUE} route={route}>
+      <StageSlot issue={ISSUE} route={route} />
+    </ProvidersSlot>
+  ) : (
+    <ThreadsView issue={ISSUE} route={route} />
+  );
 }
 
 /** Threads as `drawThreads` drew them, as a case drives them. Written out, since the type the
@@ -162,11 +238,16 @@ function AtAddress({ held }: { held: Held }): ReactNode {
 interface DrawnThreads {
   /** The address the router holds now. */
   address(): string | undefined;
+  /** The query of the address the router holds now, `?choice=all` and the like, or "". */
+  query(): string | undefined;
   /** Returns to the entry before, as the browser's Back does. */
   back(): void;
+  /** Goes on to the entry after, as the browser's Forward does. */
+  forward(): void;
   client: QueryClient;
-  /** Moves the address to `to`, as a link the reader follows does. */
-  go(to: string): void;
+  /** Moves the address to `to`, as a link the reader follows does, with the router's own
+   *  `options`, such as the history state the entry holds. */
+  go(to: string, options?: NavigateOptions): void;
   view: RenderResult;
   /** Unmounts the page and restores what the draw stubbed. */
   done(): void;
@@ -179,7 +260,12 @@ export function drawThreads(
   {
     client = signedInAsReader(newQueryClient()),
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+    stage = false,
+  }: {
+    readonly client?: QueryClient;
+    readonly published?: PublishedReferences;
+    readonly stage?: boolean;
+  } = {}
 ): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -191,7 +277,7 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <AtAddress held={held} stage={stage} />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -200,15 +286,23 @@ export function drawThreads(
     address(): string | undefined {
       return held.pathname;
     },
+    query(): string | undefined {
+      return held.search;
+    },
     back(): void {
       act(() => {
         void held.navigate?.(-1);
       });
     },
-    client,
-    go(to: string): void {
+    forward(): void {
       act(() => {
-        void held.navigate?.(to);
+        void held.navigate?.(1);
+      });
+    },
+    client,
+    go(to: string, options?: NavigateOptions): void {
+      act(() => {
+        void held.navigate?.(to, options);
       });
     },
     view,
@@ -257,6 +351,38 @@ export function stubWindow(width: number) {
     },
     restore(): void {
       window.matchMedia = original;
+    },
+  };
+}
+
+/**
+ * A column `width` px wide that the page leaves Threads, which a case can narrow and widen as a
+ * resize does: the view reads its own box's width (`clientWidth`), which happy-dom lays out as 0,
+ * and reads it again on the window's `resize`. Every other element keeps happy-dom's own width.
+ * The view takes a box it reads as 0 px wide for one laid out nowhere, and draws the split there
+ * while a record is open, so a case that names no column reads the list beside the record.
+ */
+export function stubColumn(width: number) {
+  let current = width;
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  const inherited = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.matches(`section[aria-label="Threads"]`)) return current;
+      return (own ?? inherited)?.get?.call(this) ?? 0;
+    },
+  });
+  return {
+    resize(next: number): void {
+      current = next;
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+    },
+    restore(): void {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
     },
   };
 }

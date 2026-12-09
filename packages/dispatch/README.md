@@ -52,6 +52,41 @@ From 761 to 1279 px the properties remain in the expandable group line under the
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
 In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
 
+In Threads, a thread opened by its address draws the record card's frame while it loads.
+The same frame surrounds the missing-thread and failed-read messages.
+These states have an empty head band and use the record's normal content inset.
+When the list refreshes a complete opened thread, the record shows its new replies instead of an older cached address lookup.
+It sends no extra record read.
+Threads keeps comment and message citations, including their authors, edit marks and deletion notices.
+Short Threads states do not reserve the outline composer's viewport-height floor, so the phone's Issue properties follow the content.
+Conversation, documents and other views keep that floor, including an outline drawn in place of Threads for a node address.
+
+Threads uses the shared agent chooser in single-choice mode.
+Its open panel keeps 288 px on desktop and 201 px on a phone, capped by available viewport space.
+Loading, empty and failed states keep that height.
+The chooser shares its current name resolver with its avatars, which update when the registry renames an agent.
+A registry failure stays beside the search field above any available issue or retained agents.
+Agent names keep a trailing issue key whole.
+Message rows, record heads, source lines and To lines name a recipient by one resolver: the listed session or role holder's current title from the cached registry.
+A session the registry no longer lists keeps the title stamped on its own write in that record, and a role nobody holds keeps its role name.
+New thread shares the chooser's current display name across its trigger, post line and To line.
+After a rename and registry removal, those lines keep the last live name through message/post mode changes.
+This display snapshot does not change the pick's original name in a stored mention or any message address or payload.
+In the split layout, each record's existing head stays pinned inside its own scrolling column.
+The standing comment box hides its reply chip without changing its reply address or saved draft.
+Opening a record keeps nearest placement, then reveals any head hidden by the measured navigation strip with 8 px clear.
+This correction runs only on opening, not during later reader scrolls.
+Back restores the list's saved position while the page header takes its restored height.
+A Pager step keeps browser scroll anchoring off until the new first row is placed.
+A failed or empty step releases that hold, and Retry takes a new hold for the page it requests.
+A reader action or a change across the phone breakpoint also ends the hold.
+An addressed reply keeps keyboard focus while the split's record column brings it into view without moving the surrounding page.
+Filter's lists expand inside its panel without a nested frame, above the fields that follow.
+View opens on its trigger's right edge and scrolls choices that exceed the available height.
+
+An adaptive control bar fits controls to the space inside its padding.
+Its phone form does not gain space by extending into the page margin.
+
 Both issue pages show the primary pull request once, in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
 The Code group holds only the other pull requests, reached by the header's "+N more".
 The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.

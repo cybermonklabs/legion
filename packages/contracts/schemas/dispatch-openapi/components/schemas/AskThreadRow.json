@@ -63,6 +63,12 @@
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
+    "authors": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
+    },
     "block_artifact": {
       "$ref": "#/components/schemas/AskBlockArtifact"
     },
@@ -139,6 +145,9 @@
       "type": "object"
     },
     "referenced_by_count": {
+      "type": "integer"
+    },
+    "reply_count": {
       "type": "integer"
     },
     "resolution": {

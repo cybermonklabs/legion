@@ -4,6 +4,7 @@ import { INBOX_PATH } from "../../app-route-paths";
 import {
   addressPath,
   choiceParam,
+  commaListValues,
   copyAddress,
   repeatedParam,
   textParam,
@@ -72,31 +73,23 @@ const SECTION = choiceParam<"" | "needs-you">(["needs-you"], "");
 const SHOW = choiceParam(INBOX_SHOWS, "inbox");
 const SORT = choiceParam(INBOX_SORTS, "newest");
 const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
-/** `?assignee=`, repeated, and every occurrence of a filter field as the address holds it. */
+/** `?assignee=`, repeated. */
 const REPEATED = repeatedParam();
 
 /**
  * One filter field's chosen values. Each `?<field>=` is a comma list, and a field the address
- * names more than once is read as all of its lists. A value is trimmed, and a repeat is dropped,
- * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`).
+ * names more than once is read as all of its lists (`commaListValues`). A value is trimmed, and a
+ * repeat is dropped, as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`).
  *
- * `commaListParam` would read only the first of those lists. So the occurrences are read with
- * `repeatedParam`, and the joined list is written with `textParam` and split back here on every
- * comma, with no escape to read: no value a field takes, a word of its vocabulary or a project's
- * key, holds a comma.
+ * `commaListParam` would read only the first of those lists. So the occurrences are read each,
+ * and the joined list is written with `textParam` and split back on every comma, with no escape to
+ * read: no value a field takes, a word of its vocabulary or a project's key, holds a comma.
  */
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
-  const chosen: string[] = [];
-  for (const list of REPEATED.read(params, field)) {
-    for (const part of list.split(",")) {
-      const value = part.trim();
-      if (value === "" || chosen.includes(value)) continue;
-      if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
-      chosen.push(value);
-    }
-  }
-  return chosen;
+  return commaListValues(params, field, (value) =>
+    vocabulary === undefined || vocabulary.includes(value) ? value : undefined
+  );
 }
 
 /**

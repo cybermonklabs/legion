@@ -83,6 +83,44 @@ export function ChevronDownIcon({ className }: { className?: string }) {
   );
 }
 
+/** The mark of a step up a list: "Previous thread" on Threads' record strip. */
+export function ChevronUpIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M4.5 9.75 8 6.25l3.5 3.5" />
+    </StrokeIcon>
+  );
+}
+
+/** The mark of a way back: "Back to the list" on Threads' record strip. */
+export function BackIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M9.75 3.5 5.25 8l4.5 4.5" />
+    </StrokeIcon>
+  );
+}
+
+/** Reply's mark, an arrow that turns back: an entry's Reply in Threads' record, which stands
+ *  for the word on a phone. */
+export function ReplyIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M6.5 4 3 7.5 6.5 11M3 7.5h6.5A3.5 3.5 0 0 1 13 11v1" />
+    </StrokeIcon>
+  );
+}
+
+/** Edit's mark, a pencil: Edit on the reader's own entry in Threads' record, which stands for the
+ *  word on a phone, as Reply's mark does. */
+export function EditIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M10.5 3.5 12.5 5.5 6 12H4v-2z" />
+    </StrokeIcon>
+  );
+}
+
 /** The "⋯" of a menu of further acts. */
 export function MoreIcon({ className }: { className?: string }) {
   return (
@@ -97,6 +135,16 @@ export function OrderIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>
       <path d="M5 13V3M2.75 5.25 5 3l2.25 2.25M11 3v10M8.75 10.75 11 13l2.25-2.25" />
+    </StrokeIcon>
+  );
+}
+
+/** New thread's mark, a plus: the 16 px icon of the action that starts a thread in Threads' bar,
+ *  where a text glyph drew at 16 px, off the design's type sizes (dispatch://INFRA-6935, U8). */
+export function PlusIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M8 3.25v9.5M3.25 8h9.5" />
     </StrokeIcon>
   );
 }

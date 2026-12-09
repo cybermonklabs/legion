@@ -21,6 +21,7 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { approvalAnswer } from "../inbox/ask-approval-answer";
 import { askResolutionReason } from "../refs/actor";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -322,7 +323,9 @@ function RecordQuestion({
   agentNames,
   ask,
   frame,
+  marks,
   palette,
+  pictureRuns,
   renderText,
   sourceLine,
   surface,
@@ -330,7 +333,9 @@ function RecordQuestion({
   agentNames: AgentNames;
   ask: AskWithTrees;
   frame: AskFrame;
+  marks: TextMarks | undefined;
   palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
   surface: "answered-ask" | "resolved-ask";
@@ -340,9 +345,10 @@ function RecordQuestion({
     <>
       {sourceLine}
       {frame === "block" ? null : (
-        <div className={`${RECORD_QUESTION} ${tones.ink}`}>
+        <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
           {renderText({
             markdown: ask.question,
+            pictureRuns,
             source: textSourceOf("ask", ask.id, ask.issue_key),
             surface,
             tree: ask.question_tree,
@@ -356,22 +362,7 @@ function RecordQuestion({
   );
 }
 
-function AnsweredAsk({
-  agentNames,
-  answers,
-  approvalState,
-  artifactSlug,
-  ask,
-  documentLink,
-  edits,
-  frame,
-  markRef,
-  onChangeAnswer,
-  palette,
-  quoteRef,
-  renderText,
-  sourceLine,
-}: {
+function AnsweredAsk(props: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
   approvalState?: ReactNode;
@@ -381,12 +372,31 @@ function AnsweredAsk({
   edits: AskEditWithTrees[];
   frame: AskFrame;
   markRef?: DwellRef;
+  marks: TextMarks | undefined;
   onChangeAnswer?: () => void;
   palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
+  const {
+    agentNames,
+    answers,
+    approvalState,
+    artifactSlug,
+    ask,
+    documentLink,
+    edits,
+    frame,
+    markRef,
+    marks,
+    onChangeAnswer,
+    palette,
+    quoteRef,
+    renderText,
+    sourceLine,
+  } = props;
   // A read that carries no `answer` key at all - an approval answered at a revision, whose
   // record the card draws from the ask alone - is the same as one that answers with none.
   const answer = ask.answer ?? null;
@@ -426,15 +436,7 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        <RecordQuestion
-          agentNames={agentNames}
-          ask={ask}
-          frame={frame}
-          palette={palette}
-          renderText={renderText}
-          sourceLine={sourceLine}
-          surface="answered-ask"
-        />
+        <RecordQuestion {...props} surface="answered-ask" />
         {/* What the question was about stands under the question, not over who asked it (the
             design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). A settled block
             ask keeps its "Open in document", as the open one does: the record says what was
@@ -483,7 +485,7 @@ function AnsweredAsk({
             <span aria-hidden="true" className="w-5 shrink-0" />
             <div className="min-w-0">
               <p className={`text-sm font-medium ${tones.ink}`}>{ASK_RECORD_WORDS.other}</p>
-              <div className="mt-1">
+              <div className="mt-1" {...marks?.authorText}>
                 {renderText({
                   markdown: otherText,
                   source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -497,7 +499,7 @@ function AnsweredAsk({
           answer === null ||
           answer.text === null ||
           answer.text === "" ? null : (
-          <div className="mt-3">
+          <div className="mt-3" {...marks?.authorText}>
             {renderText({
               markdown: answer.text,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -560,27 +562,31 @@ function AnsweredAsk({
   );
 }
 
-function ResolvedAsk({
-  agentNames,
-  ask,
-  documentLink,
-  edits,
-  frame,
-  palette,
-  quoteRef,
-  renderText,
-  sourceLine,
-}: {
+function ResolvedAsk(props: {
   agentNames: AgentNames;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
   edits: AskEditWithTrees[];
   frame: AskFrame;
+  marks: TextMarks | undefined;
   palette: AskPalette;
+  pictureRuns: PictureRuns | undefined;
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
   sourceLine: ReactNode;
 }): ReactNode {
+  const {
+    agentNames,
+    ask,
+    documentLink,
+    edits,
+    frame,
+    marks,
+    palette,
+    quoteRef,
+    renderText,
+    sourceLine,
+  } = props;
   const { resolution } = ask;
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
@@ -593,15 +599,7 @@ function ResolvedAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        <RecordQuestion
-          agentNames={agentNames}
-          ask={ask}
-          frame={frame}
-          palette={palette}
-          renderText={renderText}
-          sourceLine={sourceLine}
-          surface="resolved-ask"
-        />
+        <RecordQuestion {...props} surface="resolved-ask" />
         {/* What the question was about stands under the question (fix 3, as above), with the
             block ask's own "Open in document" (the triage's item 16). */}
         <div className="mt-2 empty:hidden">
@@ -651,7 +649,11 @@ function ResolvedAsk({
         {reason === undefined ? null : (
           // The reason the question closed is the resolver's own words: the body's text size on
           // its own line under the sentence that names them, with no dash before it (CR-7).
-          <div className={`mt-1 ${RECORD_QUESTION} ${tones.ink}`} data-ask-reason="">
+          <div
+            className={`mt-1 ${RECORD_QUESTION} ${tones.ink}`}
+            data-ask-reason=""
+            {...marks?.authorText}
+          >
             {renderText({
               markdown: reason,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -692,11 +694,20 @@ interface AskCompletionCardProps {
   /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on an
    *  answered record when its answer is the newest write the card shows. */
   markRef?: DwellRef;
+  /** The marks of the page the record stands on (`AskBodyProps.marks`): the question, the
+   *  answer's words and the reason it closed carry the mark of a value, as the open body's
+   *  question does. None by default, as every surface of today's pages draws the record; inside
+   *  `NoTooltips` the ask body hands the page's (R21; dispatch://INFRA-6935, U7). */
+  marks?: TextMarks;
   /** Shown only to the person who gave the current, non-approval answer. */
   onChangeAnswer?: () => void;
   /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
    *  draws it, unless the ask body it stands in hands the page's (`AskBodyProps.palette`). */
   palette?: AskPalette;
+  /** How a run of pictures in the question stands, answered or resolved (`AskText`'s
+   *  `pictureRuns`): each under the last, as every surface draws it, unless the ask body it
+   *  stands in hands `side-by-side` (`AskBodyProps.pictureRuns`, dispatch://INFRA-6935, O2). */
+  pictureRuns?: PictureRuns;
   /** The record as a text of Quote reply (`useQuoteTargetRef` in `threads/quote-reply.ts`): the
    *  card that draws the ask says what a quote of its words does, which for an answered or a
    *  resolved ask is a quote into its thread's reply box. */
@@ -719,8 +730,10 @@ export function AskCompletionCard({
   edits,
   frame = "card",
   markRef,
+  marks,
   onChangeAnswer,
   palette = "main",
+  pictureRuns,
   quoteRef,
   renderText = markdownText,
   sourceLine,
@@ -736,7 +749,9 @@ export function AskCompletionCard({
         documentLink={documentLink}
         edits={edits}
         frame={frame}
+        marks={marks}
         palette={palette}
+        pictureRuns={pictureRuns}
         quoteRef={quoteRef}
         renderText={renderText}
         sourceLine={sourceLine}
@@ -754,8 +769,10 @@ export function AskCompletionCard({
       edits={edits}
       frame={frame}
       markRef={markRef}
+      marks={marks}
       onChangeAnswer={onChangeAnswer}
       palette={palette}
+      pictureRuns={pictureRuns}
       quoteRef={quoteRef}
       renderText={renderText}
       sourceLine={sourceLine}

@@ -420,6 +420,17 @@ type Anchor struct {
 	Version    int     `json:"version"`
 	Quote      string  `json:"quote"`
 	Orphaned   bool    `json:"orphaned"`
+	// BlockDeleted is whether the block the anchor names has left its document: set by the two
+	// reads that answer it, an issue's comment page and one comment's read
+	// (api.anchorBlockDeletedOf), and nil, so absent, on every other answer, on every event and
+	// in the stored row.
+	BlockDeleted *bool `json:"block_deleted,omitempty"`
+	// QuoteTree is the ProseMirror tree Quote is shown as: set on a copy by a comment, ask or
+	// Inbox thread read requested with `Dispatch-Trees: 1` (api.withAnchorQuoteTree).
+	// Every other answer, event and stored row leaves it nil and absent.
+	// It is a pointer so anchors still compare with ==, which the anchor refresh reads to
+	// distinguish a moved anchor from one that stands (docs/anchor_refresh.go).
+	QuoteTree *DisplayTree `json:"quote_tree,omitempty"`
 }
 
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
@@ -3434,7 +3445,8 @@ type MyReplyRow struct {
 	UnreadCount int `json:"unread_count"`
 	// UnreadReplyIDs are an Agent row's unread session replies, which the Inbox marks read by id.
 	UnreadReplyIDs []string `json:"unread_reply_ids,omitzero"`
-	// Anchor is the document mark the thread's root is anchored to, when it has one.
+	// Anchor is the document mark of the thread's root, when it has one.
+	// Its quote carries QuoteTree only when the caller requested display trees.
 	Anchor *Anchor `json:"anchor,omitempty"`
 	// Session is the agent session an Agent row's thread was sent to.
 	Session *MyReplySession `json:"session,omitempty"`

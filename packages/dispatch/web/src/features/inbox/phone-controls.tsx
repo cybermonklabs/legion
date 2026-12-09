@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
+import { flushSync } from "react-dom";
 
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 
@@ -33,6 +34,40 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
     >
       <path d={PHONE_SHAPES[shape]} />
     </svg>
+  );
+}
+
+/** The open search of a phone bar, the Inbox's (`PhoneInboxBar`) and Threads'
+ *  (`ThreadChoices.tsx`'s `ThreadsPhoneBar`): the search box (`searchBox`) in the bar's name
+ *  place, then the control that closes it (`closeLabel`). Its press closes the search
+ *  (`onCloseSearch`) at once, so the bar's search control is drawn again, and gives the focus
+ *  back to that control (`searchButton`). */
+export function PhoneSearchOpen({
+  closeLabel,
+  onCloseSearch,
+  searchBox,
+  searchButton,
+}: {
+  closeLabel: string;
+  onCloseSearch: () => void;
+  searchBox: ReactNode;
+  searchButton: RefObject<HTMLButtonElement | null>;
+}): ReactNode {
+  return (
+    <>
+      <div className="flex min-w-0 flex-1">{searchBox}</div>
+      <button
+        aria-label={closeLabel}
+        className={phoneControl}
+        onClick={() => {
+          flushSync(onCloseSearch);
+          searchButton.current?.focus();
+        }}
+        type="button"
+      >
+        <PhoneShape shape="close" />
+      </button>
+    </>
   );
 }
 

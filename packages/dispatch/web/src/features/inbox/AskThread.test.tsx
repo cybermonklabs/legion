@@ -8,10 +8,12 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { recordCommits } from "../../__tests__/commits";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
 import { setReplyDraft } from "./reply-drafts";
@@ -340,6 +342,55 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
       );
     } finally {
       view.unmount();
+    }
+  }
+});
+
+/** Four pictures of one paragraph, one under the other in their source: a run (content REC-19). */
+const PICTURE_RUN = pictureRun(["one", "two", "three", "four"]);
+
+// dispatch://INFRA-6935, content O2: a reply's run of pictures stands each under the last unless
+// the card's host asks for runs side by side, which only Threads' opened record does.
+test("a reply's run of pictures stands each under the last, and in rows where the thread is asked for runs side by side", async () => {
+  const cases: [PictureRuns | undefined, string[][]][] = [
+    [undefined, []],
+    ["side-by-side", [["one.png", "two.png", "three.png", "four.png"]]],
+  ];
+  for (const [pictureRuns, runs] of cases) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(askThreadQuery(answeredAsk.id).queryKey, {
+      ...read,
+      replies: [{ ...reply, body: PICTURE_RUN }],
+    });
+    const Page = (): ReactNode => {
+      const thread = useQuery(askThreadQuery(answeredAsk.id));
+      return (
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          pictureRuns={pictureRuns}
+          showComposer={false}
+          thread={thread}
+        />
+      );
+    };
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Page />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const row = view.container.querySelector("[data-reply]");
+      if (row === null) throw new Error("the thread drew no reply");
+      await waitFor(() => expect(row.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4));
+      expect(runsIn(row)).toEqual(runs);
+    } finally {
+      view.unmount();
+      client.clear();
     }
   }
 });

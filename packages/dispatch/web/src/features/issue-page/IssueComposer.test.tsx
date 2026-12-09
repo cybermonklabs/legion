@@ -1699,7 +1699,7 @@ test("a comment on a statement sent again from a box mounted over its refused se
   const scrolled = stub(spyOn(window, "scrollBy").mockImplementation(() => {}));
   stub(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this instanceof HTMLElement && this.dataset.nodeId === "spec#b-r1"
+      return this.getAttribute("data-node-id") === "spec#b-r1"
         ? new DOMRect(0, 2000, 800, 24)
         : new DOMRect();
     })

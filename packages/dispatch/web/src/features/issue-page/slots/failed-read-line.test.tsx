@@ -492,6 +492,9 @@ test("the chord that opens a view with no row reaches its failed read's Retry fr
 // box is given, 100 px above the screen, and every other box is empty.
 test("the chord that opens a view with no row brings its failed read's Retry on screen in the next frame", async () => {
   const user = userEvent.setup();
+  // On `Element.prototype`, which owns the method (docs/testing.md): a restored spy on
+  // `HTMLElement.prototype` leaves an own copy there, which hides every later spy on `Element`'s,
+  // as the inline failure's case below makes.
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -755,5 +758,55 @@ test("a view that draws its rows in the commit its page mounts in takes back the
     ).toBe(page.container.querySelector(TAB_STOP_ROW));
   } finally {
     page.unmount();
+  }
+});
+
+test("the opt-in inline failure keeps Retry in the text flow, at the line edge when wrapped, without changing its busy or focus behavior", async () => {
+  let wrapped = true;
+  const original = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.hasAttribute("data-failed-read")) return new DOMRect(10, 0, 300, 56);
+    if (this.tagName === "BUTTON" && this.closest("[data-failed-read]")) {
+      return new DOMRect(wrapped ? 18 : 190, wrapped ? 28 : 0, 60, 28);
+    }
+    return original.call(this);
+  });
+  let asks = 0;
+  const line = (inlineAction: boolean, retrying = false, failure = 1) => (
+    <FailedReadLine
+      failure={failure}
+      inlineAction={inlineAction}
+      message="Could not read the threads with new replies to you."
+      onRetry={() => {
+        asks += 1;
+      }}
+      retrying={retrying}
+    />
+  );
+  const view = render(line(false));
+  const user = userEvent.setup();
+  try {
+    view.rerender(line(true));
+    const alert = view.getByRole("alert");
+    const retry = view.getByRole("button", { name: "Retry" });
+    expect(retry.style.translate).toBe("-8px");
+    await user.click(retry);
+    expect(asks).toBe(1);
+    view.rerender(line(true, true));
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    expect(retry).toHaveFocus();
+    await user.click(retry);
+    expect(asks).toBe(1);
+    wrapped = false;
+    view.rerender(line(true, false, 2));
+    expect(retry.style.translate).toBe("");
+    expect(view.getByRole("button", { name: "Retry" })).toBe(retry);
+    expect(view.getByRole("alert")).not.toBe(alert);
+    expect(retry).toHaveFocus();
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
   }
 });

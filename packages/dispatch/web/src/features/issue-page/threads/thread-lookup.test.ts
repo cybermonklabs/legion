@@ -6,9 +6,10 @@ import { createElement, type ReactNode } from "react";
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
+import { issueMessagesQuery } from "../../../api/queries";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
 import type { AskRead, CommentRead, MessageRead } from "../../../api/types";
-import { askQuery, useReferenceQuery } from "../../refs/reference-target";
+import { useReferenceQuery } from "../../refs/reference-target";
 import askBody from "./fixtures/ask.json";
 import ask404Body from "./fixtures/ask-404.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -17,6 +18,7 @@ import commentQuoteReplyBody from "./fixtures/comment-quote-reply.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import message404Body from "./fixtures/message-404.json";
 import messageRootBody from "./fixtures/message-root.json";
+import { askPageQuery, messagePageQuery } from "./record-reads";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
 // The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
@@ -43,6 +45,8 @@ type Route = "ask" | "comment" | "message";
 /** The three routes' reads, each answered when the row says, and the ids each was asked. */
 interface Routes {
   readonly asked: Readonly<Record<Route, string[]>>;
+  /** The page of replies each read asked for (`ReplyPageQuery`), in the order of `asked`. */
+  readonly paged: Readonly<Record<Route, unknown[]>>;
   /** Has `route` answer with `body`, or refuse with `error`, then lets the page take it. */
   readonly answer: (route: Route, outcome: { body?: unknown; error?: unknown }) => Promise<void>;
   /** Holds `route`'s next read until the row answers it again. */
@@ -64,16 +68,23 @@ function routes(): Routes {
     message: Promise.withResolvers(),
   };
   const asked: Record<Route, string[]> = { ask: [], comment: [], message: [] };
-  const getAsk = spyOn(api, "getAsk").mockImplementation(((id: string) => {
+  const paged: Record<Route, unknown[]> = { ask: [], comment: [], message: [] };
+  const getAsk = spyOn(api, "getAsk").mockImplementation(((id: string, page?: unknown) => {
     asked.ask.push(id);
+    paged.ask.push(page);
     return held.ask.promise;
   }) as unknown as typeof api.getAsk);
-  const getComment = spyOn(api, "getComment").mockImplementation(((id: string) => {
+  const getComment = spyOn(api, "getComment").mockImplementation(((id: string, page?: unknown) => {
     asked.comment.push(id);
+    paged.comment.push(page);
     return id === REPLY_TO_ID ? Promise.resolve(REPLY_TO) : held.comment.promise;
   }) as unknown as typeof api.getComment);
-  const getMessageThread = spyOn(api, "getMessageThread").mockImplementation(((id: string) => {
+  const getMessageThread = spyOn(api, "getMessageThread").mockImplementation(((
+    id: string,
+    page?: unknown
+  ) => {
     asked.message.push(id);
+    paged.message.push(page);
     return held.message.promise;
   }) as unknown as typeof api.getMessageThread);
   return {
@@ -86,6 +97,7 @@ function routes(): Routes {
       await jump(0);
     },
     asked,
+    paged,
     restore: () => {
       getAsk.mockRestore();
       getComment.mockRestore();
@@ -461,7 +473,7 @@ test("a message event's refresh reads a failed message lookup no more, and its l
   });
   await jump(0);
   expect(
-    drawnClient?.getQueryState(["issue-message", KEY, "thread", ASK_ID])?.isInvalidated,
+    drawnClient?.getQueryState(messagePageQuery(KEY, ASK_ID).queryKey)?.isInvalidated,
     "the refresh did not reach the message lookup"
   ).toBe(true);
   expect(view.result.current.kind, "the failed read went as the event refreshed it").toBe("failed");
@@ -583,9 +595,9 @@ test("a failed read is forgotten again each time a page comes to hold the id, so
 test("a failed read is forgotten once while a page holds the id, so a reference to the record reads a route that fails every time once more, and not over and over", async () => {
   jest.useFakeTimers();
   reads = routes();
-  // A reference to the ask drawn on the page (`RefLink`) reads it under the lookup's own key, and
-  // its read stays enabled once a page holds the id, where the lookup's own is not.
-  view = lookUp(KEY, ASK_ID, { held: false }, () => useReferenceQuery(askQuery(ASK_ID)));
+  // The opened record reads the ask's first page under the lookup's own key (`record-reads.ts`),
+  // and its read stays enabled once a page holds the id, where the lookup's own is not.
+  view = lookUp(KEY, ASK_ID, { held: false }, () => useReferenceQuery(askPageQuery(ASK_ID)));
   await jump(0);
   // The ask route's read stays refused with its 503 from here on, so every read of it fails.
   await failOn(reads, "ask");
@@ -622,4 +634,54 @@ test("a route that loses its connection draws the failed read with Retry", async
   });
   await tick(2_000);
   expect(view.result.current.kind).toBe("failed");
+});
+
+test("each lookup reads its thread's newest 200 replies alone, never the whole thread (S10)", async () => {
+  jest.useFakeTimers();
+  reads = routes();
+  view = lookUp(KEY, ASK_ID);
+  await jump(0);
+  expect(reads.paged).toEqual({
+    ask: [{ replies_limit: 200 }],
+    comment: [{ replies_limit: 200 }],
+    message: [{ replies_limit: 200 }],
+  });
+});
+
+test("a bounded message lookup observes a late cached old quote-root without another read", async () => {
+  const [first, ...later] = ROOT.replies ?? [];
+  if (first === undefined || QUOTE_REPLY.comment.reply_block === null) {
+    throw new Error("The captures hold no reply and quote for the old-record lookup.");
+  }
+  const quoted = { ...first, reply_block: QUOTE_REPLY.comment.reply_block };
+  jest.useFakeTimers();
+  reads = routes();
+  view = lookUp(KEY, quoted.id);
+  await reads.answer("message", {
+    body: { message: ROOT.message, replies: later, replies_remaining: 1 },
+  });
+  await reads.answer("ask", { error: ASK_404() });
+  await reads.answer("comment", { error: COMMENT_404() });
+  expect(view.result.current.kind).toBe("missing");
+  await act(async () => {
+    drawnClient?.setQueryData(issueMessagesQuery(KEY).queryKey, [
+      { message: ROOT.message, replies: [quoted, ...later] },
+    ]);
+  });
+  await jump(0);
+  expect(recordOf(view.result.current)).toBe(quoted.id);
+  const lookup = view.result.current;
+  if (lookup.kind !== "found") throw new Error("The cache update did not supply the quote record.");
+  expect(lookup.record.onText).toBe(true);
+  expect(lookup.record.replies.map((reply) => reply.id)).toEqual(later.map((reply) => reply.id));
+  expect(reads.asked).toEqual({
+    ask: [quoted.id],
+    comment: [quoted.id],
+    message: [quoted.id],
+  });
+  expect(reads.paged).toEqual({
+    ask: [{ replies_limit: 200 }],
+    comment: [{ replies_limit: 200 }],
+    message: [{ replies_limit: 200 }],
+  });
 });

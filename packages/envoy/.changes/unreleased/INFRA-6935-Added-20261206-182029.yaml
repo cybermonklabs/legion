@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Comment and ask responses requested with `Dispatch-Trees: 1` carry `anchor.quote_tree` for a
+  nonempty anchor quote, read in the latest mode a document's text is read in. Comment and message
+  responses also carry `reply_block.quote_tree` for the words a reply quotes of a block, read in
+  the mode of the post that holds the block. This includes lists, thread pages, single-item reads
+  and their `/api/v2` equivalents. Inbox thread rows (`GET /api/v1/me/replies` and
+  `GET /api/v2/me/threads`) carry `anchor.quote_tree` for an anchored thread root too. Both fields
+  use the request's existing batched tree reader, with no extra request. An anchor is copied only
+  when its quote needs a tree. Without the header, the response keeps its existing bytes and key
+  order. Stored rows and every event are unchanged.
+  A live post deletion clears a removed anchor quote's tree and a deleted reply block's quote,
+  occurrence and trees from the browser cache, even if its next read fails. Document quotes the
+  deletion leaves valid keep their anchors and trees.
+time: 2026-12-06T18:20:29Z
+custom:
+    Issue: INFRA-6935

@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import type { PictureRuns } from "./DispatchPicture";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -168,6 +169,10 @@ interface MarkdownBodyProps {
    *  field once for every block of it. */
   markdown: string;
   onRendered?: () => void;
+  /** How the `block` variant draws a run of pictures (`PictureRuns`): `stacked`, the default,
+   *  each under the last, or `side-by-side`, in rows, which Threads' records pass
+   *  (dispatch://INFRA-6935, content REC-19 and O3). */
+  pictureRuns?: PictureRuns;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
@@ -215,8 +220,10 @@ interface MarkdownBodyProps {
  * A picture whose address is a Dispatch artifact (`![shot.png](dispatch://…@v1)`, what a pasted
  * picture is written as, or the same without `@vN` for its latest version) shows through
  * `DispatchPicture`: at its own size scaled down to the column, opening at full size on a click,
- * in `block`; as a thumbnail beside its caption in `inline`. A picture on another website renders
- * as Proof renders it.
+ * in `block`; as a thumbnail beside its caption in `inline`. A run of them - two or more in one
+ * paragraph with nothing but line breaks between them - stands each under the last, or in rows
+ * where the host passes `pictureRuns="side-by-side"`. A picture on another website renders as
+ * Proof renders it.
  *
  * Once the schema and Proof's headless engine are loaded (the first body on the page loads
  * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
@@ -270,6 +277,7 @@ function PaintedBody({
   elementTiming,
   markdown,
   onRendered,
+  pictureRuns,
   preservePaintedNodes = false,
   referenceText = markdown,
   softBreaks = "space",
@@ -302,6 +310,7 @@ function PaintedBody({
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
+      pictureRuns,
       onRendered,
       ...sliceOptions,
       rawHtml: "text",

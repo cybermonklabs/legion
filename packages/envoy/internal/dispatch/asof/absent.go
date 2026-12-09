@@ -22,6 +22,9 @@ const (
 	reasonLiveness = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	// G
 	reasonGraph = "This field comes from the reference graph now. The graph keeps no history."
+	// G, for whether the block an anchor names is gone: the blocks are the graph's block nodes,
+	// which the block index states for each document's latest indexed version alone.
+	reasonAnchorBlockDeleted = "This field comes from the block index now. The block index keeps only the blocks of each document's latest indexed version."
 	// M
 	reasonComponents = "This field comes from the present component model. The model keeps no history."
 	// E
@@ -97,14 +100,15 @@ const (
 // latest review and its source where the fill at boot pinned the review with no event
 // (documentFields), the place of an anchored block, and of the blocks that the text route gives,
 // the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), whether a result of a check that reads the program's current deploy counts
-// (not_counted, reasonCurrentDeploy), and the rewrite of each ask (askFields, reasonRewrite). The
-// list's snippet tree of a search result is here for an ask hit alone, whose wording at the cut no
-// record may give (searchFields): a past-time search draws every other snippet tree from the
-// headline of the text at the cut. A route that the plan lists with no field has an empty list. A
-// past-time answer names a member in the Dispatch-As-Of-Absent header only when it leaves that
-// member out, and it names only members this table holds for its route (WriteHeaders, which tests
-// check with ValidAbsent).
+// too (blockFields), whether the block a comment's anchor names is gone (reasonAnchorBlockDeleted),
+// whether a result of a check that reads the program's current deploy counts (not_counted,
+// reasonCurrentDeploy), and the rewrite of each ask (askFields, reasonRewrite). The list's snippet
+// tree of a search result is here for an ask hit alone, whose wording at the cut no record may
+// give (searchFields): a past-time search draws every other snippet tree from the headline of
+// the text at the cut. A route that the plan lists with no field has an empty list. A past-time
+// answer names a member in the Dispatch-As-Of-Absent header only when it leaves that member out,
+// and it names only members this table holds for its route (WriteHeaders, which tests check with
+// ValidAbsent).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
@@ -150,6 +154,7 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/artifacts/{id}/comments": commentFields("/*"),
 	"GET /api/v1/comments/{id}": slices.Concat(commentFields("/comment"), commentFields("/replies/*"), []AbsentField{
 		{"/comment/anchor_block", reasonAnchorBlock},
+		{"/comment/anchor/block_deleted", reasonAnchorBlockDeleted},
 	}),
 	"GET /api/v1/comments/{id}/history":      {},
 	"GET /api/v1/messages/{id}/history":      {},

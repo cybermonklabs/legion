@@ -90,12 +90,15 @@ interface Walk {
 /** How many steps a walk follows from where it started: each slot followed into the component it
  *  is handed to, each registered function or render prop followed into the function a caller
  *  wrote for it, and each helper, local or parameter followed to where it is drawn, is one step.
- *  A place more steps away is unread, so the census fails closed there. Eight: the Inbox's thread
+ *  A place more steps away is unread, so the census fails closed there. Nine: the Inbox's thread
  *  column draws its document inside the ask's card (`inbox/ThreadPane.tsx` hands `DocumentPane`
  *  the card its host draws around it, which hands the document on to `AskBody`, and the card
- *  hands the box the reader answers in to the thread), which is eight steps from the margin
- *  composer of that document up to the routes. */
-const MAX_DEPTH = 8;
+ *  hands the box the reader answers in to the thread). From a comment thread that column draws
+ *  in its document's slot (`ThreadPane`'s `anchoredThread`), the walk steps through
+ *  `ThreadDocumentBody`, `DocumentPane` and its opened document into the card a host draws
+ *  around it (`ReadingPane`'s `DecisionBody`), then through `AskCard`'s props to
+ *  `AskCardContent`, the body's `documentPanel`, and the body's `held` and `rest`: nine steps. */
+const MAX_DEPTH = 9;
 
 export function containsReturn(node: ts.Node): boolean {
   let found = false;

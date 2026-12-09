@@ -546,7 +546,7 @@ a {
   --color-page-mark: #efedea; /* page-mark */
   --color-page-guide: #e7e5e4; /* page-guide */
   --color-page-bullet: #a8a29e; /* page-bullet */
-  --color-page-question: #2563eb; /* page-question */
+  --color-page-question: #1447e6; /* page-question */
   --color-page-question-tint: #eff6ff; /* page-question-tint */
   --color-page-person: #1c1917; /* page-ink */
   --color-page-person-tint: #f6eedf; /* page-person-tint */
@@ -567,7 +567,7 @@ a {
   --color-page-issue: #44403c; /* page-issue */
   --color-page-waiting: #ea580c; /* page-waiting */
   --color-page-waiting-tint: #fff7ed; /* page-waiting-tint */
-  --color-page-waiting-text: #c2410c; /* page-waiting-text */
+  --color-page-waiting-text: #9f2d00; /* page-waiting-text */
   --color-page-passed: #15803d; /* page-passed */
   --color-page-failed: #b91c1c; /* page-failed */
   --color-page-not-run: #6b7280; /* page-not-run */

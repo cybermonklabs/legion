@@ -46,6 +46,7 @@ import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { AgentName } from "../refs/AgentName";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -166,6 +167,11 @@ export interface AskBodyProps {
    *  every element of the body in the page's colours (dispatch://INFRA-3940 R13). The other
    *  hosts hand none, so every other surface draws the elements it always drew. */
   palette?: AskPalette;
+  /** How a run of pictures in the question stands, open or settled (`AskText`'s `pictureRuns`):
+   *  each under the last where unset, as every surface draws it, or `side-by-side`, in rows,
+   *  which the card hands for Threads' opened record (`AskCardProps.pictureRuns`,
+   *  dispatch://INFRA-6935, content O2). */
+  pictureRuns?: PictureRuns;
   /** Where the caller's texts around the body quote to (`threads/quote-reply.ts`): `answer` names
    *  the body's answer box, which takes a quote handed
    *  under that name (`quoteInto`) - of a reply in the open ask's thread the caller draws - as it
@@ -286,6 +292,7 @@ export function AskBody({
   onAnswered,
   owner,
   palette = "main",
+  pictureRuns,
   questionTestId,
   recipients,
   record,
@@ -806,8 +813,10 @@ export function AskBody({
           edits={edits}
           frame={frame}
           markRef={markRecord}
+          marks={marks}
           onChangeAnswer={canChangeAnswer && record === undefined ? startChanging : undefined}
           palette={palette}
+          pictureRuns={pictureRuns}
           quoteRef={quote?.record}
           renderText={renderText}
           sourceLine={framed ? sourceLine : undefined}
@@ -1108,6 +1117,7 @@ export function AskBody({
         >
           {renderText({
             markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+            pictureRuns,
             source,
             surface: "ask-card-question",
             tree:

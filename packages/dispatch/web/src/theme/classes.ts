@@ -1264,7 +1264,17 @@ registerText(
   pageColor("page-child-text"),
   pageColor("page-paper")
 );
-for (const kind of ["page-statement", "page-decision", "page-child-text", "page-failed"] as const) {
+// Words in a kind's colour on the mark grey, among them a Threads row's unread mark and a state
+// that waits on the reader, on a row under the pointer (`pageRowHoverBg`) and on the open row
+// (`pageMarkBg`).
+for (const kind of [
+  "page-statement",
+  "page-decision",
+  "page-child-text",
+  "page-failed",
+  "page-question",
+  "page-waiting-text",
+] as const) {
   registerText(`${kind} text on page-mark`, pageColor(kind), pageColor("page-mark"));
 }
 // A bullet and a waiting dot are shapes beside the words that name them (WCAG 1.4.11).

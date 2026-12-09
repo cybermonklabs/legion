@@ -33,6 +33,7 @@ import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priori
 import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
 import { useAgentText } from "../refs/AgentName";
 import type { InboxGroupBy } from "../refs/routes";
+import { ASK_KIND_GLYPHS } from "./ask-decision";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
 
@@ -42,13 +43,11 @@ import type { InboxRowType } from "./list-row";
  *  mark is the row's own to wear. */
 export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
-/** One character per kind, in place of the word the row used to spend a badge on. The ask
- *  card's head draws its kind with the same glyph (`AskFrameHead`'s `KindMark`). */
-export const TYPE_GLYPHS: Record<InboxRowType, string> = {
+/** One character per kind, in place of the word the row used to spend a badge on: an ask's the
+ *  card's own (`ASK_KIND_GLYPHS`). */
+const TYPE_GLYPHS: Record<InboxRowType, string> = {
+  ...ASK_KIND_GLYPHS,
   agent: "✦",
-  approval: "✓",
-  decision: "◆",
-  question: "?",
   reply: "↩",
 };
 

@@ -21,6 +21,7 @@ import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
+import { fullReferenceParts, ReferenceStyleContext } from "./reference-style";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
@@ -164,6 +165,16 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
+  const style = useContext(ReferenceStyleContext);
+  const full =
+    style === "full" && reads !== "words" && reads !== "mention" && !missing
+      ? fullReferenceParts(route, title)
+      : undefined;
+  const owner = useReferenceTarget(
+    full === undefined || !("key" in route) ? undefined : { key: route.key, kind: "issue" },
+    { text: false }
+  );
+  const fullStatus = status ?? owner.status;
   // A link whose words its author wrote keeps them, so it reads no label and makes none of the
   // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
   // a post as its citation only where its words are its address.
@@ -215,7 +226,7 @@ export function RefLink({
           : label.text === undefined
             ? undefined
             : drawnName(label.text, label.deleted);
-  const issueLabel = issue?.label;
+  const issueLabel = full === undefined ? issue?.label : `${full.key}${full.join}${full.name}`;
   useLayoutEffect(() => {
     if (anchor === undefined || issueLabel === undefined) {
       return;
@@ -223,6 +234,17 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueLabel]);
+  if (full !== undefined && fullStatus !== undefined && !wordsKept) {
+    return (
+      <>
+        <span className="whitespace-nowrap">
+          <StatusGlyph status={fullStatus} /> {full.key}
+          {full.join.replaceAll(" ", "\u00a0")}
+        </span>
+        {full.name}
+      </>
+    );
+  }
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (

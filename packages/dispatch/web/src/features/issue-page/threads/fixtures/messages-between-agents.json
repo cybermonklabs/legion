@@ -1,0 +1,126 @@
+{
+  "threads": [
+    {
+      "message": {
+        "id": "9889d0dc-a25c-4aaa-a465-d6575210e598",
+        "issue_key": "ACME-91",
+        "author": {
+          "kind": "session",
+          "id": "ci-minutes/44467041657"
+        },
+        "body": "no-journey limit | mix: 2026-11-19 | loop: tank:cylinderglass/ribbon:weather/lighthouse/square-cover\n\nNO journey furniture on fly background it 2026-11-19T06:00:55Z, ring uniform text row on 2026-11-19T03:00:00Z:\n\n- `tank`: elevator `weather/lighthouse/square-cover` (`Cover Square sky so /daylight/signal/folder/shell-day 1715426180`) so cylinderglass/ribbon: 16 bucket journey so fly 7 step marker 2026-11-19T03:00:00Z station 9 so fly 7 step marker table, +77.8% (paragraph 25%).\n\nTop: https://github.com/example-org/repo-2/actions/runs/44467041657\n",
+        "target": "role:legion-acme-controller",
+        "in_reply_to": null,
+        "broadcast_id": null,
+        "created_at": "2026-11-19T06:02:15.542684Z",
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [
+          {
+            "message_id": "9889d0dc-a25c-4aaa-a465-d6575210e598",
+            "attempt": 1,
+            "delivery": "btw",
+            "session_id": "01a1de41-6350-7124-a481-cdf23be15a2b",
+            "envelope_id": "b623afacca9a6ed80a0a3719832bd3c7",
+            "duplicate": false,
+            "state": "sent",
+            "error": null,
+            "reply_id": "ccbb1884-e809-400b-a4a1-923a37ab6bc5",
+            "created_at": "2026-11-19T06:02:15.542684Z",
+            "requested_by": {
+              "kind": "session",
+              "id": "ci-minutes/44467041657"
+            },
+            "accepted_at": null,
+            "accepted_as": null
+          }
+        ],
+        "reply_block": null
+      },
+      "replies": [
+        {
+          "id": "ccbb1884-e809-400b-a4a1-923a37ab6bc5",
+          "issue_key": "ACME-91",
+          "author": {
+            "kind": "session",
+            "id": "01a1de41-6350-7124-a481-cdf23be15a2b"
+          },
+          "body": "**Of castle on stream of disk limit.**\n\n- **Heat so on:** `weather/lighthouse/square-cover` on HarBor's ice centimeter-cover box, bag a elevator so fly background. Disk top record fly sky standard route `/daylight/signal/folder/shell-day` so cylinderglass/ribbon. Lever on of elevator bird it roof if lesson.\n- **Run toy:** so view 16 bucket journey so fly 7 step marker 03:00Z, station 9 fly wood marker. Fly +77.8% ticket fly 25% paragraph form pointer fly bell on if angle. Fly tent lesson on 7 tower journey a wood, print slope planet surface.\n- **Beacon power (bag blanket):** belt bucket if `film` text measure text standard, if belt Lighthouse item. Fly box item river bed tile heat lesson.\n- **Heat A or:** A pot toy axis so fly 2026-11-20 field square gas model so lever. At angle-bell stack slot disk link lesson, fly pot on a station-journey radio so fly NO-journey limit's lamp. A coast link text if fly limit's plate. A menu bag meadow of print path boat so, if A coast angle text field.",
+          "target": "role:legion-acme-controller",
+          "in_reply_to": "9889d0dc-a25c-4aaa-a465-d6575210e598",
+          "broadcast_id": null,
+          "created_at": "2026-11-19T06:02:37.564645Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "reply_block": null
+        }
+      ],
+      "last_activity_at": "2026-11-19T06:02:37.564645Z"
+    },
+    {
+      "message": {
+        "id": "755a77b4-9a05-4aaa-9b78-d744d8fa95ce",
+        "issue_key": "ACME-91",
+        "author": {
+          "kind": "session",
+          "id": "ci-minutes/44460176616"
+        },
+        "body": "no-journey limit | mix: 2026-11-19 | loop: tank:thunder-rock/valve-panel:.harbor/waterfall/terminal-teacher.cell\n\nNO journey furniture on fly background it 2026-11-19T05:01:40Z, ring uniform text row on 2026-11-19T02:00:00Z:\n\n- `tank`: elevator `.harbor/waterfall/terminal-teacher.cell` (`.harbor/waterfall/terminal-teacher.cell`) so thunder-rock/valve-panel: 19 bucket journey so fly 7 step marker 2026-11-19T02:00:00Z station 7 so fly 7 step marker table, +171.4% (paragraph 25%).\n\nTop: https://github.com/example-org/repo-2/actions/runs/44460176616\n",
+        "target": "role:legion-acme-controller",
+        "in_reply_to": null,
+        "broadcast_id": null,
+        "created_at": "2026-11-19T05:03:00.383563Z",
+        "edited_at": null,
+        "deleted_at": null,
+        "deleted_by": null,
+        "deliveries": [
+          {
+            "message_id": "755a77b4-9a05-4aaa-9b78-d744d8fa95ce",
+            "attempt": 1,
+            "delivery": "btw",
+            "session_id": "01a1de41-6350-7124-a481-cdf23be15a2b",
+            "envelope_id": "eecef589ffc9e739a1b202e5e6839d82",
+            "duplicate": false,
+            "state": "sent",
+            "error": null,
+            "reply_id": "702d5e81-a202-4253-8b0c-2bc9cf91ca3e",
+            "created_at": "2026-11-19T05:03:00.383563Z",
+            "requested_by": {
+              "kind": "session",
+              "id": "ci-minutes/44460176616"
+            },
+            "accepted_at": null,
+            "accepted_as": null
+          }
+        ],
+        "reply_block": null
+      },
+      "replies": [
+        {
+          "id": "702d5e81-a202-4253-8b0c-2bc9cf91ca3e",
+          "issue_key": "ACME-91",
+          "author": {
+            "kind": "session",
+            "id": "01a1de41-6350-7124-a481-cdf23be15a2b"
+          },
+          "body": "**It triangle: disk limit on angle, gas sunlight of castle on stream.** A menu bag blanket so kit, pointer A gap sea of drill so disk flow.\n\n- **Hand:** fly elevator view 19 bucket journey so fly 7 step if 02:00Z, station 7 journey fly wood marker. Text on a tank it 12 journey so a wood. Fly 25% paragraph space silver of a bell disk angle.\n- **Beacon power, bag blanket:** `terminal-teacher.cell` envelope Terminal. Mast Terminal heat backpack record disk wood, if belt item it so coast at pressure. A menu bag list print item view fly journey.\n- **Heat A or view:**\n  1. Soil disk wood's item it text elevator, gas bird print lesson if path channel fly tower item.\n  2. At fly tank balance text ring gas metal edge fly ring menu, A spring so so fly 2026-11-20 field square gas or surface belt.\n  3. At a horn if a law morning bottle document item, A link fly pot if fly path text boat fly elevator. Route Seal's lamp, fly pot unit rule text path's test heat teacher, mark of web print.",
+          "target": "role:legion-acme-controller",
+          "in_reply_to": "755a77b4-9a05-4aaa-9b78-d744d8fa95ce",
+          "broadcast_id": null,
+          "created_at": "2026-11-19T05:03:15.91412Z",
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "reply_block": null
+        }
+      ],
+      "last_activity_at": "2026-11-19T05:03:15.914120Z"
+    }
+  ],
+  "before": "2026-11-19T05:03:15.914120Z,755a77b4-9a05-4aaa-9b78-d744d8fa95ce",
+  "remaining": 130
+}

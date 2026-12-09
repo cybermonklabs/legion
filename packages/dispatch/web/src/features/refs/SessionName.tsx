@@ -463,6 +463,16 @@ function shownNameOf(
   );
 }
 
+/** A resolved name without a link, state mark or registry read. Cache-only bylines and chooser
+ *  labels use the session name's existing key-tail layout, keeping the name's text unchanged. */
+export function AgentNameText({ name }: { readonly name: string }): ReactNode {
+  return (
+    <span className="[overflow-wrap:break-word]">
+      {shownNameOf(name, splitKeyTail(name), undefined, false, false, false, undefined)}
+    </span>
+  );
+}
+
 export function SessionAgentName({
   className,
   inline,

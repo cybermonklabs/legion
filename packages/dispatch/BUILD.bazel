@@ -116,7 +116,7 @@ bun_test(
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(["e2e/__tests__/**/*.test.ts"]),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
@@ -142,6 +142,26 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the Threads preview judge's test
+# against stand-ins (`bun test --randomize --timeout 60000
+# packages/dispatch/e2e/acceptance/threads-look.test.ts` from the repository root). No browser
+# runs; the judge imports only types of @legion/contracts, which Bun erases at runtime, so this
+# target runs with no install.
+bun_test(
+    name = "bun_test_threads_look",
+    srcs = ["e2e/acceptance/threads-look.test.ts"],
+    bun_args = [
+        "--randomize",
+        "--timeout",
+        "60000",
+        "packages/dispatch/e2e/acceptance/threads-look.test.ts",
+    ],
+    data = ["e2e/acceptance/threads-look-judge.ts"],
+    directory = "",
+    install = False,
+    script = None,
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run

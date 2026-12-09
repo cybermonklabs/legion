@@ -38,6 +38,7 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -45,7 +46,7 @@ import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
-import { EarlierReplies } from "../threads/EarlierReplies";
+import { type EarlierPages, EarlierReplies } from "../threads/EarlierReplies";
 import {
   type QuoteRef,
   useFieldTextarea,
@@ -94,6 +95,7 @@ function AskReply({
   current = false,
   markRef,
   owner,
+  pictureRuns,
   threadOn,
   unread = false,
 }: {
@@ -103,6 +105,8 @@ function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  /** How a run of pictures in the reply's words stands (`AskThreadProps.pictureRuns`). */
+  pictureRuns?: PictureRuns;
   /** What the thread is on, which this reply's head names after its author (`ThreadOn`). */
   threadOn?: OpenAskOwner | null;
   /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
@@ -175,6 +179,7 @@ function AskReply({
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
+          pictureRuns={pictureRuns}
           source={textSourceOf("comment", comment.id, comment.issue_key)}
           surface="ask-thread-reply"
           tree={comment.body_tree}
@@ -196,6 +201,13 @@ interface ReplyPress extends AskPress {
 /** AskCard owns the `["ask-thread", ask.id]` query, initializing it from an Inbox row when
  *  available; every card renders the shared thread without a duplicate read. */
 export type AskThreadQuery = UseQueryResult<AskRead, Error>;
+
+/** The earlier pages of a thread read a page at a time (`AskCardProps.repliesPage`;
+ *  dispatch://INFRA-6935, S10): the replies the reader's presses have read, oldest first, each
+ *  older than every reply `thread` holds, and how many stand before them (`EarlierPages`). */
+export interface AskThreadEarlier extends EarlierPages {
+  readonly replies: readonly CommentWithTrees[];
+}
 
 /** The draft a file pasted or dropped into a reply joins: the ask's (`reply-drafts.ts`), with
  *  whether the ask took a reply as a settled ask at the paste, which the text it adds records
@@ -611,6 +623,11 @@ export interface AskThreadProps {
   /** The project document that owns an ask with no issue, so each reply can name its own
    *  `dispatch://` reference (`AskReply`, `itemRoute`). */
   owner?: DocumentOwner;
+  /** How a run of pictures in a reply's words stands (`MarkdownBody`'s `pictureRuns`): each
+   *  under the last where unset, as every host draws it, or `side-by-side`, in rows, which the
+   *  card hands for Threads' opened record (`AskCardProps.pictureRuns`, dispatch://INFRA-6935,
+   *  content O2). */
+  pictureRuns?: PictureRuns;
   /** Whether the card's host pins what answers the ask at the foot of its column, in view while
    *  the document the card holds scrolls above it (the design's Part 4, 9.6 row 4): with no
    *  reply the box and the controls stand there, and with replies the jump to them does, until
@@ -631,6 +648,11 @@ export interface AskThreadProps {
   unread?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
+  /** The earlier pages of a thread the card reads a page at a time (`AskThreadEarlier`): their
+   *  replies stand before the ones `thread` holds, the head counts every reply, and the fold
+   *  names every earlier reply, read or not. Absent, `thread` holds every reply, as on every host
+   *  but Threads' opened record. */
+  earlier?: AskThreadEarlier;
 }
 
 /**
@@ -658,15 +680,20 @@ export function AskThread({
   markNewest,
   currentReplyId,
   owner,
+  pictureRuns,
   pinAnswer = false,
   order,
   onOrderChange,
   quote,
   unread,
   threadOn,
+  earlier,
 }: AskThreadProps): ReactNode {
   const tooltips = useTooltips();
-  const replies = thread.data?.replies ?? [];
+  const replies =
+    earlier === undefined
+      ? (thread.data?.replies ?? [])
+      : [...earlier.replies, ...(thread.data?.replies ?? [])];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
@@ -690,6 +717,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            pictureRuns={pictureRuns}
             threadOn={threadOn}
             unread={unread?.has(comment.id) ?? false}
           />
@@ -701,6 +729,7 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
+      earlier={earlier}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
@@ -711,6 +740,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              pictureRuns={pictureRuns}
               threadOn={threadOn}
               unread={unread?.has(comment.id) ?? false}
             />
@@ -858,7 +888,11 @@ export function AskThread({
       {/* The one thread head every thread of the app draws (`threads/ThreadHead.tsx`): a reply
           thread and an agent message thread in the Inbox draw this same one (the design's Part
           2, 10.3 row 2). */}
-      <ThreadHead count={replies.length} onOrderChange={onOrderChange} order={order} />
+      <ThreadHead
+        count={replies.length + (earlier?.count ?? 0)}
+        onOrderChange={onOrderChange}
+        order={order}
+      />
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}

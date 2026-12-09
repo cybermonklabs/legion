@@ -1,12 +1,13 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { DeclineAskInput, ReplyPageQuery, WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
   AskRead,
   Comment,
+  CommentWithTrees,
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
@@ -27,14 +28,17 @@ import {
   getAskThread,
   rewriteAsk,
 } from "../ask-body/ask-writes";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
+import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { useEarlierReplyPages } from "../threads/reply-pages";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { AskThread, type AskThreadEarlier, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -72,7 +76,7 @@ export interface AskCardProps {
   answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
   declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string, page?: ReplyPageQuery) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -129,11 +133,26 @@ export interface AskCardProps {
   /** The test id on the question's own words (`AskBodyProps.questionTestId`): the Inbox's
    *  reading column marks an approval request's question. */
   questionTestId?: string;
+  /** How a run of pictures stands in the ask's words - its question, open, answered or
+   *  resolved, and its replies (`MarkdownBody`'s `pictureRuns`): each under the last where
+   *  unset, as every host of today draws it, or `side-by-side`, in rows, which Threads' opened
+   *  record alone hands (dispatch://INFRA-6935, content REC-19 and O2). The inline thread takes
+   *  it; the collapsed one draws its replies as ever. */
+  pictureRuns?: PictureRuns;
+  /** Threads' full references. The default preserves every other host's compact references. */
+  referenceStyle?: ReferenceStyle;
   /** Done's record of the reader's answers and replies on the ask (`DoneRecord.tsx`; the panels
    *  design, 6.5), drawn between the question and the thread in every state of the card. With it
    *  the card draws neither its own Change answer nor its earlier answers' fold, which the
    *  record holds. Every other host draws none. */
   record?: ReactNode;
+  /** The page the card's thread reads its replies in (dispatch://INFRA-6935, S10; the
+   *  architect's ruling dispatch://INFRA-6935/comment/93ab8745-d00b-4586-94f0-44693e6985f2):
+   *  unset, the card reads every reply, as every host of today reads it; set, it reads the newest
+   *  `repliesPage` of them, its fold names every earlier reply, read or not, and each press of the
+   *  control over the replies not yet read reads `repliesPage` more. Threads' opened record alone
+   *  sets it, to 200 (`threads/reply-pages.ts`). */
+  repliesPage?: number;
 }
 
 /**
@@ -161,7 +180,15 @@ export interface AskCardProps {
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread.
  */
-export function AskCard({
+export function AskCard(props: AskCardProps): ReactNode {
+  return (
+    <ReferenceStyleContext.Provider value={props.referenceStyle ?? "compact"}>
+      <AskCardContent {...props} />
+    </ReferenceStyleContext.Provider>
+  );
+}
+
+function AskCardContent({
   artifactSlug,
   ask,
   owner,
@@ -189,7 +216,9 @@ export function AskCard({
   approvalAwaits,
   documentPanel,
   questionTestId,
+  pictureRuns,
   record,
+  repliesPage,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -202,9 +231,29 @@ export function AskCard({
     initiallySelected: initialSelected,
     onAnswered,
     onChangeClosed,
+    repliesPage,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
+  // The earlier pages of a paged thread, each read on the reader's press, none without
+  // `repliesPage` (`useEarlierReplyPages` reads nothing without a first page).
+  const pages = useEarlierReplyPages<CommentWithTrees>(
+    repliesPage === undefined ? undefined : threadQuery.data,
+    (before) => ({
+      queryFn: () => getThread(ask.id, { replies_before: before, replies_limit: repliesPage }),
+      queryKey: ["ask-thread", ask.id, "replies", repliesPage, before],
+      staleTime: Number.POSITIVE_INFINITY,
+    })
+  );
+  const earlier: AskThreadEarlier | undefined =
+    repliesPage === undefined
+      ? undefined
+      : {
+          count: pages.remaining,
+          onRead: pages.read,
+          reading: pages.reading,
+          replies: pages.replies,
+        };
   const [referencesOpen, setReferencesOpen] = useState(false);
   // One page can host the same ask twice (a decision block and the margin sheet), so the
   // panel each control names is this instance's.
@@ -245,11 +294,22 @@ export function AskCard({
   // The thread's newest write the card shows, which the shared thread read mark watches and
   // reads through: the newest reply, unless the record's answer came after it (an answer is a
   // write like a reply).
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
+  const firstReplies = threadQuery.data?.replies;
+  const newestReply = (firstReplies ?? []).at(-1);
   const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
   const answerIsNewest =
     recordedAnswer !== null &&
     (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  // Every reply the card holds, the earlier pages' first: one list while those pages' arrays stay
+  // the same, so the mark's own memo of it holds.
+  const earlierReplies = earlier?.replies;
+  const writes = useMemo(
+    () =>
+      earlierReplies === undefined
+        ? (firstReplies ?? undefined)
+        : [...earlierReplies, ...(firstReplies ?? [])],
+    [earlierReplies, firstReplies]
+  );
   // The mark the card makes, and with it which of the replies on screen are still unread: an
   // unread reply is never folded away. A card that marks nothing read reads nothing, so it takes
   // what its host passes, and folds by count alone where the host passes none.
@@ -258,7 +318,7 @@ export function AskCard({
     newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
-    writes: threadQuery.data?.replies ?? undefined,
+    writes,
   });
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;
@@ -358,10 +418,12 @@ export function AskCard({
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
+        earlier={earlier}
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
         order={threadOrder}
         owner={askOwner}
+        pictureRuns={pictureRuns}
         // The card that holds a document pins what answers it at the foot of its column, so a
         // reader at the top of a long document reaches it without scrolling (the design's Part
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
@@ -395,6 +457,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={askOwner}
       palette={palette}
+      pictureRuns={pictureRuns}
       questionTestId={questionTestId}
       recipients={recipients}
       record={record}

@@ -3,10 +3,13 @@
  * the contract between those rows and the Threads view, the seed, the reads that say what each row
  * expects, and the readers of what the view draws.
  *
- * The rows are written before the view exists. This file and its rows are copied alone into a
- * build of the stack base for the before-and-after run (c-before-after), so both import only
- * modules that exist there: nothing under `features/issue-page/threads/` and not the view's words
- * file. Every word and selector the rows read is a literal constant under "The contract" below.
+ * The rows were written before INFRA-5704's view existed, and Threads' reviewed design
+ * (dispatch://INFRA-6935) changed the rows whose reading it changed: the bar's switch of the four
+ * choices, pages with the shared `Pager`, one column below a 1,304 px column, the row's kind,
+ * state and authors, the record's fold, order and one box, and New thread in the bar. This file
+ * imports only modules that exist on `main`: nothing under `features/issue-page/threads/` and not
+ * the view's words file. Every word and selector it reads is a literal constant under "The
+ * contract" below.
  *
  * Each row derives what it expects from the server's records, read through the API with the reads
  * the view sends, and never from a count written here. The oracles below hold the spec's rules
@@ -17,6 +20,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AskThreadPage,
+  AskThreadRow,
   CommentThreadPage,
   DispatchEvent,
   IssueCollaborators,
@@ -32,6 +36,8 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
+import { isDecisionAsk } from "../web/src/features/inbox/ask-decision";
 import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
@@ -59,7 +65,10 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
+import { literal } from "./dashboard-support";
+import { control } from "./filters";
 import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
+import { expandedState, settledState } from "./settled";
 
 // =============================================================================================
 // The contract between these rows and the Threads view
@@ -79,7 +88,7 @@ import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
  *  whose `[data-preset-name]` reads it. Below 1280 px it starts the name of the one control's
  *  menu `radio`. The control stands right after Decisions. The view itself is a `region` (a
  *  `section` with `aria-label`) of the same name inside `[data-issue-page]`, which holds the
- *  list column and the main column. */
+ *  list column and, while a record or New thread is open, the record column. */
 export const THREADS = "Threads";
 
 /** The view's token: the address `/issues/<KEY>/threads`, and the value of the view row's count
@@ -92,9 +101,14 @@ export const THREADS_TOKEN = "threads";
  *  `Threads <N> with new replies to you`. Neither the count nor these words are drawn at 0. */
 export const NEW_REPLIES = "with new replies to you";
 
-/** The four choices (R2), each a `button` carrying `aria-pressed` and named exactly its word,
- *  inside the one element `[data-thread-choices]` above the rows, in the order of
- *  `CHOICE_ORDER`. One is pressed at a time, and All is pressed when the view opens. */
+/** The four choices (R2; dispatch://INFRA-6935, content CH-1 and CH-9): the parts of the bar's
+ *  switch, a `group` named `THREAD_LIST` whose parts are `button`s carrying `aria-pressed`, each
+ *  named its word (`choiceName`), Waiting on me's with its count after it ("Waiting on me 3")
+ *  while it counts a row, in the order of `CHOICE_ORDER`. One is pressed at a time. On a phone
+ *  the switch stands in the panel `THREAD_OPTIONS` opens, and the phone's bar names the choice that
+ *  is on (`SELECTORS.phoneChoice`). A press writes the choice into the address (`?choice=`, content
+ *  CH-5). Without an addressed record or choice, Threads selects Waiting on me once its unread
+ *  answer is nonempty, and All when it is empty (content CH-2). */
 export const CHOICES = {
   agents: "Agents",
   all: "All",
@@ -102,26 +116,41 @@ export const CHOICES = {
   waiting: "Waiting on me",
 } as const;
 
-/** The order the choices are drawn in, left to right. */
-export const CHOICE_ORDER = ["mine", "waiting", "all", "agents"] as const;
+/** The order the choices are drawn in, left to right (content CH-1). */
+export const CHOICE_ORDER = ["waiting", "mine", "all", "agents"] as const;
 
 export type Choice = (typeof CHOICE_ORDER)[number];
 
-/** The `button` under the rows, named exactly this, which opens New thread in the main column. */
+/** The accessible name of `choice`'s part of the switch: its word, and Waiting on me's count after
+ *  it while it counts a row. */
+export function choiceName(choice: Choice): RegExp {
+  return new RegExp(`^${literal(CHOICES[choice])}( \\d+)?$`);
+}
+
+/** The name of the bar's switch of the four choices (content CH-9). */
+export const THREAD_LIST = "Thread list";
+
+/** On a phone, the bar's `button` named exactly this, which opens a `dialog` of the same name
+ *  holding the switch, Filter and View (content PH-2). */
+export const THREAD_OPTIONS = "Thread options";
+
+/** The bar's one main action (content SF-1, NEW-1): a `button` named exactly this, which carries
+ *  `data-control="bar-action"` and stands in the list column, in the bar's line and in the phone's
+ *  bar alike. It opens New thread in the record column. */
 export const NEW_THREAD = "New thread";
 
-/** The control under a choice's rows while rows are left (R2): a `button` whose accessible name
- *  is `Show the next 20 · <N> left`. N is the count R3 names for All and Mine, the route's
- *  `remaining` for Agents, and the route's rows not drawn for Waiting on me. A route's next page
- *  is read when the reader presses the control, before the next 20 rows are drawn, and never
- *  earlier. No control is drawn once no row is left. */
-export const SHOW_NEXT = "Show the next 20";
-
-/** The word after the number the control above says is left. */
-export const LEFT = "left";
-
-/** The control's accessible name, with the number it reads. */
-export const SHOW_NEXT_NAME = /^Show the next 20 · (\d+) left$/;
+/** The list's pages (content PG-1 to PG-8): the shared `Pager` (`data-control="pager"`) under the
+ *  rows, `PAGE_ROWS` rows a page, each page in place of the one before it. Its count line reads
+ *  `Threads <from>–<to> of <N>`: the rows of the page shown, and N every row the choice holds,
+ *  which is the rows read and each route's `remaining` for All, Mine and Agents, and the rows of
+ *  `me/replies` for Waiting on me. "Page <p> of <q>" says where the page shown stands, and
+ *  "‹ Previous" and "Next ›" step to the page before it and after it. A route's next page is read
+ *  once the reader steps to a page that needs it, and never earlier. */
+export const PAGER_COUNT = /^Threads (\d+)–(\d+) of (\d+)$/;
+export const PAGE_LINE = /^Page (\d+) of (\d+)$/;
+export const PREVIOUS_PAGE = "‹ Previous";
+export const NEXT_PAGE = "Next ›";
+export const PAGE_ROWS = 20;
 
 /** The Legion daemon's name, wherever a row or an entry names its session
  *  (`legion-daemon:<PROJECT>`): these words, a middle dot, and the project's key (`daemonName`).
@@ -133,102 +162,168 @@ export function daemonName(project: string): string {
   return `${DAEMON_WORDS} · ${project}`;
 }
 
-/** The words of a record's kind (R7), which `[data-thread-kind]` holds whole. The kind is read
- *  from the record's root entry: the thread's root, or for a record that a reply with a quote
- *  begins, that reply. A message whose root entry targets an agent reads `Message to <agent>`:
- *  the role's token for `role:<token>`, and for `session:<id>` that session's name as the row's
- *  who-is-in-it names it. */
+/** The words of a record's kind (R7; content ROW-1, QR-1), which `[data-thread-kind]` draws and
+ *  its `title` holds whole. The kind is read from the record's root entry: the thread's root, or
+ *  for a record that a reply with a quote begins, that reply. An ask reads as the card names it:
+ *  an approval request by its `kind`, a decision where it carries `block_id` and
+ *  `block_artifact`, else a question. A message whose root entry targets an agent reads
+ *  `Message to <agent>`: the role's token for `role:<token>`, and for `session:<id>` that
+ *  session's name as the row names its authors. An agent's untargeted root reads `Note`, and any
+ *  other message, such as a record that a reply with a quote begins, `Message`. */
 export const KIND_WORDS = {
-  ask: "Question",
+  approval: "Approval request",
   comment: "Comment",
+  decision: "Decision",
   message: "Message",
   messageTo: "Message to",
+  note: "Note",
+  question: "Question",
   text: "Comment on text",
 } as const;
 
-/** The words a row and an opened record draw in `[data-thread-gone]` for a record on a node that
- *  was deleted in Graph (R7, R8). Owed until dispatch://INFRA-1253's change adds these words to
- *  `page-words-threads.ts` with the component that draws them. */
-export const GONE_NODE = "On text deleted in Graph";
+/** The state a row draws after its kind in `[data-thread-state]`, and a record's head in its own
+ *  (content ROW-2, GONE-1, TEXT-4, POST-5): an open ask "Waiting on you" where its turn is the
+ *  reader's, else "Open"; a settled ask how it closed, or for an answered approval request where
+ *  its documents stand; a comment thread on a deleted block, resolved, or on text that changed. A
+ *  message draws none. */
+export const STATE_WORDS = {
+  answered: "Answered",
+  approved: "Approved",
+  changed: "Text changed",
+  changes: "Changes requested",
+  declined: "Declined",
+  deleted: "On deleted text",
+  open: "Open",
+  resolved: "Resolved",
+  retracted: "Retracted",
+  waiting: "Waiting on you",
+  withdrawn: "Withdrawn",
+} as const;
+
+/** The words a row's state (`SELECTORS.state`) and an opened record's head (`SELECTORS.gone`)
+ *  draw for a record on text that is gone (R7, R8; content GONE-1): a block deleted from its
+ *  document, and a node deleted in Graph once dispatch://INFRA-1253's node anchor is on the base.
+ */
+export const GONE_NODE = STATE_WORDS.deleted;
 
 /** The words of a record's link to its node (R8), which the element `SELECTORS.nodeLink` names
  *  holds exactly. */
 export const OPEN_IN_CONVERSATION = "Open in Conversation";
 
-/** From 1024 px up, with no record and no New thread open, the main column's one line (R2): a
- *  `p` inside `[data-thread-main]` holding exactly these words. */
-export const MAIN_LINE = "Open a thread from the list, or start one with New thread.";
+/** The narrowest view in which an opened record or New thread stands beside the list (content
+ *  LS-4, LS-9), split by the shared divider, a `separator`. In a narrower view Threads shows one
+ *  column at a time (content section 14): the record or New thread in the list's place. */
+export const SPLIT_FROM = 1304;
 
-/** Below 1024 px, the `button` above an opened record and above New thread, named exactly this,
- *  which returns to the list (R2). */
+/** Where Threads shows one column, the `button` over an opened record and over New thread, named
+ *  exactly this, which returns to the list (content PH-4). */
 export const BACK_TO_LIST = "Back to the list";
 
-/** The line the main column draws for `/threads/<id>` whose id names no record of the issue
+/** The line the record column draws for `/threads/<id>` whose id names no record of the issue
  *  (R12): a `p` inside `[data-thread-main]` holding exactly these words. */
 export const NOT_FOUND_LINE = "This issue holds no thread at this address.";
 
-/** New thread's chooser (R10): a `listbox` named exactly this. Each party is an `option` whose
- *  accessible name starts with the party's title and holds its detail, and which carries
- *  `data-thread-party` with the party's target (`role:<token>` or `session:<id>`). The chosen
- *  option carries `aria-selected="true"`. */
+/** New thread's chooser (R10; spec R4, content NEW-4 to NEW-15): `AgentRecipientList`'s single
+ *  choice, labelled exactly this. Its trigger is a `button` named this and then what it shows,
+ *  "Choose an agent" or the chosen agent's name; its open list is a `listbox` named
+ *  `<CHOOSER> options` holding one `option` per agent, named by the agent's name and then its
+ *  state, the chosen one `aria-selected="true"`. The rows read it through the chooser's locators
+ *  of `e2e/threads-design.ts`. */
 export const CHOOSER = "Agent";
 
-/** The chooser's filter: a `combobox` named exactly this (the shared `SearchBox`, which names the
- *  chooser's list), with the same words as its placeholder.
- *  The chooser lists only the parties whose title or detail holds what it holds. */
+/** The chooser's filter: the shared `SearchBox` at the head of its open list, a `combobox` named
+ *  exactly this, which holds the caret as New thread opens (content NEW-5). The chooser lists only
+ *  the agents whose name holds what it holds. */
 export const CHOOSER_FILTER = "Filter agents";
 
-/** New thread's box: a `textbox` named exactly this, which holds the caret once New thread opens.
- *  It offers no `@` (R11). */
+/** New thread's box in message mode: a `textbox` named exactly this. It offers no `@` (R11). */
 export const NEW_THREAD_BOX = "Message";
 
-/** The box of an opened record (R9), at its foot or under an entry: a `textbox` named exactly
- *  this. A comment record's and a settled ask's box is a `MentionComposer` box with the picker,
- *  and a message record's box offers no `@`. */
+/** New thread's box in post mode (content NEW-3, NEW-17): a comment box, a `textbox` named exactly
+ *  this, which offers `@` (content BOX-6). The mode is a press on New thread's `button` named
+ *  "Post on the issue". */
+export const POST_BOX = "Post";
+
+/** The box of an opened record (R9; content BOX-1, U4): one at a time, at its foot next to the
+ *  newest reply, or under the entry whose Reply opened it: a `textbox` named exactly this. A
+ *  comment record's and a settled ask's box is a `MentionComposer` box with the picker, and a
+ *  message record's box offers no `@`. */
 export const REPLY_BOX = "Reply";
 
-/** Each box's `button` that sends, named exactly this. In New thread it is disabled until an
- *  agent is chosen and the box holds words. */
+/** New thread's `button` that sends, named exactly this, disabled until an agent is chosen and
+ *  the box holds words (content NEW-17). A record's box sends with `REPLY` (content BOX-7). */
 export const SEND = "Send";
 
-/** Each entry's control that opens a box under it: a `button` named exactly this. */
+/** Each entry's control that opens a box under it, and the `button` that sends a record's box
+ *  (content REC-9, BOX-7): named exactly this. On a phone an entry's Reply draws its mark alone,
+ *  its word still its name. */
 export const REPLY = "Reply";
 
 /** The control on the reader's own comment that opens its words to edit: a `button` named
- *  exactly this. No message carries it. */
+ *  exactly this, its mark beside its word, and on a phone its mark alone, its word still its name
+ *  (content REC-9). No message carries it. */
 export const EDIT = "Edit";
+
+/** The fold over an opened record's earlier replies (content U3, REC-8): a `button` named
+ *  `Show <N> earlier replies` (`Show 1 earlier reply`), with ` (<M> new)` after it where M of them
+ *  are unread, and named `SHOW_FEWER` once they show. */
+export const EARLIER_REPLIES = /^Show \d+ earlier repl(?:y|ies)(?: \(\d+ new\))?$/;
+export const SHOW_FEWER = "Show fewer replies";
+
+/** The fold's name while `count` replies fold, `unread` of them unread. */
+export function earlierReplies(count: number, unread: number): string {
+  const words = `Show ${count} earlier ${count === 1 ? "reply" : "replies"}`;
+  return unread === 0 ? words : `${words} (${unread} new)`;
+}
+
+/** The order control on an opened record's thread head, `[data-thread-head]` (content U3,
+ *  REC-7): a `button` named by the order that is on, Oldest first by default, which a press turns
+ *  over. */
+export const THREAD_ORDER = {
+  newest: "Thread order: Newest first",
+  oldest: "Thread order: Oldest first",
+} as const;
 
 /** The selectors the rows read where no role names the element. */
 export const SELECTORS = {
-  /** The one element that holds the four choices. */
+  /** The list's head, which holds the bar: its switch of the four choices, and its controls. */
   choices: "[data-thread-choices]",
-  /** The list column: the choices, the rows in their order, the control under them and New
-   *  thread. From 1024 px up it stands at the left of the main column. Below 1024 px it fills the
-   *  column, and an opened record or New thread stands in its place. */
+  /** The list column: the bar, the rows of the page shown in their order, and the `Pager`. With
+   *  nothing open it takes the view's whole width. Beside a record (`SPLIT_FROM`) it stands at the
+   *  left of the record column; in one column a record or New thread stands in its place. */
   list: "[data-thread-list]",
   /** One row, whose value is its record's id: the ask's id, the id of a comment thread's first
    *  comment or of a message thread's root, or the id of the reply with a quote that begins the
-   *  record. It holds exactly one `a`, whose `href` is `/issues/<KEY>/threads/<record id>`. */
+   *  record. It holds exactly one `a`, whose `href` is `/issues/<KEY>/threads/<record id>` with
+   *  the address's query. The row of the open record carries `aria-current="true"` (ROW-13). */
   row: "[data-thread-row]",
-  /** The row's kind line, holding the words of `KIND_WORDS` whole. */
+  /** The row's kind, the words of `KIND_WORDS`, with the whole kind in its `title`: a long agent's
+   *  name is cut at a word. */
   kind: "[data-thread-kind]",
+  /** The row's state, the words of `STATE_WORDS`, absent where the row has none. */
+  state: "[data-thread-state]",
   /** The row's first line: the root entry's text up to its first line break, cut in script at a
-   *  word with `…` (U+2026) where it is longer than the row. No `text-overflow` and no
-   *  `line-clamp` cut it, and it does not scroll. */
+   *  word with `…` (U+2026) where it runs past two lines of the row, with the whole line in its
+   *  `title`. No `text-overflow` and no `line-clamp` cut it, and it does not scroll. */
   firstLine: "[data-thread-first-line]",
-  /** One author of the record, each once, in the order of their first entry: a person by login,
-   *  an agent by its role (`agentRoleWord` of its session's title), the Legion daemon by
-   *  `daemonName`. */
+  /** The record's first author (content ROW-8): an avatar and the name, the whole name in its
+   *  `title`. Authors are named each once, in the order of their first entry: a person by login,
+   *  an agent by its session's title, the Legion daemon by `daemonName`. */
   person: "[data-thread-person]",
+  /** Each author after the first, up to two, as an avatar alone, its name in its `title`. */
+  avatar: "[data-thread-avatar]",
+  /** After the third author, `+<N>`: how many authors it does not draw. */
+  more: "[data-thread-more]",
   /** The row's last activity: the `time` inside `[data-thread-activity]` whose `datetime` is
    *  the record's last activity (`Timestamp`). */
   activity: "[data-thread-activity] time[datetime]",
   /** The row's count of new writes (R7): its text is the number, or the number and `+`, such as
    *  `3+`. A row with no counted write draws no such element. */
   mark: "[data-thread-mark]",
-  /** The words of `GONE_NODE`, on a row and on an opened record. */
+  /** An opened record's head state where its text is gone, the words of `GONE_NODE`. */
   gone: "[data-thread-gone]",
-  /** The main column: an opened record, New thread, or one line. */
+  /** The record column, drawn only while a record or New thread is open (content ST-6): an
+   *  opened record, New thread, or the line of a record that cannot be drawn. */
   main: "[data-thread-main]",
   /** The opened record, whose value is the record's id. */
   record: "[data-thread-record]",
@@ -239,24 +334,36 @@ export const SELECTORS = {
    *  depth: 0 for the record's root, and one more than the entry it answers for a reply. Entries
    *  are siblings in document order, each reply after the entry it answers and that entry's
    *  earlier replies, and each reply stands to the right of the entry it answers. Each holds its
-   *  author's name, a `time` whose `datetime` is its creation, its whole words, and `REPLY`. An
-   *  ask's root is the ask body (`[data-ask-body]`), and its replies are entries. */
+   *  author's name, a `time` whose `datetime` is its creation, its whole words, and `REPLY`. A
+   *  question's record is the ask card (`[data-ask-card]`), whose replies are `[data-reply]`. */
   entry: "[data-thread-entry]",
-  /** One box of the opened record or of New thread: `foot` for the box at a record's foot, the
-   *  id of the entry it answers for a box under an entry, and `new` for New thread's box. */
+  /** One box of the opened record or of New thread: `foot` for the box next to a record's newest
+   *  reply, the id of the entry it answers for a box under an entry, and `new` for New thread's
+   *  box. */
   box: "[data-thread-box]",
-  /** New thread, in the main column, with its chooser and its box. */
+  /** New thread, in the record column, with its chooser and its box. */
   newThread: "[data-new-thread]",
   /** A record on text's link to its node where a view draws it, holding the words of
    *  `OPEN_IN_CONVERSATION`: for a quoting reply's record, its quoted post in Conversation. The
    *  link of a comment anchored on text is owed until dispatch://INFRA-1253's node anchor is on
    *  the base. */
   nodeLink: "[data-thread-node-link]",
+  /** On a phone, Threads' one bar (content PH-2), and in its name place the choice that is on,
+   *  with Waiting on me's count while it is on. */
+  phoneBar: "[data-threads-phone-bar]",
+  phoneChoice: "[data-threads-phone-choice]",
 } as const;
 
-/** `/issues/<key>/threads`, and with `id` the record's own address. */
-export function threadsPath(key: string, id?: string): string {
-  return id === undefined ? `/issues/${key}/threads` : `/issues/${key}/threads/${id}`;
+/** `/issues/<key>/threads`, with `id` the record's own address, and with `choice` the choice the
+ *  address names. */
+export function threadsPath(key: string, id?: string, choice?: Choice): string {
+  const path = id === undefined ? `/issues/${key}/threads` : `/issues/${key}/threads/${id}`;
+  return choice === undefined ? path : `${path}?choice=${choice}`;
+}
+
+/** A page address that ends with `path`, the address's query after it or none. */
+export function atAddress(path: string): RegExp {
+  return new RegExp(`${literal(path)}(\\?[^#]*)?$`);
 }
 
 /** The view row's Threads toggle, from 1280 px up. */
@@ -284,16 +391,40 @@ export function threadsList(page: Page): Locator {
   return threadsView(page).locator(SELECTORS.list);
 }
 
-/** The main column. */
+/** The record column. */
 export function threadsMain(page: Page): Locator {
   return threadsView(page).locator(SELECTORS.main);
 }
 
-/** One choice's button. */
-export function choiceButton(page: Page, choice: Choice): Locator {
+/** The divider between the list and an opened record, where they stand side by side. */
+export function threadsDivider(page: Page): Locator {
+  return threadsView(page).getByRole("separator");
+}
+
+/** Threads' one bar on a phone, and the choice its name place names. */
+export function phoneBar(page: Page): Locator {
+  return threadsView(page).locator(SELECTORS.phoneBar);
+}
+export function phoneChoice(page: Page): Locator {
+  return phoneBar(page).locator(SELECTORS.phoneChoice);
+}
+
+/** The panel "Thread options" opens on a phone. */
+export function phoneOptions(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: THREAD_OPTIONS });
+}
+
+/** The bar's switch of the four choices, wherever it stands: in the bar's line, or on a phone in
+ *  the panel "Thread options" opens. */
+export function choiceSwitch(page: Page): Locator {
   return threadsView(page)
-    .locator(SELECTORS.choices)
-    .getByRole("button", { exact: true, name: CHOICES[choice] });
+    .getByRole("group", { exact: true, name: THREAD_LIST })
+    .or(phoneOptions(page).getByRole("group", { exact: true, name: THREAD_LIST }));
+}
+
+/** One choice's part of the switch. */
+export function choiceButton(page: Page, choice: Choice): Locator {
+  return choiceSwitch(page).getByRole("button", { name: choiceName(choice) });
 }
 
 /** Every row the list draws, in order. */
@@ -306,9 +437,9 @@ export function threadRow(page: Page, id: string): Locator {
   return threadsList(page).locator(`${SELECTORS.row}[data-thread-row="${id}"]`);
 }
 
-/** The control under the rows. */
-export function showNextControl(page: Page): Locator {
-  return threadsList(page).getByRole("button", { name: SHOW_NEXT_NAME });
+/** The list's `Pager`. */
+export function threadsPager(page: Page): Locator {
+  return control(threadsList(page), CONTROL.pager);
 }
 
 /** The opened record. */
@@ -326,12 +457,24 @@ export function recordBox(page: Page, which: string): Locator {
   return openedRecord(page).locator(`${SELECTORS.box}[data-thread-box="${which}"]`);
 }
 
+/** The fold over the opened record's earlier replies, while they fold. */
+export function foldControl(page: Page): Locator {
+  return openedRecord(page).getByRole("button", { name: EARLIER_REPLIES });
+}
+
+/** The order control of the opened record's thread head, named by the order `on`. */
+export function orderControl(page: Page, on: keyof typeof THREAD_ORDER): Locator {
+  return openedRecord(page)
+    .locator("[data-thread-head]")
+    .getByRole("button", { exact: true, name: THREAD_ORDER[on] });
+}
+
 /** New thread, opened. */
 export function newThreadPanel(page: Page): Locator {
   return threadsView(page).locator(SELECTORS.newThread);
 }
 
-/** The control that returns to the list below 1024 px. */
+/** The control that returns to the list where Threads shows one column. */
 export function backToList(page: Page): Locator {
   return threadsView(page).getByRole("button", { exact: true, name: BACK_TO_LIST });
 }
@@ -399,12 +542,15 @@ const SPEC_TEXT = [
   "",
 ].join("\n");
 
-/** The first line of the second message thread's root: longer than a row at every width, so the
- *  row cuts it at a word with an ellipsis (R7). */
+/** The first line of the second message thread's root: longer than the two lines a row draws at
+ *  every width, so the row cuts it at a word with an ellipsis (R7, the design's ROW-6). A row at
+ *  1440 px draws a 277-character line whole in two lines, so the line holds two such sentences. */
 export const LONG_FIRST_LINE =
   "This first line runs well past the width of any row the list can draw, because a row shows " +
   "the first line of its root and cuts it at a word with an ellipsis where the line is longer " +
-  "than the row, so a reader sees where the words stop and that more of them follow in the thread.";
+  "than the row, so a reader sees where the words stop and that more of them follow in the thread. " +
+  "It goes on past the second line of the widest row too, since a row draws at most two lines of " +
+  "its first line and cuts the rest at a word, so this line is cut at every width the rows read.";
 
 /** What one filler of the seed is: a comment the reader writes, a comment the planner writes on
  *  the spec's text, a question the planner asks and the reader answers, or a message the reader
@@ -974,6 +1120,9 @@ export interface Entry {
   /** Whether the server's triggers count its writer as one who wrote in the thread: every entry
    *  but an ask's resolution (R7). */
   readonly joins: boolean;
+  /** The state a record's row draws where this entry is the record's root (`STATE_WORDS`): an
+   *  ask's, and a comment's as its anchor and its resolution give it; null for any other. */
+  readonly state: string | null;
 }
 
 /** One record of R8: a thread, or the part of it that a reply with a quote begins. */
@@ -1006,6 +1155,8 @@ export interface ServerThread {
   readonly entries: readonly Entry[];
   /** Whether it is an open ask that waits on the reader (R7). */
   readonly waitsOnReader: boolean;
+  /** An ask's kind as the card names it (`KIND_WORDS`); null for a comment or a message thread. */
+  readonly askKind: "approval" | "decision" | "question" | null;
 }
 
 /** One page of a route, as the view reads it. */
@@ -1025,7 +1176,7 @@ function quoteOf(block: { readonly quote?: string } | null): string | null {
  *  its own unless the entry it answers is in a record on text already, which it then joins, and
  *  every entry that answers an entry of a record is in that record. */
 function recordsOf(
-  thread: Omit<ServerThread, "records" | "entries" | "waitsOnReader">,
+  thread: Pick<ServerThread, "id" | "lastActivity" | "route">,
   kind: ThreadRecord["kind"],
   root: Entry,
   replies: readonly Entry[],
@@ -1073,6 +1224,39 @@ function recordsOf(
   return { entries, records };
 }
 
+/** The state a comment thread's row draws (content ROW-2, GONE-1, TEXT-4, POST-5), as the
+ *  comment that is its record's root gives it: on a deleted block, resolved, or on text that
+ *  changed while its block stands. */
+function commentState(comment: CommentWithTrees): string | null {
+  if (comment.anchor?.block_deleted === true) return STATE_WORDS.deleted;
+  if (comment.resolved) return STATE_WORDS.resolved;
+  if (comment.anchor?.orphaned === true && comment.anchor.block_deleted === false) {
+    return STATE_WORDS.changed;
+  }
+  return null;
+}
+
+/** The state an ask's row draws (content ROW-2): open, whose turn it is; resolved, how; an
+ *  answered approval request, where its documents stand ("Request changes" is the option the
+ *  approval's answer picks to ask for changes); any other answered ask, answered. */
+function askState(row: AskThreadRow, reader: string): string {
+  if (row.state === "open") {
+    return row.waiting_on_person === reader ? STATE_WORDS.waiting : STATE_WORDS.open;
+  }
+  if (row.state === "resolved") {
+    const how = row.resolution?.kind;
+    return how === "declined" || how === "retracted" || how === "withdrawn"
+      ? STATE_WORDS[how]
+      : STATE_WORDS.resolved;
+  }
+  if (row.kind === "approval") {
+    return row.answer?.selected?.includes("Request changes") === true
+      ? STATE_WORDS.changes
+      : STATE_WORDS.approved;
+  }
+  return STATE_WORDS.answered;
+}
+
 function commentEntry(comment: CommentWithTrees, root: string | null): Entry {
   return {
     answers: root === null ? null : (comment.answers ?? root),
@@ -1082,6 +1266,7 @@ function commentEntry(comment: CommentWithTrees, root: string | null): Entry {
     id: comment.id,
     joins: true,
     quote: quoteOf(comment.reply_block),
+    state: commentState(comment),
     target: null,
   };
 }
@@ -1095,6 +1280,7 @@ function messageEntry(message: MessageWithTrees): Entry {
     id: message.id,
     joins: true,
     quote: quoteOf(message.reply_block),
+    state: null,
     target: message.target,
   };
 }
@@ -1132,7 +1318,7 @@ export async function readRoutePage(
           (row.replies ?? []).map((reply) => commentEntry(reply, row.comment.id)),
           row.comment.anchor?.quote ?? null
         );
-        return { ...thread, ...built, waitsOnReader: false };
+        return { ...thread, ...built, askKind: null, waitsOnReader: false };
       }),
     };
   }
@@ -1153,7 +1339,7 @@ export async function readRoutePage(
           (row.replies ?? []).map(messageEntry),
           null
         );
-        return { ...thread, ...built, waitsOnReader: false };
+        return { ...thread, ...built, askKind: null, waitsOnReader: false };
       }),
     };
   }
@@ -1174,6 +1360,7 @@ export async function readRoutePage(
         id: row.id,
         joins: true,
         quote: null,
+        state: askState(row, reader),
         target: null,
       };
       const replies: Entry[] = (row.thread?.replies ?? []).map((reply) =>
@@ -1188,6 +1375,7 @@ export async function readRoutePage(
           id: `${row.id}#answer`,
           joins: true,
           quote: null,
+          state: null,
           target: null,
         });
       }
@@ -1200,6 +1388,7 @@ export async function readRoutePage(
           id: `${row.id}#resolution`,
           joins: false,
           quote: null,
+          state: null,
           target: null,
         });
       }
@@ -1207,16 +1396,28 @@ export async function readRoutePage(
       return {
         ...thread,
         ...built,
+        askKind:
+          row.kind === "approval" ? "approval" : isDecisionAsk(row) ? "decision" : "question",
         waitsOnReader: row.state === "open" && row.waiting_on_person === reader,
       };
     }),
   };
 }
 
-/** One page a choice draws: its rows, and the number its control says is left. */
+/** One page a choice draws: its rows, and the number of rows the `Pager`'s count line says the
+ *  choice holds while it shows this page. */
 export interface ChoicePage {
   readonly rows: readonly ThreadRecord[];
-  readonly left: number;
+  readonly count: number;
+}
+
+/** The `Pager`'s count line of each of `pages`, the first page's first (content PG-2): `Threads
+ *  <from>–<to> of <N>`, the page's first row numbered from where the pages before it end. */
+export function countLines(pages: readonly ChoicePage[]): string[] {
+  return pages.map((one, at) => {
+    const from = at * PAGE_ROWS + 1;
+    return `Threads ${from}–${from + one.rows.length - 1} of ${one.count}`;
+  });
 }
 
 /** A route as a choice reads it: its first page, then the page from each `before`. */
@@ -1242,8 +1443,8 @@ function allOrder(
 /** Every page a choice that merges `routes` draws, by R3's rule: each route's first page read
  *  when the choice opens, the records `keep` holds merged in All's order, 20 rows a page, and
  *  before each next page, the next page of each route whose rows read and not drawn are fewer
- *  than 20 and whose `before` is not null. The number left after a page is the rows read and not
- *  drawn and each route's `remaining`. */
+ *  than 20 and whose `before` is not null. The count while a page shows is the rows drawn on it
+ *  and the pages before it, the rows read and not drawn, and each route's `remaining`. */
 async function mergedPages(
   routes: readonly RouteReader[],
   keep: (record: ThreadRecord, thread: ServerThread) => boolean
@@ -1271,7 +1472,7 @@ async function mergedPages(
     for (const record of rows) drawn.add(record.id);
     const left =
       undrawn.length - rows.length + state.reduce((sum, route) => sum + route.page.remaining, 0);
-    pages.push({ left, rows });
+    pages.push({ count: drawn.size + left, rows });
     if (left === 0 || rows.length === 0) return pages;
     for (const route of state) {
       const waiting = route.rows.filter((row) => !drawn.has(row.record.id)).length;
@@ -1338,7 +1539,8 @@ export function isDaemon(author: Actor | undefined, project: string): boolean {
 
 /** The rows of Waiting on me (R6): `me/replies?issue=<KEY>&state=unread` with no `limit`, less
  *  each row the Legion daemon began, in the route's order, and each page's records, 20 route
- *  rows a page, each row's records together, the newest first. */
+ *  rows a page, each row's records together, the newest first. The `Pager` counts the route's
+ *  rows on every page. */
 export async function waitingPages(
   key: string,
   project: string
@@ -1351,7 +1553,7 @@ export async function waitingPages(
   for (let at = 0; at === 0 || at < rows.length; at += 20) {
     const page = rows.slice(at, at + 20);
     pages.push({
-      left: rows.length - at - page.length,
+      count: rows.length,
       rows: page.flatMap((row) => threads.get(row.thread_id)?.records ?? []),
     });
   }
@@ -1442,11 +1644,70 @@ export function markOf(
   return count === 0 ? null : `${count}${plus ? "+" : ""}`;
 }
 
-/** The name the page gives an author (R7, root R9): a person by login, the Legion daemon by
- *  `daemonName`, and an agent by its role, as its session's title gives it. */
+/** The entries of `record` the reader has not read, by the rule its row's mark counts them
+ *  (`markOf`): what its opened record keeps out of its fold and marks with the unread dot. */
+export function unreadOf(
+  record: ThreadRecord,
+  thread: ServerThread,
+  reads: MarkReads
+): ReadonlySet<string> {
+  const wroteIn = thread.entries.some(
+    (entry) => entry.joins && isViewer(entry.author, reads.reader)
+  );
+  if (wroteIn && !thread.waitsOnReader) {
+    const through = reads.replies.find((one) => one.thread_id === record.threadId)?.read_through;
+    if (through === undefined) return new Set();
+    return new Set(
+      record.entries
+        .filter(
+          (entry) =>
+            !isViewer(entry.author, reads.reader) && compareTimestamps(entry.at, through) > 0
+        )
+        .map((entry) => entry.id)
+    );
+  }
+  const unread = new Set<string>();
+  for (const event of reads.events) {
+    const entry = eventEntry(event);
+    if (
+      event.seq > reads.lastReadSeq &&
+      WRITE_EVENTS[event.type] === true &&
+      !isViewer(event.actor, reads.reader) &&
+      entry !== undefined &&
+      record.ids.has(entry)
+    ) {
+      unread.add(entry);
+    }
+  }
+  return unread;
+}
+
+/** An opened record's fold at rest (content U3, REC-8), its replies read oldest first: the two
+ *  newest show, and from the oldest unread reply among the newest five on, every reply does; the
+ *  rest fold. Answers the ids of the replies shown, oldest first, how many fold, and how many of
+ *  those are unread. */
+export function recordFold(
+  record: ThreadRecord,
+  unread: ReadonlySet<string>
+): { readonly shown: readonly string[]; readonly folded: number; readonly foldedUnread: number } {
+  const replies = record.entries.slice(1).map((entry) => entry.id);
+  let shown = Math.min(2, replies.length);
+  const firstUnread = replies.findIndex((id, at) => at >= replies.length - 5 && unread.has(id));
+  if (firstUnread !== -1) shown = Math.max(shown, replies.length - firstUnread);
+  const folded = replies.slice(0, replies.length - shown);
+  return {
+    folded: folded.length,
+    foldedUnread: folded.filter((id) => unread.has(id)).length,
+    shown: replies.slice(replies.length - shown),
+  };
+}
+
+/** The name the page gives an author (R7, root R9; content U1, ROW-8): a person by login, the
+ *  Legion daemon by `daemonName`, and an agent by its session's title, which the seeds stamp on
+ *  every write of theirs and the agent registry lists alike. */
 export function authorName(actor: Actor, project: string): string {
   if (isDaemon(actor, project)) return daemonName(project);
-  if (actor.kind === "session") return agentRoleWord(actor.origin?.session_title ?? actor.id);
+  if (actor.kind === "session") return actor.origin?.session_title ?? actor.id;
   return actor.id;
 }
 
@@ -1461,12 +1722,14 @@ function targetName(target: string, thread: ServerThread, project: string): stri
   return authorName(author ?? { id, kind: "session" }, project);
 }
 
-/** What one row draws (R7), as the server's records say it. */
+/** What one row draws (R7; content ROW-1 to ROW-8), as the server's records say it. */
 export interface ExpectedRow {
   readonly id: string;
   readonly href: string;
   readonly kind: string;
+  readonly state: string | null;
   readonly firstLine: string;
+  /** Every author, each once, in the order of their first entry. */
   readonly people: readonly string[];
   readonly activity: string;
   readonly mark: string | null;
@@ -1483,18 +1746,21 @@ export function expectedRow(
   const target = record.root.target;
   const kind =
     record.kind === "ask"
-      ? KIND_WORDS.ask
+      ? KIND_WORDS[thread.askKind ?? "question"]
       : record.kind === "comment"
         ? record.onText
           ? KIND_WORDS.text
           : KIND_WORDS.comment
-        : target === null
-          ? KIND_WORDS.message
-          : `${KIND_WORDS.messageTo} ${targetName(target, thread, project)}`;
-  const people: string[] = [];
+        : target !== null
+          ? `${KIND_WORDS.messageTo} ${targetName(target, thread, project)}`
+          : record.root.author.kind === "session" && record.root.answers === null
+            ? KIND_WORDS.note
+            : KIND_WORDS.message;
+  // Each author once by who wrote, not by the name: two sessions of one title are two authors.
+  const authors = new Map<string, string>();
   for (const entry of record.entries) {
-    const name = authorName(entry.author, project);
-    if (!people.includes(name)) people.push(name);
+    const who = `${entry.author.kind}:${entry.author.id}`;
+    if (!authors.has(who)) authors.set(who, authorName(entry.author, project));
   }
   return {
     activity: record.lastActivity,
@@ -1503,17 +1769,20 @@ export function expectedRow(
     id: record.id,
     kind,
     mark: markOf(record, thread, reads),
-    people,
+    people: [...authors.values()],
+    state: record.root.state,
   };
 }
 
-/** The parties New thread's chooser lists (R10): the parties the `@` picker offers on `main`,
- *  read from the same two reads the picker sends. Answers each party's target and the delivery
- *  its capabilities give. */
+/** The parties the `@` picker offers on `main`, read from the same two reads the picker sends,
+ *  every one of which New thread's chooser offers too (R10; spec R4): each party's target, the
+ *  delivery its capabilities give, its title as the picker writes it, and the name of the
+ *  session that is the party or holds its role, which names its option in New thread's chooser. */
 export async function chooserParties(key: string): Promise<
   readonly {
     readonly target: string;
     readonly title: string;
+    readonly holder: string;
     readonly capabilities: readonly string[];
   }[]
 > {
@@ -1527,6 +1796,7 @@ export async function chooserParties(key: string): Promise<
     ...stoppedRoleOptions(agents, collaborators.agents ?? [], text),
   ].map((option) => ({
     capabilities: option.capabilities,
+    holder: option.holder,
     target: option.target,
     title: option.title,
   }));
@@ -1540,11 +1810,21 @@ export async function chooserParties(key: string): Promise<
 export interface DrawnRow {
   readonly id: string;
   readonly hrefs: readonly string[];
+  /** The kind as the row draws it, and whole as its `title` holds it. */
   readonly kind: string;
+  readonly kindWhole: string;
+  readonly state: string | null;
   readonly firstLine: string;
+  /** The first line whole, as its `title` holds it. */
+  readonly firstLineWhole: string;
+  /** The first author's name and each avatar's after it, as their `title`s hold them. */
   readonly people: readonly string[];
+  /** The `+N` after the avatars, or null where the row draws none. */
+  readonly more: string | null;
   readonly activity: string | null;
   readonly mark: string | null;
+  /** Whether the row is marked as the open record's (content ROW-13). */
+  readonly current: boolean;
 }
 
 /** Every row the list draws, in order. */
@@ -1552,15 +1832,22 @@ export function drawnRows(page: Page): Promise<DrawnRow[]> {
   return threadsList(page).evaluate((list, selectors) => {
     const text = (element: Element | null) =>
       (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const shown = (element: Element | null) => (element === null ? null : text(element));
     return [...list.querySelectorAll(selectors.row)].map((row) => ({
       activity: row.querySelector(selectors.activity)?.getAttribute("datetime") ?? null,
+      current: row.getAttribute("aria-current") === "true",
       firstLine: text(row.querySelector(selectors.firstLine)),
+      firstLineWhole: row.querySelector(selectors.firstLine)?.getAttribute("title") ?? "",
       hrefs: [...row.querySelectorAll("a")].map((link) => link.getAttribute("href") ?? ""),
       id: row.getAttribute("data-thread-row") ?? "",
       kind: text(row.querySelector(selectors.kind)),
-      mark:
-        row.querySelector(selectors.mark) === null ? null : text(row.querySelector(selectors.mark)),
-      people: [...row.querySelectorAll(selectors.person)].map(text),
+      kindWhole: row.querySelector(selectors.kind)?.getAttribute("title") ?? "",
+      mark: shown(row.querySelector(selectors.mark)),
+      more: shown(row.querySelector(selectors.more)),
+      people: [...row.querySelectorAll(`${selectors.person}, ${selectors.avatar}`)].map(
+        (author) => author.getAttribute("title") ?? text(author)
+      ),
+      state: shown(row.querySelector(selectors.state)),
     }));
   }, SELECTORS);
 }
@@ -1585,21 +1872,54 @@ export async function expectThreadsDrawn(page: Page, where: string): Promise<voi
   await expect(threadsView(page), `${where} draws no Threads view`).toBeVisible();
 }
 
-/** Opens `/threads`, or `/threads/<id>`, and fails unless the page draws Threads. */
+/** Opens an explicit All list for cases about All, or an unqualified record address for R12. */
 export async function loadThreads(page: Page, key: string, id?: string): Promise<void> {
-  await page.goto(threadsPath(key, id));
+  await page.goto(threadsPath(key, id, id === undefined ? "all" : undefined));
   await expect(issuePage(page), `${threadsPath(key, id)} drew no [data-issue-page]`).toHaveCount(1);
   await expectThreadsDrawn(page, threadsPath(key, id));
 }
 
-/** Presses `choice` and fails unless it is the one choice pressed. */
+/** Which form the bar has taken: its line, or on a phone Threads' one bar (content PH-2). */
+function barForm(page: Page): Promise<"line" | "phone"> {
+  return settledState("the bar's form", [
+    ["phone", phoneBar(page)],
+    ["line", control(threadsList(page), CONTROL.controlRow)],
+  ]);
+}
+
+/** Fails unless `choice` is the one choice on (content CH-9, PH-2): its part of the switch pressed
+ *  in the bar's line, or on a phone the choice the bar's name place names. */
+export async function expectChoiceOn(page: Page, choice: Choice, where: string): Promise<void> {
+  if ((await barForm(page)) === "line") {
+    await expect(
+      choiceButton(page, choice),
+      `${where}: the switch does not mark ${CHOICES[choice]}`
+    ).toHaveAttribute("aria-pressed", "true");
+    return;
+  }
+  await expect(phoneChoice(page), `${where}: the bar does not name ${CHOICES[choice]}`).toHaveText(
+    choiceName(choice)
+  );
+}
+
+/** Presses `choice`'s part of the switch, in the bar's line or, on a phone, in the panel "Thread
+ *  options" opens, which is shut again after it, and fails unless it is the one choice on. */
 export async function pickChoice(page: Page, choice: Choice): Promise<void> {
+  const form = await barForm(page);
+  const options = phoneBar(page).getByRole("button", { exact: true, name: THREAD_OPTIONS });
+  if (form === "phone" && (await expandedState(THREAD_OPTIONS, options)) === "shut") {
+    await options.click();
+  }
   await expect(
     choiceButton(page, choice),
     `Threads draws no choice ${CHOICES[choice]}`
   ).toHaveCount(1);
   await choiceButton(page, choice).click();
-  await expect(choiceButton(page, choice)).toHaveAttribute("aria-pressed", "true");
+  if (form === "phone" && (await expandedState(THREAD_OPTIONS, options)) === "open") {
+    await page.keyboard.press("Escape");
+    await expect(phoneOptions(page), `${THREAD_OPTIONS} does not shut`).toHaveCount(0);
+  }
+  await expectChoiceOn(page, choice, `the press on ${CHOICES[choice]}`);
 }
 
 /** Fails unless the list draws rows, and answers how many. */
@@ -1608,39 +1928,78 @@ export async function expectRowsDrawn(page: Page, where: string): Promise<number
   return threadRows(page).count();
 }
 
-/** The number the control under the rows says is left, or 0 where it draws none. */
-export async function leftNumber(page: Page): Promise<number> {
-  const control = showNextControl(page);
-  // Callers settle the current page's rows first, and the paging control renders in the same commit.
-  if ((await control.count()) === 0) return 0;
-  const name = ((await control.textContent()) ?? "").replace(/\s+/g, " ").trim();
-  return Number(SHOW_NEXT_NAME.exec(name)?.[1] ?? Number.NaN);
+/** The `Pager`'s two lines once both show: its count line, and the page shown of how many. */
+export async function shownPage(
+  page: Page,
+  where: string
+): Promise<{ readonly count: string; readonly page: number; readonly pages: number }> {
+  const count = threadsPager(page).getByText(PAGER_COUNT);
+  const place = threadsPager(page).getByText(PAGE_LINE);
+  await expect(count, `${where}: the Pager draws no count line`).toBeVisible();
+  await expect(place, `${where}: the Pager does not say which page it shows`).toBeVisible();
+  // The waits above drew both lines, which one render of the page shown writes together.
+  const [line, at] = await Promise.all([count.textContent(), place.textContent()]);
+  const read = PAGE_LINE.exec((at ?? "").replace(/\s+/g, " ").trim());
+  if (read === null) throw new Error(`${where}: the Pager names no page`);
+  return {
+    count: (line ?? "").replace(/\s+/g, " ").trim(),
+    page: Number(read[1]),
+    pages: Number(read[2]),
+  };
 }
 
-/** Draws every page of the choice that is on: the first page as drawn, then one press of the
- *  control for each next 20. Answers the ids each page added and the number left after it. */
+/** Steps the list to the page after the one shown, or the one before it, and fails unless the
+ *  `Pager` then shows that page. */
+export async function turnPage(
+  page: Page,
+  step: typeof NEXT_PAGE | typeof PREVIOUS_PAGE,
+  where: string
+): Promise<void> {
+  const before = await shownPage(page, where);
+  const to = step === NEXT_PAGE ? before.page + 1 : before.page - 1;
+  await threadsPager(page).getByRole("button", { exact: true, name: step }).click();
+  await expect(
+    threadsPager(page).getByText(PAGE_LINE),
+    `${where}: "${step}" does not show page ${to}`
+  ).toHaveText(new RegExp(`^Page ${to} of \\d+$`));
+}
+
+/** Draws every page of the choice that is on, from the page shown, one press of "Next ›" for
+ *  each page after it (content PG-1 to PG-5). Each page replaces the one before it, so a page's
+ *  rows are every row the list draws while it shows. Answers each page's row ids and count line,
+ *  and every row drawn, page after page. */
 export async function drawEveryPage(
   page: Page,
   where: string
-): Promise<{ readonly pages: string[][]; readonly left: number[] }> {
+): Promise<{
+  readonly pages: string[][];
+  readonly counts: string[];
+  readonly rows: DrawnRow[];
+}> {
   const pages: string[][] = [];
-  const left: number[] = [];
-  let seen = 0;
+  const counts: string[] = [];
+  const rows: DrawnRow[] = [];
   await expectRowsDrawn(page, where);
   for (;;) {
-    const rows = await drawnRows(page);
-    pages.push(rows.slice(seen).map((row) => row.id));
-    seen = rows.length;
-    left.push(await leftNumber(page));
-    // The rows of the current page have settled above, and the paging control renders in the same commit.
-    if ((await showNextControl(page).count()) === 0) return { left, pages };
-    await showNextControl(page).click();
-    await expect
-      .poll(() => threadRows(page).count(), {
-        message: `${where}: the control under the rows drew no next row`,
-      })
-      .toBeGreaterThan(seen);
+    const shown = await shownPage(page, where);
+    const drawn = await drawnRows(page);
+    pages.push(drawn.map((row) => row.id));
+    counts.push(shown.count);
+    rows.push(...drawn);
+    if (shown.page >= shown.pages) return { counts, pages, rows };
+    await turnPage(page, NEXT_PAGE, where);
   }
+}
+
+/** Brings the list on screen with a record open: where Threads shows one column (a view under
+ *  `SPLIT_FROM`), by "Back to the list", and where the list stands beside the record, as it is. */
+export async function showList(page: Page): Promise<void> {
+  const layout = await settledState("the layout of an open record", [
+    ["split", threadsDivider(page)],
+    ["one column", backToList(page)],
+  ]);
+  if (layout === "one column") await backToList(page).click();
+  await expect(threadsList(page), "the list does not come on screen").toBeVisible();
 }
 
 /** Presses the row of `id` and fails unless the record opens at its own address. */
@@ -1648,7 +2007,7 @@ export async function openRow(page: Page, key: string, id: string): Promise<void
   const row = threadRow(page, id);
   await expect(row, `the list draws no row of ${id}`).toHaveCount(1);
   await row.getByRole("link").click();
-  await expect(page).toHaveURL(new RegExp(`${threadsPath(key, id)}$`));
+  await expect(page).toHaveURL(atAddress(threadsPath(key, id)));
   await expect(openedRecord(page), `the row of ${id} opened no record`).toHaveAttribute(
     "data-thread-record",
     id

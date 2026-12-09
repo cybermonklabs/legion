@@ -54,6 +54,9 @@ type createMessageInput struct {
 type messageRead struct {
 	Message shapedMessage   `json:"message"`
 	Replies []shapedMessage `json:"replies"`
+	// replyWindowAnswer is what GET /api/v1/messages/{id} answers beside the replies under
+	// ?replies_limit= (readMessageWindow), and no other read of a conversation.
+	replyWindowAnswer
 }
 
 // agentConversationMessage is a stored message with its optional correlation for its author.
@@ -1078,9 +1081,10 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 // like `actor`, so this keeps a session from reading another session's direct conversation by
 // mistake; it is not an authorization boundary. Direct-conversation text also reaches every
 // authenticated caller through that caller's events view on GET /ws/live; nothing in Dispatch
-// restricts it by session.
+// restricts it by session. Under ?replies_limit= it answers a page of the replies, newest
+// first (replyWindowOf, readMessageWindow; dispatch://INFRA-6935, S10).
 func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
-	read, ok := s.readableMessageThread(w, r)
+	read, ok := s.readableMessageThreadIn(w, r, true)
 	if !ok {
 		return
 	}
@@ -1094,6 +1098,12 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 // message by its id alone (the conversation, the message's blocks) asks it. ok is false once it
 // has written the refusal.
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
+	return s.readableMessageThreadIn(w, r, false)
+}
+
+// readableMessageThreadIn is readableMessageThread, and where windowed holds, under the reply
+// window the request names (replyWindowOf): GET /api/v1/messages/{id} alone reads one.
+func (s *server) readableMessageThreadIn(w http.ResponseWriter, r *http.Request, windowed bool) (messageRead, bool) {
 	_, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -1102,15 +1112,25 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	var window *replyWindow
+	if windowed {
+		var ok bool
+		if window, ok = s.replyWindowOf(w, r); !ok {
+			return messageRead{}, false
+		}
+	}
+	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")), window)
 }
 
 // readableThreadAs is readableMessageThread's rule once the route has read the session the caller
 // names (session, "" for none) and held id to a message: the conversation message id belongs to,
 // read whole for a person's own credential and for an issue thread, and a direct conversation for
 // every other credential only where session is in it. GET /api/v2/messages/{id} passes the
-// session its decoded query names (requestSession). ok is false once it has written the refusal.
-func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+// session its decoded query names (requestSession). Under window, which only GET
+// /api/v1/messages/{id} passes, the read holds the window's page of the replies
+// (readMessageWindow), and the rule reads every reply's session all the same. ok is false once it
+// has written the refusal.
+func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, window *replyWindow) (messageRead, bool) {
 	var rootID string
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
@@ -1118,7 +1138,14 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	var read messageRead
+	var whole []replyEntry
+	var err error
+	if window == nil {
+		read, err = s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	} else {
+		read, whole, err = s.readMessageWindow(r.Context(), s.requestReader(r), rootID, wantsDisplayTrees(r), *window)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
@@ -1132,7 +1159,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		if !read.hasSession(session) {
+		if !read.hasSession(session) && !repliedAs(whole, session) {
 			writeError(w, r, apicode.ThreadForbidden,
 				"session "+session+" is not in this direct conversation: its root targets another session and it has not replied in it")
 			return messageRead{}, false
@@ -1176,27 +1203,51 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 	for index, root := range roots {
 		rootIDs[index] = root.ID
 	}
-	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, rootIDs)
-	if err != nil {
-		return nil, nil, err
-	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, roots, replies); err != nil {
+	deliveries, err := s.hydrateMessageThreadParts(ctx, who, roots, rootIDs, replies)
+	if err != nil {
 		return nil, nil, err
 	}
 	return deliveries, replies, nil
 }
 
-// hydrateMessageThreads shapes the batch in one display-tree reader, which fetches the trees
-// and stores back any that were missing.
+// hydrateMessageThreadParts reads what a thread holds beside its replies, once for all roots:
+// the roots' own deliveries, keyed by root id, and the block each message of replies answers,
+// as visible to who. rootIDs is roots' ids in the same order. Each reply already carries its
+// own deliveries. A whole thread reads its replies first (hydrateMessageThreadRows), and so do
+// a row of a page under replies=row (messageThreadRows) and a thread read under replies_limit
+// (readMessageWindow), each with the replies it holds.
+func (s *server) hydrateMessageThreadParts(ctx context.Context, who model.Actor, roots []model.Message, rootIDs []string, replies map[string][]model.Message) (map[string][]model.MessageDelivery, error) {
+	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, rootIDs)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, roots, replies); err != nil {
+		return nil, err
+	}
+	return deliveries, nil
+}
+
+// hydrateMessageThreads is each root as a thread: its own deliveries, every message transitively
+// replying to it, and the block each of those messages answers, read for who. Each side table is
+// read once over every root, never once per root, so a list of threads costs the same three
+// queries one does. trees is whether the caller asked for the display trees (wantsDisplayTrees).
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
 	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
 	if err != nil {
 		return nil, err
 	}
+	return s.shapeMessageThreads(ctx, roots, deliveries, replies, trees), nil
+}
+
+// shapeMessageThreads is each root as a thread, with its deliveries and the replies replies holds
+// under its id, every message shaped through one displayTreeReader, which fetches the trees and
+// stores back any that were missing. Every read of a message passes here, so this is where a
+// message's trees are taken from the table and what the table did not hold is stored back.
+func (s *server) shapeMessageThreads(ctx context.Context, roots []model.Message, deliveries map[string][]model.MessageDelivery, replies map[string][]model.Message, trees bool) []messageRead {
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := make([]messageRead, len(roots))
 	for index, root := range roots {
@@ -1206,7 +1257,33 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
 	}
 	reader.resolve()
-	return reads, nil
+	return reads
+}
+
+// loadMessagesByID reads the messages ids names, oldest first, each with its own deliveries, as
+// loadMessageReplyChains reads a chain's: the replies a page row under replies=row and a thread
+// read under replies_limit hold, once each has picked them from a light walk.
+func (s *server) loadMessagesByID(ctx context.Context, q queryer, ids []string) ([]model.Message, error) {
+	messages := []model.Message{}
+	if len(ids) == 0 {
+		return messages, nil
+	}
+	rows, err := q.Query(ctx, `select `+messageColumns+` from messages where id = any($1::uuid[]) order by created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	messages, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return scanMessage(row) })
+	if err != nil {
+		return nil, err
+	}
+	deliveries, err := s.loadMessageDeliveries(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	for index := range messages {
+		messages[index].Deliveries = deliveries[messages[index].ID]
+	}
+	return messages, nil
 }
 
 // listIssueRootMessagesQuery is every root message of one issue, oldest first. It is named
@@ -1231,7 +1308,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query(), "in", "none")
+	page, err := parseThreadPage(r.URL.Query(), messageThreadRoute)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

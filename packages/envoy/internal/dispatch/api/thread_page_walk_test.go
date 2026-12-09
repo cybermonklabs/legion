@@ -142,6 +142,9 @@ func walkThreadPages(t *testing.T, h http.Handler, target, route, filter string,
 				break
 			}
 			delete(row, "last_activity_at")
+			if route == "comments" {
+				withoutBlockDeleted(t, row)
+			}
 			if expected := listRows[want[start+i].id]; !reflect.DeepEqual(row, expected) {
 				t.Fatalf("%s: thread %s differs from the list row\n got: %#v\nwant: %#v", route, want[start+i].id, row, expected)
 			}
@@ -152,6 +155,29 @@ func walkThreadPages(t *testing.T, h http.Handler, target, route, filter string,
 		start = end
 	}
 	return first
+}
+
+// withoutBlockDeleted takes block_deleted out of each anchor of a comment page's row, its
+// comment's and its replies', which the page answers and the list does not
+// (anchorBlockDeletedOf), so the row compares with the list's row. An anchored comment whose
+// anchor carries no boolean there fails.
+func withoutBlockDeleted(t *testing.T, row map[string]any) {
+	t.Helper()
+	comments := []any{row["comment"]}
+	if replies, ok := row["replies"].([]any); ok {
+		comments = append(comments, replies...)
+	}
+	for _, comment := range comments {
+		fields, _ := comment.(map[string]any)
+		anchor, anchored := fields["anchor"].(map[string]any)
+		if !anchored {
+			continue
+		}
+		if _, ok := anchor["block_deleted"].(bool); !ok {
+			t.Fatalf("anchored comment %v answers block_deleted %#v, want a boolean", fields["id"], anchor["block_deleted"])
+		}
+		delete(anchor, "block_deleted")
+	}
 }
 
 func sortExpectedThreads(want []expectedThread) {

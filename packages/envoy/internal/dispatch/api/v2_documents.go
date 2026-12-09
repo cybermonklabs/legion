@@ -732,7 +732,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	basis, err := s.readCommentListBasis(r.Context(), owner, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

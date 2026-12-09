@@ -1,0 +1,322 @@
+[
+  {
+    "session_id": "01a20177-f965-777d-a07f-d09954596073",
+    "title": "Legion reviewer · ACME-1",
+    "roles": ["legion-acme-acme-1-reviewer"],
+    "state": "live",
+    "last_seen": 1796469353049,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23caf-5b1f-777e-b45f-48936a69c1ed",
+    "title": "Legion planner · ACME-2",
+    "roles": ["legion-acme-acme-2-planner"],
+    "state": "live",
+    "last_seen": 1796469353029,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a22382-a7f0-7699-b85e-9093e498a15c",
+    "title": "Legion architect · ACME-3",
+    "roles": ["legion-acme-acme-3-architect"],
+    "state": "live",
+    "last_seen": 1796469352995,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a245b8-1670-711c-9ec7-9a5a96c7c0b4",
+    "title": "Legion architect · ACME-4",
+    "roles": ["legion-acme-acme-4-architect"],
+    "state": "live",
+    "last_seen": 1796469352915,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2154c-ce74-70a3-affd-79c52ef5fd42",
+    "title": "agent-1",
+    "roles": [],
+    "state": "live",
+    "last_seen": 1796469352771,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a242c3-641a-766d-9258-a6f9ac500741",
+    "title": "Legion architect · ACME-5",
+    "roles": ["legion-acme-acme-5-architect"],
+    "state": "live",
+    "last_seen": 1796469352730,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23a93-2a7e-7721-9968-2eaa79a77636",
+    "title": "Legion implementer · ACME-6",
+    "roles": ["legion-acme-acme-6-implementer"],
+    "state": "live",
+    "last_seen": 1796469352716,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a21641-a8d3-720a-bedf-1b904bd1bf20",
+    "title": "Legion implementer · ACME-7",
+    "roles": ["legion-acme-acme-7-implementer"],
+    "state": "live",
+    "last_seen": 1796469352688,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a244d1-5e90-769b-b2b3-0e0a2d1b3115",
+    "title": "Legion architect · ACME-8",
+    "roles": ["legion-acme-acme-8-architect"],
+    "state": "live",
+    "last_seen": 1796469352673,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a1f44b-add2-74a2-8d5c-73f916dbef97",
+    "title": "Legion planner · ACME-9",
+    "roles": ["legion-acme-acme-9-planner"],
+    "state": "live",
+    "last_seen": 1796469352672,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a22057-f8a7-778e-9405-fda88c61618d",
+    "title": "Legion planner · ACME-10",
+    "roles": ["legion-acme-acme-10-planner"],
+    "state": "live",
+    "last_seen": 1796469352524,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2176a-5e84-72eb-8aee-955e208cd4fe",
+    "title": "Legion implementer · ACME-11",
+    "roles": ["legion-acme-acme-11-implementer"],
+    "state": "live",
+    "last_seen": 1796469352476,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2289d-dcba-7109-9904-8df44d8f0bf4",
+    "title": "Legion tester · ACME-12",
+    "roles": ["legion-acme-acme-12-tester"],
+    "state": "live",
+    "last_seen": 1796469352435,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a1cf4d-f4ff-75d8-82dc-19d000375093",
+    "title": "Legion planner · ACME-13",
+    "roles": ["legion-acme-acme-13-planner"],
+    "state": "live",
+    "last_seen": 1796469352282,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a220d8-31ce-7357-b21f-78f1e3c32b26",
+    "title": "Legion architect · ACME-14",
+    "roles": ["legion-acme-acme-14-architect"],
+    "state": "live",
+    "last_seen": 1796469352235,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a20965-0991-736e-9704-f82e1d130b7a",
+    "title": "Legion architect · ACME-15",
+    "roles": ["legion-acme-acme-15-architect"],
+    "state": "live",
+    "last_seen": 1796469352205,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23dc5-1462-7594-ac84-c0958679a585",
+    "title": "Legion architect · ACME-16",
+    "roles": ["legion-acme-acme-16-architect"],
+    "state": "live",
+    "last_seen": 1796469352204,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a21418-d8da-73da-b7b8-7ba5072639d9",
+    "title": "Legion architect · ACME-17",
+    "roles": ["legion-acme-acme-17-architect"],
+    "state": "live",
+    "last_seen": 1796469352203,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23bba-da82-7550-9836-b8915476e22a",
+    "title": "Legion merger · ACME-18",
+    "roles": ["legion-acme-acme-18-merger"],
+    "state": "live",
+    "last_seen": 1796469352203,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a24239-34ef-74f2-8e4c-399ca69040d1",
+    "title": "Legion tester · ACME-19",
+    "roles": ["legion-acme-acme-19-tester"],
+    "state": "live",
+    "last_seen": 1796469352203,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2284e-73ba-76e6-bc7a-9afa5a9fc771",
+    "title": "Legion implementer · ACME-12",
+    "roles": ["legion-acme-acme-12-implementer"],
+    "state": "live",
+    "last_seen": 1796469352156,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2160a-1fb5-71b5-a1c3-bd9d9a670451",
+    "title": "Legion implementer · ACME-20",
+    "roles": ["legion-acme-acme-20-implementer"],
+    "state": "live",
+    "last_seen": 1796469352134,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a244d4-31be-70f9-938b-c5a61fd85e21",
+    "title": "Legion tester · ACME-21",
+    "roles": ["legion-acme-acme-21-tester"],
+    "state": "live",
+    "last_seen": 1796469352119,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a242e0-f971-721e-aed6-582f00087382",
+    "title": "agent-2",
+    "roles": ["role-1"],
+    "state": "live",
+    "last_seen": 1796469351922,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a243e1-c41d-7645-b953-741f1a5067ed",
+    "title": "agent-3",
+    "roles": ["role-2"],
+    "state": "live",
+    "last_seen": 1796469351818,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23c99-c09f-7639-a77e-7f40f7d8bc90",
+    "title": "agent-4",
+    "roles": [],
+    "state": "live",
+    "last_seen": 1796469351539,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a245c0-4c86-77e5-9290-c2d6f022b5cb",
+    "title": "Legion tester · ACME-22",
+    "roles": ["legion-acme-acme-22-tester"],
+    "state": "live",
+    "last_seen": 1796469351296,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23f38-cec0-7528-b2c4-82d06cc45148",
+    "title": "Legion architect · ACME-23",
+    "roles": ["legion-acme-acme-23-architect"],
+    "state": "live",
+    "last_seen": 1796469351230,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a2256e-f1d3-72a9-affd-d1d63c7776b2",
+    "title": "Legion architect · ACME-24",
+    "roles": ["legion-acme-acme-24-architect"],
+    "state": "live",
+    "last_seen": 1796469351228,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a243dd-a130-751d-b44a-378ed099e886",
+    "title": "",
+    "roles": ["role-3"],
+    "state": "live",
+    "last_seen": 1796469351214,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a243dd-dd22-71e8-9ba4-8702d9828dd5",
+    "title": "",
+    "roles": ["role-4"],
+    "state": "live",
+    "last_seen": 1796469351213,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23ea1-6f33-73d0-9eaf-2db7e1177ee2",
+    "title": "agent-5",
+    "roles": [],
+    "state": "live",
+    "last_seen": 1796469351212,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a23bd8-cfe4-73a6-8d64-91b5e57280dd",
+    "title": "Legion tester · ACME-25",
+    "roles": ["legion-acme-acme-25-tester"],
+    "state": "live",
+    "last_seen": 1796469351182,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a215e6-2335-73dc-b672-b729b713116d",
+    "title": "Legion implementer · ACME-26",
+    "roles": ["legion-acme-acme-26-implementer"],
+    "state": "live",
+    "last_seen": 1796469351180,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a24181-52a0-7725-92e7-68298db5e711",
+    "title": "Legion reviewer · ACME-27",
+    "roles": ["legion-acme-acme-27-reviewer"],
+    "state": "live",
+    "last_seen": 1796469351177,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a243ee-2b83-762e-8155-ee7caa2b031a",
+    "title": "agent-6",
+    "roles": ["role-5"],
+    "state": "live",
+    "last_seen": 1796469351014,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a233f3-583d-7065-8bd3-550d12f96bd1",
+    "title": "agent-7",
+    "roles": [],
+    "state": "live",
+    "last_seen": 1796469351011,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a234a0-04ed-76b3-84e2-0e5cc53225f7",
+    "title": "Legion architect · ACME-28",
+    "roles": ["legion-acme-acme-28-architect"],
+    "state": "live",
+    "last_seen": 1796469350945,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a243db-6342-72d9-b752-bd3a40b33c3a",
+    "title": "agent-8",
+    "roles": ["role-6"],
+    "state": "live",
+    "last_seen": 1796469350771,
+    "capabilities": ["aside", "btw", "steer"]
+  },
+  {
+    "session_id": "01a213be-7d36-74b9-9599-c612964277f2",
+    "title": "Legion architect · ACME-29",
+    "roles": ["legion-acme-acme-29-architect"],
+    "state": "live",
+    "last_seen": 1796469350731,
+    "capabilities": ["aside", "btw", "steer"]
+  }
+]

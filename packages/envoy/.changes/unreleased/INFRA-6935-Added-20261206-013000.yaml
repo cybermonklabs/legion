@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The issue's thread pages, `GET /api/v1/issues/{key}/comments`, `/messages` and `/asks` with
+  `order`, take `replies=row`: each row then holds its thread's newest 5 replies in place of every
+  reply (for an ask, those of its `thread` with `thread=1`), with `reply_count`, how many replies
+  the thread holds, and `authors`, each actor who wrote an entry of the thread once, in the order
+  of their first entry, as `{kind, id}`. The reads of one thread, `GET /api/v1/comments/{id}`,
+  `GET /api/v1/messages/{id}` and `GET /api/v1/asks/{id}`, take `replies_limit` (1 to 200) and
+  `replies_before`: the read then answers a page of the newest replies, with `replies_remaining`,
+  `replies_before` (the position the page before it is read from), `reply_parents` (the author
+  of each entry a reply of the page answers that the page does not hold), and complete `authors`
+  in the same first-entry order as page rows, including the root and an ask's answer and
+  resolution. `thread_writers` separately names the people whose writes establish a personal
+  read mark, so a resolution alone does not change the mark policy. Waiting-on-me rows use five
+  replies; opened records still read 200 and earlier pages only on a press.
+  Either parameter at a past time is 400 `AS_OF_NOT_SERVED`.
+  A request without these parameters answers as before.
+time: 2026-12-06T01:30:00Z
+custom:
+    Issue: INFRA-6935

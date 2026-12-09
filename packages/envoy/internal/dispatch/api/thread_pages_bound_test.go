@@ -28,6 +28,8 @@ const (
 	boundSecondTotal = 630_000
 	// boundSecondOver is the share above its weight a fitted row set may weigh: 1 %.
 	boundSecondOver = 100
+	// boundSearch is a word of boundWords, so every seeded body and question holds it.
+	boundSearch = "plan"
 )
 
 // boundView is one read of R7: the view it serves, the route, the filters past order=activity,
@@ -42,6 +44,12 @@ type boundView struct {
 // to 200 ms, and holds each page to 20 threads and to the bytes of those rows and its own two
 // members. It then reads All's three first pages of the second issue and holds their sum to
 // 630,000 bytes.
+//
+// It times the three pages of a search (dispatch://INFRA-6935, S1) the same way, and holds the
+// first read of each, before any warm-up, to 200 ms too: the cold load of a search the reader
+// types. The word is boundSearch, which every seeded text holds, so the search keeps every thread
+// the page without it keeps and reads the most a search of that issue can: each comment of the
+// issue matches, and the set of matching threads is the whole issue.
 //
 // It is a measurement, so it runs only on a database DISPATCH_BENCH_DATABASE_URL names, which it
 // migrates and seeds itself; CI leaves the variable unset (scripts/database-skips.sh). It opens no
@@ -65,9 +73,19 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 		{"Mine", "messages", "&person=in&author=" + boundPerson, shape.personMessages},
 		{"Mine", "asks", "&thread=1&author=" + boundPerson, shape.personAsks},
 		{"Agents", "messages", "&person=none", shape.agentMessages},
+		{"Search", "comments", "&person=in&q=" + boundSearch, shape.personComments},
+		{"Search", "messages", "&person=in&q=" + boundSearch, shape.personMessages},
+		{"Search", "asks", "&thread=1&q=" + boundSearch, append(slices.Clone(shape.agentAsks), shape.personAsks...)},
 	}
 	for _, view := range views {
 		target := boundTarget(shape.large, view.route, view.filters)
+		if view.view == "Search" {
+			cold := boundRead(t, shape, shape.large, view.route, view.filters)
+			t.Logf("%s %s: the first read took %.1f ms", view.view, view.route, msOf(cold.took))
+			if cold.took > boundPageBound {
+				t.Errorf("%s: the first read took %.1f ms, want at most %.0f ms", target, msOf(cold.took), msOf(boundPageBound))
+			}
+		}
 		for range boundWarmups {
 			boundRead(t, shape, shape.large, view.route, view.filters)
 		}

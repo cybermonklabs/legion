@@ -639,8 +639,8 @@ type myRepliesRead struct {
 	after    *myRepliesCursor
 	issue    string
 	artifact *string
-	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree and its
-	// reply's first_line_tree.
+	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree, its
+	// reply's first_line_tree and its anchor's quote_tree where its root quotes a document.
 	trees bool
 }
 
@@ -827,7 +827,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// mode, which keeps the HTML comments a body draws as nothing. Both lines are cut by
 	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
 	// (shapeBuilt), neither asked of the table nor stored in it; an empty one, a deleted post's,
-	// has no tree.
+	// has no tree. A row whose root quotes a document carries the reading of that quote too, on
+	// a copy of its anchor (withAnchorQuoteTree), in the latest mode a document's text is read
+	// in, as the comment's and the ask's own reads give it. The same reader reads it where it
+	// stands, so the trees cost this read no query and no store.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -836,6 +839,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 				kind = "comment"
 			}
 			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			row.Anchor = withAnchorQuoteTree(row.Anchor, reader)
 			if row.Reply.Kind == "answer" {
 				reader.text(&row.Reply.FirstLineTree, row.Reply.FirstLine)
 			} else {

@@ -27,6 +27,9 @@ const BAR_FILES: Readonly<Record<string, readonly Page[]>> = {
   "artifacts/ArtifactsTab.tsx": ["an issue's Artifacts tab"],
   "delivery/DeliveryPage.tsx": ["the Delivery page"],
   "inbox/Inbox.tsx": ["the Inbox at /", "the Inbox drawer"],
+  // Threads draws the one bar (`fit`, content O22) but is no surface R8 names, so it serves
+  // none of `PAGES`.
+  "issue-page/threads/ThreadChoices.tsx": [],
   "priorities/priority-table-controls.tsx": ["the priorities page"],
   "project/IssueBoard.tsx": ["the project Board"],
   "project/issues-table-page.tsx": [

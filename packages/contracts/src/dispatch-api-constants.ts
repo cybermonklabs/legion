@@ -211,6 +211,16 @@ export const MAX_THREAD_PAGE_LIMIT = 100;
 export const DEFAULT_THREAD_PAGE_LIMIT = 20;
 
 /**
+ * The most replies one read of a thread answers under `replies_limit`: the newest replies, at most
+ * that many, oldest first within the page. `GET /api/v1/comments/{id}`,
+ * `GET /api/v1/messages/{id}` and `GET /api/v1/asks/{id}` take a `replies_limit` from 1 to this,
+ * and Threads' opened record reads its replies in pages of this many, as root R40 pages comments
+ * (dispatch://INFRA-6935, S10). Generated into Go as `contracts.MaxReplyPageLimit`, which the
+ * server enforces.
+ */
+export const MAX_REPLY_PAGE_LIMIT = 200;
+
+/**
  * How many of an issue's events `dispatch_read` lists, the newest ones, when it names neither
  * `events` nor `all_events`: what `DispatchClient.read` returns by default.
  */

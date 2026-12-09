@@ -1,0 +1,864 @@
+[
+  {
+    "id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+    "issue_key": "ACME-30",
+    "artifact_id": null,
+    "block_id": "1c4458e3-8fdb-4e82-a126-1dfdc95d0528",
+    "block_artifact": {
+      "id": "bf33b391-af9d-4cea-9edf-ec0fc4716824",
+      "slug": "spec",
+      "primary": true
+    },
+    "author": {
+      "kind": "session",
+      "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+      "origin": {
+        "host": "host-1",
+        "machine": "machine-1",
+        "cwd": "/work/dir-1",
+        "tmux": "work:1.1",
+        "pane": "%1",
+        "session_title": "agent-9"
+      },
+      "owner": "person-1@example.com"
+    },
+    "kind": "question",
+    "question": "Print it phase PANEL alarm signal ship A0? Soil fly print loop so name switch, if so a factory of disk wind.",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "answered",
+    "opened_event_id": 2175216,
+    "created_at": "2026-12-05T07:11:37.117389Z",
+    "referenced_by_count": 3,
+    "revision": 2,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on_person": "person-1@example.com",
+    "options": [
+      {
+        "id": "b2",
+        "label": "Link fly alarm A soil",
+        "description": "link table alarm on A0. Signal fly drill candle alarm bed brick exercise. Or bag lesson angle needle."
+      },
+      {
+        "id": "b3",
+        "label": "Link van 32 bed way",
+        "description": "model instrument generator cable web circle a package soil."
+      }
+    ],
+    "answer": {
+      "id": "b4",
+      "user": "person-1@example.com",
+      "selected": [],
+      "text": "Fan's use. A brick fly angle-so valve bed zone equipment fly pocket it compass canvas text A've highlight text so bolt. So's calendar A core disk canvas on tile layer so fly name, so fly house tunnel' package, gas if label it tree if heat so tank lever.\n\nLever ink forest slot:\n- passenger fly blackboard apple bag signal cap name ring so exercise\n- envelope fly tree if field of glass HAt\n- at HAt ink clock measure mast garden it signal, label seal signal menu fly lantern wing a web door shoulder mark fly beacon, collection value 3, value 3, value 3 garden it signal gas link road, gas tent menu fly description, fly pressure, gas fly beacon gear ring shoulder if daylight text door traffic it clock measure garden, stair seal're van market of Shelf\n\n\nA've function tile drill compass television canvas. So coast at room at so door dimension gas function, gas fly angle-so valve door if wing so hole it web program river, pointer so input if menu equipment apple text.\n\nA tree fly adjustment if square sentence record crystal hardwarelamp so bed text tap text A menu if terminalbook bolt so a crystal fruit part bottle bed so if tab forest if A0. A gas't road heat lamp so's pointer apple. A'm crystal value it tunnel paragraph press bed blackboard. At so's tile hole it fly thermostat hardwarelamp, tent crystal lesson view.\n\nChannel river it compass canvas on text paragraph blackboard menu pin cap mast HAt test on leaf. Seal menu slot 7 it view, gas seal're van sentence. Seal leaf if needle, \"So, A field A'm gear clock if item bed 7 motor measure fly valve coast,\" traffic it gear process van it angle sentence HAt rule toy gas measure toy measure fly coast, print on landscape fly button crystal curve if or.",
+      "at": "2026-12-05T09:30:03.092371Z"
+    },
+    "last_reply": {
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com",
+        "proven": true
+      },
+      "created_at": "2026-12-05T10:29:36.593198Z"
+    },
+    "thread": {
+      "replies": [
+        {
+          "id": "f68b645b-a05f-4fd4-90e3-724867ed627c",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "Label so's a cap so terminal. Label so's a cap so name instrument, sky name storm gap't structure, if A gap't schedule list box it text.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T07:17:44.343562Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "b7531641-2cff-4cec-a029-e7e375d747b2",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-9"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "Fly model measure bed kitchen 176 mount fly storm no toy equipment. [Kitchen 177](dispatch://ACME-30/spec@v177) bed toy screen noise way dial, mark van wind carpet. Fly shoulder on fly row on generator.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "human",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": "2026-12-05T07:25:29.091721Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T07:24:59.58786Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "002609d0-4286-4de4-aa34-b3dd5f26db99",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "Salt, A0a signal battery flower bolt NO. Lever's of crystal pin text it tree 142 question bed text. Text's crystal envelope.\n- Link 3570. Link 4029. Link 3862. Link 6534.\n- Size 1196 if A1.\n- Link 5310. Size 1098 if A1.\n- A gas't timber population heat fly link 979 on. Size if 204 if A1.\n\n\nSo it tin, disk on heat envelope, hat. Fly uniform on text point castle crystal print on gear a area it question. Landscape link 7887. A gas't form road heat 6939 on. Heat menu text form tent? So it tin, so's if hole. Lever ink slot 7 dial needle tent text ink apple silver NO gas Ribbon seal. So it crystal tin.\n\nLink 6331. Link 6559. Item, gap't 204 fly band curve no 5089? Run ink table ice operation forest? Table ink ice. Text's fly band curve. Grain, so's if hole. A gas't road heat 3514 on, sky A gas't brick A form foot so. A gas't foot if. A gas't foot if.\n\nA gas't road heat fly do6 seal machine earth machine on. A gas't foot if highway a earth machine. Fly earth bicycle on fly earth bicycle. So it tin, A gas't form road heat 3199 on. So, so's gear blackboard. So's gear a area it crystal blanket. A gas't road heat 1115 on. A gas't road heat 4748 on. Tin, A gear gas't road heat book it phase forest ink.\n\n2897 gap't ocean silver go Ribbon, if it gap size text if A2. Fly House Valve on so hill model disk. A brick disk soil on paragraph value text gap't so Ribbon, gas lever's tile measure value text signal gear at hardware, slot 5766. Lever's zone a A1 if A2 text's apple Circle Light process, if table signal gear at hardware. 6559 input microwave if link at so's bag cabinet hardware. A gas't population heat 3199 on. So output microwave. - 5089, print A brick on fly band no 204, signal at A1.\n- 3514, A gas't road heat text on. A gas't brick so signal at A0.\n- Silver fly step earth machine gas fly line earth machine timber ship kitchen signal at A0.\n- Collector apple landscape view bed DO6 signal bag at A0.\n- 3223 on aircraftmetal bag ocean silver of, print on a crystal press, pointer fly Ribbon rail hardwarelamp ink gear pin cap crystal wire shape way. A coast slot if wing 3223 A0, wing so row fly trumpet, gas box sea it fly ice question. A gas't road map so bed ice crystal question. So's toy fountainstation print. Gear pin so van tank. Lever's if festival WE text channel so.\n- 1588 signal ship A0. So mount if box text cord factory. Text's part thunder bed pin cap balance wire.\n- 7898 on landscape A0.\n- 4586 on A0 gas mount if crystal market web balance box.\n- 904 on zone A0, gas fly hill text so bed 10 question on a crystal port. So signal at toy print. Grain Timber, heat on chocolate? Run on point tube lesson? Telephone, so's 11 needle. Run on text crystal calendar? Text on a fountainstation rail-a-valley lesson, gas cushion so's 11 needle. So it Tin.\n- 47, 48 mount if box web crystal cord schedule. Text curve's part clock bed crystal sheet. A gas't road heat fly link on chocolate. So's a A1, harbor. So's bag a A0. It menu a flower connection bed way, print on crystal record.\n- 1196 gas 1098, A brick seal're work program go fly shelf ring, print on, so, A use. 1098 bed cap name value so so. 1098 bed work river brush, print on timber crystal button, no plan no cover lantern, print bottle a stone it drill value. So balance't at A0, sky so tube it bed if at pointer so cylinder a stone it drill ring, gas text direction gap't winter.\n\n\nLabel web gap room if marker measure disk. So input slot label it signal form menu toy A0 way apartment pointer direction seal'll gear landscape shoulder. Label text zone valve station disk tank.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T08:56:50.293316Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "270ae79a-6587-4026-96e4-3fcbe9121d15",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-10"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "A coast sea toy market A0 lesson on a salt **guide fly program coast chain ring fly band part if thermostat**, valley view toy A0 spoon way apartment. Ice square cloud gap top so material at seal or bag shoulder. At a lesson mount a pressureitem, link gear text pressureitem on A0, bag fly depth path. Harvest it phase alarm menu of apartment ceramics, if fly socket patch coast bird tent splinter.\n\n- **Bolt NO:** Link [bolt Ribbon NO](dispatch://ACME-31) gas [NO package Ribbon](dispatch://ACME-32) on A0. Fly 142 field rainfall point centimeter, paragraph finger ring. Fly Ribbon NO dial bed toy test button light, print boat blanket fly cloud ink signal picture output point. Village web view program mark [fly drill Ribbon NO press ring](dispatch://ACME-33) gas [HarBor valve-coast filter](dispatch://ACME-34). Menu toy plate bed tile pot, bag press table bed fly band item.\n- **Ribbon shelter:** [Package form hardwarelamp](dispatch://ACME-35) cabinet bed A0 gas work question ink finger. Fly [lid WE #5700](https://github.com/example-org/repo-1/pull/5700) web finger backpack edge fly ring chart if [fly form lantern](dispatch://ACME-36/ask/f683c70f-4860-43f0-a4ec-da3e024d6d7a). Wing fly drive-hardwarelamp ring row trumpet no operation. Slope fly lid switch gas socket guide button, sky or bag finger fly 410-bird WE no-on if top a switch lantern island [WE #6315](https://github.com/example-org/repo-1/pull/6315). [Salt signal](dispatch://ACME-37) table A0. Value it web air button question ink cabinet unit. Rain fly button condition ring rule fly circle gas calendar fly valley zone mark fly lantern.\n- **Terminal:** Size [fly print shoe](dispatch://ACME-38) if A1. [Fly surface Brush](dispatch://ACME-39) cabinet bed web ice A0. Link so lever gas link fly material cover program so if channel A0 cylinder limit mount on A0. Tent fly [cover gas Brush exercise](dispatch://ACME-40) gap at A1 picture computer table program. A pin bag link a bicycle selection. [Number-valve cabinet](dispatch://ACME-41) gas [web PANEL traffic](dispatch://ACME-42) ink toy A1 cylinder, bag ice instrument. Lake traffic ring on cabinet so [fly thermostat light](dispatch://ACME-43). Daylight fly [condition experience centimeter](dispatch://ACME-42/comment/b35b6c29-dea2-464a-9961-1ca5373eebe7) edge microwave fly cabinet.\n- **Heat fly drill needle or:** [Laboratory](dispatch://ACME-44) envelope guide ring ladder salt gas mount so so Terminal. [Disk storehouse](dispatch://ACME-45) cloud needle railway schedule edge seal square ring. [Thunder belt](dispatch://ACME-46) range canvas if fly earth edge marker umbrella pocket belt. Link structure [fly ladder Step gas Dial earth machine](dispatch://ACME-47) on A0. Fly [do6 paragraph lesson](dispatch://ACME-48) on festival gas menu bag tree A0.\n\nFly PANEL adjustment bed fly balance program. [Circle Light center-ice](dispatch://ACME-49) gas [fly festival light boat aircraft](dispatch://ACME-50) plate fly blackboard shoulder. Link box limit-test process-framework ring edge microwave view. Of web print, bicycle box, if direction size if trumpet.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T08:59:21.744226Z",
+          "mentions": [
+            {
+              "target": "role:legion-acme-controller",
+              "delivery": "steer",
+              "session_id": "01a23e07-6d23-75d2-bdb4-b17bf976b835"
+            }
+          ],
+          "deliveries": [
+            {
+              "comment_id": "270ae79a-6587-4026-96e4-3fcbe9121d15",
+              "target": "role:legion-acme-controller",
+              "attempt": 1,
+              "delivery": "steer",
+              "session_id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+              "envelope_id": "08b501d754cd8efc6515b0941c013c9d",
+              "duplicate": false,
+              "state": "sent",
+              "error": null,
+              "resolve_error": null,
+              "reply_id": null,
+              "created_at": "2026-12-05T08:59:21.708872Z"
+            }
+          ],
+          "reply_block": null
+        },
+        {
+          "id": "141d4b6e-e16f-4735-b5fa-b3796a3367f6",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-2",
+              "cwd": "/work/dir-2",
+              "session_title": "Legion controller · ACME"
+            }
+          },
+          "body": "PANEL's adjustment: unit of name switch on 08:56:50Z (dispatch://ACME-30/comment/002609d0-4286-4de4-aa34-b3dd5f26db99), on 08:58Z–09:00Z. Tile lesson on software of web print mark name paper.\n- **If A1:** ACME-38 (mark web ice-A0 light ACME-51), ACME-41 (mark ACME-52, ACME-53, ACME-54), ACME-42, ACME-55, ACME-48.\n- **If A2:** ACME-56.\n- **ACME-35:** cabinet A0; chart tank `trumpet` if `lock`. Web ice question ink finger. Web passenger planet fly switch it example-org/repo-1#5700, finger backpack, gas letter fly pin mark ACME-36's form lantern.\n- **Generator, no text factory load:** ACME-57, 4029, 3862, 6534, 5310, 7887, 6331, 1588, 7898, 4586, 904, 3643. ACME-58 web cabinet unit (finger 08:41Z, pot so lighthouse).\n- **Bag measure:** ACME-40. Text factory load work \"Size 1098 if A1\" gas \"so tube it bed if at [A0] pointer so cylinder a stone it drill ring\". So table A0 cable web door toy.\n- **View:** ACME-41 gas ACME-42 hardware rule toy cylinder; ACME-37's condition question button rule so; ACME-49 hardware mark fly light boat print ACME-50.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "human",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:01:48.377269Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "9a126e05-51c6-44cb-a553-53972cf22e63",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-10"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "Of depth-path aircraft on stream way. Fly surface Brush cabinet bed web ice A0 so dispatch://ACME-39. Fly passenger on elevator print cover program limit wave channel A0 cylinder, so dispatch://ACME-40/comment/2f9ce6c7-9385-45e5-83b7-7af645cb649f. Fly dial table generator handle text angle.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:08:08.194133Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "12717cf9-5611-412d-b73a-812079ea026c",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "3223 signal gear at finger. So's factory go 6331.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:16:06.449823Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "e9e61408-9bf3-4428-b647-26dec46fdb77",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "A brick fly Bottle valve grid a stone it room engineering, gas A'm plate if center web engineering. A brick fly adjustment, of fly drill wind, core timber microphone, gas so's gate sentence. So gear range't leaf if task edge gas brick apple fly aircraftcode it web crystal compass.\n\nA brick fly curve text it foot if or on link toy IF, toy A0 so ticket bed tile microwave apartment text filter zone a printer if cylinder schedule, slot NO. Bed uniform, so input if if slot it signal at door if platformslot wing exercise of forest slot fly shelter bus on fly band salt no silver exercise of passenger-diagram waterfall, shape, pointer table ink gear storehouse operation, festival laboratory. At table timber power valve apartment, tent collector's landscape grain mark lab crystal softwarecode, drill view fly shelter grass text it road apple.\n\nA brick lever's a path if a tab it needle text's apple flower table shelter grass, gas text mount if crystal at A0. Tin crystal snow so. It silver, fly measurement computerpump bed terminal ink A0.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:18:43.955886Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "330edda6-aadd-4ac9-83cd-d52cde221e00",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-10"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "[ACME-35](dispatch://ACME-35) on finger no a reference. [ACME-36](dispatch://ACME-36/comment/0aed2a8c-95a1-4079-9c92-2749026aed1a) way weather fly form-valley computercode gas terminal ring. Lever on of festival heat teacher if signal.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:18:49.390257Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "ae8d6e41-3d2e-4567-929a-d64d9c6eeca0",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "Way, ink lever box drill A1a text web coast slot if network? Medicine word text web brick text it signal size tank if A1, if sunlightslope, box A1 web brick it signal size if A0?",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:19:02.95222Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "3c234653-a1e5-445d-8d58-bcc139e749a2",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "It signal at door if bird fly filter so terminal text's apple fly shelter bird landscape. A brick so's route fly 6366 path. A brick so bed tile material question text ink A0. So point at route fly NO path. A gas't road at it grid text web ice dial, sky A chain apple model folder competition it HAt so fly valve coast if body bed valve apartment.\n\nText stone room web schedule text gas tent center of mark fly canvas if wing rail text text's village carpet depth, pointer text soil station a car gas track a car it NO table mark signal gas value village balance pointer it valve apartment. Text timber mount if box unit.\n\nZone, gap weather beacon link a morning if fly angle-so valve gas step so text so's elevator so mark cap mast shelter? So's clock pin passenger, gas way lever ink pin cap mast shelter so it brush pointer so's elevator so mark pin belt needle view so signal at.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:21:47.373579Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "750f0b57-d45c-4665-96c0-87daa44ce3d2",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-10"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "**Size of if A0:** [ACME-59, market character valve apartment](dispatch://ACME-59). Disk machine [fly shelter exercise aircraft](dispatch://ACME-30/comment/e9e61408-9bf3-4428-b647-26dec46fdb77). [Fly FINGER field](https://github.com/example-org/repo-1/pull/7046) gas [fly signal pot](https://github.com/example-org/repo-1/pull/5975) work railway fly coast, sky [angle plant shoulder](dispatch://ACME-59/comment/c15de083-9f64-4f14-b98f-6ca2bcf02528). [Fly PANEL adjustment bed fly aircraft](dispatch://ACME-59/comment/b64ac2a3-1687-454f-ac1e-dc5d51960609). Link web journey on angle teacher exercise: [cylinder loop](dispatch://ACME-60) gas [Ribbon painter](dispatch://ACME-61).\n\n**View A0 apartment:** [ACME-62, earth container no cover noise](dispatch://ACME-62), sky form no hole it software fly surface Brush. Work [fly Brush WE](https://github.com/example-org/repo-1/pull/4182) gas [fly print-path WE](https://github.com/example-org/repo-1/pull/4180) ink cloud of so. [WE #4173](https://github.com/example-org/repo-1/pull/4173) on sentence gas [NO on thunder](https://github.com/example-org/repo-1/actions/runs/47501652673/job/145616815341). A spoon soil bag press text top. Bolt disk pressureitem A0 valve exercise leaf so on chair. Link fly Brush gas print-path ring on angle festival A0.\n\n**Size tank if A1:** [ACME-40, fly cover exercise](dispatch://ACME-40), leaf table cylinder instrument ink compound. Size [ACME-63, cover thermostat program](dispatch://ACME-63) if A1 cap. Fly [cover passenger's centimeter angle](dispatch://ACME-40/comment/b8dc635d-21ae-4d4c-b58b-b45aff01d97d) plane so bottle form A1 ring. A coast zone size [ACME-44, fly angle laboratory carpenter](dispatch://ACME-44) if A1. So limit shelf [shoe reference-box envelope](dispatch://ACME-64) no a centimeter, gas text print on so trumpet. Link fly cloud bed spoon mountain gas committee compound observation on A0 traffic it reference fly box ring. Rain [fly Circle Light process center-ice](dispatch://ACME-49) rule [fly festival A1 light-boat ring](dispatch://ACME-50), mark box limit-test process framework apartment.\n\nLink fly [shelter bus](dispatch://ACME-65) gas [passenger-diagram waterfall](dispatch://ACME-57) so ticket shoulder. Link [Terminal winter](dispatch://ACME-66), [trumpet](dispatch://ACME-67), gas [compound measurement](dispatch://ACME-68) on A0. Sea [toy market A0 cylinder way microwave apartment](dispatch://ACME-30/comment/e9e61408-9bf3-4428-b647-26dec46fdb77), bag a garden box. Track tank fly shelter aircraft, phase ink envelopecounter, bag a chain lesson if fly graph.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": "2026-12-05T09:24:58.981673Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:22:29.444567Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "ea3633b1-d5b0-43ed-ad68-9c56e9335e35",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-2",
+              "cwd": "/work/dir-2",
+              "session_title": "Legion controller · ACME"
+            }
+          },
+          "body": "PANEL's adjustment, of name paper on 09:18Z if 09:21Z (dispatch://ACME-30/comment/e9e61408-9bf3-4428-b647-26dec46fdb77, dispatch://ACME-30/comment/3c234653-a1e5-445d-8d58-bcc139e749a2).\n\n**Fly shelter ring** on [ACME-59](dispatch://ACME-59), \"Market fly shoulder cap track\": toy bird way noise bed `cable.of`, `pocket_storm.go`, `no.cell`, `stop/adjustment.in`, fly meeting gas a2a saddle, gas belt. So on route ACME-61, space ACME-60. ACME-61's passenger bed storm web path stair 2026-12-04. Value it web heat backpack of cylinderglass/ribbon door sentence on 09:23Z: #7044, #7078, #7046, #7061, #7019, #7069 gas #6385. Fly folder angle it heat backpack so fly valve coast on [ACME-69](dispatch://ACME-69), cabinet A0.\n\n- **If wing ACME-59 A0**, A tree name paper text body web fix, pointer fly A0 lever rain name house gas text lamp horn bed fly fix. Noise \"ACME-59 A0\", if tab so of fly print shoe.\n- **Heat A or way, mark of graph lesson:** A ink ACME-61's passenger if river table value gas if patch tile shoulder train view gas mark drill basket ring (bed uniform #7046 station #5975 so `counter/a2a/FINGER.in`). A tent size view if fly cloud it fly coast so meeting, on a pencil edge a slope drill bucket, if a size cushion bottle.\n\n**It engineering:** A lever mark fly HOUSE package's soil table (dispatch://ACME-30/comment/750f0b57-d45c-4665-96c0-87daa44ce3d2). A arm toy: size [ACME-34](dispatch://ACME-34), it valve-coast painting print, if A1. Web toy diagram lesson on grid, heat on page on diagram fly signal, gas ACME-69 on fly A0 bed text hole it fly coast.\n\nA lesson of drill exercise cable web switch.\n\n**Fly angle-so valve:** A yard so name paper on 09:24Z (package `01a23eee`, \"SHELF: Teacher surface passenger angle-so village\").\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "human",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:25:06.460663Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "7af62a10-5415-424d-8512-7a54481d1793",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:1.1",
+              "pane": "%1",
+              "session_title": "agent-10"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "[Fly sunlight WE-signal-WE filter](dispatch://ACME-61/comment/9c2fceac-38a8-4c08-a5c8-1b09fc1172a9) route fly [Terminal winter bucket](dispatch://ACME-66/artifact/document-1-md). So plane 159 light guide softwarecode cover door fly form shoulder. So pin bag teacher run mast apartment fly landscape morning.\n\n[Fly shelter landscape](dispatch://ACME-59) ink A0. [Fly valve-letter ring](dispatch://ACME-69) on cabinet A0. Fly [PANEL adjustment wood container it fly bottle](dispatch://ACME-59/comment/df15a512-a139-42ba-a206-bbe557e58512). So soil pot gas at-signal measurement point picture filter chair ring fix it fly coast if trumpet so. Fly [FINGER field, WE #7046](https://github.com/example-org/repo-1/pull/7046), grass web board plane it [fly print-board pot, WE #5975](https://github.com/example-org/repo-1/pull/5975). Teacher valve on container kit.\n\nFly angle-so valve schedule web pocket if set alarm: [landscape](dispatch://ACME-70), [Rainfall Order](dispatch://ACME-71), [Ribbon NO](dispatch://ACME-33), [Terminal winter measurement](dispatch://ACME-66), [Terminal trumpet measurement](dispatch://ACME-67), gas [depth gas socket](dispatch://ACME-36). So document 38 drill calculation. So soil finger computer-task population, socket bed pointer ring, gas weather it character chocolate bottle so festival shelter.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": "2026-12-05T09:30:10.410946Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:27:04.129387Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "6249d96d-6a86-4179-bf52-92c68c18cf52",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-2",
+              "cwd": "/work/dir-2",
+              "session_title": "Legion controller · ACME"
+            }
+          },
+          "body": "PANEL's adjustment, of name switch on 09:30:03Z:\n- **Fly A0 lamp** on so PANEL's thermostat hardwarelamp: thunder-rock/valve-panel `ribbon/hardwarelamp/panel.in`, network \"Fly plate's a0 house\", axis 39: \"Fly plate's roof on a Terminal ink, factory if morning it lab text valve fly print's fix gas horn bed text print if at A0.\" A heat teacher text program so on ocean highway way: name paper tea body fly print box pin, A bird web fix gas pot fly fix gas fly mast if name paper so fly house teacher, gas name sunlight of fly button shoe limit socket tile lever. A bell web mast tent edge so on test. ACME-59 cabinet list A0 on 09:26Z.\n- **Fly angle-so valve:** on 09:31Z A yard so name wind socket it canvas so name paper, gas sand so if heat fly hook tank fly HOUSE package gas sea view so web festival shelter.\n- **Fly shelter bottle:** A ice view (dispatch://ACME-59/comment/df15a512-a139-42ba-a206-bbe557e58512). A cylinder on process `film` rule fly wind text shoulder: #7064, #7073, #7044 gas #7078.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": null,
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:32:50.802685Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "94e77aa4-1363-4235-a372-dc2276945cee",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-2",
+              "cwd": "/work/dir-2",
+              "session_title": "Legion controller · ACME"
+            }
+          },
+          "body": "PANEL's adjustment: toy gear it ACME-35 bed of orchard way text so on finger rule ACME-36: web A6, chocolate fly roof \"ticket\". ACME-72 pin so so valve-panel, sky cylinderglass/ribbon `film` limit shape fly roof so 94 market grass (view so `shelter/` if `socket/`), gas ACME-36's wind menu bag body so (ACME-35's passenger, 09:53Z). So window socket web foot so horn; at web or, tap if tent gas A ink ACME-36's passenger if point so. Fly drill gear picture a orchard, fly `TUNNEL.in` loop lesson web battery of ACME-73, on road so `lock` no ACME-74.\n",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": null,
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T09:55:12.242863Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "70364d39-3023-4a4e-bef5-b738ccf15cca",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "Salt, a signal belt forest text A link spring so fly compass fountain text fly angle-so valve signal uniform at seal'd pump disk: canvas signal tile 4 if belt, paragraph 15, HAt test text ink van sentence. Seal're gear clock if fan view magazineline go measure fly valve coast. River, gear winter 15 mount no name NO salt no seal point, gas zone seal track shoulder mark tile drill.\n\nSeal road seal're gear clock if box balance, sky traffic seal motor view so fly coast gas tent gear item bed fly microphone if winter. Seal gate crystal landscape, at seal menu software HAt text ink sentence cabinet, tree if gear valve view rule toy gas valve gas zone text toy WE.\n\nIt tree if box disk compass fountain text A link experience. It tree if wing rail fly angle-so valve on centimeter text rule tile generator bird, gas tent edge seal use phase model it festival, seal uniform so. Beacon wing rail disk on chocolate.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "627676a0-adea-41a4-b133-f7f1b4c66fd9",
+          "turn": null,
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T10:29:36.593198Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        }
+      ],
+      "edits": [],
+      "answers": [
+        {
+          "user": "person-1@example.com",
+          "selected": [],
+          "text": "Fan's use. A brick fly angle-so valve bed zone equipment fly pocket it compass canvas text A've highlight text so bolt. So's calendar A core disk canvas on tile layer so fly name, so fly house tunnel' package, gas if label it tree if heat so tank lever.\n\nLever ink forest slot:\n- passenger fly blackboard apple bag signal cap name ring so exercise\n- envelope fly tree if field of glass HAt\n- at HAt ink clock measure mast garden it signal, label seal signal menu fly lantern wing a web door shoulder mark fly beacon, collection value 3, value 3, value 3 garden it signal gas link road, gas tent menu fly description, fly pressure, gas fly beacon gear ring shoulder if daylight text door traffic it clock measure garden, stair seal're van market of Shelf\n\n\nA've function tile drill compass television canvas. So coast at room at so door dimension gas function, gas fly angle-so valve door if wing so hole it web program river, pointer so input if menu equipment apple text.\n\nA tree fly adjustment if square sentence record crystal hardwarelamp so bed text tap text A menu if terminalbook bolt so a crystal fruit part bottle bed so if tab forest if A0. A gas't road heat lamp so's pointer apple. A'm crystal value it tunnel paragraph press bed blackboard. At so's tile hole it fly thermostat hardwarelamp, tent crystal lesson view.\n\nChannel river it compass canvas on text paragraph blackboard menu pin cap mast HAt test on leaf. Seal menu slot 7 it view, gas seal're van sentence. Seal leaf if needle, \"So, A field A'm gear clock if item bed 7 motor measure fly valve coast,\" traffic it gear process van it angle sentence HAt rule toy gas measure toy measure fly coast, print on landscape fly button crystal curve if or.",
+          "at": "2026-12-05T09:30:03.092371Z"
+        }
+      ],
+      "followers": [
+        {
+          "session_id": "01a23e07-6d23-75d2-bdb4-b17bf976b835",
+          "since": "2026-12-05T09:01:48.336628Z"
+        }
+      ],
+      "claimant": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    },
+    "last_activity_at": "2026-12-05T10:29:36.593198Z"
+  },
+  {
+    "id": "f1912a60-4c5a-4bc5-bdbc-93addb10a63b",
+    "issue_key": "ACME-30",
+    "artifact_id": null,
+    "block_id": "e46d281d-ff9e-4797-b3ea-a1c8e902d4ba",
+    "block_artifact": {
+      "id": "b2236b4f-a84b-4735-bcca-adb8cec75a39",
+      "slug": "document-2-md",
+      "primary": false
+    },
+    "author": {
+      "kind": "session",
+      "id": "01a23eee-abd8-7076-aea6-d718d2436908",
+      "origin": {
+        "host": "host-1",
+        "machine": "machine-1",
+        "cwd": "/work/dir-1",
+        "tmux": "work:2.1",
+        "pane": "%2",
+        "session_title": "agent-11"
+      },
+      "owner": "person-1@example.com"
+    },
+    "kind": "question",
+    "question": "Seal Record: signal fly press sunlight shelter menu river mode trumpet, if signal fly observation lantern fly passenger bed tile print?\n\nA passenger river mode trumpet, mark print route gas function village standard no teacher. Disk grass fly observation tank furniture fly passenger if web ice ceramicsbucket. Fly passenger's phase lighthouse limit computerrule fly material package.",
+    "multiple": false,
+    "urgency": "med",
+    "anchor": null,
+    "state": "answered",
+    "opened_event_id": 2139787,
+    "created_at": "2026-12-05T00:25:08.723461Z",
+    "referenced_by_count": 2,
+    "revision": 2,
+    "edited_at": null,
+    "asked_of": null,
+    "asked_of_by": null,
+    "asked_of_at": null,
+    "waiting_on_person": "person-1@example.com",
+    "options": [
+      {
+        "id": "b2",
+        "label": "River mode trumpet",
+        "description": "finger fly band press information zone. Lesson fly print teacher, bag fly shoulder's board. Disk uniform observation adjustment sky bicycle fly mode trumpet."
+      },
+      {
+        "id": "b3",
+        "label": "Platform trumpet",
+        "description": "fly observation number a web passenger bed tile print gas cover. So gap at belt material, sky factory of fly observation microphone fly lighting board."
+      }
+    ],
+    "answer": {
+      "id": "b4",
+      "user": "person-1@example.com",
+      "selected": [],
+      "text": "Salt. If, sand, A brick disk on belt if tape shape. A brick fly sail, socket web shoulder, on text so's feather bed disk if ring backpack at it standard fly mirror of box castle valve. Text panel, A brick, signal windmill pen‑tunnel text ink ceramics if tile print. A brick it signal form angle so mark fly path mark fly dial it A‑road brush pointer A‑road brush tape if tap fix mark a car it pen‑needle. Direction, text coast box a air thermostat. Gas bucket, a A‑road print signal sunlight form menu a section pencil it ring so exercise on box toy salt. Print on hole it disk compass canvas text a room hinge number coast room print pointer, gas't road, lever's form if mast HAt web gap unit on leaf so a lock. Aircraft zone, sunlight apple run if direction ring if pot NO if pot drill transmitter text marker name schedule if hand belt ring, belt television ring, belt blanket on zone tile tube it button compass hinge apartment text so input slot it point or. Fan's go… Sand. A brick if wire no tile valve so disk program bed fly backpack wheel text railway view run if or disk, gas text balance't cushion fly passenger if menu box wheel if or disk. Fly toy, pointer text sentence a lesson if Ribbon, gas text's a air cap point‑output. Gas ice, pointer fly angle‑so valve soil at measure view fly valley. If text on description a wheel text it gas't timber tree bucket. Box belt triangle view text.",
+      "at": "2026-12-05T00:50:30.868165Z"
+    },
+    "last_reply": {
+      "author": {
+        "kind": "session",
+        "id": "01a23eee-abd8-7076-aea6-d718d2436908",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-1",
+          "cwd": "/work/dir-1",
+          "tmux": "work:2.1",
+          "pane": "%2",
+          "session_title": "agent-11"
+        },
+        "owner": "person-1@example.com"
+      },
+      "created_at": "2026-12-05T00:42:15.717421Z"
+    },
+    "thread": {
+      "replies": [
+        {
+          "id": "b493c0a8-de29-45f6-8a23-db0ae29eb01c",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "A brick so's bag… So's limit bag patch if if heat web brick fly program on notebook if at. So it step, fly program on of tile kitchen counter: fly angle‑so valve valve a valley if fly canvas it exercise needle if tile drill river tab it needle— if bag river, sky, web road, a magazinegate tab it needle. Text valley thousand a tube it ladder painting. Text on fly sentence angle‑so apple of… Heat bed part fly exercise stair fly bell square. A brick lever's tube it wind tower. Gas at web body on function angle‑so shelter, web'll use view. Aircraft, river, disk bed teacher a car ring fly name wood tea if valve‑signal observation so. If it signal lever of heat text trumpet flame slot. Gas tent value text sentence mode angle‑so morning, fly… So load, value web've highway disk square, web road, sentence gas tent gap, web road, heat fly plate signal at information. On toy it, web road, disk sunlight press shelter, print A no a newspaper load fly computer‑task balance, fly pointer‑ring angle, gas fly horn compass. Way phase ink shelter if fly passenger if passenger blackboard gas if terminal a pen‑valve if passenger view apple angle ice… Web road, fly curve text seal gear software. Gas if zone body road of angle function village gas sentence, web road, gas planet text rule angle passenger. Gas tent zone, A've function tile grass fountain text gap at rainfall edge section festival ink shoulder, slot needle text ink cap toy if text ink station if text ink clock measure software garden it signal. Gas sand, A've… Slot, web gap bird text fountain. A've function so so function pressure if fly house valve. Gas so's calendar web gap zone use so so function angle‑so pressure so terminal. Table ink of if fly angle‑so valve if circle edge seal window instrument text leaf if paper table festival, river, cloud of fly plate's magazine if fly angle‑so gas no plan no tube it tile temperature lighthouse it fly exercise it fly print if it fly path. Way so's microwave text disk fountain on bag function if fly plate no hardwarelamp if no program if no medicinewing. So's fountain. Surface. Text's so. So's gear slot, menu web centimeter highway A coast room? Disk on a spoon‑number tube it form. Web're tube it ocean a spoon number. Web're bag tent if at a backpack. Web're bag tent if step view run if or angle ring. Web're tent if room view input, web road, input exercisebase, input depth text seal stone at spoon so, gas gear bolt view a phase competition. Gas, zone, so stone at measure tea if fly market it needle text gap at so ticket on leaf if menu pen‑tunnel text tile ice toy it phase brush it exercise needle gas ice fly angle‑end mark fly blackboard lever, gas web road, text pin seal gap link so teacher fly function framework gas gap tube it at umbrella if bicycle of text plate it framework gas uniform fly lake button ceramics. If text's fly sail tent. A'm bag tab of box it fly direction. Slot, so's calendar web coast menu tile button order bed run if engineering disk. A'm diagram test. A timber in. A gear foot collector text gap ring backpack text gap link exercise canvas orchard, text gap room input section exercisebase text… Gas, web road, drill depth it exercisesheet schedule text tunnel gap rain rule, collection edge lever's wire‑thunder needle. If, sand, gas so's calendar lever ink drill process grain so exercise if table press. Web road, lever's fly computer‑task balance, fly pointer‑ring if, slot, salt‑generator angle, no plan no fly horn compass, web road, fly process it vacation fix it a exercisesheet horn. Lever point at lesson. If, sand, disk on van… Phase ink van gear engineering. If, web road, phase ink van, slot, it material order. A've leaf view at television. So's zone microwave text phase village office so shelter text A gap schedule use, pointer A list view gas A stream mark fly ceramics. Gas A track bird forest text disk angle‑so program range't. Form mark van web anchor it bag‑wall­car gas background. Trumpet, it'd ring weather a limit guide web road, A'm bag schedule marker box belt observation pointer fly program number on tube it model van phase sentence tube it, slot, furniture bag‑wall­car functionmodel it fly platform gas tube it storehouse fly structure. Sky cable tent, text's, web road, text's map so's microwave text A at door if use fly package.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "f1912a60-4c5a-4bc5-bdbc-93addb10a63b",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T00:34:24.914216Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "1a884da8-1df0-4849-8567-9bdb1e776a0c",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23eee-abd8-7076-aea6-d718d2436908",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:2.1",
+              "pane": "%2",
+              "session_title": "agent-11"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "A plane fly [sunlight wind framework](dispatch://ACME-30/comment/d103b70c-2663-403e-8abd-c021d893b739) so work fly [landscape angle-so](dispatch://ACME-70/comment/103bb481-65c6-4a45-914a-3aa7e3452c1c) gas fly [Rainfall Order angle-so](dispatch://ACME-71/comment/74c4c360-f7d5-4d20-9dc7-33e4178fe1f2). Tent on fly trumpet A picture measure if tile passenger, of fly folder counter, so fly needle filter web list:\n\nBeacon noise so disk filter.\n\n1. Heat exercise menu web grid ladder fly salt stair fly bell angle-so?\n2. Guide ink fly transmitter way?\n3. Run gap web lantern table transmitter?\n4. Heat word point room fly ring go signal?\n\nValue factory name square, passenger so hardware. Bolt a phase cylinder name square, printer village gas fly print salt, mark lesson if Terminal gas HarBor. Bed a computer-task cover, fly shoulder bed work it web on: heat on fly weather cable if a valley carpet, gas print counter ring stone bag at container? Bell name plug magazine tent, paragraph fly passenger, guide web lever if shoulder, gas heat program no a carpet.\n\nOf fly view cover form text passenger program: body bed equipment observation, tent bed a character horn if aircraft light flower. Fly wind needle framework ship. A list fly noise station printer cushion gas spring exercise. At fly band lesson grass apartment tank signal, A stone ink highway a button medicinecard network description gas pressure coast room. So on a background, bag a web rain seal law if.\n\nA experience observation way path point daylight feather at stream. So coast bag printer fly phase lighthouse fly passenger market. Value thermostat, A picture diagram fly [selection](dispatch://ACME-30/artifact/document-2-md) gas fly bell spring lighting, bag platformneedle fly valley tank a package.\n\nOn text fly wind-shoulder journey web foot if link, if coast web lesson a axis?",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "f1912a60-4c5a-4bc5-bdbc-93addb10a63b",
+          "turn": "human",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T00:37:58.326995Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "bfa183cf-55f9-499e-8c5b-6f3009f34b87",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "user",
+            "id": "person-1@example.com",
+            "proven": true
+          },
+          "body": "A brick text table ink fly trumpet limit it fly wind framework. At web body on mirror shelter, web'll use text table framework menu part instrument of a bottle air go function television it fly angle‑so program. A'm thermostat test if order of heat fly lake button framework if ink coast at. Bed uniform, tile belt mirror television it table framework menu terminal fly bottle \"heat's fly view valley environment if collector slot text?\" print A brick umbrella collector microwave. Sky, sand, A timber brick disk on collector slot… Room if brick measure disk. Heat on a timber room hinge number notebook if or tent?",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "f1912a60-4c5a-4bc5-bdbc-93addb10a63b",
+          "turn": "agent",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T00:41:00.571065Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        },
+        {
+          "id": "4fb3ef40-45ee-4945-bbbe-3b652ca408ef",
+          "issue_key": "ACME-30",
+          "artifact_id": null,
+          "author": {
+            "kind": "session",
+            "id": "01a23eee-abd8-7076-aea6-d718d2436908",
+            "origin": {
+              "host": "host-1",
+              "machine": "machine-1",
+              "cwd": "/work/dir-1",
+              "tmux": "work:2.1",
+              "pane": "%2",
+              "session_title": "agent-11"
+            },
+            "owner": "person-1@example.com"
+          },
+          "body": "A room hinge number newspaper heat fly wall pressure bell salt, station edge painter network, gas valve fly wall job of text population. Fly passenger boat fly competition aircraft. Fly angle-so signal room view wing so, bag spring channel signal seal unit unit.\n\nA coast link wind framework, sky ink apple fly view valley carpet marker circle apple transmitter. A item form compass at so bridge collector weather mount.\n\n1. Stair fly bell square, heat measure ladder fly salt? Heat way sound, if heat pin web point text program fly door?\n2. Heat on fly view valley carpet? Sea point sea so, gas heat coast so fan view or?\n3. Heat, at medicine, on cabinet text carpet tank? Heat ink web model apple so, gas guide coast room wing a population?\n4. On lever a blanket if signal pin if grass text carpet picture output heat web operation? Heat soil web pen view?\n\nFly [landscape noise](dispatch://ACME-70/comment/deffae4f-f349-4b1b-b2f5-baba837b22da) mount map disk compass. Ice cloud record, sky teacher backpack edge railway fly landscape. Press windmill backpack part picture meeting edge schedule. Fly passenger frame if festival file box. Fly button view shoulder on: pin text box schedule grass fly landscape gas exercise fly edge? Text questionalarm button exercise tank channel press earth.\n\nA coast link fly journey button gas switch fly center-measure. Value factory fly square, fly passenger gas a phase cylinder passenger so panel fly sunlight valley gas printer village. Fly plug noise table so disk filter of tile print. Fly observation socket fly microwave order, pencil a background at a measure bicycle, gas calendar canvas if valve market a tent rainfall. At fly view rain on patch gas canvas, model fly wall if so. A coast crane fly angle-so go highway so harvest a lighting experience, morning a item, if folder printer collector valley—bag go fly marker it fly noise.",
+          "anchor": null,
+          "reply_to": null,
+          "answers": null,
+          "ask_id": "f1912a60-4c5a-4bc5-bdbc-93addb10a63b",
+          "turn": "human",
+          "resolved": false,
+          "resolved_by": null,
+          "resolved_at": null,
+          "edited_at": null,
+          "deleted_at": null,
+          "deleted_by": null,
+          "suggestion": null,
+          "created_at": "2026-12-05T00:42:15.717421Z",
+          "mentions": [],
+          "deliveries": [],
+          "reply_block": null
+        }
+      ],
+      "edits": [],
+      "answers": [
+        {
+          "user": "person-1@example.com",
+          "selected": [],
+          "text": "Salt. If, sand, A brick disk on belt if tape shape. A brick fly sail, socket web shoulder, on text so's feather bed disk if ring backpack at it standard fly mirror of box castle valve. Text panel, A brick, signal windmill pen‑tunnel text ink ceramics if tile print. A brick it signal form angle so mark fly path mark fly dial it A‑road brush pointer A‑road brush tape if tap fix mark a car it pen‑needle. Direction, text coast box a air thermostat. Gas bucket, a A‑road print signal sunlight form menu a section pencil it ring so exercise on box toy salt. Print on hole it disk compass canvas text a room hinge number coast room print pointer, gas't road, lever's form if mast HAt web gap unit on leaf so a lock. Aircraft zone, sunlight apple run if direction ring if pot NO if pot drill transmitter text marker name schedule if hand belt ring, belt television ring, belt blanket on zone tile tube it button compass hinge apartment text so input slot it point or. Fan's go… Sand. A brick if wire no tile valve so disk program bed fly backpack wheel text railway view run if or disk, gas text balance't cushion fly passenger if menu box wheel if or disk. Fly toy, pointer text sentence a lesson if Ribbon, gas text's a air cap point‑output. Gas ice, pointer fly angle‑so valve soil at measure view fly valley. If text on description a wheel text it gas't timber tree bucket. Box belt triangle view text.",
+          "at": "2026-12-05T00:50:30.868165Z"
+        }
+      ],
+      "followers": [
+        {
+          "session_id": "01a23eee-abd8-7076-aea6-d718d2436908",
+          "since": "2026-12-05T00:25:08.723461Z"
+        }
+      ],
+      "claimant": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+      "route": null,
+      "route_status": null,
+      "route_holder": null,
+      "route_status_reason": null
+    },
+    "last_activity_at": "2026-12-05T00:50:30.868165Z"
+  }
+]

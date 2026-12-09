@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -14,10 +15,11 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { type AskTextRenderer, markdownText, type TextMarks } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
@@ -71,6 +73,8 @@ function Body({
   ask,
   frame = "card",
   kindWords = false,
+  marks,
+  pictureRuns,
   renderText = markdownText,
   rewrite = refuse,
 }: {
@@ -78,6 +82,8 @@ function Body({
   ask: Ask;
   frame?: "block" | "card";
   kindWords?: boolean;
+  marks?: TextMarks;
+  pictureRuns?: PictureRuns;
   renderText?: AskTextRenderer;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
 }): ReactNode {
@@ -97,6 +103,8 @@ function Body({
       form={form}
       frame={frame}
       kindWords={kindWords}
+      marks={marks}
+      pictureRuns={pictureRuns}
       renderText={renderText}
       rewrite={rewrite}
     />
@@ -476,6 +484,43 @@ test("a settled ask draws its record, with no badge, inside the element its test
   }
 });
 
+test("a settled record's question, answer and reason carry the value mark where the body is handed the page's marks, and no mark where it is handed none", async () => {
+  const resolved = openAsk({
+    question: "Does the ledger move this week?",
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-08T03:00:00Z",
+      kind: "declined",
+      reason: "The review decides this.",
+    },
+    state: "resolved",
+  });
+  const answered = answeredAsk({ author: ASKER, question: "Which screen shows the store?" });
+  for (const [ask, words] of [
+    [resolved, ["Does the ledger move this week?", "The review decides this."]],
+    [answered, ["Which screen shows the store?", "First note"]],
+  ] as const) {
+    for (const marks of [NO_TOOLTIPS, undefined]) {
+      const view = draw(<Body ask={ask} marks={marks} />);
+      try {
+        const record = within(view.container).getByTestId("ask-ask-1");
+        for (const text of words) {
+          const shown = await within(record).findByText(text);
+          // On the issue page every word its own list does not hold is a value somebody
+          // wrote, marked so (R21): the settled record drew its asker's question, the answer
+          // and the reason unmarked, as the page's own words (dispatch://INFRA-6935, U7).
+          expect(
+            shown.closest("[data-author-text]") !== null,
+            `"${text}" ${marks === undefined ? "carries a mark with none handed" : "carries no value mark"}`
+          ).toBe(marks !== undefined);
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+});
+
 test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} kindWords />);
   try {
@@ -840,4 +885,68 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
   } finally {
     view.unmount();
   }
+});
+
+// --- Runs of pictures in a question (dispatch://INFRA-6935, content REC-19 and O2) ------------
+
+/** A question of four pictures, one under the other in its source: a run. */
+const PICTURE_RUN = pictureRun(["one", "two", "three", "four"]);
+
+/** The question's run as each setting draws it: none laid side by side where the body hands no
+ *  setting, the four in one row where it hands `side-by-side`. */
+const RUN_CASES: [PictureRuns | undefined, string[][]][] = [
+  [undefined, []],
+  ["side-by-side", [["one.png", "two.png", "three.png", "four.png"]]],
+];
+
+/** Draws `ask` with each setting of `RUN_CASES`, and checks the run its question draws inside
+ *  the element `questionOf` finds. */
+async function expectQuestionRuns(
+  ask: Ask,
+  questionOf: (container: HTMLElement) => Element | null
+): Promise<void> {
+  for (const [pictureRuns, runs] of RUN_CASES) {
+    const view = draw(<Body ask={ask} pictureRuns={pictureRuns} />);
+    try {
+      await waitFor(() => {
+        const question = questionOf(view.container);
+        expect(question?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
+      });
+      const question = questionOf(view.container);
+      if (question === null) throw new Error("the body drew no question");
+      expect(runsIn(question)).toEqual(runs);
+    } finally {
+      view.unmount();
+    }
+  }
+}
+
+test("an open question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(openAsk({ question: PICTURE_RUN }), (container) =>
+    container.querySelector("[data-ask-question]")
+  );
+});
+
+test("an answered question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  // The record's first text is its question (`AskCompletionCard`'s `AnsweredAsk`).
+  await expectQuestionRuns(answeredAsk({ author: ASKER, question: PICTURE_RUN }), (container) =>
+    container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
+});
+
+test("a resolved question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(
+    openAsk({
+      question: PICTURE_RUN,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "declined",
+        reason: "Not mine to answer.",
+      },
+      state: "resolved",
+    }),
+    (container) =>
+      container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
 });

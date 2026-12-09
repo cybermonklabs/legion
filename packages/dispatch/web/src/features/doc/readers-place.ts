@@ -9,6 +9,11 @@
  * left the box (`thePageLeftItThere`), so a watch over the reader can tell the page's own move
  * from the reader's.
  *
+ * The browser's own scroll anchoring is held off through such a move where it would move the box
+ * again on its own (`inlineAnchoring`, `turnAnchoringOff`, `giveAnchoringBack`):
+ * `features/shell/ViewportAnchor.tsx` across a press's commit, and Threads' list across the
+ * scroll it gives back.
+ *
  * What the page draws after the reader is in place still grows above them: a panel whose height
  * is whatever its read answers, a decision card drawn into its block's shell, a Mermaid diagram
  * the worker answers for, and a block the browser skipped painting at its own height in place of
@@ -230,6 +235,43 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
     scroller.scrollTo({ top });
   }
   thePageLeftIt(scroller);
+}
+
+/** One box's own `overflow-anchor`, its value and its priority as the box's inline style held
+ *  them before a hold turned the browser's own scroll anchoring off there (`inlineAnchoring`). */
+export interface HeldAnchoring {
+  readonly box: HTMLElement;
+  readonly priority: string;
+  readonly value: string;
+}
+
+/** The inline `overflow-anchor` each of `boxes` holds now, which `giveAnchoringBack` puts back
+ *  once a hold (`turnAnchoringOff`) ends. */
+export function inlineAnchoring(boxes: readonly HTMLElement[]): HeldAnchoring[] {
+  return boxes.map((box) => ({
+    box,
+    priority: box.style.getPropertyPriority("overflow-anchor"),
+    value: box.style.getPropertyValue("overflow-anchor"),
+  }));
+}
+
+/** Turns the browser's own scroll anchoring off on each of `boxes`, and reads the value back at
+ *  once, so it is in force before the commit or the scroll that follows. */
+export function turnAnchoringOff(boxes: readonly HTMLElement[]): void {
+  for (const box of boxes) box.style.setProperty("overflow-anchor", "none");
+  for (const box of boxes) void getComputedStyle(box).overflowAnchor;
+}
+
+/** Gives each box back the inline `overflow-anchor` `inlineAnchoring` read: its value with its
+ *  priority, or no value of its own where it held none. */
+export function giveAnchoringBack(held: readonly HeldAnchoring[]): void {
+  for (const { box, priority, value } of held) {
+    if (value === "") {
+      box.style.removeProperty("overflow-anchor");
+    } else {
+      box.style.setProperty("overflow-anchor", value, priority);
+    }
+  }
 }
 
 /** The band of the page's own coordinates `scroller` - the page where null - places an element

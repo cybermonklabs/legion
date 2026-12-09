@@ -198,6 +198,25 @@ test("Threads' addresses open Threads, /threads/<id> with its record, and t t op
   }
 });
 
+// dispatch://INFRA-6935 (content SF-2, CH-5): on Threads' addresses `?q=` is Threads' own search,
+// which the threads route reads, so it is no words filter of the page and opens Threads still.
+test("on Threads' addresses ?q= is Threads' own search and no words filter of the page", () => {
+  const record = "0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30";
+  for (const route of [
+    { key: "CORE-1", kind: "threads", q: "ship" } as const,
+    { key: "CORE-1", kind: "threads", q: "ship", record } as const,
+  ]) {
+    const opened = issueAddress(route, "?q=ship&choice=all", "", "spec");
+    expect(opened.filter, "Threads' search became the page's words filter").toBe("");
+    expect(opened.preset).toBe("threads");
+    expect(opened.target).toBeUndefined();
+  }
+  // Every other address of the page still reads `?q=` as its words filter.
+  expect(issueAddress({ key: "CORE-1", kind: "conversation" }, "?q=ship", "", "spec").filter).toBe(
+    "ship"
+  );
+});
+
 // dispatch://INFRA-5702/spec#b-r-new-page (R2): Conversation's own address is `/conversation`,
 // since the issue's own opens Dashboard, and every place of the page that writes an address for
 // Conversation writes that one: the view row's control (`presetPath`), the Decisions view's link

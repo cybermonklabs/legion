@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch API document and its generated types describe `Anchor`'s optional `quote_tree`,
+  the display tree of its `quote`, which `AnchorSchema` reads too. `ReplyBlockWithTrees` gains
+  an optional `quote_tree`, the display tree of the words a reply quotes of the block. Both are
+  read-only additions, present only for a request that sent `Dispatch-Trees: 1`. A read without
+  the header keeps its existing bytes and key order. Stored anchors, reply blocks and every
+  event payload are unchanged.
+time: 2026-12-06T18:20:29Z
+custom:
+    Issue: INFRA-6935

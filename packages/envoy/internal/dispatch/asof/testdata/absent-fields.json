@@ -97,6 +97,7 @@
     "/route_status_reason"
   ],
   "GET /api/v1/comments/{id}": [
+    "/comment/anchor/block_deleted",
     "/comment/anchor/block_id",
     "/comment/anchor/orphaned",
     "/comment/anchor_block",

@@ -176,7 +176,12 @@ export const PAGE_MARK = swatch("page-mark", 0.9468, 0.0046, 78.298);
 export const PAGE_GUIDE = swatch("page-guide", 0.9232, 0.0026, 48.717);
 /** The bullet of an agent's words and of a node of no kind the prototype names (`#A8A29E`). */
 export const PAGE_BULLET = swatch("page-bullet", 0.7161, 0.0091, 56.259);
-export const PAGE_QUESTION = swatch("page-question", 0.5461, 0.2152, 262.881);
+/** The question's blue and, below, the waiting orange's text shade are Tailwind's blue-700
+ *  (#1447e6) and orange-800 (#9f2d00), darker than the prototype's #2563eb and #c2410c: the
+ *  prototype's read 4.42:1 and 4.43:1 on the mark grey a row under the pointer and the open row
+ *  draw, under WCAG 1.4.3's 4.5:1, so the page draws the darker shades on every page
+ *  (dispatch://INFRA-6935/comment/31256030-b870-4435-91fb-66c4027ed1d1). */
+export const PAGE_QUESTION = swatch("page-question", 0.488, 0.243, 264.376);
 export const PAGE_QUESTION_TINT = swatch("page-question-tint", 0.9705, 0.0142, 254.604);
 export const PAGE_PERSON_TINT = swatch("page-person-tint", 0.9513, 0.0217, 83.264);
 export const PAGE_DECISION = swatch("page-decision", 0.5413, 0.2466, 293.009);
@@ -186,7 +191,7 @@ export const PAGE_STATEMENT_TINT = swatch("page-statement-tint", 0.9836, 0.0142,
 export const PAGE_CHECK = swatch("page-check", 0.4568, 0.2146, 277.023);
 export const PAGE_CHECK_TINT = swatch("page-check-tint", 0.9619, 0.0179, 272.314);
 /** Work in progress on the new page. Yellow-700 (#a16207, 4.92:1 on the paper) in place of the
- *  amber-700 the design's table had: beside the waiting orange (#c2410c) that amber read as a
+ *  amber-700 the design's table had: beside the waiting orange (then #c2410c) that amber read as a
  *  second orange (dispatch://INFRA-6758/comment/dbb95c90-1a59-4de7-a06f-f74afac1afce, O8). */
 export const PAGE_STEP = swatch("page-step", 0.5538, 0.1207, 66.4416);
 export const PAGE_STEP_TINT = swatch("page-step-tint", 0.9869, 0.0214, 95.277);
@@ -198,7 +203,7 @@ export const PAGE_AGENT = swatch("page-agent", 0.5544, 0.0407, 257.417);
 export const PAGE_ISSUE = swatch("page-issue", 0.3741, 0.0087, 67.558);
 export const PAGE_WAITING = swatch("page-waiting", 0.6461, 0.1943, 41.116);
 export const PAGE_WAITING_TINT = swatch("page-waiting-tint", 0.9796, 0.0158, 73.684);
-export const PAGE_WAITING_TEXT = swatch("page-waiting-text", 0.5534, 0.1739, 38.402);
+export const PAGE_WAITING_TEXT = swatch("page-waiting-text", 0.47, 0.157, 37.304);
 export const PAGE_PASSED = swatch("page-passed", 0.5273, 0.1371, 150.069);
 export const PAGE_FAILED = swatch("page-failed", 0.5054, 0.1905, 27.518);
 export const PAGE_NOT_RUN = swatch("page-not-run", 0.551, 0.0234, 264.364);

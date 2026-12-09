@@ -33,10 +33,9 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { askOwnerPath } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
-import { isDecisionAsk } from "./ask-decision";
+import { ASK_KIND_GLYPHS, type AskKind, askKind } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
-import { TYPE_GLYPHS } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -110,15 +109,6 @@ export interface AskCardHead {
   urgentMark?: PriorityUrgentMark;
 }
 
-export type AskKind = "approval" | "decision" | "question";
-
-/** Which of the three kinds the card is: an approval request, a question asked in a document's
- *  decision block, or a question. */
-export function askKind(ask: OwnedAsk): AskKind {
-  if (ask.kind === "approval") return "approval";
-  return isDecisionAsk(ask) ? "decision" : "question";
-}
-
 /** The kind's mark: its glyph in a 20 px square, neutral, the same glyph as the Inbox row's. */
 export function KindMark({ kind }: { kind: AskKind }): ReactNode {
   return (
@@ -127,7 +117,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
       data-ask-glyph=""
     >
-      {TYPE_GLYPHS[kind]}
+      {ASK_KIND_GLYPHS[kind]}
     </span>
   );
 }

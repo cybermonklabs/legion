@@ -12,6 +12,12 @@
     "ask": {
       "$ref": "#/components/schemas/AskWithTrees"
     },
+    "authors": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
+    },
     "claimant": {
       "type": [
         "null",
@@ -45,6 +51,18 @@
         "null"
       ]
     },
+    "replies_before": {
+      "type": "string"
+    },
+    "replies_remaining": {
+      "type": "integer"
+    },
+    "reply_parents": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "object"
+    },
     "route": {
       "type": [
         "null",
@@ -68,6 +86,12 @@
         "null",
         "string"
       ]
+    },
+    "thread_writers": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
     }
   },
   "required": [

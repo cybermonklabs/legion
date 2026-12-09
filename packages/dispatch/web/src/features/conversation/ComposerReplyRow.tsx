@@ -2,12 +2,17 @@ import type { ReactElement } from "react";
 
 export function ComposerReplyRow({
   cancelReply,
+  controlClassName,
   footTone,
   replyQuote,
   sending,
   standing,
 }: {
   readonly cancelReply: () => void;
+  /** Cancel reply's box in place of its own - its height, its corners and the size of its ×:
+   *  none, as every host draws it, unless the host draws its controls at another height, as
+   *  Threads' boxes draw them by the pointer (`CardReplyLook.controlClassName`). */
+  readonly controlClassName?: string;
   readonly footTone: string;
   readonly replyQuote: ReactElement | false;
   readonly sending: boolean;
@@ -25,7 +30,11 @@ export function ComposerReplyRow({
         <button
           aria-disabled={sending || undefined}
           aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`}
+          className={
+            controlClassName === undefined
+              ? `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`
+              : `${controlClassName} justify-center refused:cursor-not-allowed refused:opacity-50 ${footTone}`
+          }
           onClick={cancelReply}
           type="button"
         >

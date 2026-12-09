@@ -2,7 +2,9 @@
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
  * `/threads/<id>` names where no page the view holds has it. The id is read through the three
  * routes that read one thread, `GET /api/v1/asks/{id}`, `GET /api/v1/comments/{id}` and
- * `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
+ * `GET /api/v1/messages/{id}`, at once, each once, and each for its newest 200 replies alone
+ * (`record-reads.ts`; dispatch://INFRA-6935 S10), the page the opened record reads, so a lookup
+ * reads no thread whole. A read the server refuses with a `4xx` is not
  * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
  * page the view holds has had the record and the pages then answer without it. Only an answer
  * whose `issue_key` is this issue's gives a record of this page.
@@ -11,16 +13,18 @@ import {
   hashKey,
   type QueryKey,
   type QueryStatus,
-  queryOptions,
   type UseQueryResult,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { isRefusal } from "../../../api/client";
+import { issueMessagesQuery } from "../../../api/queries";
 import { queryRetry } from "../../../api/query-client";
-import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-target";
+import { messageRecordPage } from "./message-record-page";
+import { askPageQuery, commentPageQuery, messagePageQuery, type RecordPage } from "./record-reads";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 /** What the main column draws for an id no page holds. */
@@ -83,14 +87,6 @@ function settledRead(query: LookupQuery): boolean {
   return status === "error" && (isRefusal(error) || data === undefined);
 }
 
-/** The whole conversation of the message `id`, read by any message id in it, under the issue's
- *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
-const messageThreadQuery = (key: string, id: string | undefined) =>
-  queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
-    queryKey: ["issue-message", key, "thread", id],
-  });
-
 /**
  * The record `id` names on issue `issueKey`. `held` says whether a page the view holds has it:
  * true reads nothing, false sends the lookups, and undefined, while a page that may hold it is
@@ -119,46 +115,63 @@ export function useThreadLookup(
     enabled: (query: LookupQuery) => asked && !settledRead(query),
     retry: lookupRetry,
   };
-  const askRead = askQuery(named);
-  const commentRead = commentQuery(named);
-  const messageRead = messageThreadQuery(issueKey, named);
+  const askRead = askPageQuery(named);
+  const commentRead = commentPageQuery(named);
+  const messageRead = messagePageQuery(issueKey, named);
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
-  const reply = comment.data?.comment;
+  // The outline already reads this conversation. Observe late answers too, but never request it
+  // from Threads or walk earlier pages to recover an old quoted record.
+  const conversation = useQuery({ ...issueMessagesQuery(issueKey), enabled: false });
+  const messagePage = useMemo(
+    () =>
+      held !== true && message.data !== undefined && "message" in message.data
+        ? messageRecordPage(message.data, conversation.data)
+        : undefined,
+    [conversation.data, held, message.data]
+  );
+  const reply =
+    comment.data !== undefined && "comment" in comment.data ? comment.data.comment : undefined;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
   const head =
     quotedReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =
     quotedReply && reply.ask_id !== null && reply.reply_to === null ? reply.ask_id : undefined;
-  const threadRead = commentQuery(head);
+  const threadRead = commentPageQuery(head);
   const thread = useQuery({
     ...threadRead,
     ...lookup,
     enabled: (query: LookupQuery) => asked && head !== undefined && !settledRead(query),
   });
-  const askThreadRead = askQuery(replyAsk);
+  const askThreadRead = askPageQuery(replyAsk);
   const askThread = useQuery({
     ...askThreadRead,
     ...lookup,
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
+  const issueOf = (page: RecordPage | undefined) =>
+    page === undefined
+      ? undefined
+      : "ask" in page
+        ? page.ask.issue_key
+        : "comment" in page
+          ? page.comment.issue_key
+          : page.message.issue_key;
   const answers: readonly Answer[] = [
-    answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
+    answerOf(ask, askRead.queryKey, issueOf(ask.data)),
     // A reply's own read names it alone, so only a thread's head gives its records here.
     answerOf(
       comment,
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
-    ...(head === undefined
-      ? []
-      : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),
+    answerOf(message, messageRead.queryKey, issueOf(message.data)),
+    ...(head === undefined ? [] : [answerOf(thread, threadRead.queryKey, issueOf(thread.data))]),
     ...(replyAsk === undefined
       ? []
-      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
+      : [answerOf(askThread, askThreadRead.queryKey, issueOf(askThread.data))]),
   ];
   // While a page the view holds has the record, each lookup that failed past its retries with no
   // answer and no refusal is reset to a read not sent yet. Kept, the failure would draw the
@@ -167,11 +180,11 @@ export function useThreadLookup(
   // while a page has the record, so the reset takes none away. It runs in an effect: a reset
   // tells each component that reads the query, which React refuses while this one renders.
   // Each key is reset once while a page holds the record: `resetKeys` holds the hash of each key
-  // reset since a page last came to hold it, and is emptied while none does. The ask and comment
-  // keys are shared: a reference to the record drawn on the page reads the same key, enabled
-  // (`useReferenceTarget`), so a reset sends that read at once. Were a key reset again each time
+  // reset since a page last came to hold it, and is emptied while none does. The keys are
+  // shared: the opened record reads its first page under the same key, enabled
+  // (`record-reads.ts`), so a reset sends that read at once. Were a key reset again each time
   // it stood failed, a route that fails every call would be read without end for as long as the
-  // record is on a page. A failure that reference's read gives came after a page had the record,
+  // record is on a page. A failure that record's read gives came after a page had the record,
   // so it stands.
   const queryClient = useQueryClient();
   const forgotten =
@@ -193,9 +206,12 @@ export function useThreadLookup(
   // client keeps.
   for (const answer of answers) {
     if (answer.source === undefined || answer.issue !== issueKey) continue;
-    const records = threadRecords(answer.source);
+    const projected = "message" in answer.source ? messagePage : undefined;
+    const records = projected?.records ?? threadRecords(answer.source);
     const record = records.find((one) => one.id === named);
-    if (record !== undefined) return { kind: "found", record, thread: records };
+    if (record !== undefined) {
+      return { kind: "found", record, thread: projected?.thread ?? records };
+    }
   }
   // A lookup not sent yet, while a page that may hold the record is out, is pending as well, a
   // failure reset while a page held the record among them. One that has answered is not enabled

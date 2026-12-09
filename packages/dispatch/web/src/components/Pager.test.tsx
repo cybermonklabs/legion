@@ -10,10 +10,16 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
+import {
+  MOUSE_CSS,
+  PAGE_FINGER_CSS,
+  PAGE_MOUSE_CSS,
+  SIZE_CSS,
+  sizeUnder,
+} from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, pickNamed, rows } from "../__tests__/list-picks";
-import type { ControlSize } from "./control-names";
+import type { ControlSize, PageControlSize } from "./control-names";
 import { useDataTable } from "./DataTable";
 import { Pager } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
@@ -154,6 +160,112 @@ test("a pick of the size a page holds sets nothing", async () => {
     expect(paged).not.toHaveBeenCalled();
     expect(trigger).toHaveTextContent("5 per page");
     expect(trigger).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+// --- Pages the server counts (dispatch://INFRA-6935, content PG-2, PG-8, O11 and O13) ---------
+
+function CountedPages({
+  busy = false,
+  last = false,
+  onNext = () => undefined,
+  onPrevious = () => undefined,
+  size,
+}: {
+  busy?: boolean;
+  last?: boolean;
+  onNext?: () => void;
+  onPrevious?: () => void;
+  size?: PageControlSize;
+}): ReactNode {
+  return (
+    <Pager
+      counted={{
+        busy,
+        canNext: !last,
+        canPrevious: true,
+        count: last ? "Threads 861–880 of 880" : "Threads 21–40 of 880",
+        onNext,
+        onPrevious,
+        page: last ? 44 : 2,
+        pages: 44,
+      }}
+      size={size}
+      testId="threads-pager"
+    />
+  );
+}
+
+test("pages the server counts read the host's count, ‹ Previous, Page p of q and Next › in one run, with no page-size pick", async () => {
+  const user = userEvent.setup();
+  const onNext = mock();
+  const onPrevious = mock();
+  const view = render(<CountedPages onNext={onNext} onPrevious={onPrevious} />);
+  try {
+    const pager = screen.getByTestId("threads-pager");
+    expect(pager).toHaveAttribute("data-control", "pager");
+    expect(Array.from(pager.children, (part) => part.textContent)).toEqual([
+      "Threads 21–40 of 880",
+      "‹ Previous",
+      "Page 2 of 44",
+      "Next ›",
+    ]);
+    // No page-size pick: the two steps are its only controls.
+    expect(
+      within(pager)
+        .getAllByRole("button")
+        .map((step) => step.textContent)
+    ).toEqual(["‹ Previous", "Next ›"]);
+    // One run from the line's start: nothing pushed to its end.
+    expect(pager.querySelector(".ml-auto")).toBeNull();
+    // Under 400 px of the line's own width the count takes a line of its own, above the rest.
+    expect(pager).toHaveClass("@container");
+    expect(within(pager).getByText("Threads 21–40 of 880")).toHaveClass("@max-[25rem]:w-full");
+    await user.click(screen.getByRole("button", { name: "Next ›" }));
+    await user.click(screen.getByRole("button", { name: "‹ Previous" }));
+    expect(onNext).toHaveBeenCalledTimes(1);
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    for (const step of within(pager).getAllByRole("button")) {
+      expect(step).not.toHaveAttribute("aria-busy");
+    }
+
+    // On the last page Next is held and steps nowhere; while a step reads, both say so.
+    view.rerender(<CountedPages busy last onNext={onNext} />);
+    expect(within(pager).getByText("Page 44 of 44")).toBeInTheDocument();
+    const next = screen.getByRole("button", { name: "Next ›" });
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    await user.click(next);
+    expect(onNext).toHaveBeenCalledTimes(1);
+    for (const step of within(pager).getAllByRole("button")) {
+      expect(step).toHaveAttribute("aria-busy", "true");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the counted pager's steps take the page's control height: 36 px with a finger, 28 px with a mouse, with no padding above or below their words, the comfortable 44 px where no size is passed", () => {
+  const view = render(<CountedPages size="page" />);
+  const drawn = (css: string) =>
+    [
+      screen.getByRole("button", { name: "‹ Previous" }),
+      screen.getByRole("button", { name: "Next ›" }),
+    ].map((step) => sizeUnder(step, css));
+  try {
+    // No padding above or below the words, so a bordered step holds its 20 px line within
+    // 28 px (dispatch://INFRA-6935, the audit at 3840 px drew 30 px).
+    const finger = { minHeight: "36px", padding: "0px 12px 0px 12px" };
+    expect(drawn(PAGE_FINGER_CSS)).toMatchObject([finger, finger]);
+    const mouse = { minHeight: "28px", padding: "0px 12px 0px 12px" };
+    expect(drawn(PAGE_MOUSE_CSS)).toMatchObject([mouse, mouse]);
+    // The 44 px press square under a coarse pointer, which takes no room (`ds-control`).
+    expect(screen.getByRole("button", { name: "Next ›" })).toHaveClass("ds-control");
+    view.rerender(<CountedPages />);
+    const comfortable = { minHeight: "44px", padding: "8px 12px 8px 12px" };
+    expect(drawn(PAGE_MOUSE_CSS)).toMatchObject([comfortable, comfortable]);
+    expect(screen.getByRole("button", { name: "Next ›" })).not.toHaveClass("ds-control");
   } finally {
     view.unmount();
   }

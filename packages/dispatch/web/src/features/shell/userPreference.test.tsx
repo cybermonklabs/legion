@@ -177,6 +177,7 @@ const ALICE_KEYS: Record<UserPreference, string> = {
   "inbox.list-width": "dispatch.inbox.list-width:alice",
   "inbox.thread-order": "dispatch.inbox.thread-order:alice",
   "issue.page": "dispatch.issue.page:alice",
+  "issue.threads-list-width": "dispatch.issue.threads-list-width:alice",
   "project.board-edges": "dispatch.project.board-edges:alice",
   "project.board-lanes": "dispatch.project.board-lanes:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",

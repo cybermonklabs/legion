@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
@@ -12,7 +12,9 @@ import {
 } from "../../theme/classes";
 import { linkHoverText, linkText, pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { ReferenceStyleContext } from "../refs/reference-style";
 import type { AskPalette, TextMarks } from "./ask-text";
 
 /** The colours of the anchor's document link and of its quote by the palette the ask body's
@@ -70,7 +72,10 @@ export function AskAnchorLink({ ask }: { ask: Ask }): ReactNode {
  *  name and its words, which a host that hands `marks` (`AskBodyProps.marks`) gets inside the
  *  mark of a value, in the palette the host hands (`TONES`). Both stand in the one element marked
  *  `data-ask-anchor`: they are the document's words, not the ask's, and the card offers no
- *  Define over them (`useAskCardMenu`). */
+ *  Define over them (`useAskCardMenu`). Where the host draws full references (Threads), the body
+ *  renderer draws the words from the server's reading (`anchor.quote_tree`), with the host's
+ *  existing reference style and native keyboard links. An older server sends no tree, and the
+ *  renderer then reads the words on the page, as before. */
 export function AskAnchorHeader({
   ask,
   inBlock,
@@ -87,6 +92,7 @@ export function AskAnchorHeader({
   quoteSpacing?: "compact" | "roomy";
   tone: "success" | "surface";
 }): ReactNode {
+  const fullReferences = useContext(ReferenceStyleContext) === "full";
   const { anchor, anchor_artifact: artifact } = ask;
   // A read that carries no `anchor` key at all - an approval read at a revision - is the same
   // as one anchored to nothing.
@@ -112,8 +118,12 @@ export function AskAnchorHeader({
         className={`${quoteSpacing === "roomy" ? "mb-3" : "mb-2"} border-l-2 pl-3 text-sm ${tones.quote}`}
         {...marks?.authorText}
       >
-        {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
-        {anchor.quote}
+        {fullReferences ? (
+          <MarkdownBody markdown={anchor.quote} surface="node-row-words" tree={anchor.quote_tree} />
+        ) : (
+          // The document's own words, as they are: the reading list's `anchor-quote`.
+          anchor.quote
+        )}
       </blockquote>
     </div>
   );

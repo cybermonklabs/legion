@@ -2,14 +2,16 @@ import { expect, spyOn, test } from "bun:test";
 // fireEvent also gives one row's press below a click with no pointer press before it, and a turn
 // of the wheel over a list below, which user-event has no form for either.
 // biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
+import { PAGE_FINGER_CSS, PAGE_MOUSE_CSS, sizeUnder } from "../__tests__/control-size";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
-import { panelOf, pickNamed } from "../__tests__/list-picks";
+import { panelOf, pickNamed, rows } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import type { PageControlSize } from "./control-names";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
@@ -2393,6 +2395,281 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
     act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
     await user.click(trigger);
     expect(arrivals).toEqual(["Elsewhere", "Elsewhere"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// --- Another host's options: Threads' New thread chooser (dispatch://INFRA-6935, O5, O6, O7) ----
+
+/** A host's avatar for an agent: its initial, marked with the value it stands for. */
+function avatar(value: string): ReactNode {
+  return <span data-avatar={value}>{value.charAt(0).toUpperCase()}</span>;
+}
+
+/** A single pick of agents, holding `tester`, as a host draws one with the options it passes:
+ *  avatars (`avatars`), a panel width (`panelWidth`) and a size (`size`). */
+function Chooser({
+  avatars = false,
+  panelWidth,
+  size,
+}: {
+  avatars?: boolean;
+  panelWidth?: { readonly max: number };
+  size?: PageControlSize;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("tester");
+  return (
+    <MultiSelect
+      emptyMessage="No agent matches."
+      label="Agent"
+      mode="single"
+      onOpenChange={setOpen}
+      onPick={setValue}
+      open={open}
+      optionAvatar={avatars ? avatar : undefined}
+      options={["planner", "tester"]}
+      panelWidth={panelWidth}
+      searchLabel="Filter agents"
+      size={size}
+      value={value}
+    />
+  );
+}
+
+test("with none of the new options the trigger, the panel, the text box and the rows draw the classes they draw today", async () => {
+  const user = userEvent.setup();
+  for (const page of [false, true]) {
+    const view = render(page ? <NoTooltips>{<Chooser />}</NoTooltips> : <Chooser />);
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Agent") });
+      for (const name of ["min-h-11", "px-3", "py-2", "rounded-lg", "border", "font-semibold"]) {
+        expect(trigger).toHaveClass(name);
+      }
+      expect(trigger).not.toHaveClass("ds-control");
+      await user.click(trigger);
+      const panel = panelOf(trigger);
+      for (const name of ["max-h-72", "w-64", "max-w-[calc(100vw-1rem)]", "overflow-auto"]) {
+        expect(panel).toHaveClass(name);
+      }
+      expect(panel.style.width).toBe("");
+      const search = screen.getByRole("combobox", { name: "Filter agents" });
+      expect(search).toHaveClass("min-h-11", "px-3", "py-2");
+      expect(search.closest("label")).toBeNull();
+      expect(search).not.toHaveAttribute("id");
+      const list = screen.getByRole("listbox", { name: "Agent options" });
+      // The mark column, ticked on the picked row.
+      expect(rows(list)).toEqual(["planner", "✓tester"]);
+      for (const option of within(list).getAllByRole("option")) {
+        expect(option).toHaveClass("min-h-11", "px-3", "py-2");
+        expect(option).not.toHaveClass("ds-control");
+        expect(option.firstElementChild).toHaveClass("w-4");
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a host's panel width sets the open panel as wide as its trigger, never past the host's most", async () => {
+  const user = userEvent.setup();
+  const trigger = { width: 700 };
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("aria-haspopup") === "listbox"
+      ? new DOMRect(0, 0, trigger.width, 36)
+      : new DOMRect(0, 0, 0, 0);
+  });
+  try {
+    for (const [width, drawn] of [
+      [700, "560px"],
+      [300, "300px"],
+    ] as const) {
+      trigger.width = width;
+      const view = render(<Chooser panelWidth={{ max: 560 }} />);
+      try {
+        const button = screen.getByRole("button", { name: pickNamed("Agent") });
+        await user.click(button);
+        expect(panelOf(button).style.width).toBe(drawn);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    boxes.mockRestore();
+  }
+});
+
+test("the page's size draws the trigger, the text box and the rows at 36 px with a finger and 28 px with a mouse, the trigger and the rows with no padding above or below their words, each with its press square", async () => {
+  const user = userEvent.setup();
+  for (const page of [true, false]) {
+    const view = render(
+      page ? <NoTooltips>{<Chooser size="page" />}</NoTooltips> : <Chooser size="page" />
+    );
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Agent") });
+      await user.click(trigger);
+      const search = screen.getByRole("combobox", { name: "Filter agents" });
+      const options = within(screen.getByRole("listbox", { name: "Agent options" })).getAllByRole(
+        "option"
+      );
+      // The trigger and each row take no padding above or below their words, so a bordered box
+      // holds its 20 px line within 28 px (the audit drew the trigger 30 px and a row 29 px); the
+      // text box, with no border, keeps its 4 px (dispatch://INFRA-6935, content U8).
+      for (const [control, block] of [
+        [trigger, "0px"],
+        [search, "4px"],
+        ...options.map((option) => [option, "0px"] as const),
+      ] as const) {
+        expect(sizeUnder(control, PAGE_FINGER_CSS)).toMatchObject({
+          minHeight: "36px",
+          padding: `${block} 12px ${block} 12px`,
+        });
+        expect(sizeUnder(control, PAGE_MOUSE_CSS)).toMatchObject({
+          minHeight: "28px",
+          padding: `${block} 12px ${block} 12px`,
+        });
+      }
+      // A button carries its own press square; the text box takes it from the label around it.
+      for (const button of [trigger, ...options]) expect(button).toHaveClass("ds-control");
+      const label = search.closest("label");
+      expect(label).toHaveClass("ds-control");
+      expect(label?.htmlFor).toBe(search.id);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a host's avatars stand on each row and on a single pick's trigger before its words, with no mark column, and change no name", async () => {
+  const user = userEvent.setup();
+  const view = render(<Chooser avatars />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    const shown = trigger.querySelector("[data-avatar]");
+    expect(shown?.getAttribute("data-avatar")).toBe("tester");
+    expect(shown?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(trigger).toHaveTextContent(/^Ttester$/);
+    await user.click(trigger);
+    const list = screen.getByRole("listbox", { name: "Agent options" });
+    for (const name of ["planner", "tester"]) {
+      const option = within(list).getByRole("option", { name });
+      // The avatar first, where the mark column stood, and no mark.
+      expect(option.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+      expect(option.firstElementChild?.querySelector("[data-avatar]")).toHaveAttribute(
+        "data-avatar",
+        name
+      );
+      expect(option.textContent).not.toContain("✓");
+    }
+    expect(within(list).getByRole("option", { name: "tester" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+  } finally {
+    view.unmount();
+  }
+
+  // A multi-select keeps its checkbox, and the avatar stands after it.
+  const many = render(
+    <MultiSelect
+      emptyMessage="No agent matches."
+      label="Agents"
+      onChange={() => undefined}
+      onOpenChange={() => undefined}
+      open
+      optionAvatar={avatar}
+      options={["planner"]}
+      searchLabel="Filter agents"
+      selected={["planner"]}
+    />
+  );
+  try {
+    const option = screen.getByRole("option", { name: "planner" });
+    expect(option.children[0]).toHaveTextContent("✓");
+    expect(option.children[1]?.querySelector("[data-avatar]")).toHaveAttribute(
+      "data-avatar",
+      "planner"
+    );
+  } finally {
+    many.unmount();
+  }
+});
+
+// --- The filter of a form: Threads' New thread chooser (dispatch://INFRA-6935, spec R4) ---------
+
+/** A single pick of agents in a form, holding nothing, with a box after it, as New thread draws
+ *  one; `formFilter` as the host passes it. */
+function FormChooser({ formFilter }: { formFilter?: boolean }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState<string>();
+  return (
+    <>
+      <MultiSelect
+        emptyMessage="No agent matches."
+        formFilter={formFilter}
+        label="Agent"
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={setValue}
+        open={open}
+        optionAvatar={avatar}
+        options={["planner", "tester"]}
+        searchLabel="Filter agents"
+        value={value}
+      />
+      <textarea aria-label="Message" />
+    </>
+  );
+}
+
+test("the filter of a form is the shared search box, Tab in it goes on to the control after the trigger, and the picked row draws its mark at its end", async () => {
+  const user = userEvent.setup();
+  const view = render(<FormChooser formFilter />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agent") }));
+    const search = screen.getByRole("combobox", { name: "Filter agents" });
+    expect(search).toHaveAttribute("data-control", "search-box");
+    expect(search).toHaveFocus();
+    // The same keys: the arrows mark a row, Enter takes it and puts the focus on the trigger.
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "tester" }).id
+    );
+    await user.keyboard("{Enter}");
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    const picked = screen.getByRole("option", { name: "tester" });
+    expect(picked).toHaveAttribute("aria-selected", "true");
+    expect(picked.lastElementChild).toHaveTextContent("✓");
+    expect(screen.getByRole("option", { name: "planner" }).textContent).not.toContain("✓");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("without the filter of a form, Tab in the list's own text box goes back to the trigger, and the picked row draws no mark beside its avatar", async () => {
+  const user = userEvent.setup();
+  const view = render(<FormChooser />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agent") }));
+    const search = screen.getByRole("combobox", { name: "Filter agents" });
+    expect(search).not.toHaveAttribute("data-control");
+    expect(search).toHaveAttribute("aria-autocomplete", "list");
+    await user.keyboard("{ArrowDown}{Enter}");
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    await user.click(trigger);
+    expect(screen.getByRole("option", { name: "tester" }).textContent).not.toContain("✓");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger).toHaveFocus();
   } finally {
     view.unmount();
   }

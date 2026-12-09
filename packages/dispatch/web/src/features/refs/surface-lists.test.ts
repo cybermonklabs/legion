@@ -305,10 +305,6 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
     what: "A check's negative control, and a check result's: what its writer says would fail. The server sends no tree of it.",
   },
   {
-    field: "quote",
-    what: "An anchor's quote: the document's own text where a comment or an ask was left. The server sends no tree of it.",
-  },
-  {
     field: "summary",
     what: "A document version's summary: the line its writer gave the version. The server sends no tree of it.",
   },
@@ -1771,6 +1767,99 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
 }
 
 /**
+ * The functions that answer only words their own file writes out, by name, each with the file
+ * that declares it. Each `return` of one, through what it draws (`drawnLeaves`), is a string
+ * written out, `null`, `undefined`, or a constant the file declares at its top level as a string
+ * written out: `inbox/draft-store.ts`'s `emptyDraftRefusal` answers its `EMPTY_DRAFT_REFUSAL` or
+ * `null`. What such a function is handed chooses which of its words it answers, and is none of
+ * them, so a call of it draws nothing it is handed (`rawDrawsOf`), in the file that declares it
+ * and in every file that imports it. A call is read by its function's name alone, so a name is
+ * one of these only where every function the files declare under it is one. A function with no
+ * `return`, and a generator, is none. A constant the file binds again below its top level
+ * (`namesBoundBelowTop`) is no word of the file, since a `return` may read that other binding.
+ */
+function ownWordsAnswersOf(trees: readonly ts.SourceFile[]): Map<string, string> {
+  const owned = new Map<string, string>();
+  const other = new Set<string>();
+  for (const tree of trees) {
+    const below = namesBoundBelowTop(tree);
+    const words = new Set<string>();
+    for (const statement of tree.statements) {
+      if (
+        !ts.isVariableStatement(statement) ||
+        (statement.declarationList.flags & ts.NodeFlags.Const) === 0
+      ) {
+        continue;
+      }
+      for (const declaration of statement.declarationList.declarations) {
+        const value =
+          declaration.initializer === undefined ? undefined : uncast(declaration.initializer);
+        if (
+          ts.isIdentifier(declaration.name) &&
+          !below.has(declaration.name.text) &&
+          value !== undefined &&
+          (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))
+        ) {
+          words.add(declaration.name.text);
+        }
+      }
+    }
+    const ownWord = (leaf: ts.Expression): boolean =>
+      ts.isStringLiteral(leaf) ||
+      ts.isNoSubstitutionTemplateLiteral(leaf) ||
+      leaf.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(leaf) && (leaf.text === "undefined" || words.has(leaf.text)));
+    // Whether every `return` of `body` answers words of the file, and it holds one: a `return`
+    // with nothing after it answers `undefined`. A function inside it answers for itself.
+    const answersOwnWords = (body: ts.Block): boolean => {
+      let returns = 0;
+      let own = true;
+      const visit = (node: ts.Node): void => {
+        if (ts.isReturnStatement(node)) {
+          returns += 1;
+          own &&= node.expression === undefined || drawnLeaves(node.expression).every(ownWord);
+        } else if (!ts.isFunctionLike(node)) {
+          ts.forEachChild(node, visit);
+        }
+      };
+      ts.forEachChild(body, visit);
+      return own && returns > 0;
+    };
+    const visit = (node: ts.Node): void => {
+      let name: string | undefined;
+      let own = false;
+      if (ts.isFunctionDeclaration(node) && node.body !== undefined) {
+        name = node.name?.text;
+        own = node.asteriskToken === undefined && answersOwnWords(node.body);
+      } else if (
+        (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+        ts.isVariableDeclaration(node.parent) &&
+        ts.isIdentifier(node.parent.name)
+      ) {
+        name = node.parent.name.text;
+        own = ts.isBlock(node.body)
+          ? (!ts.isFunctionExpression(node) || node.asteriskToken === undefined) &&
+            answersOwnWords(node.body)
+          : drawnLeaves(node.body).every(ownWord);
+      }
+      if (name !== undefined) {
+        if (own) {
+          owned.set(name, tree.fileName);
+        } else {
+          other.add(name);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+  for (const name of other) {
+    owned.delete(name);
+  }
+  return owned;
+}
+
+/**
  * `tree`'s raw draws of a stored text: a field that holds one (`STORED_PROSE_FIELDS`) drawn as a
  * JSX child, as the value of an attribute the browser shows as characters - any of
  * `PLAIN_ATTRIBUTES`, and on an element of the page any other but the few that show nothing of
@@ -1781,17 +1870,23 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
  * reached through a field that holds it (`UI_WORD_FIELDS`).
  *
  * The field is read where it is written, as what a function that answers one hands back
- * (`answers`), as the argument of any other call whose answer is drawn - a call of the
- * projection is the projection's line - and through a light trace inside one file: a constant
- * initialised with it or with a `useMemo` of it, a binding that destructures it, the parameter
- * of a `map` over a list of it, a method whose answer is still its text (`TEXT_METHODS`), a join
- * with `+`, and a component's prop - destructured under any name, or read off its props - where
- * a mount of that component in the same file hands it one. A prop no mount in its file hands a
- * stored text is left alone: a shared control's words are the app's own far more often than a
- * writer's. Whatever a projection hook answers is its line rather than the text, so nothing
- * read from it is a raw draw. What the walk does not see is the test's header's list.
+ * (`answers`), as the argument of any other call whose answer is drawn - but for a call of a
+ * function that answers only its own file's words (`ownWords`), which draws none of what it is
+ * handed, and a call of the projection, which draws the projection's line - and through a light
+ * trace inside one file: a constant initialised with it or with a `useMemo` of it, a binding
+ * that destructures it, the parameter of a `map` over a list of it, a method whose answer is
+ * still its text (`TEXT_METHODS`), a join with `+`, and a component's prop - destructured under
+ * any name, or read off its props - where a mount of that component in the same file hands it
+ * one. A prop no mount in its file hands a stored text is left alone: a shared control's words
+ * are the app's own far more often than a writer's. Whatever a projection hook answers is its
+ * line rather than the text, so nothing read from it is a raw draw. What the walk does not see
+ * is the test's header's list.
  */
-function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswer>): RawDraw[] {
+function rawDrawsOf(
+  tree: ts.SourceFile,
+  answers: ReadonlyMap<string, ProseAnswer>,
+  ownWords: ReadonlyMap<string, string>
+): RawDraw[] {
   const file = tree.fileName;
   const imports = importsOf(tree);
   const tables = wordTablesOf(tree);
@@ -1883,6 +1978,12 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
       const answer = answers.get(name);
       if (answer !== undefined && (answer.file === file || imports.has(name))) {
         return answer.field;
+      }
+      // A function that answers only its own file's words draws none of what it is handed: what
+      // it is handed only chooses which of those words it answers (`ownWordsAnswersOf`).
+      const words = ownWords.get(name);
+      if (words !== undefined && (words === file || imports.has(name))) {
+        return undefined;
       }
       // Any other call whose answer is drawn draws what it is handed: a text cut, tidied or
       // worded around by a helper is still that text's characters. A portal draws its children
@@ -2137,7 +2238,11 @@ const DRAWING_TREES = [...TREE_BY_FILE.values()].filter(
 
 const PROSE_ANSWERS = proseAnswersOf(DRAWING_TREES);
 
-const RAW_DRAWS = DRAWING_TREES.flatMap((tree) => rawDrawsOf(tree, PROSE_ANSWERS));
+const OWN_WORDS_ANSWERS = ownWordsAnswersOf(DRAWING_TREES);
+
+const RAW_DRAWS = DRAWING_TREES.flatMap((tree) =>
+  rawDrawsOf(tree, PROSE_ANSWERS, OWN_WORDS_ANSWERS)
+);
 
 /** The rows a raw draw may name as its excuse: the surfaces the list says are drawn some other
  *  way than the renderer, each with the reason why. */
@@ -2247,6 +2352,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
+  },
+  {
+    file: `${FEATURES}/issue-page/threads/CommentBox.tsx`,
+    holds:
+      "the reader's unsent draft, with its delivery command taken off, joined after the mention of the agent New thread chose (`postComment`): the comment the write sends, drawn nowhere",
     written: "prose",
   },
   {
@@ -3385,7 +3496,7 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
   // A fixture's own functions are the ones that answer for it.
   const drawsOf = (source: string, file = "fixture.tsx"): RawDraw[] => {
     const tree = parseSource(file, source);
-    return rawDrawsOf(tree, proseAnswersOf([tree]));
+    return rawDrawsOf(tree, proseAnswersOf([tree]), ownWordsAnswersOf([tree]));
   };
   const draws = (source: string): string[] => drawsOf(source).map(drawLabel);
 
@@ -3533,6 +3644,37 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
       "};",
     ].join("\n");
     expect(draws(source)).toEqual(["fixture.tsx:10 reason a template literal"]);
+  });
+
+  // A box's refusal answers the page's own words, whichever the draft it is handed chooses, so
+  // drawing that refusal draws none of the draft (`ownWordsAnswersOf`). A helper that answers what
+  // it is handed, and a function the walk cannot read, still draw it.
+  test("a call of a function that answers only its own file's words draws none of what it is handed", () => {
+    const source = [
+      'const EMPTY = "Write something first.";',
+      "function refusalOf(text: string): string | null {",
+      '  return text.trim() === "" ? EMPTY : null;',
+      "}",
+      'const sentOf = (text: string) => (text === "" ? "Not sent" : "Sent");',
+      "function tidied(text: string): string {",
+      "  return text.trim();",
+      "}",
+      "export const Box = ({ x }: Props) => {",
+      "  const refusal = refusalOf(x.body);",
+      "  return (",
+      "    <p>",
+      "      {refusal}",
+      "      {sentOf(x.body)}",
+      "      {tidied(x.body)}",
+      "      {cut(x.body, 40)}",
+      "    </p>",
+      "  );",
+      "};",
+    ].join("\n");
+    expect(draws(source)).toEqual([
+      "fixture.tsx:15 body a JSX child",
+      "fixture.tsx:16 body a JSX child",
+    ]);
   });
 
   test("a prop under another name, a component's props, and a helper's own constant or memo draw what they hold", () => {

@@ -2,7 +2,15 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { moveTheBox, placingPort, whereTheReaderIs } from "../doc/readers-place";
+import {
+  giveAnchoringBack,
+  type HeldAnchoring,
+  inlineAnchoring,
+  moveTheBox,
+  placingPort,
+  turnAnchoringOff,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
 
@@ -741,7 +749,7 @@ export class ViewportAnchor extends Component<
   private pointerAt: { x: number; y: number } | null = null;
   /** The boxes whose own scroll anchoring is turned off for a press's commit, each with the
    *  inline `overflow-anchor` it had before (`holdNativeAnchoring`). Empty while it is on. */
-  private nativeAnchoring: { box: HTMLElement; priority: string; value: string }[] = [];
+  private nativeAnchoring: HeldAnchoring[] = [];
   /** The frame request that gives the box its scroll anchoring back once a rendering update has
    *  run with it off (`releaseAfterRendering`). Null while none is pending. */
   private releaseFrame: number | null = null;
@@ -836,14 +844,9 @@ export class ViewportAnchor extends Component<
     const boxes = scroller === null ? [document.documentElement, document.body] : [scroller];
     if (this.nativeAnchoring[0]?.box !== boxes[0]) {
       this.releaseNativeAnchoring();
-      this.nativeAnchoring = boxes.map((box) => ({
-        box,
-        priority: box.style.getPropertyPriority("overflow-anchor"),
-        value: box.style.getPropertyValue("overflow-anchor"),
-      }));
+      this.nativeAnchoring = inlineAnchoring(boxes);
     }
-    for (const box of boxes) box.style.setProperty("overflow-anchor", "none");
-    for (const box of boxes) void getComputedStyle(box).overflowAnchor;
+    turnAnchoringOff(boxes);
   }
 
   /** Gives the box its scroll anchoring back once a rendering update has run with it off: two
@@ -874,13 +877,7 @@ export class ViewportAnchor extends Component<
     this.cancelRelease();
     const held = this.nativeAnchoring;
     this.nativeAnchoring = [];
-    for (const { box, priority, value } of held) {
-      if (value === "") {
-        box.style.removeProperty("overflow-anchor");
-      } else {
-        box.style.setProperty("overflow-anchor", value, priority);
-      }
-    }
+    giveAnchoringBack(held);
   }
 
   /** The element a claim of this host's box is keyed on (`claimBox`): the box the host named,

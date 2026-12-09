@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // listComments answers an issue's comment list, scoped by ?artifact= to the comments anchored
@@ -85,7 +86,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		var err error
-		page, err = parseThreadPage(r.URL.Query(), "in")
+		page, err = parseThreadPage(r.URL.Query(), commentThreadRoute)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -96,7 +97,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	var key listAnswerKey
 	ownerHeld := false
 	if !atCut {
-		basis, err := s.readCommentListBasis(r.Context(), owner)
+		basis, err := s.readCommentListBasis(r.Context(), owner, page != nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -153,6 +154,10 @@ type commentListBasis struct {
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
 	ownerHeld bool
+	// blocks is, on a page of an issue's threads, the version the block index stands at for each
+	// of the issue's documents (document_block_versions), which decides every anchor's
+	// block_deleted (anchorBlockDeletedOf); empty on a list.
+	blocks string
 }
 
 // readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and
@@ -163,13 +168,26 @@ type commentListBasis struct {
 // row holds is kept under no key, since that key is the path the caller spelled
 // (writeListAnswer). The issue's row is read once, joined to a one-row table so that a key no
 // issue holds still answers a row.
-func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
+//
+// A page of an issue's threads (paged) reads the block index's stand of the issue's documents
+// too, each document's id and the version its blocks are indexed at, 'owed' while none is. A
+// version a write indexes itself moves the issue's last_seq in the same commit, but a document
+// past docs' block bound is indexed later by the block-index reconciliation, which appends no
+// event and writes no comment: without the stand, a kept page would answer the block_deleted it
+// read before that pass.
+func (s *server) readCommentListBasis(ctx context.Context, owner owner, paged bool) (commentListBasis, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
+		blocks := "''"
+		if paged {
+			blocks = `coalesce((select string_agg(v.artifact_id::text || ':' || coalesce(v.version::text, 'owed'), ',' order by v.artifact_id)
+			       from artifacts a join document_block_versions v on v.artifact_id = a.id where a.issue_key = $1), '')`
+		}
 		query, value = `
 			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
-			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null,
+			       `+blocks+`
 			from (values (1)) as one(x) left join issues i on i.key = $1
 		`, *owner.IssueKey
 	case owner.ArtifactID != nil:
@@ -177,14 +195,15 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
-			       exists(select 1 from artifacts where id = $1)
+			       exists(select 1 from artifacts where id = $1),
+			       ''
 		`, *owner.ArtifactID
 	default:
 		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.blocks); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.createdAt = timeOrZero(createdAt)
@@ -196,7 +215,10 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
+// eventFeedETag writes it. A page hashes its parameters and the block index's stand; the
+// parameters a page took before order=started (threadPage.shaped) hash only when one is given,
+// and replies=row, which answers each row in its own form, only when it is given, so a page read
+// without it keeps the validator it had.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",
@@ -208,6 +230,13 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 		}
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
 			page.limit, before, page.author, page.person)
+		if page.shaped() {
+			_, _ = fmt.Fprintf(hash, "started=%t\nasc=%t\nq=%q\non_text=%q\n", page.started, page.asc, page.q, page.narrow)
+		}
+		if page.rows {
+			_, _ = fmt.Fprint(hash, "replies=row\n")
+		}
+		_, _ = fmt.Fprintf(hash, "blocks=%q\n", basis.blocks)
 	}
 	return s.listETag(hash, trees)
 }
@@ -268,10 +297,13 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 }
 
 // commentRead is the body GET /api/v1/comments/{id} answers, and the read GET
-// /api/v2/comments/{id} builds its own answer from (readCommentThread, getCommentV2).
+// /api/v2/comments/{id} builds its own answer from (readCommentThread, getCommentV2). Under
+// ?replies_limit= GET /api/v1/comments/{id} answers a page of the replies with what the page
+// answers beside them (replyWindowAnswer), which no other read carries.
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
+	replyWindowAnswer
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +314,11 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	window, ok := s.replyWindowOf(w, r)
+	if !ok {
+		return
+	}
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r), window)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -290,12 +326,26 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// readCommentThread is the comment id names with its mentions, its delivery attempts and its
-// anchor's block position, and every comment replying to it, as who may see them, as GET
-// /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, id)
+// readCommentThread is the comment id names with its mentions, its delivery attempts, its
+// anchor's block position and whether that block has left its document (block_deleted,
+// anchorBlockDeletedOf, read with the comment's own row), and every comment replying to it, as
+// who may see them, as GET /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a
+// comment that does not exist is pgx.ErrNoRows. At a cut the read reads no block index, which
+// a read there may not read (asof.CutReadTables), and leaves block_deleted out. Under window,
+// which GET /api/v1/comments/{id} alone passes and never at a cut (replyWindowOf), the replies
+// are the window's page of them (readReplyWindow).
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool, window *replyWindow) (commentRead, error) {
+	_, atCut := asof.CutFrom(ctx)
+	var comment model.Comment
+	var err error
+	if atCut {
+		comment, err = s.loadComment(ctx, s.deps.Store.Pool, id)
+	} else {
+		comment, err = scanBlockDeletedComment(s.deps.Store.Pool.QueryRow(ctx, `
+		select `+commentColumns+`, `+anchorBlockDeletedOf("comments")+`
+		from comments where id = $1
+	`, id))
+	}
 	if err != nil {
 		return commentRead{}, err
 	}
@@ -303,11 +353,17 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return commentRead{}, err
 	}
-	query := focusedReplyChainQuery
+	query, entriesQuery := focusedReplyChainQuery, focusedReplyChainEntriesQuery
 	if comment.ReplyTo == nil && comment.AskID == nil {
-		query = fmt.Sprintf(replyChainQuery, "reply_to")
+		query, entriesQuery = fmt.Sprintf(replyChainQuery, "reply_to"), fmt.Sprintf(replyChainEntriesQuery, "reply_to")
 	}
-	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	var replies []model.Comment
+	var page replyWindowAnswer
+	if window == nil {
+		replies, err = s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
+	} else {
+		replies, page, err = s.readReplyWindow(ctx, s.deps.Store.Pool, who, entriesQuery, comment.ID, *window, nil, threadEntry{author: comment.Author, at: comment.CreatedAt})
+	}
 	if err != nil {
 		return commentRead{}, err
 	}
@@ -315,7 +371,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if atCut {
 		thread := append([]model.Comment{comments[0]}, replies...)
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
@@ -327,6 +383,9 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		if err != nil {
 			return commentRead{}, err
 		}
+		if comments[0].Anchor != nil {
+			leaveOut(ctx, "/comment/anchor/block_deleted")
+		}
 	}
 	if !anchorAtTheCut(ctx, comments[0].Anchor, "/comment", undatedBlocks[comments[0].ID]) {
 		comments[0].AnchorPosition, err = s.anchorBlock(ctx, comments[0].Anchor)
@@ -335,7 +394,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	read := commentRead{Replies: shapedComments(replies, reader)}
+	read := commentRead{Replies: shapedComments(replies, reader), replyWindowAnswer: page}
 	read.Comment.Comment = comments[0]
 	read.Comment.shape(reader)
 	reader.resolve()
@@ -460,6 +519,36 @@ func (s *server) loadOwnedComment(
 // commentColumns is the comments select list scanComment reads, in scan order.
 const commentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by`
 
+// anchorBlockDeletedOf is the column that says whether the anchor of the comment row names (a
+// table or its alias) names a block its document no longer holds, which a comment's anchor
+// answers as block_deleted on an issue's comment page and on one comment's read
+// (dispatch://INFRA-6935, S8): the anchor names a block, the block index has stated the
+// document at some version (document_indexed_versions), and the blocks it stated at the latest
+// version it indexed (document_blocks) hold none of that id. It is false for an anchor that names
+// no block and for a document no block-index pass has stated, where nothing says the block is
+// gone, and it reads a version no pass has indexed yet as the version before it, one pass behind
+// the document. An anchor whose artifact_id casts to no uuid names no document and is false. Each
+// read selects it beside commentColumns, so a page reads every anchor's block in the statement
+// that reads its comments, through the two tables' primary keys, and no statement per comment.
+func anchorBlockDeletedOf(row string) string {
+	artifact := store.CastableUUID(row + `.anchor->>'artifact_id'`)
+	return `(nullif(` + row + `.anchor->>'block_id', '') is not null
+		and exists (select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + `)
+		and not exists (select 1 from document_blocks d
+			where d.artifact_id = ` + artifact + ` and d.block_id = ` + row + `.anchor->>'block_id'))`
+}
+
+// scanBlockDeletedComment scans a row of commentColumns followed by anchorBlockDeletedOf's
+// column, and gives an anchored comment's anchor its block_deleted.
+func scanBlockDeletedComment(row pgx.Row) (model.Comment, error) {
+	var deleted bool
+	comment, err := scanComment(row, &deleted)
+	if err == nil && comment.Anchor != nil {
+		comment.Anchor.BlockDeleted = &deleted
+	}
+	return comment, err
+}
+
 // commentThreadColumns is commentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
 // to stay uuid inside the CTE; and a recursive union cannot take c.* because comments.search
@@ -551,6 +640,21 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 		}
 	}
 	return comments, nil
+}
+
+// readCommentsByID is the comments ids names, oldest first by their time and then their id, each
+// read whole and with its side tables for who (hydrateCommentSideTables). It sends its select
+// whatever ids holds; a caller with no id to read skips it itself.
+func (s *server) readCommentsByID(ctx context.Context, q queryer, who model.Actor, ids []string) ([]model.Comment, error) {
+	rows, err := q.Query(ctx, `select `+commentColumns+` from comments where id = any($1::uuid[]) order by created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateCommentSideTables(ctx, q, who, comments)
 }
 
 // hydrateWrittenComment is the comment a write answers, with the side tables GET

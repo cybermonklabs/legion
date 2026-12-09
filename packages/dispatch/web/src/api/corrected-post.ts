@@ -22,6 +22,7 @@ import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
   Actor,
+  Anchor,
   Artifact,
   ArtifactVersionContent,
   AskThread,
@@ -217,19 +218,21 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * the family's own writer, as before (`familyWrite`).
  */
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
-  /** Threads' ask pages (`askThreadsQuery`, `["asks", key, "threads", …]`). */
+  /** Threads' ask pages (`routePagesQuery`'s `asks` route, `["asks", key, "threads", …]`). */
   asks: ofKind("comment", (answer, post, queryKey) =>
     isPages<AskThreadPage>(answer)
       ? markedPages(answer, (page) => markedAskThreadPage(page, post))
       : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
   ),
-  /** Threads' comment pages (`commentThreadsQuery`, `["comments", key, "threads", …]`). */
+  /** Threads' comment pages, `routePagesQuery`'s `comments` route
+   *  (`["comments", key, "threads", …]`). */
   comments: ofKind("comment", (answer, post, queryKey) =>
     isPages<CommentThreadPage>(answer)
       ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
       : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
   ),
-  /** Threads' message pages (`messageThreadsQuery`, `["issue-messages", key, "threads", …]`). */
+  /** Threads' message pages, `routePagesQuery`'s `messages` route
+   *  (`["issue-messages", key, "threads", …]`). */
   "issue-messages": ofKind("message", (answer, post, queryKey) =>
     isPages<MessageThreadPage>(answer)
       ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
@@ -339,10 +342,11 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * `CORRECTED_POST_FAMILIES`. A delete takes every copy of the post's words out and writes its
  * mark beside where they were:
  * - a comment's or a message's row (`body` empty and no `body_tree`, a comment's `suggestion`
- *   null and, where the delete emptied it, its anchor's `quote`), wherever a list, a read, an
- *   ask's thread or a session's conversation holds it;
+ *   null and, where the delete emptied it, its anchor's `quote` empty with no `quote_tree`),
+ *   wherever a list, a read, an ask's thread or a session's conversation holds it;
  * - the quote a reply in any of those rows holds of a block of the post (`reply_block`): removed,
- *   with no text, as a read of the reply answers it;
+ *   its `text` empty and no `text_tree`, `quote`, `quote_tree` or `occurrence`, as a read of the
+ *   reply answers it;
  * - each of those in a thread of Threads' pages (`THREADS_PAGE_FAMILIES`): the thread's root, its
  *   replies, or the replies of an ask's thread, with the quotes they hold of a block of the post;
  * - each event of the post's own that carries its body, in an issue's log and the margin's pinned
@@ -350,8 +354,9 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   delete emptied, as the server's read of the event log gives it (`attachPostMarks` in
  *   `api/events.go`), which leaves the previews a reply's events froze of the post;
  * - a thread row of the reader's (`["me", "replies", …]`) whose root is the post (`subject`
- *   empty) or whose latest reply is (`reply.first_line` empty), and a reply of the reader's
- *   answers (`["me", "answers"]`, `body` empty);
+ *   empty and, where the delete emptied it, its anchor's `quote` empty with no `quote_tree`) or
+ *   whose latest reply is (`reply.first_line` empty), and a reply of the reader's answers
+ *   (`["me", "answers"]`, `body` empty);
  * - a row of a person's page (`["people", login, "nodes"]`) that is the post: an empty `title`;
  * - a search hit of the post (`["search", …]`): an empty `snippet` and no `snippet_tree`;
  * - a graph read (`["references", "to", …]`) whose node is the post or a block of it, and each of
@@ -918,17 +923,21 @@ function editedAfter(current: string | null | undefined, at: string): string {
     : at;
 }
 
-/** A deleted comment's `anchor` as the delete left it: the quote emptied where the delete left the
- *  comment's empty (`quoteCleared`), since an insert suggestion's quote is the text it put in the
- *  document, the comment's own words; any other quote is the document's own text, and stays. */
-function deletedAnchor<A extends { readonly quote?: string }>(anchor: A, quoteCleared: boolean): A {
-  return quoteCleared ? { ...anchor, quote: "" } : anchor;
+/** A deleted comment's `anchor` as the delete left it: the quote and its tree emptied where the
+ *  delete left the comment's quote empty (`quoteCleared`), since an insert suggestion's quote is
+ *  the text it put in the document, the comment's own words; any other quote is the document's
+ *  own text, and stays with its tree. */
+function deletedAnchor(anchor: Anchor, quoteCleared: boolean): Anchor {
+  if (!quoteCleared) return anchor;
+  const { quote_tree: _tree, ...kept } = anchor;
+  return { ...kept, quote: "" };
 }
 
 /** `block`, the block of its parent a reply names, as a read of the reply answers it once `post`
  *  is corrected; undefined for no block, or one of another post. A block of a deleted post is
- *  removed with no text, beside the delete's mark; one of an edited post carries the edit's time
- *  (`ReplyBlocks` in `refs/reply_blocks.go`). */
+ *  removed beside the delete's mark, its `text` empty and no `text_tree`, `quote`, `quote_tree`
+ *  or `occurrence`, and keeps its address and edit time; one of an edited post carries the edit's
+ *  time (`ReplyBlocks` in `refs/reply_blocks.go`). */
 function markedReplyBlock(
   block: ReplyBlockWithTrees | null,
   post: CorrectedPost
@@ -939,7 +948,14 @@ function markedReplyBlock(
   if (post.mark.kind === "edited") {
     return { ...block, edited_at: editedAfter(block.edited_at, post.mark.at) };
   }
-  const { deleted_by: _by, text_tree: _tree, ...kept } = block;
+  const {
+    deleted_by: _by,
+    occurrence: _occurrence,
+    quote: _quote,
+    quote_tree: _quoteTree,
+    text_tree: _tree,
+    ...kept
+  } = block;
   return { ...kept, ...deletionMarks(post.mark.deletion), removed: true, text: "" };
 }
 
@@ -984,9 +1000,10 @@ function markedCommentRead(read: CommentRead, post: CorrectedPost): CommentRead 
     : { ...read, comment: root ?? read.comment, replies: replies ?? read.replies };
 }
 
-/** One page of Threads' comment threads (`commentThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a comment's read is written (`markedCommentRead`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+/** One page of Threads' comment threads (`routePagesQuery`'s `comments` route) once `post` is
+ *  corrected: each thread's root and replies, as a comment's read is written
+ *  (`markedCommentRead`), with its `last_activity_at` as it was; undefined where no thread holds a
+ *  copy of the post. */
 function markedCommentThreadPage(
   page: CommentThreadPage,
   post: CorrectedPost
@@ -1020,8 +1037,9 @@ function markedAskRows(answer: unknown, post: CorrectedPost): unknown[] | undefi
   });
 }
 
-/** One page of Threads' asks (`askThreadsQuery`) once `post` is corrected: each ask's thread, as
- *  a list of ask rows is written (`markedAskRows`); undefined where no thread holds a copy. */
+/** One page of Threads' asks (`routePagesQuery`'s `asks` route) once `post` is corrected: each
+ *  ask's thread, as a list of ask rows is written (`markedAskRows`); undefined where no thread
+ *  holds a copy. */
 function markedAskThreadPage(page: AskThreadPage, post: CorrectedPost): AskThreadPage | undefined {
   const threads = markedAskRows(page.threads, post) as AskThreadRow[] | undefined;
   return threads === undefined ? undefined : { ...page, threads };
@@ -1089,9 +1107,10 @@ function markedMessageReads(answer: unknown, post: CorrectedPost): MessageRead[]
   return markEach(rowsOf<MessageRead>(answer), (read) => markedMessageRead(read, post));
 }
 
-/** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a message's read is written (`markedMessageRead`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+/** One page of Threads' message threads (`routePagesQuery`'s `messages` route) once `post` is
+ *  corrected: each thread's root and replies, as a message's read is written
+ *  (`markedMessageRead`), with its `last_activity_at` as it was; undefined where no thread holds a
+ *  copy of the post. */
 function markedMessageThreadPage(
   page: MessageThreadPage,
   post: CorrectedPost

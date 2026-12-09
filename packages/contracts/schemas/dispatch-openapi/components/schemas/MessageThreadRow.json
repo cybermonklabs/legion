@@ -1,5 +1,11 @@
 {
   "properties": {
+    "authors": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": "array"
+    },
     "last_activity_at": {
       "type": "string"
     },
@@ -14,6 +20,9 @@
         "array",
         "null"
       ]
+    },
+    "reply_count": {
+      "type": "integer"
     }
   },
   "required": [

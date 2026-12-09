@@ -5203,3 +5203,228 @@ test("a held Compose Send comes back enabled with its error", async () => {
     createComment.mockRestore();
   }
 });
+
+// --- The ask card's reply look (dispatch://INFRA-6935, content O16, BOX-1 to BOX-12) -----------
+
+/** The card's settled reply box's words, as Threads' comment box hands them. */
+const CARD_REPLY = {
+  empty: "Write something first.",
+  keySends: "Ctrl/⌘+Enter sends",
+  refused: "Could not post your reply.",
+  send: "Reply",
+  sending: "Replying…",
+} as const;
+
+/** A reply box of a comment thread, in the card's reply look where `card` holds, with the host's
+ *  name of its field where `field` gives one. Not `inline`, it is a box on the issue that answers
+ *  no post. */
+function CardReplyBox({
+  card = true,
+  field,
+  inline = true,
+}: {
+  card?: boolean;
+  field?: string;
+  inline?: boolean;
+}): ReactNode {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      })
+  );
+  return (
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={queryClient}>
+        <MentionComposer
+          box="inbox-thread-reply"
+          cardReply={
+            card ? (field === undefined ? CARD_REPLY : { ...CARD_REPLY, field }) : undefined
+          }
+          inline={inline}
+          kind="comment"
+          mutationKey={["thread-reply", "comment-9"]}
+          onClose={() => {}}
+          onSent={() => {}}
+          owner={{ issueKey: "CORE-1", kind: "issue" }}
+          replyTo={
+            inline
+              ? { actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }
+              : null
+          }
+          standing={inline}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** The box's one send, whatever it reads. */
+function sendOf(container: HTMLElement): HTMLElement {
+  const send = container.querySelector<HTMLElement>('button[type="submit"]');
+  if (send === null) throw new Error("the box draws no send");
+  return send;
+}
+
+test("in the card's reply look the box sends by the host's Reply at the right end of its line, from a 96 px field that does not grow, its key in the field while it is empty", async () => {
+  const answered = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(answered.promise);
+  const user = userEvent.setup();
+  const view = render(<CardReplyBox />);
+  try {
+    const send = sendOf(view.container);
+    expect(send).toHaveTextContent(/^Reply$/);
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    // The send alone on its line, at the line's right end.
+    expect(send).toHaveClass("ml-auto");
+    expect(send.parentElement).toHaveClass("flex");
+    // The card's field: two rows, 96 px, and no fit to its words. Its height is held as well as
+    // its floor, so a coarse pointer's 44 px floor leaves it 96 px on a phone.
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Reply");
+    expect(field).toHaveClass("min-h-24");
+    expect(field).toHaveClass("h-24");
+    expect(field).not.toHaveClass("min-h-11");
+    expect(field).toHaveAttribute("rows", "2");
+    // The key that sends stands in the field while it is empty, and no line under the box says it.
+    expect(screen.getByText(CARD_REPLY.keySends)).toBeInTheDocument();
+    expect(
+      screen.queryByText("Ctrl/Cmd+Enter to send · Enter for a new line")
+    ).not.toBeInTheDocument();
+    // Why an empty draft is refused is said on screen once the reader presses the send, in the
+    // host's words; before that a screen reader alone hears it, as the send's description.
+    const onScreen = () =>
+      screen.queryAllByText(CARD_REPLY.empty).filter((line) => !line.classList.contains("sr-only"));
+    expect(onScreen()).toEqual([]);
+    await user.click(send);
+    const [reason] = onScreen();
+    if (reason === undefined) throw new Error("the press drew no reason");
+    expect(send.getAttribute("aria-describedby")?.split(" ")).toContain(reason.id);
+    expect(createComment).not.toHaveBeenCalled();
+
+    await user.click(field);
+    await user.paste("Looks right.");
+    expect(field.style.height).toBe("");
+    expect(screen.queryByText(CARD_REPLY.keySends)).not.toBeInTheDocument();
+    expect(screen.queryByText(CARD_REPLY.empty)).not.toBeInTheDocument();
+    await user.click(send);
+    await waitFor(() => expect(send).toHaveTextContent(/^Replying…$/));
+    expect(createComment).toHaveBeenCalledTimes(1);
+    await act(async () => answered.resolve(createdComment));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("without the card's reply look the composer's field keeps its own height: no fixed 96 px", () => {
+  for (const inline of [true, false]) {
+    const view = render(<CardReplyBox card={false} inline={inline} />);
+    try {
+      const field = within(view.container).getByRole("textbox");
+      expect(field).not.toHaveClass("h-24");
+      expect(field).not.toHaveAttribute("rows", "2");
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("in the card's reply look a refused send holds the send while its line stands: Retry sends the same words once, and a new word lifts the hold", async () => {
+  let calls = 0;
+  const createComment = spyOn(api, "createComment").mockImplementation(async () => {
+    calls += 1;
+    if (calls % 2 === 1) throw commentRefused;
+    return createdComment;
+  });
+  const user = userEvent.setup();
+  const view = render(<CardReplyBox />);
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Reply");
+    await user.click(field);
+    await user.paste("Ship it.");
+    await user.click(sendOf(view.container));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(field.value).toBe("Ship it.");
+    // The send is held while the refusal stands: neither its press nor Ctrl+Enter sends again.
+    expect(sendOf(view.container)).toHaveAttribute("aria-disabled", "true");
+    await user.click(sendOf(view.container));
+    act(() => field.focus());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(createComment).toHaveBeenCalledTimes(1);
+    // The refusal in the host's words, once.
+    expect(screen.getAllByText(CARD_REPLY.refused)).toHaveLength(1);
+    // Retry sends the same words, once.
+    await user.click(retry);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    expect(createComment.mock.calls[1]?.[1]).toMatchObject({
+      body: "Ship it.",
+      reply_to: "comment-9",
+    });
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    // Refused again, a new word the reader types lifts the hold, and the send takes the new words.
+    await user.click(field);
+    await user.paste("Hold it");
+    await user.click(sendOf(view.container));
+    await screen.findByRole("button", { name: "Retry" });
+    expect(sendOf(view.container)).toHaveAttribute("aria-disabled", "true");
+    await user.click(field);
+    await user.keyboard(" now");
+    expect(sendOf(view.container)).not.toHaveAttribute("aria-disabled");
+    await user.click(sendOf(view.container));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(4));
+    expect(createComment.mock.calls[3]?.[1]).toMatchObject({ body: "Hold it now" });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("with no card reply look a refusal leaves Send live, in the composer's own words, as today", async () => {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
+  const user = userEvent.setup();
+  const view = render(<CardReplyBox card={false} />);
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Reply");
+    expect(field).toHaveClass("min-h-11");
+    // Today's foot line says why an empty draft is refused at once, in the composer's words.
+    expect(screen.getByText("Type a message first.")).toBeInTheDocument();
+    await user.click(field);
+    await user.paste("Ship it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    expect(screen.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled");
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("in the card's reply look a host's name for the field names it and stands above it as its visible label", () => {
+  const view = render(<CardReplyBox field="Post" inline={false} />);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Post" });
+    expect(screen.getByText("Post", { selector: "label" })).toContainElement(field);
+    expect(screen.queryByRole("textbox", { name: "Comment" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("in the card's reply look a host that names no field keeps the composer's own name: Reply unseen in a reply box, Comment drawn on a box that answers no post", () => {
+  const reply = render(<CardReplyBox />);
+  try {
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBeInTheDocument();
+    expect(screen.queryByText("Reply", { selector: "label" })).not.toBeInTheDocument();
+  } finally {
+    reply.unmount();
+  }
+  const root = render(<CardReplyBox inline={false} />);
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    expect(screen.getByText("Comment", { selector: "label" })).toContainElement(field);
+  } finally {
+    root.unmount();
+  }
+});

@@ -4,18 +4,31 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   CommentThreadRow,
+  MessageRead,
   MessageThreadPage,
   MessageThreadRow,
 } from "@legion/contracts";
 
 import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
+import approvalBody from "./fixtures/asks-approval.json";
+import decisionBody from "./fixtures/asks-decision-block.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import changedBody from "./fixtures/comments-orphaned-changed.json";
+import deletedBody from "./fixtures/comments-orphaned-deleted.json";
+import resolvedBody from "./fixtures/comments-resolved.json";
+import eventsBody from "./fixtures/events.json";
+import meStateBody from "./fixtures/me-state.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
+import noteBody from "./fixtures/messages-note.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
+import { messageRecordPage } from "./message-record-page";
+import { orphanedRow } from "./thread-fixtures";
+import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 // The pages the server answered at the stack base (fixtures/README.md).
@@ -334,4 +347,170 @@ test("under a question a quoting reply's record links to the entry it answers, a
     id: reader.id,
     kind: "comment",
   });
+});
+
+test("the captured approval and decision remain ask records owned by the card, with their complete threads", () => {
+  const approval = approvalBody as AskRead;
+  const decision = decisionBody[0] as AskThreadRow;
+  const first = threadRecords(approval)[0];
+  const second = threadRecords(decision)[0];
+  expect(first?.kind).toBe("ask");
+  expect(first?.root).toBe(approval.ask);
+  expect(first?.replies).toEqual(approval.replies ?? []);
+  expect(second?.kind).toBe("ask");
+  expect(second?.root).toBe(decision);
+  expect(second?.replies).toEqual(decision.thread?.replies ?? []);
+});
+
+test("the captured changed and deleted anchors keep the server's block-deleted fact and quote", () => {
+  for (const capture of [changedBody, deletedBody]) {
+    const row = capture.thread as CommentThreadRow;
+    if (row.comment.anchor === null) throw new Error("The captured comment has no anchor.");
+    const [record] = threadRecords(orphanedRow(capture));
+    if (record?.kind !== "comment") throw new Error("The captured comment gave no comment record.");
+    expect(record.quote).toBe(row.comment.anchor.quote);
+    expect(record.root.anchor?.block_deleted).toBe(capture.block_status === 404);
+    expect(record.replies).toEqual(row.replies ?? []);
+  }
+});
+
+test("the captured resolved thread keeps its resolver, and a note keeps every reply even after a person joins", () => {
+  const [resolved] = threadRecords(resolvedBody[0] as CommentThreadRow);
+  const note = noteBody as MessageRead;
+  const [record] = threadRecords(note);
+  if (resolved?.kind !== "comment" || record?.kind !== "message")
+    throw new Error("The captured records have the wrong kind.");
+  expect(resolved.root.resolved).toBe(true);
+  expect(resolved.root.resolved_by).toEqual(resolvedBody[0]?.comment.resolved_by);
+  expect(resolved.root.resolved_at).toBe(resolvedBody[0]?.comment.resolved_at ?? "");
+  expect(record.root.target).toBeNull();
+  expect(record.replies).toEqual(note.replies ?? []);
+  expect(record.writes.map((write) => write.id)).toEqual([
+    note.message.id,
+    ...(note.replies ?? []).map((reply) => reply.id),
+  ]);
+});
+
+test("cached message membership projects only requested ids and the addressed entry, keeping per-record metadata and page copies", () => {
+  const source = messageRow("2dc5b959");
+  const [first, second, third, fourth] = source.replies ?? [];
+  if (first === undefined || second === undefined || third === undefined || fourth === undefined) {
+    throw new Error("The captured message thread holds fewer than four replies.");
+  }
+  const block = messageRow("0d7bfef6").replies?.[0]?.reply_block;
+  if (block === null || block === undefined) throw new Error("The captured reply has no quote.");
+  const quoted = { ...first, reply_block: block };
+  const conversation: MessageRead = {
+    message: source.message,
+    replies: [quoted, second, third, fourth],
+  };
+  const changed = { ...fourth, body: "The page's current words.", deleted_at: fourth.created_at };
+  const page = {
+    message: source.message,
+    replies: [third, changed],
+    replies_before: third.id,
+    replies_remaining: 2,
+  };
+  const projected = messageRecordPage(page, [conversation], quoted.id);
+  const quote = projected.records.find((record) => record.id === quoted.id);
+  const post = projected.records.find((record) => record.id === source.message.id);
+  const complete = threadRecords({ ...conversation, replies: [quoted, second, third, changed] });
+  expect(projected.thread).toEqual(complete);
+  expect(quote?.root).toBe(quoted);
+  expect(quote?.replies.map((reply) => reply.id)).toEqual([third.id, fourth.id]);
+  expect(quote?.replies[1]).toBe(changed);
+  expect(quote?.earlier).toBe(1);
+  expect(post?.replies).toEqual([]);
+  expect(post?.earlier).toBe(0);
+  const whole = complete.find((record) => record.id === quoted.id);
+  expect(quote?.authors).toEqual(whole?.authors);
+  expect(quote?.threadWriters).toEqual(whole?.threadWriters);
+  expect(quote?.writes).toEqual(whole?.writes);
+  expect(quote?.node).toEqual(whole?.node);
+  expect(projected.parents[second.id]).toEqual(second.author);
+  const marks: MarkReads = {
+    events: {
+      pageParams: [null],
+      pages: [eventsBody as unknown as MarkReads["events"]["pages"][number]],
+    },
+    issueKey: source.message.issue_key ?? "",
+    issueOpen: true,
+    reader: "alice",
+    replies: repliesUnreadBody as unknown as MarkReads["replies"],
+    state: meStateBody as unknown as MarkReads["state"],
+  };
+  if (quote === undefined || whole === undefined || post === undefined) {
+    throw new Error("The projection lost one of the message records.");
+  }
+  expect(recordUnread(quote, marks)).toEqual(recordUnread(whole, marks));
+  expect(recordUnread(quote, marks)).toEqual(new Set([third.id, fourth.id]));
+  expect(recordUnread(post, marks)).not.toContain(third.id);
+  const supplemented = messageRecordPage(page, [conversation], second.id);
+  const addressed = supplemented.records.find((record) => record.id === quoted.id);
+  expect(addressed?.replies.map((reply) => reply.id)).toEqual([second.id, third.id, fourth.id]);
+  expect(addressed?.earlier).toBe(0);
+  const paged = messageRecordPage(
+    { ...page, replies: [quoted, second, third, changed], replies_remaining: 0 },
+    [conversation],
+    second.id
+  ).records.find((record) => record.id === quoted.id);
+  expect(paged?.replies.map((reply) => reply.id)).toEqual([second.id, third.id, fourth.id]);
+  expect(paged?.earlier).toBe(0);
+});
+
+test("bounded ask, comment and message reads retain omitted authors and personal mark membership", () => {
+  const oldWriter = { id: "old-only", kind: "user" } as const;
+  const sources = [
+    {
+      ...askBody,
+      replies: [],
+      authors: [askBody.ask.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+    {
+      ...commentReplyToBody,
+      replies: [],
+      authors: [commentReplyToBody.comment.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+    {
+      message: messageRow("2dc5b959").message,
+      replies: [],
+      authors: [messageRow("2dc5b959").message.author, oldWriter],
+      thread_writers: [oldWriter],
+      replies_remaining: 17,
+    },
+  ];
+  for (const source of sources) {
+    const [record] = threadRecords(source as AskRead | CommentRead | MessageRead);
+    expect(record?.earlier).toBe(17);
+    expect(record?.authors).toContainEqual(oldWriter);
+    expect(record?.threadWriters).toContainEqual(oldWriter);
+  }
+});
+
+test("bounded ask participants include a resolver without treating a resolution alone as personal membership", () => {
+  const writer = { kind: "user", id: "old-only" } as const;
+  const resolver = { kind: "user", id: "resolver-only" } as const;
+  const [record] = threadRecords({
+    ...askBody,
+    ask: {
+      ...askBody.ask,
+      state: "resolved",
+      resolution: {
+        actor: resolver,
+        at: "2026-11-26T12:00:00.000000Z",
+        kind: "resolved",
+        reason: "Settled.",
+      },
+    },
+    authors: [askBody.ask.author, writer, resolver],
+    replies: [],
+    replies_remaining: 17,
+    thread_writers: [writer],
+  } as AskRead);
+  expect(record?.authors).toContainEqual(resolver);
+  expect(record?.threadWriters).toEqual([writer]);
 });

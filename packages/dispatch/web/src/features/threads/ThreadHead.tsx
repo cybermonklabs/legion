@@ -22,10 +22,15 @@ import { THREAD_ORDER_LABELS, type ThreadOrder } from "./thread-order";
  * (`issue-page/page-words.ts`'s `DECLARED_WORDS`).
  */
 export function ThreadHead({
+  controlHeight,
   count,
   onOrderChange,
   order,
 }: {
+  /** The order control's height, added to the design language's ghost control's: none, as every
+   *  surface draws it, unless the host draws its controls at another height, as Threads draws
+   *  them by the pointer (dispatch://INFRA-6935, content U8). */
+  controlHeight?: string;
   count: number;
   /** Turns the reader's order over; none where the host draws no control (a thread whose host
    *  keeps the one order). */
@@ -47,7 +52,7 @@ export function ThreadHead({
       {count < 2 ? null : (
         <button
           aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-          className={`${dsGhostControl} ${pageQuietText}`}
+          className={`${dsGhostControl} ${pageQuietText}${controlHeight === undefined ? "" : ` ${controlHeight}`}`}
           data-thread-order={order}
           onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
           type="button"

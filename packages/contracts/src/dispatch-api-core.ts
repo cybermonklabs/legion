@@ -152,6 +152,12 @@ export const anchorFields = {
   version: z.number().int(),
   quote: z.string(),
   orphaned: z.boolean(),
+  /** Whether the block the anchor names has left its document: answered by an issue's comment
+   *  page and one comment's read alone, absent from every other answer and every event. */
+  block_deleted: z.boolean().optional(),
+  /** The quote's display tree, present only on a comment, ask or Inbox thread read response
+   *  requested with `Dispatch-Trees: 1`. Stored anchors and event payloads carry none. */
+  quote_tree: DisplayTreeSchema.optional(),
 };
 
 export const AnchorSchema = z.strictObject(anchorFields).readonly();

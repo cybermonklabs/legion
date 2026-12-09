@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The Dispatch API document and its generated types describe `replies=row` on the issue thread
+  pages, with each row's optional `reply_count` and `authors`, and `replies_limit` and
+  `replies_before` on `GET /api/v1/comments/{id}`, `/messages/{id}` and `/asks/{id}`, with the
+  optional `authors`, `thread_writers`, `replies_before`, `replies_remaining` and `reply_parents`
+  of `CommentRead`, `MessageRead` and `AskRead`. Windowed `authors` includes every participant in
+  first-entry order, including the root and an ask's answer and resolution, even outside the
+  requested reply page. `thread_writers` includes the people whose writes establish a personal
+  read mark, never a resolution alone.
+  `MAX_REPLY_PAGE_LIMIT` (200), generated into Go as `contracts.MaxReplyPageLimit`, is the most
+  replies one such read answers.
+time: 2026-12-06T01:30:00Z
+custom:
+    Issue: INFRA-6935

@@ -27,7 +27,7 @@ import {
 import { updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase, showWholeHistory } from "./issue-page";
+import { closeDetails, gotoIssue, phase, showWholeHistory } from "./issue-page";
 import {
   blockNode,
   DESKTOP,
@@ -1443,7 +1443,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
       }
       await expectActivePreset(page, THREADS);
       await expect(composer(page), `the box at the foot is drawn in Threads ${at}`).toHaveCount(0);
-      await openDetails(page);
+      await showWholeHistory(page);
       await expect(
         focusedNodeFacts(page),
         `Details draws no facts in Threads, so the row proves nothing ${at}`

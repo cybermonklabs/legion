@@ -532,12 +532,43 @@ func replyQuoteDescription(field, code string) string {
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page
-// (parseThreadPage, selectThreads): entries is the route's own sentence on what its thread and
-// its row are, and filters its own sentences on ?person= and the keys only it takes. It is one
-// definition, as replyQuoteDescription is, so that the three rows state one rule.
-func threadPageDescription(entries, filters string) string {
-	return fmt.Sprintf("?order=activity answers one page of the issue's threads in place of the list, {threads, before, remaining}: the thread with the newest last activity first, and of two with the same last activity the one with the larger id first. %[3]s A row's last_activity_at is the newest time an entry of the thread was written, cut to whole microseconds and written in UTC with six fractional digits; a deleted entry counts and an edit does not. ?limit= is how many threads a page holds at most, an integer from 1 to %[1]d, and %[2]d without it. before is the position of the page's last thread, <last_activity_at>,<id>, and null when no thread follows; ?before= with that value answers the threads that follow the position, in the same order, and a thread written in during a walk moves above it. remaining is the exact number of threads that follow the page under the same filters, counted in the same read, and is 0 only when before is null. ?author= keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; remaining counts under it. %[4]s Without ?order= the route answers its list. Each refusal is 400 INVALID_QUERY, names the parameter and the values it takes, and answers no thread: ?limit=, ?before=, ?author= or ?person= without ?order=activity, an order other than activity, a limit that is not an integer from 1 to %[1]d, a before that is not a position this API wrote, an empty author, a person value the route does not take, and any of order, limit, before, author and person given twice.",
-		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
+// (parseThreadPage, selectThreads): route is what it takes beyond the keys every page takes
+// (threadRoute), entries the route's own sentence on what its thread and its row are and what
+// text of each entry ?q= reads, and filters its own sentences on ?person= and the keys only it
+// takes; replies=row's sentence closes it (threadRowDescription). It is one definition, as
+// replyQuoteDescription is, so that the three rows state one rule.
+func threadPageDescription(route threadRoute, entries, filters string) string {
+	return fmt.Sprintf("?order=activity answers one page of the issue's threads in place of the list, {threads, before, remaining}: the thread with the newest last activity first, and of two with the same last activity the one with the larger id first. ?order=started answers the same page sorted by the time the thread's first entry was written in place of its last activity. ?dir=asc turns either order around, the oldest first and of two with the same time the one with the smaller id first; ?dir=desc, the default, is the order as written above. %[3]s A row's last_activity_at is the newest time an entry of the thread was written, cut to whole microseconds and written in UTC with six fractional digits; a deleted entry counts and an edit does not. ?limit= is how many threads a page holds at most, an integer from 1 to %[1]d, and %[2]d without it. before is the position of the page's last thread, <time>,<id>, where the time is the thread's last_activity_at under order=activity and the time its first entry was written under order=started, in the same form, and null when no thread follows; ?before= with that value answers the threads that follow the position, in the same order and direction, and under order=activity a thread written in during a walk moves to the newest end. remaining is the exact number of threads that follow the page under the same filters, counted in the same read, and is 0 only when before is null. ?author= keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; remaining counts under it. ?q= keeps the threads one of whose entries holds the words, read as full-text search reads a person's words (websearch_to_tsquery's AND of them, with the \"phrase\", OR and -word forms) and matched against each entry's own text; a q of common words alone, which full-text search drops, matches no thread, and remaining counts under it. %[4]s Every filter narrows the same page, so each combines with every other and with either order. Without ?order= the route answers its list. Each refusal is 400 INVALID_QUERY, names the parameter and the values it takes, and answers no thread: ?limit=, ?before=, ?author=, ?person=, ?q=, ?dir= or ?%[5]s= without ?order=, an order other than activity and started, a dir other than asc and desc, a limit that is not an integer from 1 to %[1]d, a before that is not a position this API wrote, an empty author, a q that is blank or longer than %[6]d characters, a person value the route does not take, a value of %[5]s other than %[7]s, and any of %[8]s given twice.",
+		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters, route.narrow,
+		contracts.SearchQueryMax, joinOr(route.values), threadPageSingleKeys(route)) + " " + threadRowDescription(route)
+}
+
+// threadPageSingleKeys is the list, in words, of the keys route's page refuses given twice
+// (parseThreadPage): every key a page took before replies=row, and the route's own key unless it
+// is repeatable. replies, which a page refuses given twice too, is in threadRowDescription's
+// sentence.
+func threadPageSingleKeys(route threadRoute) string {
+	keys := "order, limit, before, author, person, q"
+	if route.repeatable {
+		return keys + " and dir"
+	}
+	return keys + ", dir and " + route.narrow
+}
+
+// threadRowDescription is what each of the three issue thread lists says of replies=row
+// (dispatch://INFRA-6935, S9; threadRowSummary): route.rowReplies names where its row holds its
+// replies.
+func threadRowDescription(route threadRoute) string {
+	return fmt.Sprintf("?replies=row answers each thread in its row's form in place of every reply: %s are the thread's newest %d replies, oldest first; reply_count is how many replies the thread holds; and authors is each actor who wrote an entry of the thread, once, in the order of their first entry, as {kind, id}. Without it a row holds every reply and neither member. ?replies= without ?order=, a replies value other than row, and replies given twice are each 400 INVALID_QUERY, naming the parameter and the values it takes.",
+		route.rowReplies, threadRowReplies)
+}
+
+// replyWindowDescription is what each of the three reads of one thread says of ?replies_limit=
+// and ?replies_before= (dispatch://INFRA-6935, S10; replyWindow, replyWindowAnswer), one
+// definition so that the three rows state one rule.
+func replyWindowDescription() string {
+	return fmt.Sprintf("?replies_limit= answers one page of the thread's replies in place of every reply: the newest of them, at most that many, an integer from 1 to %[1]d, oldest first within the page. replies_remaining is how many replies stand before the page. replies_before is the position of the page's oldest reply, in the form a thread page's before takes, its time in UTC with six fractional digits, a comma and its id, and it is absent where no reply stands before the page; ?replies_before= with that value answers the page before it. reply_parents names, by its id, the author of each entry a reply of the page answers that the page does not hold, and it is absent where there is none. authors names every actor of the thread as kind and id, once in first-entry order, including the root, replies outside the window, and an ask's answer and resolution, as replies=row does. thread_writers separately names the people whose writes establish a personal read mark, in first-write order; a resolution alone never adds one. Each refusal is 400 INVALID_QUERY and names the parameter and the values it takes: a replies_limit that is not one integer from 1 to %[1]d, a replies_before that is not one position this API wrote, and a replies_before without replies_limit. Without ?replies_limit= the read answers every reply and none of these members.",
+		contracts.MaxReplyPageLimit)
 }
 
 // routes is every route the server serves, one apiRoute per (version, route): each route file's

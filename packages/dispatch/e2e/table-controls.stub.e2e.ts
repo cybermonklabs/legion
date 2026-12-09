@@ -20,6 +20,7 @@ import {
 import { control, controlRow, openFilterPanel, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
 import { openDrawerRow } from "./inbox-drawer";
+import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
@@ -380,7 +381,9 @@ test("each page draws every shared control its design gives it, and no other @pr
       // are newer than its thread, so its second row is another ask; keep the first row closed
       // for `surface.select`, since an open card draws no mark checkbox.
       const question = surface.root.locator("[data-inbox-row]").nth(1);
-      const id = await question.getAttribute("data-inbox-row");
+      const id = await settledValue("the drawer's second question's row id", () =>
+        question.getAttribute("data-inbox-row")
+      );
       if (id === null) throw new Error("the drawer's second question has no row id");
       await openDrawerRow(page, id);
     }

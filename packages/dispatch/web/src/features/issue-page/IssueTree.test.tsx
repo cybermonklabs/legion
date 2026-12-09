@@ -2341,8 +2341,7 @@ test("the row the reader is editing in places nothing of its own as it grows", a
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (!(this instanceof HTMLElement)) return new DOMRect();
-    return this.matches("[data-node-row]") && this.dataset.nodeId === "spec#b-r1"
+    return this.matches("[data-node-row]") && this.getAttribute("data-node-id") === "spec#b-r1"
       ? new DOMRect(0, 100, 800, grown ? 3 * window.innerHeight : 40)
       : new DOMRect();
   });
@@ -2639,7 +2638,7 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     if (this.matches('[contenteditable="true"]')) {
       return new DOMRect(0, layout.stands - box.scrollTop, 800, layout.drawn);
     }
-    return this.dataset.blockId === "r1"
+    return this.getAttribute("data-block-id") === "r1"
       ? new DOMRect(0, layout.stands + 1500 - box.scrollTop, 800, 24)
       : new DOMRect();
   });
@@ -6234,8 +6233,7 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (!(this instanceof HTMLElement)) return new DOMRect();
-    return this.matches("[data-node-row]") && this.dataset.nodeId === given.id
+    return this.matches("[data-node-row]") && this.getAttribute("data-node-id") === given.id
       ? new DOMRect(0, given.top - scrolledTo, 800, given.height)
       : new DOMRect();
   });
@@ -6319,8 +6317,9 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (!(this instanceof HTMLElement)) return new DOMRect();
-    const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
+    const top = this.matches("[data-node-row]")
+      ? tops[this.getAttribute("data-node-id") ?? ""]
+      : undefined;
     return top === undefined ? new DOMRect() : new DOMRect(0, top - scrolledTo, 800, 40);
   });
   const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
@@ -6618,8 +6617,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (!(this instanceof HTMLElement)) return new DOMRect();
-    return this.matches("[data-node-row]") && this.dataset.nodeId === "comment-2"
+    return this.matches("[data-node-row]") && this.getAttribute("data-node-id") === "comment-2"
       ? new DOMRect(0, top, 800, 40)
       : new DOMRect();
   });
@@ -7897,8 +7895,7 @@ test("the first row the page opens on scrolls nothing, and the first j places th
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (!(this instanceof HTMLElement)) return new DOMRect();
-    const id = this.matches("[data-node-row]") ? this.dataset.nodeId : undefined;
+    const id = this.matches("[data-node-row]") ? this.getAttribute("data-node-id") : undefined;
     if (id === "comment-1") return new DOMRect(0, 100, 800, tall);
     if (id === "comment-2") return new DOMRect(0, second.top, 800, second.bottom - second.top);
     return new DOMRect();

@@ -585,3 +585,33 @@ test("the 65th set of keys forgets the first 64, counted from a table the row st
     reads.mockRestore();
   }
 });
+
+test("full references keep only the mark, key and separator together, with issue titles and document names free to wrap", () => {
+  const root = document.createElement("p");
+  const spec = "dispatch://CORE-7/spec";
+  const ask = "dispatch://CORE-7/ask/question-1";
+  const names = new Map([...NAMES, [spec, "A document title"], [ask, "CORE-7 · question"]]);
+  root.textContent = `CORE-7 and ${spec} and ${ask}.`;
+  const naming = { names, statuses: STATUSES, issues: ["CORE-7"] };
+  linkRowReferences(root, naming, ISSUE, "full");
+  const links = [...root.querySelectorAll("a")];
+  expect(links.map((link) => link.getAttribute("aria-label"))).toEqual([
+    "CORE-7 The header draws the approval of each step",
+    "CORE-7 · spec",
+    "CORE-7 · question",
+  ]);
+  for (const link of links) {
+    expect(link.querySelector("svg")).not.toBeNull();
+    const prefix = link.firstElementChild as HTMLElement;
+    expect(prefix).toHaveClass("whitespace-nowrap");
+    expect(prefix.textContent).toContain("CORE-7");
+    expect(prefix.textContent).not.toContain("question");
+    expect(prefix.nextSibling?.nodeType).toBe(Node.TEXT_NODE);
+  }
+  const before = root.innerHTML;
+  linkRowReferences(root, naming, ISSUE, "full");
+  expect(root.innerHTML).toBe(before);
+  linkRowReferences(root, naming, ISSUE);
+  expect(links[0]?.textContent?.trim()).toBe("CORE-7");
+  expect(links[0]?.getAttribute("aria-label")).toBe(CORE_7_NAME);
+});

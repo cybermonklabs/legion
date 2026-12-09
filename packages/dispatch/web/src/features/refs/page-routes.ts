@@ -22,7 +22,13 @@ import {
   MACHINE_LOGIN_PATH,
 } from "../../app-route-paths";
 import { issueProject } from "../../lib/issue-key";
-import { addressPath } from "../../lib/page-address";
+import {
+  addressPath,
+  choiceParam,
+  commaListValues,
+  copyAddress,
+  textParam,
+} from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";
 import type { DocumentItem } from "./routes";
 
@@ -40,7 +46,7 @@ export type IssueRoute =
   | { key: string; kind: "collaborators" }
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
-  | { key: string; kind: "threads"; record?: string }
+  | ThreadsRoute
   | ({
       key: string;
       kind: "artifact";
@@ -50,6 +56,68 @@ export type IssueRoute =
   | ({ key: string; kind: "ask"; id: string } & BlockTarget)
   | ({ key: string; kind: "comment"; id: string } & BlockTarget)
   | ({ key: string; kind: "message"; id: string } & BlockTarget);
+
+/** The four choices of Threads' list, in the order its switch draws them (content CH-1): the
+ *  threads that wait on the reader, the threads the reader wrote in, every thread, and the
+ *  threads between agents alone. */
+export const THREAD_CHOICES = ["waiting", "mine", "all", "agents"] as const;
+export type ThreadChoice = (typeof THREAD_CHOICES)[number];
+
+/** The kinds Threads' Filter narrows the list to (content SF-5), in the order its Kind field
+ *  lists them: the three kinds of an ask, a comment and a comment on text, and a message to an
+ *  agent and an agent's note. */
+export const THREAD_KINDS = [
+  "question",
+  "approval",
+  "decision",
+  "comment",
+  "text",
+  "message",
+  "note",
+] as const;
+export type ThreadKind = (typeof THREAD_KINDS)[number];
+
+/** The states Threads' Filter narrows the asks to (content SF-6): open, answered, and closed
+ *  without an answer. */
+export const THREAD_STATES = ["open", "answered", "closed"] as const;
+export type ThreadState = (typeof THREAD_STATES)[number];
+
+/** What the list is sorted by (content SF-9): each thread's last activity, or the time its first
+ *  entry was written. */
+export const THREAD_SORTS = ["activity", "started"] as const;
+export type ThreadSort = (typeof THREAD_SORTS)[number];
+
+/** Which way the list's sort runs (content SF-9). */
+export const THREAD_SORT_ORDERS = ["newest", "oldest"] as const;
+export type ThreadSortOrder = (typeof THREAD_SORT_ORDERS)[number];
+
+/** The narrowings of Threads' Filter (content SF-4 to SF-7): the kinds and the states picked, and
+ *  the one person or agent the threads hold an entry of, by login or session id. A field with
+ *  nothing picked is absent or empty. */
+export interface ThreadFilters {
+  readonly kind?: readonly ThreadKind[];
+  readonly state?: readonly ThreadState[];
+  readonly with?: readonly string[];
+}
+
+/**
+ * Threads' list and a record of it (dispatch://INFRA-6935, content CH-5 and SF-11): the record the
+ * path names, and the list's view, which rides in the query (`parseIssuePath`, `buildIssuePath`).
+ * Each field is absent while it holds its default. No choice is a default: while the address
+ * names none, the view picks one (content CH-2). The thread order is the reader's preference and
+ * stays out of the address (content U3).
+ */
+export interface ThreadsRoute {
+  readonly key: string;
+  readonly kind: "threads";
+  readonly record?: string;
+  readonly choice?: ThreadChoice;
+  /** The search's words as typed: neither trimmed nor cut. */
+  readonly q?: string;
+  readonly filters?: ThreadFilters;
+  readonly sort?: ThreadSort;
+  readonly order?: ThreadSortOrder;
+}
 
 /** `project` is the bare `/projects/:key`, which opens on `architecture` when the project has
  *  an architecture source and on `issues` otherwise (`ProjectPage`'s open-on rule); the Issues
@@ -271,14 +339,16 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   // no reader of text reads `dispatch://<KEY>/threads` or these paths as a reference
   // (`routes.ts`'s `pageRoutes`). `record` is the id the address writes, which the view reads; it
   // is no `id`, so no reader of an ask's, a comment's or a message's route takes this route for
-  // one.
+  // one. The list's view rides in the query of both (`threadsViewOf`).
   if (target === "threads") {
-    return { key, kind: "threads" };
+    return { key, kind: "threads", ...threadsViewOf(search) };
   }
   const thread = target.match(/^threads\/([^/?#\s]+)$/);
   if (thread !== null) {
     const record = decodedSegment(thread[1] ?? "");
-    return record === undefined ? undefined : { key, kind: "threads", record };
+    return record === undefined
+      ? undefined
+      : { key, kind: "threads", record, ...threadsViewOf(search) };
   }
   const artifact = target.match(issueDocumentPathPattern);
   if (artifact !== null) {
@@ -394,9 +464,11 @@ export function buildIssuePath(route: IssueRoute): string {
     return `${issue}/dashboard`;
   }
   if (route.kind === "threads") {
-    return route.record === undefined
-      ? `${issue}/threads`
-      : `${issue}/threads/${encodeURIComponent(route.record)}`;
+    const path =
+      route.record === undefined
+        ? `${issue}/threads`
+        : `${issue}/threads/${encodeURIComponent(route.record)}`;
+    return addressPath(path, threadsQueryOf(route));
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;
@@ -407,6 +479,64 @@ export function buildIssuePath(route: IssueRoute): string {
   const segment =
     route.kind === "ask" ? "asks" : route.kind === "comment" ? "comments" : "messages";
   return `${issue}/${segment}/${encodeURIComponent(route.id)}`;
+}
+
+/** Threads' `?q=` and `?with=` as written, and the comma list each filter field is written as. */
+const THREADS_TEXT = textParam();
+/** `?choice=`: a word this build does not know reads as none, which the view then picks. */
+const THREADS_CHOICE = choiceParam<ThreadChoice | "">(THREAD_CHOICES, "");
+const THREADS_SORT = choiceParam<ThreadSort>(THREAD_SORTS, "activity");
+const THREADS_SORT_ORDER = choiceParam<ThreadSortOrder>(THREAD_SORT_ORDERS, "newest");
+
+/** The view Threads' query names (`ThreadsRoute`), each field present only while it holds no
+ *  default, so a bare address reads as the route with neither. */
+function threadsViewOf(search: string): Omit<ThreadsRoute, "key" | "kind" | "record"> {
+  const params = copyAddress(search);
+  const view: {
+    choice?: ThreadChoice;
+    q?: string;
+    filters?: ThreadFilters;
+    sort?: ThreadSort;
+    order?: ThreadSortOrder;
+  } = {};
+  const choice = THREADS_CHOICE.read(params, "choice");
+  if (choice !== "") view.choice = choice;
+  const q = THREADS_TEXT.read(params, "q");
+  if (q !== "") view.q = q;
+  // Each filter field's comma list, as the Inbox reads its own (`commaListValues`), with each
+  // value it does not take dropped.
+  const kind = commaListValues(params, "kind", (value) =>
+    THREAD_KINDS.find((one) => one === value)
+  );
+  const state = commaListValues(params, "state", (value) =>
+    THREAD_STATES.find((one) => one === value)
+  );
+  // One person or agent: each thread page refuses `author` given twice (content SF-7).
+  const person = commaListValues(params, "with", (value) => value).slice(0, 1);
+  const filters: { kind?: ThreadKind[]; state?: ThreadState[]; with?: string[] } = {};
+  if (kind.length > 0) filters.kind = kind;
+  if (state.length > 0) filters.state = state;
+  if (person.length > 0) filters.with = person;
+  if (Object.keys(filters).length > 0) view.filters = filters;
+  const sort = THREADS_SORT.read(params, "sort");
+  if (sort !== "activity") view.sort = sort;
+  const order = THREADS_SORT_ORDER.read(params, "order");
+  if (order !== "newest") view.order = order;
+  return view;
+}
+
+/** Threads' query for `route`, its parameters in one fixed order (`threads-route.test.ts`) and
+ *  each left out while it holds its default. */
+function threadsQueryOf(route: ThreadsRoute): URLSearchParams {
+  const query = copyAddress();
+  THREADS_CHOICE.write(query, "choice", route.choice ?? "");
+  THREADS_TEXT.write(query, "q", route.q ?? "");
+  THREADS_TEXT.write(query, "kind", (route.filters?.kind ?? []).join(","));
+  THREADS_TEXT.write(query, "state", (route.filters?.state ?? []).join(","));
+  THREADS_TEXT.write(query, "with", route.filters?.with?.[0] ?? "");
+  THREADS_SORT.write(query, "sort", route.sort ?? "activity");
+  THREADS_SORT_ORDER.write(query, "order", route.order ?? "newest");
+  return query;
 }
 
 export function buildProjectPath(route: ProjectRoute): string {

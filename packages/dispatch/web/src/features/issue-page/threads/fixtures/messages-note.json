@@ -1,0 +1,166 @@
+{
+  "message": {
+    "id": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+    "issue_key": "ACME-90",
+    "author": {
+      "kind": "session",
+      "id": "01a13dca-e979-7264-af32-f654ef57a6f5",
+      "origin": {
+        "host": "host-1",
+        "machine": "machine-3",
+        "cwd": "/work/dir-4",
+        "tmux": "work:1.1",
+        "pane": "%3",
+        "session_title": "agent-14"
+      },
+      "owner": "person-1@example.com"
+    },
+    "body": "# Fly meeting grid on test\n\nPoint axis it fly package adjustment-point harvest on a noise if disk morning. Noise if so if space; list disk medicinecard if mast collection lamp if dry.\n",
+    "target": null,
+    "in_reply_to": null,
+    "broadcast_id": null,
+    "created_at": "2026-10-26T05:24:13.703158Z",
+    "edited_at": null,
+    "deleted_at": null,
+    "deleted_by": null,
+    "deliveries": [],
+    "reply_block": null
+  },
+  "replies": [
+    {
+      "id": "891fa33b-09bb-4a43-84c8-e0431995153c",
+      "issue_key": "ACME-90",
+      "author": {
+        "kind": "session",
+        "id": "01a13dca-e979-7264-af32-f654ef57a6f5",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-3",
+          "cwd": "/work/dir-4",
+          "tmux": "work:1.1",
+          "pane": "%3",
+          "session_title": "agent-14"
+        },
+        "owner": "person-1@example.com"
+      },
+      "body": "Landscape file 3: a noise so fly grid filter, if angle text a mark folder stop plug coat.",
+      "target": null,
+      "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+      "broadcast_id": null,
+      "created_at": "2026-10-26T05:24:21.958697Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "534f22d1-34bd-4533-8962-97a529fc35f4",
+      "issue_key": "ACME-90",
+      "author": {
+        "kind": "session",
+        "id": "01a13dca-e979-7264-af32-f654ef57a6f5",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-3",
+          "cwd": "/work/dir-4",
+          "tmux": "work:1.1",
+          "pane": "%3",
+          "session_title": "agent-14"
+        },
+        "owner": "person-1@example.com"
+      },
+      "body": "Package angle 1792992868: toy axis, if salt fly sound tank meeting if mountain.",
+      "target": null,
+      "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+      "broadcast_id": null,
+      "created_at": "2026-10-26T05:34:28.781575Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "28b82347-b088-40b0-9d04-35c65224daef",
+      "issue_key": "ACME-90",
+      "author": {
+        "kind": "session",
+        "id": "01a14b36-227b-7141-acdb-b5397251a0b1",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-3",
+          "cwd": "/work/dir-5",
+          "tmux": "work:5.1",
+          "pane": "%4",
+          "session_title": "agent-15"
+        },
+        "owner": "person-1@example.com"
+      },
+      "body": "NET Office fill: landscape angle, toy axis so fly meeting grid. Connection; A bell fly tablet meeting tent on 13:30Z, field it value.",
+      "target": null,
+      "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+      "broadcast_id": null,
+      "created_at": "2026-10-26T05:34:32.266641Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "6f4a01bc-60ea-447d-bb1e-89d75dc36688",
+      "issue_key": "ACME-90",
+      "author": {
+        "kind": "session",
+        "id": "01a13dca-e979-7264-af32-f654ef57a6f5",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-3",
+          "cwd": "/work/dir-4",
+          "tmux": "work:1.1",
+          "pane": "%3",
+          "session_title": "agent-14"
+        },
+        "owner": "person-1@example.com"
+      },
+      "body": "Package angle 1792992874: toy axis, if salt fly sound tank meeting if mountain.",
+      "target": null,
+      "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+      "broadcast_id": null,
+      "created_at": "2026-10-26T05:34:35.210962Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "reply_block": null
+    },
+    {
+      "id": "5f907408-3672-4679-b954-341e0e6c5344",
+      "issue_key": "ACME-90",
+      "author": {
+        "kind": "session",
+        "id": "01a13dca-e979-7264-af32-f654ef57a6f5",
+        "origin": {
+          "host": "host-1",
+          "machine": "machine-3",
+          "cwd": "/work/dir-4",
+          "tmux": "work:1.1",
+          "pane": "%3",
+          "session_title": "agent-14"
+        },
+        "owner": "person-1@example.com"
+      },
+      "body": "Package angle 1792992876: toy axis, if salt fly sound tank meeting if mountain.",
+      "target": null,
+      "in_reply_to": "3dd1d2eb-c975-43d1-ac37-cfa77bca1e42",
+      "broadcast_id": null,
+      "created_at": "2026-10-26T05:34:37.217113Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "reply_block": null
+    }
+  ]
+}

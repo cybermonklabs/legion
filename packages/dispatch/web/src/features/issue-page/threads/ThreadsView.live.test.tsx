@@ -21,13 +21,7 @@ import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  DASHBOARD_WORDS,
-  EMPTY_STATE_LINES,
-  THREADS_WORDS,
-} from "../page-words";
+import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -40,7 +34,14 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import { type ThreadSource, threadRecords } from "./thread-records";
+import {
+  answerThreads,
+  drawThreads,
+  stubWindow,
+  threadsAt,
+  threadWindow,
+} from "./threads-view-fixture";
 
 /**
  * Live Threads (dispatch://INFRA-5704/spec#b-r-live, R14) over the server's answers captured at
@@ -258,6 +259,8 @@ interface Server {
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
   events: readonly DispatchEvent[];
+  repliesHeld: Promise<void> | undefined;
+  repliesFailed: boolean;
   replies: MyRepliesResponse;
   /** Each comment thread's own read by its head's id, which Waiting on me sends for a row whose
    *  thread no page holds. */
@@ -279,6 +282,8 @@ function answerServer(start: Partial<Server>): Server {
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
+    repliesHeld: undefined,
+    repliesFailed: false,
     threads: new Map([[POST.comment.id, { body: commentReplyToBody }]]),
     threadReads: new Map(),
     ...start,
@@ -303,16 +308,20 @@ function answerServer(start: Partial<Server>): Server {
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
     // The read mark's read, with `limit`, stays Threads' own.
-    http.get("/api/v1/me/replies", ({ request }) =>
-      new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
-    ),
-    http.get("/api/v1/comments/:id", async ({ params }) => {
+    http.get("/api/v1/me/replies", async ({ request }) => {
+      if (new URL(request.url).searchParams.has("limit")) return undefined;
+      await server.repliesHeld;
+      return server.repliesFailed
+        ? new Response(null, { status: 503 })
+        : Response.json(server.replies);
+    }),
+    http.get("/api/v1/comments/:id", async ({ params, request }) => {
       const id = String(params.id);
       const answer = server.threads.get(id);
       if (answer === undefined) return undefined;
       server.threadReads.set(id, (server.threadReads.get(id) ?? 0) + 1);
       await answer.held;
-      return Response.json(answer.body);
+      return Response.json(threadWindow(answer.body as ThreadSource, request));
     })
   );
   return server;
@@ -349,19 +358,22 @@ const markOf = (id: string) =>
   rowOf(id)?.querySelector("[data-thread-mark]")?.textContent ?? undefined;
 const record = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`) ?? undefined;
-const choice = (name: string) => screen.getByRole("button", { name });
-const showNext = () =>
-  screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) });
-/** The number the control under the rows says is left. */
-const left = () => Number(/· (\d+) /.exec(showNext().textContent ?? "")?.[1]);
+/** A part of the switch, named by its word, and Waiting on me by its word and its count. */
+const choice = (name: string) =>
+  screen.getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
+const nextPage = () => screen.getByRole("button", { name: THREADS_WORDS.pager.next });
+const previousPage = () => screen.getByRole("button", { name: THREADS_WORDS.pager.previous });
+/** Every row the choice holds, as the `Pager`'s count line says it: "Threads 1–20 of N". */
+const counted = () =>
+  Number(/ of (\d+)$/.exec(screen.getByText(/^Threads \d+–\d+ of \d+$/).textContent ?? "")?.[1]);
 const foot = () => document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body;
 
-/** Draws All's first 40 rows, its second page shown with the control under the rows, and answers
- *  them. */
+/** Shows All's second page by the `Pager`'s Next (content PG-2, PG-5), and answers its rows. */
 async function pageAll(user: UserEvent): Promise<string[]> {
   await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
-  await user.click(showNext());
-  await waitFor(() => expect(rows().length, "the control drew no next rows").toBe(40));
+  const first = rowIds();
+  await user.click(nextPage());
+  await waitFor(() => expect(rowIds()[0], "the Pager showed no second page").not.toBe(first[0]));
   return rowIds();
 }
 
@@ -408,8 +420,10 @@ beforeAll(async () => {
 });
 
 describe("live updates (R14)", () => {
-  test("the reader's own reply from a record of All's second page moves its row first with no mark, keeps the second page's rows, and is drawn in the open record", async () => {
-    const drawn = drawAt(threadsAt());
+  // The page shown stays as it is while a write lands, and the write moves its thread first on
+  // the first page (plan v21's state table, "All on page 2"; content LS-1, PG-5).
+  test("the reader's own reply from a record of All's second page keeps that page as it is, its row in its place with no mark, moves the row first on the first page, and is drawn in the open record", async () => {
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     const own = commentReply(TEXT, READER_ACTOR, OWN_REPLY, "My own reply.");
     const create = spyOn(api, "createComment").mockImplementation(async () => {
@@ -426,16 +440,13 @@ describe("live updates (R14)", () => {
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(TEXT.comment.id), "the record is no row of All's second page").toBe(25);
+      expect(paged.indexOf(TEXT.comment.id), "the record is no row of All's second page").toBe(5);
       expect(markOf(TEXT.comment.id), "the record's row draws no mark before the write").toBe("2");
       const opened = await pressRow(user, TEXT.comment.id);
       watch = watchRows();
       await user.click(within(foot()).getByRole("textbox"));
       await user.paste("My own reply.");
-      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.send }));
-      await waitFor(() =>
-        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.comment.id)
-      );
+      await user.click(within(foot()).getByRole("button", { name: CONTROL_LABELS.reply }));
       await waitFor(() => expect(entry(OWN_REPLY), "the open record draws no reply").toBeDefined());
       await waitFor(() =>
         expect(markOf(TEXT.comment.id), "the reader's own write is counted").toBeUndefined()
@@ -443,10 +454,12 @@ describe("live updates (R14)", () => {
       expect(create).toHaveBeenCalledTimes(1);
       expect(record(), "the record was drawn anew").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(TEXT.comment.id));
-      expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
-        new Set(paged)
-      );
+      expect(rowIds(), "the second page moved as the write landed").toEqual(paged);
       expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
+        expect(rowIds()[0], "the reader's reply did not move its row first").toBe(TEXT.comment.id)
+      );
     } finally {
       watch?.stop();
       create.mockRestore();
@@ -454,15 +467,15 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("an agent's reply in a thread of All's second page moves its row first with its new mark, and the second page's rows stay drawn", async () => {
-    const drawn = drawAt(threadsAt());
+  test("an agent's reply in a thread of All's second page draws its new mark in its place there, the second page stays as it is, and the row stands first on the first page", async () => {
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
     const event = commentEvent(reply, []);
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(QUIET.comment.id), "the thread is no row of All's second page").toBe(28);
+      expect(paged.indexOf(QUIET.comment.id), "the thread is no row of All's second page").toBe(8);
       expect(markOf(QUIET.comment.id), "the thread's row draws a mark before the write").toBe(
         undefined
       );
@@ -471,23 +484,22 @@ describe("live updates (R14)", () => {
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
+        expect(markOf(QUIET.comment.id), "the row draws no mark of its new write").toBe("1")
+      );
+      expect(rowIds(), "the second page moved as the write landed").toEqual(paged);
+      expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
         expect(rowIds()[0], "the thread of the new reply did not move first").toBe(QUIET.comment.id)
       );
-      await waitFor(() =>
-        expect(markOf(QUIET.comment.id), "the moved row draws no mark of its new write").toBe("1")
-      );
-      expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
-        new Set(paged)
-      );
-      expectEachStayed(watch.seen, paged);
     } finally {
       watch?.stop();
       drawn.done();
     }
   });
 
-  test("a new thread that the reader has not read comes first with its mark, and the last row drawn moves into the number left", async () => {
-    const drawn = drawAt(threadsAt());
+  test("a new thread that the reader has not read comes first with its mark, the last row drawn goes on to the next page, and the count holds one more", async () => {
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const root = {
       ...(ASKED?.message as MessageThreadRow["message"]),
       body: "A new thread from a person.",
@@ -504,7 +516,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       const before = rowIds();
-      const leftBefore = left();
+      const countBefore = counted();
       drawn.server.messages = messagesWith({ last_activity_at: LATER, message: root, replies: [] });
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
@@ -516,14 +528,14 @@ describe("live updates (R14)", () => {
         NEW_THREAD,
         ...before.slice(0, 19),
       ]);
-      expect(left(), "the last row drawn is not in the number left").toBe(leftBefore + 1);
+      expect(counted(), "the count does not hold the new thread").toBe(countBefore + 1);
     } finally {
       drawn.done();
     }
   });
 
-  test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move", async () => {
-    const drawn = drawAt(threadsAt());
+  test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move, under All", async () => {
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     const lookups = [
       spyOn(api, "getAsk"),
@@ -567,6 +579,11 @@ describe("live updates (R14)", () => {
       await act(async () => joined.resolve());
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
+      // The record stays open under All, which the address names (plan v21's state table,
+      // "Agents, a thread open | a person replies"), and the switch marks All.
+      await waitFor(() => expect(drawn.query(), "the address kept Agents").toBe("?choice=all"));
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+      expect(record(), "the record went as the choice moved to All").toBe(opened);
       await user.click(choice(THREADS_WORDS.choices.all));
       await waitFor(() =>
         expect(rowIds()[0], "All draws the thread elsewhere than first").toBe(AGENTS)
@@ -636,7 +653,7 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() =>
         expect(main(), "the main column draws no failed read of the lookup").toHaveTextContent(
-          ANSWER_LINES.threads_unreadable
+          ANSWER_LINES.threads_record_unreadable
         )
       );
       expect(messageReads, "the message lookup was not read past its retries").toBe(3);
@@ -645,7 +662,7 @@ describe("live updates (R14)", () => {
       const opened = record();
       watch = new MutationObserver(() => {
         const text = main()?.textContent ?? "";
-        if (record() !== opened || text.includes(ANSWER_LINES.threads_unreadable)) {
+        if (record() !== opened || text.includes(ANSWER_LINES.threads_record_unreadable)) {
           slips.push(text);
         }
       });
@@ -665,7 +682,7 @@ describe("live updates (R14)", () => {
       expect(
         main(),
         "the failed read was drawn while the route it joins was read"
-      ).not.toHaveTextContent(ANSWER_LINES.threads_unreadable);
+      ).not.toHaveTextContent(ANSWER_LINES.threads_record_unreadable);
       await act(async () => joined.resolve());
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
@@ -678,29 +695,29 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("an agent's reply in the open record is drawn in it, and the record stays open while its row moves first", async () => {
-    const drawn = drawAt(threadsAt());
+  test("an agent's reply in the open record is drawn in it, the record stays open, and its row stands first", async () => {
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     const reply = commentReply(FILLER, PLANNER, AGENT_REPLY, "A reply in the open record.");
     const event = commentEvent(reply, [READER]);
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
-      expect(paged.indexOf(FILLER.comment.id), "the record is no row of All's second page").toBe(
-        20
-      );
+      expect(paged.indexOf(FILLER.comment.id), "the record is no row of All's second page").toBe(0);
       const opened = await pressRow(user, FILLER.comment.id);
       watch = watchRows();
       drawn.server.comments = commentsWith(FILLER, reply);
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() => expect(entry(AGENT_REPLY), "the record draws no reply").toBeDefined());
-      await waitFor(() =>
-        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.comment.id)
-      );
       expect(record(), "the record was drawn anew").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(FILLER.comment.id));
       expectEachStayed(watch.seen, paged);
+      await user.click(previousPage());
+      await waitFor(() =>
+        expect(rowIds()[0], "the record's row did not move first").toBe(FILLER.comment.id)
+      );
+      expect(record(), "the record went as the first page was shown").toBe(opened);
     } finally {
       watch?.stop();
       drawn.done();
@@ -708,7 +725,7 @@ describe("live updates (R14)", () => {
   });
 
   test("a write in a thread no page holds keeps Waiting on me's rows drawn until that thread's own read answers, then draws the page whole with it", async () => {
-    const drawn = drawAt(threadsAt());
+    const drawn = drawAt(`${threadsAt()}?choice=all`);
     const user = userEvent.setup();
     const reply = commentReply(OLDEST, PLANNER, AGENT_REPLY, "A reply past All's first pages.");
     const event = commentEvent(reply, [READER]);
@@ -792,7 +809,7 @@ describe("live updates (R14)", () => {
         },
       })
     );
-    const drawn = drawAt(threadsAt(), client);
+    const drawn = drawAt(`${threadsAt()}?choice=all`, client);
     const user = userEvent.setup();
     const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
     const event = commentEvent(reply, []);
@@ -809,11 +826,12 @@ describe("live updates (R14)", () => {
       expectEachStayed(watch.seen, paged);
       drawn.server.commentsNext = COMMENTS_NEXT;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull());
+      expect(rowIds(), "the second page moved once the pages were read again").toEqual(paged);
+      await user.click(previousPage());
       await waitFor(() =>
         expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.comment.id)
       );
-      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
-      expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
       watch?.stop();
       drawn.done();
@@ -867,7 +885,7 @@ describe("Waiting on me's order (R6)", () => {
     const unread = [...(REPLIES.rows ?? []), askRow].sort((one, two) =>
       compareTimestamps(two.reply.created_at, one.reply.created_at)
     );
-    const drawn = drawAt(threadsAt(), undefined, {
+    const drawn = drawAt(`${threadsAt()}?choice=all`, undefined, {
       asks: { ...ASKS, threads: [resolved, ...(ASKS.threads ?? []).filter((ask) => ask !== open)] },
       replies: { ...REPLIES, rows: unread, total: REPLIES.total + 1 },
     });
@@ -886,4 +904,297 @@ describe("Waiting on me's order (R6)", () => {
       drawn.done();
     }
   });
+});
+
+test("Waiting on me hydrates only its current unheld rows with bounded reads and complete authors", async () => {
+  const ask = ASKS.threads?.[0];
+  const message = ASKED?.message;
+  if (ask === undefined || message === undefined) throw new Error("Missing thread fixtures.");
+  const comments = Array.from({ length: 21 }, (_, at) => ({
+    ...TEXT.comment,
+    author: PLANNER,
+    id: `69350000-0000-4000-8000-${String(at).padStart(12, "0")}`,
+  }));
+  const identities = [
+    { id: TEXT.comment.id, kind: "comment" },
+    { id: ask.id, kind: "ask" },
+    { id: message.id, kind: "message" },
+    ...comments.map((comment) => ({ id: comment.id, kind: "comment" as const })),
+  ] as const;
+  const unread = identities.map(({ id, kind }) => ({
+    ...unreadRow(TEXT, commentReply(TEXT, PLANNER, AGENT_REPLY, "Unread")),
+    kind,
+    read_through: "2026-11-26T11:59:59.000000Z",
+    root_author: PLANNER,
+    thread_id: id,
+  }));
+  const firstPages = Promise.withResolvers<void>();
+  const secondPage = Promise.withResolvers<void>();
+  const calls: { id: string; limit: string | null; before: string | null }[] = [];
+  let failed = true;
+  let incomplete: "authors" | "thread_writers" | undefined;
+  const bodies = new Map<string, unknown>();
+  for (const { id, kind } of identities.slice(1)) {
+    const replies = Array.from({ length: 217 }, (_, at) => ({
+      ...(kind === "message" ? message : TEXT.comment),
+      ...commentReply(
+        TEXT,
+        at === 0 ? READER_ACTOR : at === 1 ? BOB : PLANNER,
+        `69351000-0000-4000-${id.slice(0, 4)}-${String(at).padStart(12, "0")}`,
+        `Reply ${at}`
+      ),
+      ask_id: kind === "ask" ? id : null,
+      in_reply_to: id,
+      reply_to: id,
+    }));
+    bodies.set(id, {
+      ...(kind === "ask"
+        ? { ask: { ...ask, author: PLANNER }, replies }
+        : kind === "message"
+          ? { message: { ...message, author: PLANNER }, replies }
+          : { comment: comments.find((comment) => comment.id === id), replies }),
+      authors: [PLANNER, READER_ACTOR, BOB],
+      thread_writers: [READER_ACTOR, BOB],
+      replies_before: `${LATER},${replies.at(-5)?.id}`,
+      replies_remaining: 212,
+    });
+  }
+  const client = signedInAsReader(
+    new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  );
+  const drawn = drawAt(`${threadsAt()}?choice=waiting`, client, {
+    asks: { ...ASKS, before: null, remaining: 0, threads: [] },
+    comments: { ...COMMENTS, before: null, remaining: 0, threads: [TEXT] },
+    commentsHeld: firstPages.promise,
+    messages: { ...MESSAGES, before: null, remaining: 0, threads: [] },
+    replies: { ...REPLIES, rows: unread, total: unread.length },
+  });
+  const answer = async (request: Request, id: string) => {
+    if (!bodies.has(id)) return undefined;
+    const query = new URL(request.url).searchParams;
+    calls.push({ before: query.get("replies_before"), id, limit: query.get("replies_limit") });
+    if (identities.slice(20).some((row) => row.id === id)) {
+      await secondPage.promise;
+      if (failed && id === identities[20]?.id) return new Response(null, { status: 503 });
+    }
+    const body = bodies.get(id) as Record<string, unknown>;
+    const replies = body.replies as readonly unknown[];
+    const limit = Number(query.get("replies_limit") ?? replies.length);
+    return Response.json({
+      ...body,
+      ...(incomplete === undefined ? {} : { [incomplete]: undefined }),
+      replies: replies.slice(-limit),
+      replies_remaining: Math.max(0, replies.length - limit),
+    });
+  };
+  answerRequests(
+    // The failing control restores Dashboard's unwindowed message transport. Answer it too,
+    // so that control fails the five-reply bound rather than an unhandled-request guard.
+    http.get("/api/v1/issues/:key/messages/:id", ({ request, params }) =>
+      answer(request, String(params.id))
+    ),
+    http.get("/api/v1/asks/:id", ({ request, params }) => answer(request, String(params.id))),
+    http.get("/api/v1/comments/:id", ({ request, params }) => answer(request, String(params.id))),
+    http.get("/api/v1/messages/:id", ({ request, params }) => answer(request, String(params.id)))
+  );
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(choice(THREADS_WORDS.choices.waiting)).toHaveTextContent("24"));
+    expect(calls).toEqual([]);
+    await act(async () => firstPages.resolve());
+    await waitFor(() => expect(rowIds()).toEqual(identities.slice(0, 20).map((row) => row.id)));
+    expect(choice(THREADS_WORDS.choices.waiting)).toHaveAttribute("aria-pressed", "true");
+    expect(calls).toHaveLength(19);
+    expect(new Set(calls.map((call) => call.id)).size).toBe(19);
+    expect(calls.every((call) => call.limit === "5" && call.before === null)).toBe(true);
+    expect(calls.some((call) => call.id === TEXT.comment.id)).toBe(false);
+    const bounded = drawn.client.getQueryData([
+      "issue-message",
+      "PDFD720CB-1",
+      "thread",
+      message.id,
+      "replies",
+      5,
+    ]);
+    const projected = threadRecords(bounded as ThreadSource)[0];
+    expect(projected?.authors.map((author) => author.id)).toEqual([
+      PLANNER.id,
+      READER_ACTOR.id,
+      BOB.id,
+    ]);
+    expect(
+      (bounded as { readonly thread_writers?: readonly Actor[] } | undefined)?.thread_writers?.map(
+        (author) => author.id
+      )
+    ).toEqual([READER_ACTOR.id, BOB.id]);
+    // The reader appears only in omitted replies. Personal read-through marks still apply.
+    expect(markOf(message.id)).toBe("5+");
+    await user.click(screen.getByRole("button", { name: /^Filter/ }));
+    await user.click(
+      screen.getByRole("button", { name: new RegExp(`^${THREADS_WORDS.fields.with}$`) })
+    );
+    await screen.findByRole("option", { name: BOB.id });
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    // The existing event prefixes refresh each selected identity once, without changing keys.
+    const comment = comments[0];
+    if (comment === undefined) throw new Error("Missing unheld comment.");
+    const refreshes = [
+      { event: nextEvent(eventShape("ask.answered"), PLANNER, { id: ask.id }), id: ask.id },
+      {
+        event: commentEvent(
+          { ...commentReply(TEXT, PLANNER, AGENT_REPLY, "Refreshed"), reply_to: comment.id },
+          [READER]
+        ),
+        id: comment.id,
+      },
+      {
+        event: nextEvent(eventShape("message.answered"), PLANNER, {
+          id: AGENT_REPLY,
+          in_reply_to: message.id,
+          thread_logins: [READER],
+        }),
+        id: message.id,
+      },
+    ];
+    for (const { event, id } of refreshes) {
+      const before = calls.length;
+      deliver(drawn.client, event);
+      await waitFor(() => expect(calls.length).toBe(before + 1));
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      expect(calls.slice(before).map((call) => call.id)).toEqual([id]);
+    }
+    const firstReadCount = calls.length;
+    const first = rowIds();
+    await user.click(nextPage());
+    await waitFor(() => expect(calls).toHaveLength(firstReadCount + 4));
+    expect(rowIds()).toEqual(first);
+    await act(async () => secondPage.resolve());
+    await screen.findByText(ANSWER_LINES.threads_record_unreadable);
+    expect(rowIds()).toEqual(first);
+    failed = false;
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => expect(rowIds()).toEqual(identities.slice(20).map((row) => row.id)));
+    expect(calls.filter((call) => call.id === identities[20]?.id)).toHaveLength(2);
+    // A refresh failure must be visible even when the bounded answer remains cached.
+    failed = true;
+    const changed = commentReply(TEXT, PLANNER, AGENT_REPLY, "Refresh the selected identity.");
+    deliver(
+      drawn.client,
+      commentEvent({ ...changed, reply_to: identities[20]?.id ?? "" }, [READER])
+    );
+    await screen.findByText(ANSWER_LINES.threads_record_unreadable);
+    expect(calls.filter((call) => call.id === identities[20]?.id)).toHaveLength(3);
+    expect(rowIds()).toEqual(identities.slice(20).map((row) => row.id));
+    failed = false;
+    for (const member of ["authors", "thread_writers"] as const) {
+      incomplete = member;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await screen.findByText(ANSWER_LINES.threads_older_build);
+      expect(rowIds()).toEqual(identities.slice(20).map((row) => row.id));
+      incomplete = undefined;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(screen.queryByText(ANSWER_LINES.threads_older_build)).toBeNull());
+      if (member === "authors") {
+        failed = true;
+        deliver(
+          drawn.client,
+          commentEvent({ ...changed, reply_to: identities[20]?.id ?? "" }, [READER])
+        );
+        await screen.findByText(ANSWER_LINES.threads_record_unreadable);
+        failed = false;
+      }
+    }
+    expect(calls.every((call) => call.limit === "5" && call.before === null)).toBe(true);
+  } finally {
+    firstPages.resolve();
+    secondPage.resolve();
+    drawn.done();
+  }
+});
+
+test("Waiting on me is chosen once after the unread count settles, unless the address names a choice", async () => {
+  const user = userEvent.setup();
+  for (const [at, explicit] of (
+    [undefined, undefined, "all", "mine", "agents", "waiting"] as const
+  ).entries()) {
+    const unread = Promise.withResolvers<void>();
+    const client = signedInAsReader(
+      new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    );
+    const drawn = drawAt(
+      `${threadsAt()}${explicit === undefined ? "" : `?choice=${explicit}`}`,
+      client,
+      { repliesFailed: at === 1, repliesHeld: unread.promise }
+    );
+    try {
+      await waitFor(() => expect(client.isFetching()).toBeGreaterThan(0));
+      expect(choice(THREADS_WORDS.choices[explicit ?? "all"])).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await act(async () => unread.resolve());
+      if (drawn.server.repliesFailed) {
+        await screen.findByText(ANSWER_LINES.threads_replies_unreadable);
+        expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+        drawn.server.repliesFailed = false;
+        await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      }
+      await waitFor(() =>
+        expect(choice(THREADS_WORDS.choices[explicit ?? "waiting"])).toHaveAttribute(
+          "aria-pressed",
+          "true"
+        )
+      );
+      drawn.server.replies = { ...REPLIES, rows: [], total: 0 };
+      deliver(
+        drawn.client,
+        commentEvent(commentReply(TEXT, PLANNER, AGENT_REPLY, "Depleted"), [READER])
+      );
+      await waitFor(() =>
+        expect(choice(THREADS_WORDS.choices.waiting)).toHaveTextContent(/^Waiting on me$/)
+      );
+      expect(choice(THREADS_WORDS.choices[explicit ?? "waiting"])).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+    } finally {
+      unread.resolve();
+      drawn.done();
+    }
+  }
+  // An empty answer, including one holding daemon roots alone, chooses All.
+  for (const daemonOnly of [false, true]) {
+    const drawn = drawAt(threadsAt(), undefined, {
+      replies: {
+        ...REPLIES,
+        rows: daemonOnly
+          ? [
+              {
+                ...(REPLIES.rows?.[0] as MyReplyRow),
+                root_author: { kind: "session", id: "legion-daemon:PDFD720CB" },
+              },
+            ]
+          : [],
+        total: daemonOnly ? 1 : 0,
+      },
+    });
+    try {
+      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      drawn.done();
+    }
+  }
+  const unread = Promise.withResolvers<void>();
+  const drawn = drawAt(threadsAt(), undefined, { repliesHeld: unread.promise });
+  try {
+    await user.click(choice(THREADS_WORDS.choices.agents));
+    await act(async () => unread.resolve());
+    await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+    expect(choice(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    unread.resolve();
+    drawn.done();
+  }
 });

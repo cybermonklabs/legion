@@ -33,6 +33,13 @@ export const SIZE_CSS =
  *  them. */
 export const MOUSE_CSS = String.raw`.md\:min-h-8{min-height:2rem}.md\:min-w-8{min-width:2rem}`;
 
+/** Page-sized controls with a mouse: preflight, the size utilities and the default 28 px floor. */
+export const PAGE_MOUSE_CSS = `*{padding:0}${SIZE_CSS}.min-h-7{min-height:1.75rem}`;
+
+/** The same with a coarse pointer: Tailwind's variant, without the media query happy-dom does
+ *  not read, as `MOUSE_CSS` writes `md:`. The phone width variant has the same 36 px floor. */
+export const PAGE_FINGER_CSS = `${PAGE_MOUSE_CSS}${String.raw`.pointer-coarse\:min-h-9{min-height:2.25rem}`}`;
+
 /** What one control's size draws under a stylesheet. happy-dom computes each length in px. */
 export interface DrawnSize {
   readonly minHeight: string;

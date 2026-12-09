@@ -8,7 +8,7 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { fromEntry } from "./adapters";
+import { fromEntry, textBelowHeading } from "./adapters";
 import {
   type CardChangeAct,
   type CardDecision,
@@ -59,7 +59,11 @@ function drawCard(
         heading={{ node: decision.heading, words: decision.heading }}
         keep={keep}
         paths={PATHS}
-        renderText={renderText}
+        renderText={(text) =>
+          renderText(
+            textBelowHeading(text, decision.kind === "agent" ? decision.heading : undefined)
+          )
+        }
       />
     </MemoryRouter>
   );

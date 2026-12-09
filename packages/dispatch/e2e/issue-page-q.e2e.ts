@@ -127,6 +127,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     const open = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const stored = (await getAsk(seeded.optionedAskId)).ask.answer;
     expect(stored?.text ?? "", "the seed's answered ask holds no answer").not.toBe("");
+    if (stored === null || stored === undefined) throw new Error("the seeded ask has no answer");
     // A heading is its words and its count; the foot's is its control's, which says whether the
     // rows under it are drawn. White space between the parts of one is the browser's to lay out.
     const squeezed = (text: string) => text.replace(/\s+/gu, "");
@@ -224,6 +225,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       await expect(askedCard, `the answered ask does not name who answered ${at}`).toContainText(
         ASK_RECORD_WORDS.answered_by
       );
+      await expect(askedCard).toContainText(stored.user);
       // The decision that settles the seed's answered question (`from_ask`) is an agent's own:
       // one row, of the review list as read above, and drawn nowhere in the answer's place.
       expect(await nodeRow(page, D(1)).count(), `the settling decision's rows ${at}`).toBe(1);

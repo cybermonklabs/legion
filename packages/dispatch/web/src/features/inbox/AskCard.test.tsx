@@ -13,6 +13,7 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
+import { pictureRun, runsIn } from "../../__tests__/picture-runs";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -29,6 +30,7 @@ import type {
   CreateCommentInput,
   IssueDetails,
 } from "../../api/types";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -1574,6 +1576,41 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// dispatch://INFRA-6935, content O2: the card draws a run of pictures each under the last on every
+// host that hands it nothing, and in rows in its question and its replies alike where its host -
+// Threads' opened record alone - hands it runs side by side.
+test("a card's runs of pictures stand each under the last by default, and its host's runs side by side reach its question and its replies", async () => {
+  const run = pictureRun(["one", "two", "three", "four"]);
+  const open = answeredAsk({ answer: null, question: run, state: "open" });
+  const reply = { ...askReply("reply-1", "2026-10-08T03:00:00Z"), body: run };
+  const four = ["one.png", "two.png", "three.png", "four.png"];
+  const cases: [PictureRuns | undefined, string[][]][] = [
+    [undefined, []],
+    ["side-by-side", [four]],
+  ];
+  for (const [pictureRuns, drawn] of cases) {
+    const { view } = renderCard(
+      <AskCard
+        ask={open}
+        initialThread={{ ...thread(open, []), replies: [reply] }}
+        pictureRuns={pictureRuns}
+      />
+    );
+    try {
+      const question = () => view.container.querySelector("[data-ask-question]");
+      const replied = () => view.container.querySelector("[data-reply]");
+      await waitFor(() => {
+        expect(question()?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
+        expect(replied()?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
+      });
+      expect(runsIn(question())).toEqual(drawn);
+      expect(runsIn(replied())).toEqual(drawn);
+    } finally {
+      view.unmount();
+    }
   }
 });
 

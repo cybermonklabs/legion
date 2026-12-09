@@ -623,10 +623,10 @@ const INSERT_ANCHOR = {
 };
 
 /** The post as a comment with its words in every field a read gives them in: a pending insert
- *  suggestion's body and its tree, its replacement text and its anchor quote. */
+ *  suggestion's body and its tree, its replacement text and its anchor quote and tree. */
 const insertComment = () => ({
   ...commentOf(),
-  anchor: INSERT_ANCHOR,
+  anchor: { ...INSERT_ANCHOR, quote_tree: WORDS_TREE },
   body_tree: WORDS_TREE,
   suggestion: { accepted: null, replace_with: OLD_WORDS },
 });
@@ -634,12 +634,22 @@ const insertComment = () => ({
 /** The post as a message, with its words in its body and its tree. */
 const wordyMessage = () => ({ ...messageOf(), body_tree: WORDS_TREE });
 
-/** A reply of `kind` quoting block b1 of the post, with the block's text and tree as a read of the
- *  reply gives them (`reply_block`). */
+/** When the post was edited before the edit here (`EDITED_AT`), as a reply's block of the post
+ *  carries it: that edit writes its later time over it, and a delete keeps it. */
+const PRIOR_EDITED_AT = "2026-11-19T12:00:00Z";
+
+/** A reply of `kind` quoting block b1 of the post, with the block's text, quoted words and their
+ *  trees as a read of the reply gives them (`reply_block`), beside its routing and the post's
+ *  earlier edit mark (`PRIOR_EDITED_AT`). */
 function quotingReply(kind: "comment" | "message") {
   const reply_block = {
     block_id: "b1",
+    edited_at: PRIOR_EDITED_AT,
     node: `${kind}/${POST}#b1`,
+    occurrence: 0,
+    quote: OLD_WORDS,
+    quote_tree: WORDS_TREE,
+    ref: `dispatch://CORE-1/${kind}/${POST}#b-b1`,
     removed: false,
     text: OLD_WORDS,
     text_tree: WORDS_TREE,
@@ -680,7 +690,7 @@ function threadRows(kind: "comment" | "message") {
       kind,
       subject: OLD_WORDS,
       subject_tree: WORDS_TREE,
-      ...(kind === "comment" ? { anchor: INSERT_ANCHOR } : {}),
+      ...(kind === "comment" ? { anchor: { ...INSERT_ANCHOR, quote_tree: WORDS_TREE } } : {}),
     }),
     replyRow(OTHER, {
       kind,
@@ -1288,6 +1298,7 @@ for (const row of ROWS) {
   test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
     const client = new QueryClient();
     client.setQueryData(row.key, row.answer);
+    expect(row.copies(row.answer).map((copy) => copy.edited_at)).not.toContain(EDITED_AT);
     markCorrectedPost(client, correction(row.kind, POST, true));
     const answer = client.getQueryData(row.key);
     expect(row.copies(answer).map((copy) => copy.edited_at)).toEqual(
@@ -1296,6 +1307,62 @@ for (const row of ROWS) {
     expect(JSON.stringify(answer)).toContain(OLD_WORDS);
   });
 }
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a live ${kind} delete removes quoted words and both reply-block trees even when the refetch fails`, async () => {
+    const reply = quotingReply(kind);
+    const answer = {
+      ...(kind === "comment" ? { comment: insertComment() } : { message: wordyMessage() }),
+      replies: [reply],
+    };
+    const key = kind === "comment" ? ["comment", POST] : ["issue-message", "CORE-1", POST];
+    const result = await readAroundAFailedRefetch(key, answer, POST_DELETES[kind], (read) => ({
+      anchor: at(read, "comment", "anchor"),
+      block: at(read, "replies", 0, "reply_block"),
+    }));
+    expect(result.before.block).toEqual(reply.reply_block);
+    expect(at(result.before.block, "quote_tree")).toEqual(WORDS_TREE);
+    expect(result.after.anchor).toStrictEqual(
+      kind === "comment" ? { ...INSERT_ANCHOR, quote: "" } : undefined
+    );
+    expect(result.after.block).toStrictEqual({
+      block_id: "b1",
+      deleted_at: DELETION.deleted_at,
+      deleted_by: DELETION.deleted_by,
+      edited_at: PRIOR_EDITED_AT,
+      node: `${kind}/${POST}#b1`,
+      ref: `dispatch://CORE-1/${kind}/${POST}#b-b1`,
+      removed: true,
+      text: "",
+    });
+    expect(result.kept).not.toContain(OLD_WORDS);
+  });
+}
+
+test("a comment delete keeps a valid document anchor and its quote tree unchanged in the comment and Inbox row", () => {
+  for (const payload of [{ anchor: INSERT_ANCHOR }, {}]) {
+    const client = new QueryClient();
+    const anchor = { ...INSERT_ANCHOR, quote_tree: WORDS_TREE };
+    const comment = ["comment", POST];
+    const inbox = ["me", "replies", "inbox"];
+    client.setQueryData(comment, { comment: commentOf(POST, { anchor }), replies: [] });
+    client.setQueryData(inbox, {
+      limit: 20,
+      offset: 0,
+      rows: [replyRow(POST, { anchor, subject: OLD_WORDS })],
+      total: 1,
+    });
+    const commentAnchor = at(client.getQueryData(comment), "comment", "anchor");
+    const inboxAnchor = at(client.getQueryData(inbox), "rows", 0, "anchor");
+    markCorrectedPost(client, correction("comment", POST, false, payload));
+    expect(at(client.getQueryData(comment), "comment", "deleted_at")).toBe(DELETION.deleted_at);
+    expect(at(client.getQueryData(inbox), "rows", 0, "deleted_at")).toBe(DELETION.deleted_at);
+    expect(at(client.getQueryData(comment), "comment", "anchor")).toBe(commentAnchor);
+    expect(at(client.getQueryData(inbox), "rows", 0, "anchor")).toBe(inboxAnchor);
+    expect(at(commentAnchor, "quote_tree")).toBe(WORDS_TREE);
+    expect(at(inboxAnchor, "quote_tree")).toBe(WORDS_TREE);
+  }
+});
 
 // The issue's references read names the row of the post, or of a block of it, by the head of the
 // post's words: a delete empties that name beside the node's mark, and leaves the row of another

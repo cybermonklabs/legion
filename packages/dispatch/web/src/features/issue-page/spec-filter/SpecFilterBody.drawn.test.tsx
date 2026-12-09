@@ -2081,11 +2081,13 @@ function layOut(height: number): () => void {
     configurable: true,
     get: () => height,
   });
-  const laid = new DOMRect(0, 0, 600, height);
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
+  const rect = new DOMRect(0, 0, 600, height);
   const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    return this instanceof HTMLElement ? laid : new DOMRect();
+    return this instanceof HTMLElement ? rect : new DOMRect();
   });
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -2427,6 +2429,8 @@ test("a press on a decision's cell or away from it changes what the body draws o
 // a key moves the focus to is scrolled down below the heads, by the rule's 8 px.
 test("a statement or a cell a key moves the focus to is scrolled down from under the column heads", async () => {
   const user = userEvent.setup();
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -2473,6 +2477,8 @@ function layOutPage(
   scroll?: (delta: number) => void
 ) {
   const sizes = installResizeObserver();
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {

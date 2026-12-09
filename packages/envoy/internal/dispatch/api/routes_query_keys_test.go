@@ -45,7 +45,8 @@ var queryKeyExceptions = map[string]string{
 // server.go holds two such helpers, parseQueryInt and parseQueryBool, and each reads its key as
 // `query[field]`, so the pin carries that site twice. Every key either is called with is named by
 // a parameters struct, checked by hand as this pin's own instruction says: parseQueryInt with
-// `limit`, `offset` and `max_chars`, and parseQueryBool with `keywords_only`, which both
+// `limit`, `offset`, `max_chars` and `replies_limit` (threadReadQuery, parseReplyWindow), and
+// parseQueryBool with `keywords_only`, which both
 // searchResultsRouteQuery and the related route's query struct declare, and with
 // `planned_or_rated`, which GET /api/v1/projects/{key}/plans reads (parsePlansFilter) and
 // projectPlansQuery declares, and `command_outcomes`, which sessionAnswersQuery declares for
@@ -55,8 +56,9 @@ var queryKeyExceptions = map[string]string{
 // constant, asOfGate's `query[asOfParameter]`, which the last entry pins.
 // issue_as_of.go holds refuseParameterAtCut, which reads its key as `Has(parameter)`: it is
 // called with `route_status` and `pinned`, which issueListQuery declares, with `at`, which
-// issueResultsQuery declares (results_as_of.go), and with `order`, which issueAsksQuery,
-// issueCommentsQuery and issueMessagesQuery declare (refuseThreadPageAtCut).
+// issueResultsQuery declares (results_as_of.go), with `order`, which issueAsksQuery,
+// issueCommentsQuery and issueMessagesQuery declare (refuseThreadPageAtCut), and with
+// `replies_limit` and `replies_before`, which threadReadQuery declares (replyWindowOf).
 var queryKeysReadThroughAHelper = []string{
 	// multipartJSONField reads one named JSON field of an upload's form: `actor` and
 	// `precondition`, each a field of the multipart body the upload routes declare.

@@ -509,7 +509,10 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
 		}
 	}
-	// presentAnchor is the anchor that the present read of one item at target gives in object.
+	// presentAnchor is the anchor that the present read of one item at target gives in object,
+	// less block_deleted: the read of one comment gives it at the present alone, and every read
+	// at a cut leaves it out (asof.AbsentFields), so the anchors a cut gives are compared without
+	// it. The comment's present read must give it as a boolean.
 	presentAnchor := func(t *testing.T, target, object string) map[string]any {
 		t.Helper()
 		anchor, _ := memberOf(world.readNow(t, target), object, "anchor")
@@ -517,6 +520,10 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		if !ok {
 			t.Fatalf("the present read of %s gives the anchor %s", target, abbreviateValue(anchor))
 		}
+		if _, deleted := given["block_deleted"].(bool); object == "comment" && !deleted {
+			t.Fatalf("the present read of %s gives the anchor %s, want a boolean block_deleted", target, abbreviateValue(anchor))
+		}
+		delete(given, "block_deleted")
 		return given
 	}
 	// eventBlockID holds the anchor of the newest event of kind of the item id to the block id
@@ -601,6 +608,11 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		pointer := "/" + strings.Join(place, "/")
 		var named []string
+		// The read of one comment leaves out every anchor's block_deleted at a cut, which only
+		// the block index of the present gives.
+		if read.object == "comment" {
+			named = append(named, headerPlace+"/anchor/block_deleted")
+		}
 		if block == blockUnknown {
 			named = append(named, headerPlace+"/anchor/block_id")
 		}
@@ -649,7 +661,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Run("a pin after the cut with no event since", func(t *testing.T) {
 		doc, absent := world.readAt(t, "/api/v1/comments/"+comment.ID, beforeThePin)
 		slices.Sort(absent)
-		if want := []string{"/comment/anchor/block_id", "/comment/anchor_block"}; !slices.Equal(absent, want) {
+		if want := []string{"/comment/anchor/block_deleted", "/comment/anchor/block_id", "/comment/anchor_block"}; !slices.Equal(absent, want) {
 			t.Errorf("the comment's read at the cut names %v absent, want exactly %v", absent, want)
 		}
 		if body, _ := memberOf(doc, "comment", "body"); body != "On this passage." {

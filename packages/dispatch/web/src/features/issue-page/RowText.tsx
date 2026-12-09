@@ -15,6 +15,7 @@ import type { DisplayTree } from "../../api/types";
 import { authorText } from "../issue/text-marks";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -22,7 +23,9 @@ import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
+import { type ReferenceStyle, ReferenceStyleContext } from "../refs/reference-style";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
+import { textNodes } from "../refs/text-nodes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
@@ -31,6 +34,7 @@ import { documentWord } from "./node-row-chip";
 import { CONTROL_LABELS } from "./page-words";
 import {
   drawnRowReferences,
+  issueKeyOf,
   knownIssueKeys,
   linkRowReferences,
   type RowReferenceNaming,
@@ -100,6 +104,8 @@ export function RowText({
   focused = false,
   markdown,
   onRedrawn,
+  pictureRuns,
+  referenceStyle,
   source,
   tabStops = false,
   tree,
@@ -114,6 +120,11 @@ export function RowText({
    *  takes the name that came to it - so the row measures its cut again, as it does for words of
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
+  /** How a run of pictures in the words stands (`MarkdownBody`'s `pictureRuns`): each under the
+   *  last by default, or in rows, which Threads' records pass (dispatch://INFRA-6935, O3). */
+  pictureRuns?: PictureRuns;
+  /** Full references in Threads alone. With no option the host's style is inherited. */
+  referenceStyle?: ReferenceStyle;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -122,23 +133,32 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
-  return tree === undefined ? (
-    <ParsedText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-    />
-  ) : (
-    <DrawnText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-      tree={tree}
-    />
+  const inherited = useContext(ReferenceStyleContext);
+  const content =
+    tree === undefined ? (
+      <ParsedText
+        focused={focused}
+        markdown={markdown}
+        onRedrawn={onRedrawn}
+        pictureRuns={pictureRuns}
+        source={source}
+        tabStops={tabStops}
+      />
+    ) : (
+      <DrawnText
+        focused={focused}
+        markdown={markdown}
+        onRedrawn={onRedrawn}
+        pictureRuns={pictureRuns}
+        source={source}
+        tabStops={tabStops}
+        tree={tree}
+      />
+    );
+  return (
+    <ReferenceStyleContext.Provider value={referenceStyle ?? inherited}>
+      {content}
+    </ReferenceStyleContext.Provider>
   );
 }
 
@@ -155,12 +175,14 @@ function ParsedText({
   focused,
   markdown,
   onRedrawn,
+  pictureRuns,
   source,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
+  pictureRuns: PictureRuns | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
 }): ReactNode {
@@ -174,6 +196,7 @@ function ParsedText({
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
+      pictureRuns={pictureRuns}
       source={source}
       tabStops={tabStops}
       tree={tree}
@@ -211,6 +234,7 @@ interface RowNames extends RowReferenceNaming {
  * (`rowReferenceWords`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
+  const full = useContext(ReferenceStyleContext) === "full";
   const {
     ambiguous,
     cited,
@@ -220,20 +244,45 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     names: known,
   } = useKnownReferences();
   const { author } = useAgentText();
-  const issues = useMemo(() => knownIssueKeys(known), [known]);
-  const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
+  const knownKeys = useMemo(() => knownIssueKeys(known), [known]);
+  const listed = useMemo(
+    () => rowReferences(words, knownKeys, ambiguous),
+    [ambiguous, knownKeys, words]
+  );
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(
     () => [
       ...new Set(
-        found
-          .filter((one) => documentWord(one.route, issue) === undefined)
-          .map((one) => one.reference)
+        listed
+          .filter((one) => full || documentWord(one.route, issue) === undefined)
+          .flatMap((one) =>
+            full && "key" in one.route
+              ? [one.reference, `dispatch://${one.route.key}`]
+              : [one.reference]
+          )
       ),
     ],
-    [found, issue]
+    [full, issue, listed]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
+  // In the full style the row reads the issue of each keyed reference beside it (`addresses`),
+  // and a bare key of an issue that read named links as a key the page named does (content U9):
+  // the page names the issues its outline's texts cite, and a record's words cite others, which
+  // stood as bare text beside their own spec's and ask's links ("KEY's order: KEY · spec").
+  const issues = useMemo(() => {
+    if (!full) return knownKeys;
+    const own = addresses.flatMap((address) => {
+      const key = issueKeyOf(address);
+      return key === undefined || knownKeys.includes(key) || named.get(address)?.name === undefined
+        ? []
+        : [key];
+    });
+    return own.length === 0 ? knownKeys : [...knownKeys, ...own];
+  }, [addresses, full, knownKeys, named]);
+  const found = useMemo(
+    () => (issues === knownKeys ? listed : rowReferences(words, issues, ambiguous)),
+    [ambiguous, issues, knownKeys, listed, words]
+  );
   // A post is named by its citation, its author and, where the page read it as deleted, the
   // actor of its delete named by the page's rule for an author, in place of the published name,
   // which names them as no registry knows them (`rowReferenceNames`).
@@ -244,9 +293,10 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
         { cited, deleted: deletions, lines },
         (reference) => named.get(reference)?.name,
         issue,
-        author
+        author,
+        full ? "full" : "compact"
       ),
-    [author, cited, deletions, found, issue, lines, named]
+    [author, cited, deletions, found, full, issue, lines, named]
   );
   // Each issue's status, as the same names answer it beside the name (`ReferenceName.status`).
   const statuses = useMemo(() => {
@@ -324,17 +374,10 @@ export function withoutDirectiveLines(text: string): string {
  *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
  *  twice. */
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodes(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;
@@ -552,6 +595,7 @@ function DrawnText({
   focused,
   markdown,
   onRedrawn,
+  pictureRuns,
   source,
   tabStops,
   tree,
@@ -559,11 +603,13 @@ function DrawnText({
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
+  pictureRuns: PictureRuns | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
   tree: DisplayTree;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
+  const referenceStyle = useContext(ReferenceStyleContext);
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -578,7 +624,7 @@ function DrawnText({
     dropDirectiveLines(element);
     // A link whose words carry a mark is drawn as one anchor (decision 407).
     joinSplitLinks(element);
-    linkRowReferences(element, rowNames, issue);
+    linkRowReferences(element, rowNames, issue, referenceStyle);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
@@ -595,7 +641,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, referenceStyle, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
@@ -621,6 +667,7 @@ function DrawnText({
             elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}
+            pictureRuns={pictureRuns}
             referenceText=""
             source={source}
             surface="node-row-words"

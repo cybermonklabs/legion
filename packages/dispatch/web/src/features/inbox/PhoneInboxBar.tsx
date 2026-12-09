@@ -1,11 +1,10 @@
 import { type ReactNode, useRef } from "react";
-import { flushSync } from "react-dom";
 
 import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
-import { PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneSearchOpen, PhoneShape, phoneControl } from "./phone-controls";
 import { useDrawnInboxCount } from "./useInboxCount";
 
 /**
@@ -56,20 +55,12 @@ export function PhoneInboxBar({
     <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
       <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
       {searching ? (
-        <>
-          <div className="flex min-w-0 flex-1">{searchBox}</div>
-          <button
-            aria-label="Close search"
-            className={phoneControl}
-            onClick={() => {
-              flushSync(onCloseSearch);
-              searchButton.current?.focus();
-            }}
-            type="button"
-          >
-            <PhoneShape shape="close" />
-          </button>
-        </>
+        <PhoneSearchOpen
+          closeLabel="Close search"
+          onCloseSearch={onCloseSearch}
+          searchBox={searchBox}
+          searchButton={searchButton}
+        />
       ) : (
         <>
           <h1

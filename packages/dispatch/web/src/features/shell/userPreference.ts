@@ -15,6 +15,8 @@ export type UserPreference =
   | "inbox.list-width"
   | "inbox.thread-order"
   | "issue.page"
+  /** How wide Threads' list beside its opened record is (`PaneDivider`, dispatch://INFRA-6935). */
+  | "issue.threads-list-width"
   | "project.board-edges"
   | "project.board-lanes"
   | "project.issue-filters"

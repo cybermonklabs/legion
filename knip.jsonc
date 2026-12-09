@@ -113,6 +113,8 @@
         "acceptance/broker-session.ts",
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
+        // Its own head comment gives its command (check c-production).
+        "acceptance/threads-look.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",

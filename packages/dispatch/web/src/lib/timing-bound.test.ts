@@ -457,8 +457,8 @@ async function withInboxOpen(
     if (answer === "refused") return refusal();
     return answer === "the ask" ? Response.json(ASK) : answer;
   });
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id, press) =>
-    transport.getAsk(id, press)
+  const getAsk = spyOn(api, "getAsk").mockImplementation((id, page, press) =>
+    transport.getAsk(id, page, press)
   );
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation((key, press) =>
     transport.listIssueMessages(key, press)

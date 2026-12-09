@@ -176,20 +176,21 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DocumentPane | ThreadBody | conditional | !(around === undefined) ? …", {
     reason: REASONS[15],
   }),
-  ...answers("AskCard | ThreadBody | conditional | if (completed !== null && inBlock)", {
+  ...answers("AskCardContent | ThreadBody | conditional | if (completed !== null && inBlock)", {
     reason: REASONS[15],
   }),
-  ...answers("AskCard | ThreadBody | early return | if (completed !== null && inBlock) return …", {
+  ...answers(
+    "AskCardContent | ThreadBody | early return | if (completed !== null && inBlock) return …",
+    { reason: REASONS[15] }
+  ),
+  ...answers("AskCardContent | ThreadBody | conditional | (completed !== null) ? …", {
     reason: REASONS[15],
   }),
-  ...answers("AskCard | ThreadBody | conditional | (completed !== null) ? …", {
+  ...answers("AskCardContent | ThreadBody | conditional | !(completed !== null) ? …", {
     reason: REASONS[15],
   }),
-  ...answers("AskCard | ThreadBody | conditional | !(completed !== null) ? …", {
-    reason: REASONS[15],
-  }),
-  ...answers("AskCard | ThreadBody | conditional | if (inBlock)", { reason: REASONS[15] }),
-  ...answers("AskCard | ThreadBody | early return | if (inBlock) return …", {
+  ...answers("AskCardContent | ThreadBody | conditional | if (inBlock)", { reason: REASONS[15] }),
+  ...answers("AskCardContent | ThreadBody | early return | if (inBlock) return …", {
     reason: REASONS[15],
   }),
   ...answers("AskBody | ThreadBody | conditional | if (completed !== null)", {

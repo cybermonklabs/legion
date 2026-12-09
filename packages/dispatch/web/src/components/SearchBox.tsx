@@ -12,13 +12,17 @@ export interface SearchBoxProps {
    *  draws a `hint`, it is the layout of the box and its hint together. */
   readonly className?: string;
   /** The list this box drives. In the command bar, focus stays in the box while the arrows
-   *  move the highlight named by `aria-activedescendant`. New thread's agent filter narrows
-   *  an open list and highlights no row. A box without `combobox` claims no list. */
+   *  move the highlight named by `aria-activedescendant`. A box without `combobox` claims no
+   *  list. New thread's chooser draws this box with `combobox` too: `AgentRecipientList` passes
+   *  `formFilter` to `MultiSelect`, which draws the box as the filter of the chooser's list
+   *  (dispatch://INFRA-6935, spec R4). */
   readonly combobox?: {
     /** The highlighted row's id, or undefined while no row is highlighted. */
     readonly activeId?: string;
     /** The id of the listbox the box drives. */
     readonly controls: string;
+    /** A list notice the field describes, such as a failed registry read. */
+    readonly describedBy?: string;
     /** Whether that list is showing. */
     readonly expanded: boolean;
   };
@@ -93,6 +97,7 @@ export function SearchBox({
       : {
           "aria-activedescendant": combobox.activeId,
           "aria-controls": combobox.controls,
+          "aria-describedby": combobox.describedBy,
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };

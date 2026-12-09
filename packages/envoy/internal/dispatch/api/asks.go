@@ -1038,13 +1038,13 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
-// listIssueAsks returns asks on an issue, filtered by state: "open" or "answered" match only
-// that state; "all" (the default) includes resolved ones. Each ask carries its newest reply,
-// so a client can order by it. Without order the list is unpaged, and three surfaces read it.
-// Only the surface that draws threads asks for them with ?thread=1, so other readers do not
+// listIssueAsks returns asks on an issue, filtered by state: "open", "answered" or "resolved"
+// match only that state; "all" (the default) includes every state. Each ask carries its newest
+// reply, so a client can order by it. Without order the list is unpaged, and three surfaces read
+// it. Only the surface that draws threads asks for them with ?thread=1, so other readers do not
 // pay to build them. That parameter batches thread reads over the whole answer, and under
-// order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
+// order only the page's asks are built (readAskThreadPage). At a cut the list answers no page
+// (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -1059,7 +1059,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query())
+	page, err := parseThreadPage(r.URL.Query(), askThreadRoute)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1083,7 +1083,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1097,13 +1097,21 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
+// list, which does carry answered asks, merges them over the same ask ids itself. replies, where
+// it is not nil, is the replies each thread holds (a page under replies=row, askThreadRows); nil
+// reads every reply of each thread.
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, replies map[string][]model.Comment) error {
 	askIDs := make([]string, len(rows))
 	for index := range rows {
 		askIDs[index] = rows[index].ID
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
+	var threads map[string]askThread
+	var err error
+	if replies == nil {
+		threads, err = s.loadAskThreads(ctx, who, askIDs, reader)
+	} else {
+		threads, err = s.askThreadsWith(ctx, askIDs, replies, reader)
+	}
 	if err != nil {
 		return err
 	}
@@ -1122,13 +1130,16 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	return nil
 }
 
+// parseAskListState reads ?state= of an owner's ask list and of an issue's ask page: the state
+// the ask's node holds, open, answered or resolved (a decline, a retraction or a withdrawal,
+// closed without an answer), or all, the default.
 func parseAskListState(r *http.Request) (string, error) {
 	state := r.URL.Query().Get("state")
 	if state == "" {
 		return "all", nil
 	}
-	if state != "all" && state != "open" && state != "answered" {
-		return "", errorf(apicode.InvalidAskState, "state must be all, open, or answered")
+	if state != "all" && state != asks.StateOpen && state != asks.StateAnswered && state != asks.StateResolved {
+		return "", errorf(apicode.InvalidAskState, "state must be all, open, answered, or resolved")
 	}
 	return state, nil
 }
@@ -1148,15 +1159,21 @@ func parseAskListThread(r *http.Request) (bool, error) {
 }
 
 // askRead is the body GET /api/v1/asks/{id} answers: the single-ask read is a thread with the
-// ask beside it.
+// ask beside it. Under ?replies_limit= its replies are a page of them, with what the page answers
+// beside them (replyWindowAnswer; dispatch://INFRA-6935, S10), which no other ask read carries.
 type askRead struct {
 	Ask shapedAsk `json:"ask"`
 	askThread
+	replyWindowAnswer
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return
+	}
+	window, ok := s.replyWindowOf(w, r)
+	if !ok {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
@@ -1192,7 +1209,21 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	var replies []model.Comment
+	var page replyWindowAnswer
+	if window == nil {
+		replies, err = s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
+	} else {
+		first := []threadEntry{{author: ask.Author, at: ask.CreatedAt}}
+		if ask.Answer != nil {
+			first = append(first, threadEntry{author: model.Actor{Kind: "user", ID: ask.Answer.User}, at: ask.Answer.At})
+		}
+		var resolution *threadEntry
+		if ask.Resolution != nil {
+			resolution = &threadEntry{author: ask.Resolution.Actor, at: ask.Resolution.At}
+		}
+		replies, page, err = s.readReplyWindow(r.Context(), s.deps.Store.Pool, who, fmt.Sprintf(replyChainEntriesQuery, "ask_id"), ask.ID, *window, resolution, first...)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1230,7 +1261,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Answers:   askAnswerReads(answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],
-	}}
+	}, replyWindowAnswer: page}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
@@ -1400,19 +1431,23 @@ var (
 		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+	listIssueAsksQueryResolved = `select ` + askReadColumns + ` ` + askReadFrom + `
+		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'resolved' order by a.created_at, a.id`
 	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
 	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
 	listArtifactAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+	listArtifactAsksQueryResolved = `select ` + askReadColumns + ` ` + askReadFrom + `
+		where a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'resolved' order by a.created_at, a.id`
 )
 
-// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
-// "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
+// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all", "open",
+// "answered" or "resolved"), each with its opening event id, its block document, the part ids of
+// its options and answer with its part revision (attachAskPartIDs), its rewrite (queueAskRewrites)
 // and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
-// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
+// ask nobody has replied to has no entry. The issue detail's open_asks and the issue's own ask
 // list read through it.
 func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
@@ -1424,6 +1459,8 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 			query = listIssueAsksQueryOpen
 		case "answered":
 			query = listIssueAsksQueryAnswered
+		case "resolved":
+			query = listIssueAsksQueryResolved
 		default:
 			query = listIssueAsksQueryAll
 		}
@@ -1434,6 +1471,8 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 			query = listArtifactAsksQueryOpen
 		case "answered":
 			query = listArtifactAsksQueryAnswered
+		case "resolved":
+			query = listArtifactAsksQueryResolved
 		default:
 			query = listArtifactAsksQueryAll
 		}

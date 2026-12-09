@@ -50,7 +50,11 @@ type ChipSize = ControlSize | "narrow-or-short";
  *  triage's item 28); or its composer's kind chip (`theme/classes.ts`'s `pageComposer`),
  *  smaller, outlined in the kind's colour at rest and filled with it while pressed, and on a
  *  phone drawn only while the box holds the caret. */
-type ChipPageShape = "ghost" | "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
+type ChipPageShape =
+  | "ghost"
+  | "ghost-control"
+  | "pill"
+  | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
 /** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
  *  else whether it warns or rests. */
@@ -114,6 +118,10 @@ const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
  *  page's own mark ground under its ink. */
 const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
 
+/** Threads' ghost choice at the pointer's control height (content U8 and NEW-3).
+ * The other shapes keep their sizes. `ds-control` supplies the invisible 44 px press target. */
+const pageGhostControlShape = `ds-control inline-flex max-w-full h-7 max-md:h-9 pointer-coarse:h-9 shrink-0 items-center rounded-full px-3 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
  *  of the chip's look; the ghost switch, in its own two looks, which say only whether the chip
  *  is on; or the composer's kind chip, in its kind's colours at rest or pressed whatever the
@@ -121,8 +129,9 @@ const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
  *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
 function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
   if (shape === "pill") return `${pagePillShape} ${colours}`;
-  if (shape === "ghost") {
-    return `${pageGhostShape} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
+  if (shape === "ghost" || shape === "ghost-control") {
+    const frame = shape === "ghost" ? pageGhostShape : pageGhostControlShape;
+    return `${frame} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
   }
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;

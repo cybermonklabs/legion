@@ -13,13 +13,19 @@
  * same control for the same job (`features/margin/Margin.tsx`), and this follows it: an `hr` that
  * carries the slider's own attributes, pointer capture while it is dragged, and the reset on a
  * double-click.
+ *
+ * Those numbers, the preference, the pane the line names and its name are the Inbox's split
+ * (`INBOX_SPLIT`). Another host of a list beside a pane hands its own (`PaneSplit`) to the line,
+ * to `clampListWidth` and to `columnTemplate`, and keeps the reader's width under its own
+ * preference itself: Threads' list beside its opened record (dispatch://INFRA-6935, content
+ * LS-4). A host that hands none draws the Inbox's.
  */
 
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
 import { MARGIN_WIDTH_STEP } from "../margin/margin-width";
-import { useUserPreference } from "../shell/userPreference";
+import { type UserPreference, useUserPreference } from "../shell/userPreference";
 
 /** How wide the list column is to begin with: room for the row's title beside its marks.
  *  At the split width, 1024 px, the list gives way so the pane keeps its 480 px minimum. */
@@ -29,38 +35,81 @@ export const DEFAULT_LIST_WIDTH = 520;
 export const LIST_MIN_WIDTH = 320;
 const PANE_MIN_WIDTH = 480;
 
+/** One host's list beside its pane: what the line keeps and holds the list to, and what it names. */
+export interface PaneSplit {
+  /** The preference the reader's list width is kept under, in their browser. */
+  readonly key: UserPreference;
+  /** The line's accessible name. */
+  readonly label: string;
+  /** The narrowest the list may be. */
+  readonly listFloor: number;
+  /** The id of the pane the line resizes (`aria-controls`). */
+  readonly pane: string;
+  /** The narrowest the pane beside the list may be. */
+  readonly paneFloor: number;
+  /** Where the list starts, and where a double-click puts the line back. */
+  readonly start: number;
+}
+
+/** The Inbox's split, which every host that hands none draws. */
+export const INBOX_SPLIT: PaneSplit = {
+  key: "inbox.list-width",
+  label: "Resize reading pane",
+  listFloor: LIST_MIN_WIDTH,
+  pane: "inbox-pane",
+  paneFloor: PANE_MIN_WIDTH,
+  start: DEFAULT_LIST_WIDTH,
+};
+
 /** The grid's columns: the list at the width the reader set, the line, and the pane, which takes
  *  all that is left. The list gives way to its minimum before the pane goes under its own, so
  *  both minimums hold at every width the two fit in. */
-export function columnTemplate(listWidth: number): string {
-  return `minmax(${LIST_MIN_WIDTH}px, ${listWidth}px) auto minmax(${PANE_MIN_WIDTH}px, 1fr)`;
+export function columnTemplate(listWidth: number, split: PaneSplit = INBOX_SPLIT): string {
+  return `minmax(${split.listFloor}px, ${listWidth}px) auto minmax(${split.paneFloor}px, 1fr)`;
 }
 
 /** `width` as a list width the line may stand at: whole pixels, at least the list's minimum and
- *  at most `widest`; the default for a value that is no number. */
-export function clampListWidth(width: number, widest = Number.POSITIVE_INFINITY): number {
-  if (!Number.isFinite(width)) return DEFAULT_LIST_WIDTH;
-  return Math.min(Math.max(Math.round(width), LIST_MIN_WIDTH), Math.max(LIST_MIN_WIDTH, widest));
+ *  at most `widest`; the split's start for a value that is no number. */
+export function clampListWidth(
+  width: number,
+  widest = Number.POSITIVE_INFINITY,
+  split: PaneSplit = INBOX_SPLIT
+): number {
+  if (!Number.isFinite(width)) return split.start;
+  const floor = split.listFloor;
+  return Math.min(Math.max(Math.round(width), floor), Math.max(floor, widest));
 }
 
-/** The list's width the reader set, kept for their browser. */
+/** The Inbox's list width the reader set, kept for their browser under its split's preference. */
 export function useListWidth(): [number, (next: number) => void] {
   return useUserPreference<number>(
-    "inbox.list-width",
-    (stored) => (stored === null ? DEFAULT_LIST_WIDTH : clampListWidth(Number.parseFloat(stored))),
+    INBOX_SPLIT.key,
+    (stored) => (stored === null ? INBOX_SPLIT.start : clampListWidth(Number.parseFloat(stored))),
     (value) => String(value)
   );
 }
 
 export interface PaneDividerProps {
   onWidthChange: (width: number) => void;
+  /** What a double-click does: where a host gives it, the host puts its own start back, such as
+   *  one that follows the grid's width and so keeps no width of the reader's (Threads' list,
+   *  dispatch://INFRA-6935, content LS-4); where none is given, the line stands at the split's
+   *  start, kept as the reader's width. */
+  onReset?: () => void;
+  /** The host's list beside its pane; the Inbox's (`INBOX_SPLIT`) where none is handed. */
+  split?: PaneSplit;
   /** The list's width the reader set, as `useListWidth` keeps it. */
   width: number;
 }
 
 /** The line, drawn as the middle column of the grid the list and the pane are laid out in: the
  *  grid is the line's own parent, whose width a move is held to. */
-export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNode {
+export function PaneDivider({
+  onReset,
+  onWidthChange,
+  split = INBOX_SPLIT,
+  width,
+}: PaneDividerProps): ReactNode {
   const line = useRef<HTMLHRElement>(null);
   const drag = useRef<{ pointerId: number; startWidth: number; startX: number } | undefined>(
     undefined
@@ -73,6 +122,7 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
   // with the line, as it does when the window widens past the split width with a row open, is
   // not in its ref yet.
   const [widest, setWidest] = useState<number | undefined>(undefined);
+  const { listFloor, paneFloor } = split;
   useLayoutEffect(() => {
     const own = line.current;
     const grid = own?.parentElement;
@@ -84,28 +134,28 @@ export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNo
         own.offsetWidth +
         Number.parseFloat(style.marginLeft) +
         Number.parseFloat(style.marginRight);
-      setWidest(Math.max(LIST_MIN_WIDTH, Math.floor(grid.clientWidth - track - PANE_MIN_WIDTH)));
+      setWidest(Math.max(listFloor, Math.floor(grid.clientWidth - track - paneFloor)));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(grid);
     return () => observer.disconnect();
-  }, []);
+  }, [listFloor, paneFloor]);
   // Where the line stands: the reader's width, or less where the window leaves no room for it.
-  const drawn = clampListWidth(width, widest);
-  const setWidth = (next: number) => onWidthChange(clampListWidth(next, widest));
+  const drawn = clampListWidth(width, widest, split);
+  const setWidth = (next: number) => onWidthChange(clampListWidth(next, widest, split));
   return (
     <hr
-      aria-controls="inbox-pane"
-      aria-label="Resize reading pane"
+      aria-controls={split.pane}
+      aria-label={split.label}
       aria-orientation="vertical"
       aria-valuemax={widest}
-      aria-valuemin={LIST_MIN_WIDTH}
+      aria-valuemin={listFloor}
       aria-valuenow={drawn}
       aria-valuetext={`List ${drawn} px wide`}
       className={`mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
-      onDoubleClick={() => setWidth(DEFAULT_LIST_WIDTH)}
+      onDoubleClick={() => (onReset === undefined ? setWidth(split.start) : onReset())}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
           return;

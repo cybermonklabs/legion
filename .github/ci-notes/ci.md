@@ -2660,6 +2660,13 @@ of which runs its share of the row files the harness's own list names (`--parts`
 another. Each part runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time,
 so it keeps about one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
+The job also runs `//packages/dispatch:bun_test_threads_look`, which runs
+`bun test --randomize --timeout 60000 packages/dispatch/e2e/acceptance/threads-look.test.ts` from
+the repository root with `install = False`. The test holds 11 cases of `threads-look-judge.ts`,
+the judge of the browser look of Threads (dispatch://INFRA-6935), against plain `LookState`
+stand-ins with no browser. Its Bazel closure holds only `threads-look.test.ts` and
+`threads-look-judge.ts`, whose `@legion/contracts` imports are type-only and erased by Bun.
+
 ## What the envoy-go job runs
 
 The slow half: the unit tests of every package of the envoy module, the container-backed NATS

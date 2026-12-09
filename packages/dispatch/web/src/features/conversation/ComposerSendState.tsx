@@ -8,6 +8,10 @@ import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
 interface SendStateProps {
+  /** The box of Discard draft beside a refused send, added to its own look: none, as every host
+   *  draws it, unless the host draws its controls at another height, as Threads' boxes draw them
+   *  by the pointer (`CardReplyLook.controlClassName`). */
+  readonly controlClassName?: string;
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
@@ -63,6 +67,7 @@ export function ComposerOutlineUploadStatus({
 }
 
 function ComposerRefusalRow({
+  controlClassName,
   discardLabel,
   keepFocusOnPress,
   onDiscard,
@@ -70,7 +75,7 @@ function ComposerRefusalRow({
   sendRefusal,
 }: Pick<
   SendStateProps,
-  "discardLabel" | "keepFocusOnPress" | "onDiscard" | "outline" | "sendRefusal"
+  "controlClassName" | "discardLabel" | "keepFocusOnPress" | "onDiscard" | "outline" | "sendRefusal"
 >): ReactNode {
   if (sendRefusal === null) return null;
   return (
@@ -80,7 +85,7 @@ function ComposerRefusalRow({
         <button
           className={`text-sm font-medium underline ${
             outline === undefined ? dangerText : `${pageFailedText} ${pageComposerControl}`
-          }`}
+          }${controlClassName === undefined ? "" : ` ${controlClassName}`}`}
           onClick={onDiscard}
           onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
           type="button"
@@ -93,6 +98,7 @@ function ComposerRefusalRow({
 }
 
 export function ComposerSendState({
+  controlClassName,
   discardLabel,
   footId,
   keepFocusOnPress,
@@ -140,6 +146,7 @@ export function ComposerSendState({
         </p>
       )}
       <ComposerRefusalRow
+        controlClassName={controlClassName}
         discardLabel={discardLabel}
         keepFocusOnPress={keepFocusOnPress}
         onDiscard={onDiscard}

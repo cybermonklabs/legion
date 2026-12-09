@@ -141,8 +141,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
   // that holds the stage, the outline's end and the foot, 10 px under the row and inset 32 px each
   // side (16 px below 768 px), at least the screen's height so the foot stands at the screen's
-  // foot however short the stage is; and the sidebar, which holds every property
-  // (`slots/sidebar.tsx`). At 1440 px, beside the rail of 56 px, the page is 1384 px wide.
+  // foot however short the stage is, except while Threads draws its own list or record and no
+  // outline foot; and the sidebar, which holds every property (`slots/sidebar.tsx`). At 1440 px,
+  // beside the rail of 56 px, the page is 1384 px wide.
   // The column carries `data-document-scroll`, so the foot's end room for the floats over the
   // outline goes here, above the box (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why). At 760
   // px and below the sidebar and the page's own foot stand after the column, in the row that
@@ -191,9 +192,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         <IssueContentsPane {...props} />
         {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
             from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
-            stood over a view's rows too. The column is `issue-column`. */}
+            stood over a view's rows too. The column is `issue-column`. Threads' own list and
+            record marks remove the height floor only while that stage is drawn: an outline
+            drawn instead by `StageSlot` keeps it, even at a Threads address. */}
         <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 [&:has([data-thread-list],[data-thread-main])]:min-h-0 ${PAGE_INSET}`}
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >

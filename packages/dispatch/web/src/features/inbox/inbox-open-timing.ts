@@ -188,7 +188,7 @@ export function useInboxAskRead(threadId: string) {
   const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
   const thread = useQuery({
     ...options,
-    queryFn: () => read((press) => api.getAsk(threadId, press)),
+    queryFn: () => read((press) => api.getAsk(threadId, undefined, press)),
   });
   return { open, thread };
 }
