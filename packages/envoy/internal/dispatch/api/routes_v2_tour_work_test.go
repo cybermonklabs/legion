@@ -98,7 +98,8 @@ func canonicalWorkTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				original := canonicalTourOriginal(t, tour)
 				body := canonicalTransitionInput{OperationID: uuid.NewString(), PreparedState: json.RawMessage(`{"reference":"prepared-allocation"}`),
-					ManagerSession: tourSession, ManagerClaim: original.managerClaim, ManagerClaimIssue: original.source.Issue, AssignedAllocation: "allocation-a"}
+					ManagerSession: tourSession, ManagerClaim: original.managerClaim, ManagerClaimIssue: original.source.Issue,
+					AllocationChange: &workgraph.CanonicalAllocationChange{AssignedAllocation: "allocation-a"}}
 				return canonicalTourConsented(t, tour, original, "/work/{id}/transitions", body)
 			}, Missing: workMissing},
 		{Method: http.MethodGet, Pattern: "/work-operations/{operation}", Status: http.StatusOK,

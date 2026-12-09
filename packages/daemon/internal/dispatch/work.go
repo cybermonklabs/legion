@@ -86,7 +86,7 @@ func (c *HTTPClient) IssueWork(ctx context.Context, key string) (IssueWork, erro
 }
 
 // WorkOperation reads GET /api/v2/work-operations/{operation}: the durable decision on the
-// operation, pending, committed or refused, with its exact receipt, after the HTTP key of its
+// operation, pending, committed or refused, with its receipt, after the HTTP key of its
 // write has expired or the write's answer was lost. Dispatch serves it while entry is off. The
 // operation id is opaque, any nonblank text and not only a UUID, and goes on the path escaped as
 // one segment; a blank one sends nothing. A refusal of Dispatch's passes through as its *Error:
@@ -126,8 +126,9 @@ func (c *HTTPClient) PostWorkReservation(ctx context.Context, requestKey, workID
 	return c.writeWork(ctx, "/api/v2/work/"+url.PathEscape(workID)+"/reservations", requestKey, reservation)
 }
 
-// PostWorkTransition writes transition, a management or parent change of the original workID,
-// through POST /api/v2/work/{id}/transitions under requestKey, as PostWorkSelection writes.
+// PostWorkTransition writes transition, a change of the original workID's manager, containing
+// workflow or allocation, each one it names, through POST /api/v2/work/{id}/transitions under
+// requestKey, as PostWorkSelection writes.
 func (c *HTTPClient) PostWorkTransition(ctx context.Context, requestKey, workID string, transition WorkTransition) (WorkReceipt, error) {
 	return c.writeWork(ctx, "/api/v2/work/"+url.PathEscape(workID)+"/transitions", requestKey, transition)
 }

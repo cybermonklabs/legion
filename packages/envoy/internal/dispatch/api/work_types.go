@@ -98,17 +98,21 @@ type canonicalReservationInput struct {
 	Digest           string          `json:"digest"`
 }
 
+// canonicalTransitionInput changes what it names of a bound work: its manager (a handover), its
+// containing workflow (parent_change, a reparent or a detach) and its assigned allocation
+// (allocation_change), each change from the value it names as current. A body that leaves a
+// change out keeps the stored value: a missing or null parent_change is no detach.
 type canonicalTransitionInput struct {
-	OperationID                 string                     `json:"operation_id"`
-	PreparedState               json.RawMessage            `json:"prepared_state"`
-	ExpectedManagementRevision  int64                      `json:"expected_management_revision"`
-	ExpectedManagementRevisions map[string]int64           `json:"expected_management_revisions"`
-	CompositionIssue            string                     `json:"composition_issue"`
-	ExpectedCompositionRevision *int64                     `json:"expected_composition_revision"`
-	ManagerSession              string                     `json:"manager_session"`
-	ManagerClaim                string                     `json:"manager_claim"`
-	ManagerClaimIssue           string                     `json:"manager_claim_issue"`
-	ContainingWorkflowID        *string                    `json:"containing_workflow_id"`
-	AssignedAllocation          string                     `json:"assigned_allocation"`
-	Disposition                 *canonicalDispositionInput `json:"disposition"`
+	OperationID                 string                               `json:"operation_id"`
+	PreparedState               json.RawMessage                      `json:"prepared_state"`
+	ExpectedManagementRevision  int64                                `json:"expected_management_revision"`
+	ExpectedManagementRevisions map[string]int64                     `json:"expected_management_revisions"`
+	CompositionIssue            string                               `json:"composition_issue"`
+	ExpectedCompositionRevision *int64                               `json:"expected_composition_revision"`
+	ManagerSession              string                               `json:"manager_session"`
+	ManagerClaim                string                               `json:"manager_claim"`
+	ManagerClaimIssue           string                               `json:"manager_claim_issue"`
+	ParentChange                *workgraph.CanonicalParentChange     `json:"parent_change"`
+	AllocationChange            *workgraph.CanonicalAllocationChange `json:"allocation_change"`
+	Disposition                 *canonicalDispositionInput           `json:"disposition"`
 }

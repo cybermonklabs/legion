@@ -2056,7 +2056,7 @@ func (r *dispatchBrokerRig) daemonWorkScript(client *dispatch.HTTPClient, run st
 		return committedWork(client.PostWorkTransition(ctx, "rig-"+run+"-transition", refs.task, dispatch.WorkTransition{
 			OperationID: "rig-" + run + "-transition-" + uuid.NewString(), PreparedState: prepared,
 			ExpectedManagementRevision: management(refs.task), ExpectedManagementRevisions: map[string]int64{parent: management(parent)},
-			ContainingWorkflowID: &parent,
+			ParentChange: &dispatch.WorkParentChange{Kind: dispatch.WorkParentReparent, ContainingWorkflowID: &parent},
 		}))
 	})
 	call("WorkOperation", true, func() error { return committedWork(client.WorkOperation(ctx, selection)) })

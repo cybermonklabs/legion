@@ -1180,8 +1180,10 @@ type WorkReservation struct {
 }
 
 // WorkTransition is the body of POST /api/v2/work/{id}/transitions
-// (HTTPClient.PostWorkTransition): a management or parent change of the bound original at its
-// expected management revision, or a disposition prepared for the selection writer.
+// (HTTPClient.PostWorkTransition): at its expected management revision, a change of the bound
+// original, each change one it names: a handover to the manager it names, ParentChange,
+// AllocationChange, or a disposition prepared for the selection writer. Dispatch keeps the stored
+// value of what it names no change of, so a nil ParentChange is no detach.
 type WorkTransition struct {
 	OperationID                 string                `json:"operation_id"`
 	PreparedState               json.RawMessage       `json:"prepared_state"`
@@ -1192,9 +1194,31 @@ type WorkTransition struct {
 	ManagerSession              string                `json:"manager_session"`
 	ManagerClaim                string                `json:"manager_claim"`
 	ManagerClaimIssue           string                `json:"manager_claim_issue"`
-	ContainingWorkflowID        *string               `json:"containing_workflow_id"`
-	AssignedAllocation          string                `json:"assigned_allocation"`
+	ParentChange                *WorkParentChange     `json:"parent_change"`
+	AllocationChange            *WorkAllocationChange `json:"allocation_change"`
 	Disposition                 *WorkDispositionInput `json:"disposition"`
+}
+
+// WorkParentChange moves the bound original from the containing workflow it names as current,
+// ExpectedContainingWorkflowID (nil for none): with the kind WorkParentReparent into
+// ContainingWorkflowID, or with WorkParentDetach out of it, naming no new one.
+type WorkParentChange struct {
+	Kind                         string  `json:"kind"`
+	ExpectedContainingWorkflowID *string `json:"expected_containing_workflow_id"`
+	ContainingWorkflowID         *string `json:"containing_workflow_id"`
+}
+
+// The kinds of a WorkParentChange, as Dispatch spells them.
+const (
+	WorkParentReparent = "reparent"
+	WorkParentDetach   = "detach"
+)
+
+// WorkAllocationChange replaces the bound original's assigned allocation, from the one it names
+// as current.
+type WorkAllocationChange struct {
+	ExpectedAssignedAllocation string `json:"expected_assigned_allocation"`
+	AssignedAllocation         string `json:"assigned_allocation"`
 }
 
 // WorkStatus is the state of a durable canonical-work operation as its receipt names it:
@@ -1211,11 +1235,12 @@ const (
 // WorkReceipt is Dispatch's durable decision on one canonical-work operation, as its writes and
 // GET /api/v2/work-operations/{operation} answer it (its model.WorkOperationReceipt): who asked,
 // the intent's digest, every participant whose consent it requires and those who gave it, its
-// Status and the HTTP status it was answered with, and Receipt, the exact public result. A write
-// (HTTPClient.PostWorkSelection and the two beside it) answers a receipt whose Status is the
-// answer's own: WorkPending for a 202 and WorkCommitted for a 200. The types below are Dispatch's
-// answer shapes as they stand (packages/envoy/internal/dispatch/model/work.go), decoded as they
-// come; no mechanism shares them, so the spellings change together.
+// Status and the HTTP status it was answered with, and Receipt, the public result less the
+// entries the reader cannot see. A write (HTTPClient.PostWorkSelection and the two beside it)
+// answers a receipt whose Status is the answer's own: WorkPending for a 202 and WorkCommitted for
+// a 200. The types below are Dispatch's answer shapes as they stand
+// (packages/envoy/internal/dispatch/model/work.go), decoded as they come; no mechanism shares
+// them, so the spellings change together.
 type WorkReceipt struct {
 	OperationID       string          `json:"operation_id"`
 	ActorLogin        string          `json:"actor_login"`

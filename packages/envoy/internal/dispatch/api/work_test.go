@@ -151,9 +151,11 @@ func (rig *canonicalRig) unchanged(t *testing.T, before []byte) {
 	}
 }
 
+// transition hands the subject over from manager-a to manager-b, and names no parent or allocation
+// change.
 func (rig *canonicalRig) transition(id string) canonicalTransitionInput {
 	return canonicalTransitionInput{OperationID: id, PreparedState: json.RawMessage(`{"reference":"handover-source-state-1"}`),
-		ExpectedManagementRevision: 1, ManagerSession: "manager-b", ManagerClaim: rig.destinationClaim, ManagerClaimIssue: rig.destination, AssignedAllocation: "allocation-b"}
+		ExpectedManagementRevision: 1, ManagerSession: "manager-b", ManagerClaim: rig.destinationClaim, ManagerClaimIssue: rig.destination}
 }
 
 func (rig *canonicalRig) acknowledge(t *testing.T, session string, operation model.WorkOperationReceipt, key string) *httptest.ResponseRecorder {
@@ -420,9 +422,11 @@ func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
 		}
 	}
 
+	// The handover names its move from the first parent to the second as a reparent, and names the
+	// management revision of each parent; it names no allocation change.
 	change := rig.transition("change-containing-workflow")
-	change.ContainingWorkflowID = &parent2ID
-	change.ExpectedManagementRevisions = map[string]int64{parent2ID: 0}
+	change.ParentChange = &workgraph.CanonicalParentChange{Kind: workgraph.ParentReparent, ExpectedContainingWorkflowID: &parent1ID, ContainingWorkflowID: &parent2ID}
+	change.ExpectedManagementRevisions = map[string]int64{parent1ID: 0, parent2ID: 0}
 	path := "/api/v2/work/" + workID + "/transitions"
 	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, path, change, "change-parent-pending")
 	canonicalStatus(t, pending, http.StatusAccepted)
@@ -450,10 +454,19 @@ func TestCanonicalIdentityDoesNotContainParentage(t *testing.T) {
 		if len(view.Bindings) != 1 || view.Bindings[0].BindingID != binding.BindingID ||
 			view.Bindings[0].WorkID != workID || view.Bindings[0].ContainingWorkflowID == nil ||
 			*view.Bindings[0].ContainingWorkflowID != parent2ID ||
-			view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 {
-			t.Fatalf("%s replaced the binding or did not move it to the second parent: %+v", issue, view)
+			view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 ||
+			view.Bindings[0].AssignedAllocation != binding.AssignedAllocation {
+			t.Fatalf("%s replaced the binding, did not move it to the second parent, or changed the allocation it names no change of: %+v", issue, view)
 		}
 	}
+	// A parent change that names as current the parent the work has left is stale: it is refused
+	// 409 and changes nothing.
+	stale := canonicalTransitionInput{OperationID: "detach-from-the-first-parent", PreparedState: json.RawMessage(`{"reference":"detach-source-state"}`),
+		ExpectedManagementRevision: binding.ManagementRevision + 1, ExpectedManagementRevisions: map[string]int64{parent1ID: 0},
+		ParentChange: &workgraph.CanonicalParentChange{Kind: workgraph.ParentDetach, ExpectedContainingWorkflowID: &parent1ID}}
+	unchanged := rig.structuralState(t)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, path, stale, "detach-from-the-first-parent"), http.StatusConflict, "WORK_REVISION_CONFLICT")
+	rig.unchanged(t, unchanged)
 }
 
 func TestWorkSelectionCASIsAtomic(t *testing.T) {
@@ -557,7 +570,9 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	rig := newCanonicalRig(t, true)
 	rig.activate(t)
 	rig.startWorker(t)
-	executionBefore := canonicalExecutionReservation(t, rig.read(t, rig.source))
+	held := rig.read(t, rig.source)
+	executionBefore := canonicalExecutionReservation(t, held)
+	// The handover's body leaves out parent_change and allocation_change, so it keeps both as stored.
 	body := rig.transition("handover")
 	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
 	before := rig.structuralState(t)
@@ -619,6 +634,10 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	after := rig.read(t, rig.source)
 	if len(after.Bindings) != 1 || after.Bindings[0].ManagerSession != "manager-b" || after.Bindings[0].ManagementRevision != 2 {
 		t.Fatalf("handover=%+v", after)
+	}
+	if handed := after.Bindings[0]; handed.ContainingWorkflowID != nil || handed.AssignedAllocation != held.Bindings[0].AssignedAllocation {
+		t.Fatalf("a handover whose body leaves out parent_change and allocation_change left the binding %+v, want it under no workflow with the allocation %q as stored",
+			handed, held.Bindings[0].AssignedAllocation)
 	}
 	executionAfter := canonicalExecutionReservation(t, after)
 	if !sameCanonicalReservation(executionBefore, executionAfter) {
@@ -1296,6 +1315,13 @@ func TestCanonicalDispositionSelectionHasOneCommitDecision(t *testing.T) {
 	preparation := canonicalTransitionInput{OperationID: "prepare-disposition", PreparedState: json.RawMessage(`{"reference":"cancel-prepared-source-state"}`),
 		ExpectedManagementRevision: 1, Disposition: &disposition}
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/transitions", preparation, "prepare-disposition"), http.StatusAccepted)
+	rig.unchanged(t, before)
+	// A disposition is a transition of its own: one that also names an allocation change is
+	// refused whole, and neither change is made.
+	mixed := preparation
+	mixed.OperationID = "prepare-disposition-and-allocation"
+	mixed.AllocationChange = &workgraph.CanonicalAllocationChange{ExpectedAssignedAllocation: "allocation-a", AssignedAllocation: "allocation-b"}
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/transitions", mixed, "prepare-disposition-and-allocation"), http.StatusBadRequest, "WORK_INPUT")
 	rig.unchanged(t, before)
 	selection := rig.selection("commit-disposition")
 	selection.Composition.Issue, selection.CompositionIssue = rig.destination, rig.destination

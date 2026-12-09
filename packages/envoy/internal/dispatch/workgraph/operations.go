@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -378,13 +379,12 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, bindi
 		return model.WorkReservationRecord{}, err
 	}
 	if in.Kind == ReservationManagement && (in.Action == ActionAcquire || in.Action == ActionRelease) {
-		session, claim, claimIssue := written.HolderSession, written.HolderClaim, written.HolderClaimIssue
+		next := *binding
+		next.ManagerSession, next.ManagerClaim, next.ManagerClaimIssue = written.HolderSession, written.HolderClaim, written.HolderClaimIssue
 		if in.Action == ActionRelease {
-			session, claim, claimIssue = "", "", ""
+			next.ManagerSession, next.ManagerClaim, next.ManagerClaimIssue = "", "", ""
 		}
-		updated, err := writeBindingManager(ctx, tx, TransitionInput{WorkID: in.WorkID,
-			ManagerSession: session, ManagerClaim: claim, ManagerClaimIssue: claimIssue,
-			ContainingWorkflowID: binding.ContainingWorkflowID, AssignedAllocation: binding.AssignedAllocation})
+		updated, err := writeBindingManager(ctx, tx, next)
 		if err != nil {
 			return model.WorkReservationRecord{}, err
 		}
@@ -411,28 +411,108 @@ func insertReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, revi
 	return written, err
 }
 
-// writeBindingManager changes one active binding's management and parentage.
-// Reservation changes pass its current parent and allocation through unchanged.
-func writeBindingManager(ctx context.Context, tx pgx.Tx, in TransitionInput) (model.WorkBindingRecord, error) {
+// writeBindingManager writes next's manager, containing workflow and assigned allocation over its
+// work's active binding, one management revision on. A caller passes on each value it does not
+// change from the binding it read.
+func writeBindingManager(ctx context.Context, tx pgx.Tx, next model.WorkBindingRecord) (model.WorkBindingRecord, error) {
 	return readRecord[model.WorkBindingRecord](ctx, tx, `update canonical_work_bindings set manager_session = $2,
 		manager_claim = $3, manager_claim_issue = $4, containing_workflow_id = $5, assigned_allocation = $6,
 		management_revision = management_revision + 1, updated_at = now()
-		where work_id = $1 and active returning to_jsonb(canonical_work_bindings)`, in.WorkID,
-		in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue, in.ContainingWorkflowID, in.AssignedAllocation)
+		where work_id = $1 and active returning to_jsonb(canonical_work_bindings)`, next.WorkID,
+		next.ManagerSession, next.ManagerClaim, next.ManagerClaimIssue, next.ContainingWorkflowID, next.AssignedAllocation)
 }
 
-// commit changes management/parentage, keeping execution reservations untouched.
-// A disposition is prepared as a pending receipt here; a selection is the sole
-// writer of committed dispositions.
-func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOperation) (model.WorkOperationReceipt, error) {
+// checkTransition refuses a transition that names no change, or a change it does not name
+// whole: a handover names the manager's session, claim issue and claim, a reparent the workflow
+// it moves the work into, and a detach the workflow the work leaves and no new one. A
+// disposition is a transition of its own, prepared here and committed by a selection, so one
+// that also names another change is refused rather than left half applied.
+func checkTransition(in TransitionInput) error {
 	if err := CheckID(in.WorkID); err != nil {
-		return model.WorkOperationReceipt{}, err
+		return err
 	}
 	if (in.ManagerSession == "") != (in.ManagerClaim == "") || (in.ManagerSession == "") != (in.ManagerClaimIssue == "") {
-		return model.WorkOperationReceipt{}, invalid("transition requires the complete manager session and qualified opaque claim reference, or no manager")
+		return invalid("a handover requires the complete manager session and qualified opaque claim reference; a transition that hands over nothing names none of them")
+	}
+	if change := in.ParentChange; change != nil {
+		switch {
+		case change.Kind == ParentReparent && change.ContainingWorkflowID == nil:
+			return invalid("a reparent requires the containing workflow it moves the work into")
+		case change.Kind == ParentDetach && (change.ExpectedContainingWorkflowID == nil || change.ContainingWorkflowID != nil):
+			return invalid("a detach names the containing workflow the work leaves, and no new one")
+		case change.Kind != ParentReparent && change.Kind != ParentDetach:
+			return invalid("a parent change is a reparent or a detach")
+		}
+	}
+	if in.ManagerSession == "" && in.ParentChange == nil && in.AllocationChange == nil && in.Disposition == nil {
+		return invalid("a transition names a change: a manager, a parent_change, an allocation_change or a disposition")
+	}
+	if in.Disposition != nil && (in.ManagerSession != "" || in.ParentChange != nil || in.AllocationChange != nil) {
+		return invalid("a disposition is a transition of its own: it names no manager, parent_change or allocation_change")
 	}
 	if in.ExpectedCompositionRevision != nil && in.CompositionIssue == "" {
-		return model.WorkOperationReceipt{}, invalid("a composition revision requires its composition issue")
+		return invalid("a composition revision requires its composition issue")
+	}
+	return nil
+}
+
+// next is binding as the transition leaves it: the manager it hands over to, and the containing
+// workflow and allocation of each change it names, which names the stored value as current or is
+// refused as stale. A value the transition names no change of stays as stored.
+func (in TransitionInput) next(binding model.WorkBindingRecord, works map[string]model.WorkRecord) (model.WorkBindingRecord, error) {
+	next := binding
+	if in.ManagerSession != "" {
+		next.ManagerSession, next.ManagerClaim, next.ManagerClaimIssue = in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue
+	}
+	if change := in.ParentChange; change != nil {
+		if !sameOptionalID(binding.ContainingWorkflowID, change.ExpectedContainingWorkflowID) {
+			return model.WorkBindingRecord{}, fmt.Errorf("%w: the work's containing workflow is not the one its parent change names", ErrRevisionConflict)
+		}
+		if err := checkParent(in.WorkID, change.ContainingWorkflowID, works); err != nil {
+			return model.WorkBindingRecord{}, err
+		}
+		next.ContainingWorkflowID = change.ContainingWorkflowID
+	}
+	if change := in.AllocationChange; change != nil {
+		if binding.AssignedAllocation != change.ExpectedAssignedAllocation {
+			return model.WorkBindingRecord{}, fmt.Errorf("%w: the work's assigned allocation is not the one its allocation change names", ErrRevisionConflict)
+		}
+		next.AssignedAllocation = change.AssignedAllocation
+	}
+	return next, nil
+}
+
+// transitionConsent is the managers' consent a transition from binding to next needs: the work's
+// current manager's, the consent of the manager it hands over to, and where the work leaves or
+// joins a containing workflow, that workflow's manager's.
+func transitionConsent(ctx context.Context, q store.Queryer, in TransitionInput, binding, next model.WorkBindingRecord) ([]model.WorkConsent, error) {
+	participants := managerConsent(&binding)
+	if in.ManagerSession != "" {
+		participants = append(participants, model.WorkConsent{WorkID: in.WorkID, Kind: ConsentManager,
+			Session: in.ManagerSession, Claim: in.ManagerClaim, ClaimIssue: in.ManagerClaimIssue, Revision: binding.ManagementRevision})
+	}
+	if sameOptionalID(binding.ContainingWorkflowID, next.ContainingWorkflowID) {
+		return participants, nil
+	}
+	for _, parent := range []*string{binding.ContainingWorkflowID, next.ContainingWorkflowID} {
+		if parent == nil {
+			continue
+		}
+		parentBinding, err := activeBinding(ctx, q, *parent)
+		if err != nil {
+			return nil, err
+		}
+		participants = append(participants, managerConsent(parentBinding)...)
+	}
+	return participants, nil
+}
+
+// commit changes the manager, containing workflow and allocation a transition names, keeping
+// execution reservations untouched. A disposition is prepared as a pending receipt here; a
+// selection is the sole writer of committed dispositions.
+func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOperation) (model.WorkOperationReceipt, error) {
+	if err := checkTransition(in); err != nil {
+		return model.WorkOperationReceipt{}, err
 	}
 	if replay, err := beginOperation(ctx, tx, &op, OperationTransition); replay != nil || err != nil {
 		if replay != nil {
@@ -456,9 +536,6 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
-	if err := checkParent(in.WorkID, in.ContainingWorkflowID, works); err != nil {
-		return model.WorkOperationReceipt{}, err
-	}
 	binding, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
@@ -470,6 +547,10 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 		return model.WorkOperationReceipt{}, err
 	}
 	if err := checkRevision(in.ExpectedManagementRevision, binding.ManagementRevision); err != nil {
+		return model.WorkOperationReceipt{}, err
+	}
+	next, err := in.next(*binding, works)
+	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
 	for id := range works {
@@ -489,17 +570,9 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 			return model.WorkOperationReceipt{}, ErrRevisionConflict
 		}
 	}
-	participants := managerConsent(binding)
-	if in.ManagerSession != "" {
-		participants = append(participants, model.WorkConsent{WorkID: in.WorkID, Kind: ConsentManager,
-			Session: in.ManagerSession, Claim: in.ManagerClaim, ClaimIssue: in.ManagerClaimIssue, Revision: binding.ManagementRevision})
-	}
-	if in.ContainingWorkflowID != nil {
-		parentBinding, err := activeBinding(ctx, tx, *in.ContainingWorkflowID)
-		if err != nil {
-			return model.WorkOperationReceipt{}, err
-		}
-		participants = append(participants, managerConsent(parentBinding)...)
+	participants, err := transitionConsent(ctx, tx, in, *binding, next)
+	if err != nil {
+		return model.WorkOperationReceipt{}, err
 	}
 	if in.Disposition != nil {
 		if in.Disposition.WorkID != in.WorkID {
@@ -514,7 +587,7 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 		}
 		participants = append(participants, required...)
 	}
-	if pending, err := collectConsent(ctx, tx, &op, works, participants, OperationTransition); pending != nil || err != nil {
+	if pending, err := collectConsent(ctx, tx, &op, works, distinctManagers(participants), OperationTransition); pending != nil || err != nil {
 		if pending != nil {
 			return *pending, err
 		}
@@ -523,12 +596,14 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 	if in.Disposition != nil {
 		return finishOperation(ctx, tx, op, OperationTransition, StatusPending, 202, "", in.Disposition)
 	}
-	updated, err := writeBindingManager(ctx, tx, in)
+	updated, err := writeBindingManager(ctx, tx, next)
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
-	if err := transitionManagementReservation(ctx, tx, in, nil); err != nil {
-		return model.WorkOperationReceipt{}, err
+	if in.ManagerSession != "" || in.AllocationChange != nil {
+		if err := transitionManagementReservation(ctx, tx, updated, op.Actor, op.SourceEvent, nil); err != nil {
+			return model.WorkOperationReceipt{}, err
+		}
 	}
 	if err := writeFact(ctx, tx, in.WorkID, "canonical_binding", updated, op.Actor, op.SourceEvent, nil); err != nil {
 		return model.WorkOperationReceipt{}, err
@@ -536,8 +611,11 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 	return finishOperation(ctx, tx, op, OperationTransition, StatusCommitted, 200, "", updated)
 }
 
-func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in TransitionInput, facts *factBatch) error {
-	held, err := latestReservation(ctx, tx, in.WorkID, ReservationManagement)
+// transitionManagementReservation moves the work's management reservation to binding's manager
+// and allocation: a live reservation follows them, or is released where binding has no manager,
+// and a manager whose work holds none takes a new one.
+func transitionManagementReservation(ctx context.Context, tx pgx.Tx, binding model.WorkBindingRecord, actor Actor, sourceEvent int64, facts *factBatch) error {
+	held, err := latestReservation(ctx, tx, binding.WorkID, ReservationManagement)
 	if err != nil {
 		return err
 	}
@@ -545,9 +623,9 @@ func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in Transiti
 	if held != nil {
 		revision = held.Revision
 	}
-	session, claim, claimIssue := in.ManagerSession, in.ManagerClaim, in.ManagerClaimIssue
+	session, claim, claimIssue := binding.ManagerSession, binding.ManagerClaim, binding.ManagerClaimIssue
 	state := StateActive
-	if in.ManagerSession == "" {
+	if binding.ManagerSession == "" {
 		state = StateReleased
 		if held != nil {
 			session, claim, claimIssue = held.HolderSession, held.HolderClaim, held.HolderClaimIssue
@@ -559,18 +637,18 @@ func transitionManagementReservation(ctx context.Context, tx pgx.Tx, in Transiti
 			holder_session = $2, holder_claim = $3, holder_claim_issue = $4, allocation = $5, state = $6,
 			revision = revision + 1, updated_at = now()
 			where reservation_id = $1 returning to_jsonb(canonical_work_reservations)`, held.ReservationID,
-			session, claim, claimIssue, in.AssignedAllocation, state)
-	} else if in.ManagerSession != "" {
-		written, err = insertReservation(ctx, tx, ReservationInput{WorkID: in.WorkID, Kind: ReservationManagement,
-			HolderSession: in.ManagerSession, HolderClaim: in.ManagerClaim, HolderClaimIssue: in.ManagerClaimIssue,
-			Allocation: in.AssignedAllocation}, revision+1)
+			session, claim, claimIssue, binding.AssignedAllocation, state)
+	} else if binding.ManagerSession != "" {
+		written, err = insertReservation(ctx, tx, ReservationInput{WorkID: binding.WorkID, Kind: ReservationManagement,
+			HolderSession: binding.ManagerSession, HolderClaim: binding.ManagerClaim, HolderClaimIssue: binding.ManagerClaimIssue,
+			Allocation: binding.AssignedAllocation}, revision+1)
 	} else {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return writeFact(ctx, tx, in.WorkID, "management_reservation", written, in.Operation.Actor, in.Operation.SourceEvent, facts)
+	return writeFact(ctx, tx, binding.WorkID, "management_reservation", written, actor, sourceEvent, facts)
 }
 
 func checkDisposition(ctx context.Context, tx pgx.Tx, disposition model.WorkDispositionRecord, expected int64, works map[string]model.WorkRecord) error {
@@ -635,12 +713,12 @@ func commitDisposition(ctx context.Context, tx pgx.Tx, disposition model.WorkDis
 		if destination == nil {
 			return model.WorkDispositionRecord{}, ErrNotFound
 		}
-		transition := TransitionInput{Operation: op.OperationInput, WorkID: disposition.WorkID,
+		// A transfer hands the work to the destination's manager and allocation under it.
+		binding, err = writeBindingManager(ctx, tx, model.WorkBindingRecord{WorkID: disposition.WorkID,
 			ManagerSession: destination.ManagerSession, ManagerClaim: destination.ManagerClaim, ManagerClaimIssue: destination.ManagerClaimIssue,
-			ContainingWorkflowID: disposition.DestinationWorkID, AssignedAllocation: destination.AssignedAllocation}
-		binding, err = writeBindingManager(ctx, tx, transition)
+			ContainingWorkflowID: disposition.DestinationWorkID, AssignedAllocation: destination.AssignedAllocation})
 		if err == nil {
-			err = transitionManagementReservation(ctx, tx, transition, facts)
+			err = transitionManagementReservation(ctx, tx, binding, op.Actor, op.SourceEvent, facts)
 		}
 	}
 	if err != nil {

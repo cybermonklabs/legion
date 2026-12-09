@@ -45,6 +45,8 @@ const (
 	ActionRelease         = "release"
 	DispositionCancel     = "cancel"
 	DispositionTransfer   = "transfer"
+	ParentReparent        = "reparent"
+	ParentDetach          = "detach"
 )
 
 // The Go sets of the closed words each canonical table's CHECK constraint holds its column to
@@ -221,9 +223,11 @@ type ReservationInput struct {
 	StepRef          string         `json:"step_ref"`
 }
 
-// TransitionInput is a prepared change of management or parentage. The exact
-// prepared source state and source/destination acknowledgements are kept on its
-// operation. Dispositions are prepared here and committed only by a selection.
+// TransitionInput is a prepared change of a bound work, each change one it names: a handover to
+// the manager it names, ParentChange and AllocationChange. A transition that names no change of
+// a field keeps the field's stored value, so a handover changes the manager alone. The exact
+// prepared source state and the consents are kept on its operation. Dispositions are prepared
+// here and committed only by a selection.
 type TransitionInput struct {
 	Operation                   OperationInput               `json:"operation"`
 	WorkID                      string                       `json:"work_id"`
@@ -233,8 +237,24 @@ type TransitionInput struct {
 	ManagerSession              string                       `json:"manager_session"`
 	ManagerClaim                string                       `json:"manager_claim"`
 	ManagerClaimIssue           string                       `json:"manager_claim_issue"`
-	ContainingWorkflowID        *string                      `json:"containing_workflow_id"`
-	AssignedAllocation          string                       `json:"assigned_allocation"`
+	ParentChange                *CanonicalParentChange       `json:"parent_change"`
+	AllocationChange            *CanonicalAllocationChange   `json:"allocation_change"`
 	Disposition                 *model.WorkDispositionRecord `json:"disposition"`
 	ExpectedManagementRevisions map[string]int64             `json:"expected_management_revisions"`
+}
+
+// CanonicalParentChange moves a bound work from the containing workflow it names as current,
+// ExpectedContainingWorkflowID (nil for none): a ParentReparent into ContainingWorkflowID, or a
+// ParentDetach out of it, which names no new one. Its name is also the public OpenAPI schema name.
+type CanonicalParentChange struct {
+	Kind                         string  `json:"kind" enum:"reparent,detach"`
+	ExpectedContainingWorkflowID *string `json:"expected_containing_workflow_id"`
+	ContainingWorkflowID         *string `json:"containing_workflow_id"`
+}
+
+// CanonicalAllocationChange replaces a bound work's assigned allocation, from the one it names as
+// current. Its name is also the public OpenAPI schema name.
+type CanonicalAllocationChange struct {
+	ExpectedAssignedAllocation string `json:"expected_assigned_allocation"`
+	AssignedAllocation         string `json:"assigned_allocation"`
 }

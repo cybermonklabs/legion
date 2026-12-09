@@ -110,11 +110,13 @@ func workReservation() WorkReservation {
 		Kind: "execution", Action: "acquire", HolderSession: "ses-worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1"}
 }
 
-// workTransition puts the task build under its composition workflow, at management revision 1.
+// workTransition moves the task build from no containing workflow into its composition workflow,
+// at management revision 1, naming no manager and no allocation change.
 func workTransition() WorkTransition {
 	parent := workCompositionID
 	return WorkTransition{OperationID: "transition-build", PreparedState: json.RawMessage(`{"reference":"source-prepare-3"}`),
-		ExpectedManagementRevision: 1, ExpectedManagementRevisions: map[string]int64{workCompositionID: 0}, ContainingWorkflowID: &parent}
+		ExpectedManagementRevision: 1, ExpectedManagementRevisions: map[string]int64{workCompositionID: 0},
+		ParentChange: &WorkParentChange{Kind: WorkParentReparent, ContainingWorkflowID: &parent}}
 }
 
 // TestUnavailableCapabilityStartsNothing: the capability read (HTTPClient.WorkCapabilities) grants
@@ -305,8 +307,8 @@ func TestTheCanonicalWorkClientKeepsPendingApartFromCommitted(t *testing.T) {
 				"holder_claim_issue", "allocation", "step_ref", "digest"}},
 			{method: http.MethodPost, path: "/api/v2/work/" + workTaskID + "/transitions", key: "legion:transition:ACME-1:0", members: []string{
 				"operation_id", "prepared_state", "expected_management_revision", "expected_management_revisions", "composition_issue",
-				"expected_composition_revision", "manager_session", "manager_claim", "manager_claim_issue", "containing_workflow_id",
-				"assigned_allocation", "disposition"}},
+				"expected_composition_revision", "manager_session", "manager_claim", "manager_claim_issue", "parent_change",
+				"allocation_change", "disposition"}},
 			{method: http.MethodGet, path: "/api/v2/issues/ACME-1/work"},
 			{method: http.MethodGet, path: "/api/v2/work-operations/select-ACME-1"},
 		}
@@ -360,6 +362,15 @@ func TestTheCanonicalWorkClientKeepsPendingApartFromCommitted(t *testing.T) {
 				}
 				if request.path == "/api/v2/work-selections" && string(body["selected_versions"]) != "[]" {
 					t.Errorf("the selection sent selected_versions %s, want [], the empty selection a nil list means", body["selected_versions"])
+				}
+				// A parent change is a member of its own, which names its kind and the containing
+				// workflow it moves the work from and into; the transition sends allocation_change as
+				// null, which changes nothing.
+				if request.path == "/api/v2/work/"+workTaskID+"/transitions" {
+					reparent := `{"kind":"reparent","expected_containing_workflow_id":null,"containing_workflow_id":"` + workCompositionID + `"}`
+					if string(body["parent_change"]) != reparent || string(body["allocation_change"]) != "null" {
+						t.Errorf("the transition sent parent_change %s and allocation_change %s, want %s and null", body["parent_change"], body["allocation_change"], reparent)
+					}
 				}
 				written = append(written, request.body)
 			}

@@ -9,9 +9,19 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/work/{id}/transitions", Auth: authAny, Versions: onlyV2,
-		Description: "Prepare and commit an operation-bound management/reparenting decision, or prepare a disposition for the single selection writer. " +
-			"Source and destination full-claim consent and the immutable prepared source-state reference are checked under all owner locks. " +
-			"Every referenced parent/destination names its expected management revision. A handover preserves the running execution reservation and original source identity. " + canonicalWriteDescription,
+		Description: "Prepare and commit an operation-bound change of a bound original, or prepare a disposition for the single selection writer. " +
+			"A transition changes only what it names, each change from the value it names as current: the manager (a handover, which changes the manager alone), " +
+			"parent_change (a reparent into containing_workflow_id, or a detach, each naming expected_containing_workflow_id, the work's current containing workflow or null for none) " +
+			"and allocation_change (assigned_allocation, naming expected_assigned_allocation). " +
+			"A body that leaves out the manager, parent_change or allocation_change keeps the stored manager, containing workflow or allocation, so an omission is never a release or a detach. " +
+			"A change whose expected current value is not the stored one is refused 409 WORK_REVISION_CONFLICT and nothing changes; a transition that names no change is refused 400 WORK_INPUT, " +
+			"and so is a disposition that also names a manager, parent_change or allocation_change. " +
+			"It needs the consent of each distinct manager whose workflow it changes, the work's current manager and the managers of the containing workflow the work leaves and of the one it joins, " +
+			"and of the manager it hands over to; a manager who holds two of these consents gives one. " +
+			"The caller's own proven authority counts only for what it manages. " +
+			"Every containing workflow a parent change names, and every destination, names its expected management revision in expected_management_revisions. " +
+			"Consent and the immutable prepared source-state reference are checked under all owner locks. " +
+			"A handover preserves the running execution reservation and original source identity. " + canonicalWriteDescription,
 		Handler: s.postWorkTransition, Resource: "transitions", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: canonicalTransitionInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.WorkOperationReceipt{}, Also: []routeAnswer{{Status: http.StatusAccepted, Body: model.WorkOperationReceipt{}}}},

@@ -157,13 +157,20 @@ func (in SelectionInput) workIDs() []string {
 
 func (in ReservationInput) workIDs() []string { return []string{in.WorkID} }
 
+// workIDs of a transition hold both workflows a parent change names, the one it names as the
+// work's current containing workflow and the one it moves the work into: each is locked, its
+// expected management revision checked, and its manager asked when the work leaves or joins it.
 func (in TransitionInput) workIDs() []string {
 	ids := []string{in.WorkID}
 	for id := range in.ExpectedManagementRevisions {
 		ids = append(ids, id)
 	}
-	if in.ContainingWorkflowID != nil {
-		ids = append(ids, *in.ContainingWorkflowID)
+	if change := in.ParentChange; change != nil {
+		for _, parent := range []*string{change.ExpectedContainingWorkflowID, change.ContainingWorkflowID} {
+			if parent != nil {
+				ids = append(ids, *parent)
+			}
+		}
 	}
 	if in.Disposition != nil && in.Disposition.DestinationWorkID != nil {
 		ids = append(ids, *in.Disposition.DestinationWorkID)
@@ -228,6 +235,23 @@ func managerConsent(binding *model.WorkBindingRecord) []model.WorkConsent {
 	}
 	return []model.WorkConsent{{WorkID: binding.WorkID, Kind: ConsentManager, Session: binding.ManagerSession,
 		Claim: binding.ManagerClaim, ClaimIssue: binding.ManagerClaimIssue, Revision: binding.ManagementRevision}}
+}
+
+// distinctManagers is participants with each manager's consent once: a manager, its session
+// with the claim it manages by, consents to an operation once however many of the workflows the
+// operation changes it manages, under its first consent in participants.
+func distinctManagers(participants []model.WorkConsent) []model.WorkConsent {
+	distinct := make([]model.WorkConsent, 0, len(participants))
+	for _, participant := range participants {
+		if participant.Kind == ConsentManager && slices.ContainsFunc(distinct, func(held model.WorkConsent) bool {
+			return held.Kind == ConsentManager && held.Session == participant.Session &&
+				held.Claim == participant.Claim && held.ClaimIssue == participant.ClaimIssue
+		}) {
+			continue
+		}
+		distinct = append(distinct, participant)
+	}
+	return distinct
 }
 
 // holderConsent is the consent of held's live holder at its revision, and none for a released or

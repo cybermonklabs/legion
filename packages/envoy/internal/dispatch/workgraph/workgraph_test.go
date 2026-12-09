@@ -333,14 +333,18 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	t.Parallel()
 	database := newDatabase(t)
 	work := makeWork(t, database, KindTask, "build")
-	binding := bind(t, database, bindingFor(work, "ACME-2"))
+	composition := makeComposition(t, database, "ACME-3")
+	bindingInput := bindingFor(work, "ACME-2")
+	bindingInput.ContainingWorkflowID = &composition.WorkID
+	binding := bind(t, database, bindingInput)
 	reservation := reserve(t, database, ReservationInput{Operation: operation("worker-acquire"), WorkID: work.WorkID,
 		Kind: ReservationExecution, Action: "acquire", HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1", Allocation: "allocation-a"})
 	reservation = reserve(t, database, ReservationInput{Operation: operation("worker-start"), WorkID: work.WorkID,
 		Kind: ReservationExecution, Action: "consume", ExpectedRevision: reservation.Revision,
 		HolderSession: "worker", HolderClaim: "worker-claim", HolderClaimIssue: "ACME-1", StepRef: "ACME-1/1/build/1/worker-claim"})
+	// The handover names no parent change and no allocation change, so it keeps both as stored.
 	transition := TransitionInput{Operation: operation("handover"), WorkID: work.WorkID,
-		ExpectedManagementRevision: binding.ManagementRevision, ManagerSession: "manager-b", ManagerClaim: "claim-b", ManagerClaimIssue: "ACME-4", AssignedAllocation: "allocation-b"}
+		ExpectedManagementRevision: binding.ManagementRevision, ManagerSession: "manager-b", ManagerClaim: "claim-b", ManagerClaimIssue: "ACME-4"}
 	before := issueWork(t, database, "ACME-1")
 	inTransaction(t, database, func(tx pgx.Tx) error {
 		pending, err := commitDecision(t.Context(), tx, transition)
@@ -379,6 +383,10 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	if view.Bindings[0].ManagerSession != "manager-b" || view.Bindings[0].ManagementRevision != binding.ManagementRevision+1 {
 		t.Fatalf("handover binding = %+v", view.Bindings[0])
 	}
+	if handed := view.Bindings[0]; !sameOptionalID(handed.ContainingWorkflowID, binding.ContainingWorkflowID) || handed.AssignedAllocation != binding.AssignedAllocation {
+		t.Fatalf("a handover whose body names no parent change and no allocation change left the work under %s with the allocation %q, want %s and %q as stored",
+			workflowName(handed.ContainingWorkflowID), handed.AssignedAllocation, workflowName(binding.ContainingWorkflowID), binding.AssignedAllocation)
+	}
 	executionFound := false
 	for _, current := range view.Reservations {
 		if current.Kind != ReservationExecution {
@@ -392,6 +400,143 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	if !executionFound {
 		t.Fatalf("handover lost the original execution reservation: %+v", reservation)
 	}
+}
+
+// TestAParentChangeWaitsForTheManagerOfTheWorkflowTheWorkLeaves: a reparent and a detach each
+// change the workflow the work leaves, so each needs that workflow's manager's consent beside every
+// other consent it needs. Without it the operation stays pending, 202, and changes no binding; with
+// it the same operation commits and moves the work. A manager of both the work and the workflow
+// it leaves consents once.
+func TestAParentChangeWaitsForTheManagerOfTheWorkflowTheWorkLeaves(t *testing.T) {
+	t.Parallel()
+	// managed binds the composition workflow of issue to issue itself, under manager.
+	managed := func(t *testing.T, database *store.Store, issue, manager string) (model.WorkRecord, model.WorkBindingRecord) {
+		t.Helper()
+		workflow := makeComposition(t, database, issue)
+		input := bindingFor(workflow, issue)
+		input.ManagerSession, input.ManagerClaim = manager, manager+"-claim"
+		return workflow, bind(t, database, input)
+	}
+	// under binds work to the view ACME-2 inside parent, under manager's claim, or under no manager
+	// for a zero manager.
+	under := func(t *testing.T, database *store.Store, work model.WorkRecord, parent *string, manager model.WorkBindingRecord) model.WorkBindingRecord {
+		t.Helper()
+		input := bindingFor(work, "ACME-2")
+		input.ContainingWorkflowID = parent
+		input.ManagerSession, input.ManagerClaim, input.ManagerClaimIssue = manager.ManagerSession, manager.ManagerClaim, manager.ManagerClaimIssue
+		return bind(t, database, input)
+	}
+	for _, row := range []struct {
+		name string
+		// joins is whether the work moves into ACME-4's workflow, whose manager consents first;
+		// otherwise it detaches.
+		joins bool
+	}{{name: "a reparent", joins: true}, {name: "a detach"}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := newDatabase(t)
+			work := makeWork(t, database, KindTask, "build")
+			left, leftBinding := managed(t, database, "ACME-3", "left-manager")
+			workBinding := under(t, database, work, &left.WorkID, model.WorkBindingRecord{})
+			change := &CanonicalParentChange{Kind: ParentDetach, ExpectedContainingWorkflowID: &left.WorkID}
+			revisions := map[string]int64{left.WorkID: leftBinding.ManagementRevision}
+			if row.joins {
+				joined, joinedBinding := managed(t, database, "ACME-4", "joined-manager")
+				change = &CanonicalParentChange{Kind: ParentReparent, ExpectedContainingWorkflowID: &left.WorkID, ContainingWorkflowID: &joined.WorkID}
+				revisions[joined.WorkID] = joinedBinding.ManagementRevision
+			}
+			transition := TransitionInput{Operation: operation("parent-change"), WorkID: work.WorkID,
+				ExpectedManagementRevision: workBinding.ManagementRevision, ParentChange: change, ExpectedManagementRevisions: revisions}
+			leaving := managerConsent(&leftBinding)[0]
+			// What the work's view and binding history hold before the operation: neither its
+			// preparation nor a re-check without the leaving manager's consent may change them.
+			before := issueWork(t, database, "ACME-2")
+			beforeFacts := readFactHistory[model.WorkBindingRecord](t, database, work.WorkID, "canonical_binding")
+			var pending model.WorkOperationReceipt
+			inTransaction(t, database, func(tx pgx.Tx) (err error) {
+				pending, err = commitDecision(t.Context(), tx, transition)
+				return err
+			})
+			if pending.Status != StatusPending || !slices.Contains(pending.Required, leaving) {
+				t.Fatalf("%s = %s requiring %+v; want it pending on the consent of the manager of the workflow the work leaves, %+v",
+					row.name, pending.Status, pending.Required, leaving)
+			}
+			for _, participant := range pending.Required {
+				if participant != leaving && !slices.Contains(pending.Acknowledgements, participant) {
+					acknowledgeParticipant(t, database, pending, participant)
+				}
+			}
+			inTransaction(t, database, func(tx pgx.Tx) error {
+				waiting, err := commitDecision(t.Context(), tx, transition)
+				if err == nil && (waiting.Status != StatusPending || waiting.HTTPStatus != 202) {
+					return fmt.Errorf("%s with every consent but that of the manager of the workflow the work leaves = %s %d, want pending 202",
+						row.name, waiting.Status, waiting.HTTPStatus)
+				}
+				return err
+			})
+			after := issueWork(t, database, "ACME-2")
+			if facts := readFactHistory[model.WorkBindingRecord](t, database, work.WorkID, "canonical_binding"); !reflect.DeepEqual(before, after) || len(facts) != len(beforeFacts) {
+				t.Fatalf("%s that the manager of the workflow the work leaves has not consented to changed canonical work: before %+v and %d binding facts, after %+v and %d",
+					row.name, before, len(beforeFacts), after, len(facts))
+			}
+			acknowledgeParticipant(t, database, pending, leaving)
+			var committed model.WorkOperationReceipt
+			inTransaction(t, database, func(tx pgx.Tx) (err error) {
+				committed, err = commitDecision(t.Context(), tx, transition)
+				return err
+			})
+			if moved := issueWork(t, database, "ACME-2").Bindings[0]; committed.Status != StatusCommitted ||
+				!sameOptionalID(moved.ContainingWorkflowID, change.ContainingWorkflowID) || moved.ManagementRevision != workBinding.ManagementRevision+1 {
+				t.Fatalf("%s that every manager consented to = %s, leaving the work under %s at management revision %d; want it committed, under %s at %d",
+					row.name, committed.Status, workflowName(moved.ContainingWorkflowID), moved.ManagementRevision,
+					workflowName(change.ContainingWorkflowID), workBinding.ManagementRevision+1)
+			}
+		})
+	}
+	t.Run("one manager of the work and of the workflow it leaves", func(t *testing.T) {
+		t.Parallel()
+		database := newDatabase(t)
+		work := makeWork(t, database, KindTask, "build")
+		left, leftBinding := managed(t, database, "ACME-3", "left-manager")
+		workBinding := under(t, database, work, &left.WorkID, leftBinding)
+		transition := TransitionInput{Operation: operation("detach-by-one-manager"), WorkID: work.WorkID,
+			ExpectedManagementRevision:  workBinding.ManagementRevision,
+			ParentChange:                &CanonicalParentChange{Kind: ParentDetach, ExpectedContainingWorkflowID: &left.WorkID},
+			ExpectedManagementRevisions: map[string]int64{left.WorkID: leftBinding.ManagementRevision}}
+		var pending model.WorkOperationReceipt
+		inTransaction(t, database, func(tx pgx.Tx) (err error) {
+			pending, err = commitDecision(t.Context(), tx, transition)
+			return err
+		})
+		var managers []model.WorkConsent
+		for _, participant := range pending.Required {
+			if participant.Kind == ConsentManager {
+				managers = append(managers, participant)
+			}
+		}
+		if want := managerConsent(&workBinding); pending.Status != StatusPending || !reflect.DeepEqual(managers, want) {
+			t.Fatalf("a detach by the manager of the work and of the workflow it leaves = %s requiring the manager consents %+v; want it pending on that manager's one consent %+v",
+				pending.Status, managers, want)
+		}
+		acknowledgePending(t, database, pending.OperationID)
+		var committed model.WorkOperationReceipt
+		inTransaction(t, database, func(tx pgx.Tx) (err error) {
+			committed, err = commitDecision(t.Context(), tx, transition)
+			return err
+		})
+		if moved := issueWork(t, database, "ACME-2").Bindings[0]; committed.Status != StatusCommitted || moved.ContainingWorkflowID != nil {
+			t.Fatalf("a detach its one manager consented to once = %s, leaving the work under %s; want it committed, under no workflow",
+				committed.Status, workflowName(moved.ContainingWorkflowID))
+		}
+	})
+}
+
+// workflowName is the containing workflow id names, or "no workflow" for none.
+func workflowName(id *string) string {
+	if id == nil {
+		return "no workflow"
+	}
+	return *id
 }
 
 func TestWorkOwnershipIsNotAnIssueAnnotation(t *testing.T) {
@@ -934,21 +1079,27 @@ func acknowledgePending(t *testing.T, database *store.Store, id string) {
 		t.Fatal(err)
 	}
 	for _, participant := range pending.Required {
-		if slices.Contains(pending.Acknowledgements, participant) {
-			continue
+		if !slices.Contains(pending.Acknowledgements, participant) {
+			acknowledgeParticipant(t, database, pending, participant)
 		}
-		actor := Actor{Login: sourceDaemon.Login, Session: participant.Session}
-		if participant.Kind == "source" {
-			actor.Sources = sourceDaemon.Sources
-		} else {
-			actor.Claims = []ClaimReference{{Issue: participant.ClaimIssue, Reference: participant.Claim}}
-		}
-		inTransaction(t, database, func(tx pgx.Tx) error {
-			_, err := AcknowledgeOperation(t.Context(), tx, AcknowledgementInput{OperationID: id,
-				Digest: pending.PayloadSHA256, WorkID: participant.WorkID, Kind: participant.Kind, Claim: participant.Claim, ClaimIssue: participant.ClaimIssue, Actor: actor})
-			return err
-		})
 	}
+}
+
+// acknowledgeParticipant gives pending participant's consent, as participant's own session with
+// the authority it consents by: the source daemon's sources, or the claim it names.
+func acknowledgeParticipant(t *testing.T, database *store.Store, pending model.WorkOperationReceipt, participant model.WorkConsent) {
+	t.Helper()
+	actor := Actor{Login: sourceDaemon.Login, Session: participant.Session}
+	if participant.Kind == "source" {
+		actor.Sources = sourceDaemon.Sources
+	} else {
+		actor.Claims = []ClaimReference{{Issue: participant.ClaimIssue, Reference: participant.Claim}}
+	}
+	inTransaction(t, database, func(tx pgx.Tx) error {
+		_, err := AcknowledgeOperation(t.Context(), tx, AcknowledgementInput{OperationID: pending.OperationID,
+			Digest: pending.PayloadSHA256, WorkID: participant.WorkID, Kind: participant.Kind, Claim: participant.Claim, ClaimIssue: participant.ClaimIssue, Actor: actor})
+		return err
+	})
 }
 
 func prepareTestConsent(t *testing.T, database *store.Store, input Decision) {

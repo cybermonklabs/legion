@@ -715,7 +715,8 @@ func (ix *composedIndexRig) oldServer() {
 		"Transition": func() error {
 			parent := ix.composition
 			_, err := guard.Transition(ctx, "index-previous-guarded-transition", ix.task, dispatch.WorkTransition{
-				OperationID: "index-previous-guarded-transition", PreparedState: ix.prepared(), ContainingWorkflowID: &parent,
+				OperationID: "index-previous-guarded-transition", PreparedState: ix.prepared(),
+				ParentChange:                &dispatch.WorkParentChange{Kind: dispatch.WorkParentReparent, ContainingWorkflowID: &parent},
 				ExpectedManagementRevisions: map[string]int64{parent: 0}})
 			return err
 		},
