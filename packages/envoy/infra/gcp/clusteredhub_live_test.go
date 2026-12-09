@@ -1140,9 +1140,35 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	bin := t.TempDir()
+	modcache := filepath.Join(bin, "modcache")
+	buildcache := filepath.Join(bin, "buildcache")
+	for _, dir := range []string{modcache, buildcache} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "the runtime install's private cache starts empty: %s", dir)
+	}
+	const proxy = "https://proxy.golang.org"
+	t.Logf("runtime go install nats-server: GOMODCACHE=%s empty; GOCACHE=%s empty; GOPROXY=%s", modcache, buildcache, proxy)
+	install := exec.CommandContext(gcp.ScriptContext(t), "go", "install", "github.com/nats-io/nats-server/v2@v2.15.1")
+	install.Dir = bin
+	install.Env = append(os.Environ(),
+		"GOBIN="+bin,
+		"GOPATH="+filepath.Join(bin, "gopath"),
+		"GOMODCACHE="+modcache,
+		"GOCACHE="+buildcache,
+		"GOWORK=off",
+		"GOTOOLCHAIN=local",
+		"GOPROXY="+proxy,
+		"GOSUMDB=sum.golang.org",
+	)
+	out, err := install.CombinedOutput()
+	require.NoError(t, err, "runtime go install nats-server: %s", out)
+	natsServer := filepath.Join(bin, "nats-server")
 	r := renderClusteredHub(t)
-	tools := liveTools(t, natsServerTool, reloaderTool, exporterTool)
-	natsServer, reloader, exporter := tools[0], tools[1], tools[2]
+	tools := liveTools(t, reloaderTool, exporterTool)
+	reloader, exporter := tools[0], tools[1]
 
 	// The three servers listen at one loopback address of the test's own, and their nine ports are
 	// each reserved there for the whole test, so a server binds its three at its first start and at
