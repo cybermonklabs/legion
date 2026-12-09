@@ -168,6 +168,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         runs: [],
         bot_runs: [],
         failures: [],
+        diagnostics: [],
       });
     // The bounds the server's own `GET /api/v1/limits` answers (`api/limits.go`), fixed here so
     // the recorded lines are the server's numbers rather than this client's.

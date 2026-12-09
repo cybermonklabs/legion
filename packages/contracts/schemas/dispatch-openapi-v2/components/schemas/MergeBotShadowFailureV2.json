@@ -10,9 +10,7 @@
         "no_run",
         "memberships_unknown",
         "bot_ran_ci",
-        "day_not_over",
-        "groups_not_tested",
-        "no_known_cause"
+        "day_not_over"
       ],
       "type": "string"
     }

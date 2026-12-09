@@ -111,6 +111,11 @@ function shadowText(repo: string, day: string, report: MergeBotShadowV2): string
     lines.push("The day fails as a print-only day:");
     for (const failure of report.failures) lines.push(`- ${failure.kind}: ${failure.detail}`);
   }
+  if (report.diagnostics.length > 0) {
+    lines.push("", "Diagnostics:");
+    for (const diagnostic of report.diagnostics)
+      lines.push(`- ${diagnostic.kind}: ${diagnostic.detail}`);
+  }
   return lines.join("\n");
 }
 
@@ -137,6 +142,7 @@ export async function mergeBotShadowCommand(context: CommandContext): Promise<Di
       groups: report.groups.length,
       runs: report.runs.length,
       failures: report.failures.map((failure) => failure.kind),
+      diagnostics: report.diagnostics.map((diagnostic) => diagnostic.kind),
     },
   };
 }
