@@ -1,0 +1,31 @@
+{
+  "project": "ACME",
+  "from": "2026-12-06T10:00:00Z",
+  "to": "2026-12-06T11:00:00Z",
+  "before": "0s",
+  "after": "0s",
+  "parts": [
+    {
+      "start": "2026-12-06T10:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "collector": "fixture",
+  "skipRepositories": null,
+  "occupancyRepositories": [
+    "cybermonklabs/oh-my-pi"
+  ],
+  "clones": null,
+  "logs": [
+    "/legion/scratch/tmp/TestTheReaderReadsTheRawDirectoryAsCollectedfresh_actual_binary1352042286/001/raw/log.jsonl"
+  ],
+  "launcherLogs": null,
+  "provider": "",
+  "manifests": null,
+  "traceManifests": [
+    "2eaed70e4d9a43cae09e58aa0c3f2fb1853ed825e53793c623a1d99244417153",
+    "3971b189fa7509c577b94cc2fad8948a9e9a11d432faf55ad18b0c4e0f6336f4"
+  ]
+}

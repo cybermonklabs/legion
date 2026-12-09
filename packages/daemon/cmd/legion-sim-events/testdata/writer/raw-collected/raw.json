@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2026-12-06T10:00:00Z",
+  "to": "2026-12-06T11:00:00Z",
+  "parts": [
+    {
+      "start": "2026-12-06T10:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "tickInterval": "1m0s",
+  "collector": "fixture",
+  "occupancy_repositories": [
+    {
+      "repository": "cybermonklabs/oh-my-pi",
+      "from": "2026-12-06T10:00:00Z",
+      "end": "2026-12-06T11:00:00Z"
+    }
+  ],
+  "files": {
+    "capacity/cybermonklabs__legion/traced-jobs/47635913693.jsonl": "97f9d27c09d810b84268c25ce6a122bfc45bfc80b1edd86ae714266a7ae10eab",
+    "capacity/cybermonklabs__legion/traced-jobs/47679617585.jsonl": "a570ff34a3e0de1f53c702c48248f3962073951e6f0d74766a33144f3154ddfb",
+    "capacity/cybermonklabs__legion/traced-jobs/81001.jsonl": "1a25b052f5c55e08f1bc1f3ccfec6e3e80b8f0f452450b58224c786c4c34c02c",
+    "capacity/cybermonklabs__legion/traced-jobs/81002.jsonl": "118f78341e94683ebffc4b3aaa5b844576c00cb89bd37e544e0c06d4e416f8ce",
+    "capacity/cybermonklabs__legion/traced-runs/47635913693.json": "5b1d4037b107fb3bdd6c698e5cc0c6c84c9d4f6fb04133060f0bb0fd867e0093",
+    "capacity/cybermonklabs__legion/traced-runs/47679617585.json": "a2135f5b52a6a510b6860fd04ad85cd9489ff36d716d20585f85b653e9586784",
+    "capacity/cybermonklabs__legion/traced-runs/81001.json": "fee6a1dd0b1fe5be8d806b2ed8508d383e9fbc03ea645bbcd531729f942e1e71",
+    "capacity/cybermonklabs__legion/traced-runs/81002.json": "134602df31aacec745714000cbac3bc9588e3d151cbe400eed5c94d40c202838",
+    "capacity/cybermonklabs__oh-my-pi/coverage.json": "37065b37cb1f09d075871ff99dcd43021efca665037bed9f69d3c3ba58608627",
+    "capacity/cybermonklabs__oh-my-pi/jobs/91001.jsonl": "a528148b4b3b9973553b8c30cbdf51d26c8c354c5a3c71bc69c3ca9c60b4e8ff",
+    "capacity/cybermonklabs__oh-my-pi/runs.jsonl": "0586ccb16911d570a4380b00c353a4c50ae1114a03d874b0c3378d14c3331b70",
+    "log.jsonl": "a6fc12f61967ea61b976a41c926fb3446aed075000bd8a2b019207af20639fcc"
+  }
+}
