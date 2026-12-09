@@ -16,6 +16,6 @@ Captured on Linux 6.18.55+ from live processes:
 
 - `multiple-owned-ports`: one process owning two distinct LISTEN ports, 38107 (`0x94DB`) and 45271 (`0xB0D7`).
 
-## Synthetic fixtures
+Captured on Linux 6.8.0-1064-gke in a private network namespace whose loopback carries IPv6:
 
-- `tcp4-tcp6-same-port`: minimal synthetic fixture (IPv6 loopback was unavailable on the capture host) representing one process with both IPv4 and IPv6 LISTEN sockets bound to the same port 41234 (`0xA112`).
+- `tcp4-tcp6-same-port`: one process owning an IPv4 and an IPv6 LISTEN socket on the same port 33593 (`0x8339`).

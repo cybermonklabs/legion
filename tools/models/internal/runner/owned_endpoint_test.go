@@ -189,8 +189,7 @@ func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 		{name: "non-listen-connected", wantPorts: nil, wantSockets: 2},
 		{name: "no-listener", wantPorts: nil, wantSockets: 0},
 		{name: "multiple-owned-ports", wantPorts: []int{38107, 45271}, wantSockets: 2},
-		// Minimal synthetic fixture (IPv6 loopback was unavailable on the capture host).
-		{name: "tcp4-tcp6-same-port", wantPorts: []int{41234}, wantSockets: 2},
+		{name: "tcp4-tcp6-same-port", wantPorts: []int{33593}, wantSockets: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,8 +360,8 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 		{
 			name:     "tcp4 and tcp6 one-port deduplication",
 			reader:   tcp4And6,
-			wantPort: 41234,
-			wantDial: "localhost:41234",
+			wantPort: 33593,
+			wantDial: "localhost:33593",
 		},
 		{
 			name:      "multiple distinct owned LISTEN ports",
