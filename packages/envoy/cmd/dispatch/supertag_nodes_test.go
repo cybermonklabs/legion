@@ -589,7 +589,7 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // and `to_kind` as the bare string value. The insert trigger fires only for `kind` copied_from
 // and `to_kind` ask; the other two fire on an update or a delete alone.
 //
-// Before the release that holds 20261205050631, a deployment applies legion-envoy-v35.148.0,
+// Before the release that holds 20261205050631, a deployment applies legion-envoy-v35.152.0,
 // following that release's own prerequisites. Each "first in" below is the lowest-numbered
 // legion-envoy tag whose `git ls-tree --name-only refs/tags/<tag> --
 // packages/envoy/internal/dispatch/store/migrations/` lists the migration's file:
@@ -605,14 +605,16 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // 20261203222217 and 20261203222218 are first in legion-envoy-v35.145.2;
 // 20261119050001, 20261119050002, 20261119050003 and 20261119050006 are first in
 // legion-envoy-v35.147.0;
-// 20261130181700 and 20261130181734 are first in legion-envoy-v35.148.0.
-// So legion-envoy-v35.148.0 is the first release that holds all nineteen. It holds every
+// 20261130181700 and 20261130181734 are first in legion-envoy-v35.148.0;
+// 20261202192055_check_results_role_grammar is first in legion-envoy-v35.151.0;
+// 20261204094500_people_name is first in legion-envoy-v35.152.0.
+// So legion-envoy-v35.152.0 is the first release that holds all twenty-one. It holds every
 // migration this tree numbers below 20261205050631; the following prints none:
 //
 //	M=packages/envoy/internal/dispatch/store/migrations
 //	comm -23 <(git ls-tree --name-only HEAD -- $M/ | sed 's#.*/##' | grep 'up.sql$' | \
 //	  awk -F_ '$1 < 20261205050631' | sort) <(git ls-tree --name-only \
-//	  refs/tags/legion-envoy-v35.148.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
+//	  refs/tags/legion-envoy-v35.152.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
 //
 // A change that adds a lower migration names a later prerequisite release that holds it, or has
 // deploySteps leave it pending in 20261205050631's census step.
