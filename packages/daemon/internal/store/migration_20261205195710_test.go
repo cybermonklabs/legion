@@ -7,15 +7,37 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// pauseStopPodVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
+// pauseStopPodVersion is the version of the migration this file tests, which the test applies
+// last (migrateAllBut).
 const pauseStopPodVersion = 20261205195710
 
 // pauseStopPodRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const pauseStopPodRelease = "the release that names a pause stop's pod"
+
+// migrateAllBut applies every embedded migration but version, in version order: the shape of a
+// database that the release before this migration upgraded. A migration's version is the moment
+// its author created it, so a database can hold migrations newer than this one, which merged
+// first; the store applies whichever it has not recorded (Store.migrate), and the code that seeds
+// the rows writes their columns too.
+func migrateAllBut(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == version {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
 
 // The migration adds project_pause_stops.pod_uid and its partial index: every stop row the upgrade
 // finds names no pod (NULL), so a stopped one reads Unbound until the daemon binds it, and the
@@ -27,7 +49,7 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, pauseStopPodVersion-1)
+	migrateAllBut(t, store, pauseStopPodVersion)
 	if _, err := store.pool.Exec(ctx, `update project_pause_stops set pod_uid = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update project_pause_stops set pod_uid before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
