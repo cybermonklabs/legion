@@ -109,6 +109,7 @@ const BODY_WRITING_TOOLS = [
 ] as const;
 
 const validCalls = {
+  dispatch_force_start: { issue: "DSP-1" },
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
   dispatch_claim: { issue: "DSP-1" },
@@ -277,6 +278,7 @@ describe("zodSchemaApi", () => {
 describe("dispatchToolSpecs", () => {
   test("builds every dispatch tool on real Zod and accepts its valid invocation", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
+      "dispatch_force_start",
       "dispatch_issue",
       "dispatch_issue_update",
       "dispatch_claim",
@@ -345,6 +347,18 @@ describe("dispatchToolSpecs", () => {
     >) {
       expect(schemaFor(name).safeParse(args).success, name).toBe(true);
     }
+  });
+
+  test("force-start accepts a create, a keyed retry or a recovery read, not both recovery forms", () => {
+    const schema = schemaFor("dispatch_force_start");
+    expect(schema.safeParse({ issue: "DSP-1" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "DSP-1", request: "request-id" }).success).toBe(true);
+    expect(schema.safeParse({ issue: "DSP-1", key: "retry-key" }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ issue: "" }).success).toBe(false);
+    expect(
+      schema.safeParse({ issue: "DSP-1", request: "request-id", key: "retry-key" }).success
+    ).toBe(false);
   });
 
   // An empty key is the value where this rule and `dispatch_search`'s differ: a search takes `""`

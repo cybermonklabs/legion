@@ -463,7 +463,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
+  const stateUnavailableForScope =
+    state.isError &&
+    state.error instanceof ApiError &&
+    state.error.status === 403 &&
+    state.error.code === "OAUTH_SCOPE_REQUIRED";
+  if (issue.isError || (state.isError && !stateUnavailableForScope)) {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
       <section>

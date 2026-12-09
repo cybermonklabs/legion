@@ -26,7 +26,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells("phone thread · another tab, then back")
   ),
   ...answers(
-    "IssueDetail | ConversationTab | early return | if (issue.isError || state.isError) return …",
+    "IssueDetail | ConversationTab | early return | if (issue.isError || (state.isError && !stateUnavailableForScope)) return …",
     { reason: REASONS[1] }
   ),
   ...answers(
