@@ -112,6 +112,8 @@ Each captured row records the site its flow names and every catalog variant it c
 It checks decision atomicity with a deferred COMMIT failure.
 Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
+Each writer control, patch or seed, runs the head's whole writer scenario: every head property, and a seed's `seed-fault-observed` too.
+Its declared properties judge the result and select no flow.
 The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
 Two more mutants and a seed hold the comparison itself.
 `writer-variant-extra-key.patch` adds a key to every `request.created` detail under its unchanged variants and must fail `writer-compatibility`.
@@ -476,7 +478,7 @@ Each child of `export` and `reader-resources` has a 30-minute hang guard, and ea
 In CI each of `export`, `export-large` and `reader-resources` runs in a leg of `broker-multiprocess` of its own, beside the `core` leg that runs the other modes, and builds with `--checks` for its own check.
 
 Head runs every required property of its mode.
-A control runs its declared fail/pass properties through the same driver.
+A control runs through the same driver: a `writer` control runs every head property, and a control of any other mode only its declared fail/pass properties.
 A completed causal assertion failure still records `scenario-complete`.
 A patch or an assertion-fail seed is caught when each must-fail property fails, each must-pass property passes and its test fails.
 A handled-fault seed is caught when each must-pass property passes and its test passes; a handling property that fails after its fault was observed fails the check.
