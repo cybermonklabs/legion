@@ -32,7 +32,7 @@ import (
 // on every migration it runs; a migration that needs another bound sets its own with SET LOCAL
 // lock_timeout, which lasts until its statements have run. Exec then sets LockTimeout again (Pin)
 // for the runner's own statements after them, such as its insert of the migration's version.
-const LockTimeout = 5 * time.Second
+const LockTimeout = 6 * time.Second
 
 // FirstLockTimeout bounds the runner's SHARE UPDATE EXCLUSIVE first lock on each existing table a
 // transactional migration locks in a mode an autovacuum blocks (firstLockTables), which

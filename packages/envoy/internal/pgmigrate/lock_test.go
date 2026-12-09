@@ -43,11 +43,11 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
-	if got := zero.timeout(); got != LockTimeout || LockTimeout != 5*time.Second {
-		t.Errorf("the zero Locking's timeout is %v and LockTimeout is %v, want both 5s", got, LockTimeout)
+	if got := zero.timeout(); got != LockTimeout || LockTimeout != 6*time.Second {
+		t.Errorf("the zero Locking's timeout is %v and LockTimeout is %v, want both 6s", got, LockTimeout)
 	}
-	if got := zero.timeoutSetting(); got != "5000ms" {
-		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
+	if got := zero.timeoutSetting(); got != "6000ms" {
+		t.Errorf("the zero Locking's lock_timeout setting is %q, want 6000ms", got)
 	}
 	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
 		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
@@ -65,15 +65,15 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
 	}
 	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
-		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 5000ms", name, settings)
+		if !slices.Contains(settings, setting{"lock_timeout", "6000ms"}) {
+			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 6000ms", name, settings)
 		}
 	}
 	if got := zero.clock(); got != clock.Real() {
 		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
 	}
-	if got := watchInterval(zero.timeout()); got != 200*time.Millisecond {
-		t.Errorf("the zero Locking's watch reads every %v, want 200ms", got)
+	if got := watchInterval(zero.timeout()); got != 240*time.Millisecond {
+		t.Errorf("the zero Locking's watch reads every %v, want 240ms", got)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	own := Locking{Timeout: 500 * time.Millisecond, Clock: fake}
@@ -87,8 +87,8 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 		t.Errorf("a Locking of 500ms has the index build lock_timeout setting %q, want 300000ms: its Timeout does not shorten the build's", got)
 	}
 	build := Locking{IndexBuildTimeout: 400 * time.Millisecond}
-	if got := build.indexBuildTimeoutSetting(); got != "400ms" || build.timeoutSetting() != "5000ms" {
-		t.Errorf("a Locking of IndexBuildTimeout 400ms has the index build lock_timeout setting %q and the lock_timeout setting %q, want 400ms and 5000ms", got, build.timeoutSetting())
+	if got := build.indexBuildTimeoutSetting(); got != "400ms" || build.timeoutSetting() != "6000ms" {
+		t.Errorf("a Locking of IndexBuildTimeout 400ms has the index build lock_timeout setting %q and the lock_timeout setting %q, want 400ms and 6000ms", got, build.timeoutSetting())
 	}
 	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
 		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
@@ -402,7 +402,7 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 	}{
 		{"a Locking of 300 ms", Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "5min"},
 		{"a Locking of 300 ms and an index build timeout of 400 ms", Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 400 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}, "300ms", "400ms"},
-		{"the zero Locking", Locking{}, "5s", "5min"},
+		{"the zero Locking", Locking{}, "6s", "5min"},
 	} {
 		t.Run("Exec under "+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -557,8 +557,8 @@ func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
 		locking Locking
 		want    string
 	}{
-		{Locking{Timeout: 300 * time.Millisecond}, "300ms"}, {Locking{}, "5s"}, {Locking{Timeout: time.Millisecond}, "1ms"},
-		{Locking{IndexBuildTimeout: 300 * time.Millisecond}, "5s"},
+		{Locking{Timeout: 300 * time.Millisecond}, "300ms"}, {Locking{}, "6s"}, {Locking{Timeout: time.Millisecond}, "1ms"},
+		{Locking{IndexBuildTimeout: 300 * time.Millisecond}, "6s"},
 		// A bound that Postgres cannot take has no lock_timeout to run under: want is empty.
 		{Locking{Timeout: 500 * time.Microsecond}, ""}, {Locking{Timeout: 10 * time.Nanosecond}, ""},
 		{Locking{Timeout: -time.Nanosecond}, ""}, {Locking{Timeout: 1500 * time.Microsecond}, ""},
@@ -620,7 +620,7 @@ func TestTheZeroLockingsTimeoutErrorNamesFiveSeconds(t *testing.T) {
 	if timedOut.Timeout != LockTimeout {
 		t.Errorf("the error's Timeout is %v, want LockTimeout, %v", timedOut.Timeout, LockTimeout)
 	}
-	if want := "(5s unless the migration sets its own)"; !strings.Contains(err.Error(), want) {
+	if want := "(6s unless the migration sets its own)"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q does not name production's timeout as %q", err, want)
 	}
 }
