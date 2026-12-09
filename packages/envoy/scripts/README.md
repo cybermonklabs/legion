@@ -1471,6 +1471,10 @@ Use a private environment for a URL that contains a password, never a command ar
 Never use a sessions database.
 The test's transparent database-wire observer requires a literal loopback IP and explicit `sslmode=disable`; it refuses a remote connection rather than downgrading its TLS.
 It forwards authentication privately and retains no password, parameter body or backend cancellation key.
+It forwards a valid PostgreSQL CancelRequest unchanged on its separate one-packet connection and relays the backend's close without counting a request-row execution or transition.
+`TestHeldDatabaseObserverCancelsInFlightStatement` uses `testdb.DatabaseOn` on `LEGION_TEST_PG_DSN` to make an empty disposable database, then waits for the target backend's row-lock wait through `pg_blocking_pids`.
+The real pgx cancellation must traverse the observer, return PostgreSQL `query_canceled` on that exact backend and leave it usable for the next request-row execution.
+This regression is separate from `caller_cancelled`, which cancels the HTTP caller after its initial SQL read has completed.
 The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
 
 From the candidate's `packages/envoy`, with those inputs exported and `OUT` an absolute scratch output directory:
