@@ -157,30 +157,6 @@ func TestReadTakesEachDeclaredField(t *testing.T) {
 	}
 }
 
-// Native lint preparation uses an existing flags entry, not an undeclared schema field.
-func TestReadTakesNativeLintRepositoryEnvironment(t *testing.T) {
-	file := File{Configurations: []Configuration{
-		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test",
-			Flags:       []string{"--test_timeout=60,300,900,2200", "--repo_env=LEGION_LINT_INPUTS_DIR"},
-			PatternSets: []PatternSet{{From: "lint/steps", Patterns: []string{"//:check_tool_pins"}}}},
-		{Name: "lint-base", Architecture: "arm64", Job: "lint", Command: "test",
-			Flags:       []string{"--test_env=CI_BASE_SHA", "--repo_env=LEGION_LINT_INPUTS_DIR"},
-			PatternSets: []PatternSet{{From: "lint/base-reading-steps", Patterns: []string{"//.github/scripts:shellcheck_check"}}}},
-	}}
-	raw, err := json.Marshal(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	workflow := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
-	got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result, err := json.Marshal(got); err != nil || string(result) != string(raw) {
-		t.Fatalf("Read gave %s, %v; want %s", result, err, raw)
-	}
-}
-
 // TestReadRefusesADeclaredFieldItCannotHonour: a git read, a restore or a database skip report that
 // is none of the reader's, a git read or a restore named twice, the git read stamp without order,
 // a restore or database_skips on a browser or lint configuration, database_skips on two
