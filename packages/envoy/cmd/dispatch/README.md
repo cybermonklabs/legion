@@ -2761,9 +2761,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
   A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
   It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 16, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13 or 14 does.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 16, so it refuses a write that adds `ci_repo` to a document that does not already hold it, as a build of version 14 does.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
+  This build reads and creates `check`'s `ci_repo`, which version 14 reads and version 16 creates.
+  A build of version 14 or 15 refuses a write that adds `ci_repo` to a document that does not already hold it.
+  This build reads the typed block `plan_role` from version 13 and creates it from version 17, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13, 14 or 15 does.
+  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16, and manifest version 16, which creates `ci_repo`, moved that of `plan_role` from 16 to 17 (The type migrations of the block schema, below).
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -6478,15 +6479,21 @@ Migration `20261201075933` requires `20261129151022` to be applied first.
 It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute nodes, read from version 13 and created from version 14, and moves every block type from 12 to 13, writing on each type node the attributes `20261129151022` left on it but the version.
 It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
 It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
-`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635` and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the three are the pending type migrations: the census at a one-byte table limit must judge all three and admit each for bounded writes, and the store they leave must build the file's schema.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635` and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where the three are the pending type migrations: the census at a one-byte table limit must judge all three and admit each for bounded writes, the runner then applies `20261205050631` after them, and the store they leave must build the file's schema.
 Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the versions: it moves every block type from 13 to 14, writing on each type node the attributes `20261201075933` left on it but the version.
 It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
 It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
-Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
+Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declared at the time, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
 Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
+Migration `20261205050631` requires `20261201193844` and `20261203111020` to be applied first, for the order of the versions: it moves every block type from 15 to 16, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes those two left on it but the values it moves, in the same bounded shape, so `ask` keeps the `waits_on_person: true` that `20261203111020` added.
+Version 16 makes `check`'s `ci_repo` creatable, so it leaves the `check/ci_repo` attribute node as `20261201193844` left it, read from version 14 and created from version 16, and it leaves the `decision` group at the `creatable_since` 15 that `20261201193844` left it at.
+It moves `creatable_since` from 16 to 17 on `plan_role`, and leaves its `since` as it was, so a build at version 16 does not create it, by the same rule: this change does not write it.
+Apply the prerequisite release described in the `appliedBeforeLaterMigrations` comment in `supertag_nodes_test.go` before this release.
+That comment holds the release inventory and census reasoning.
+`deploySteps` computes the deployment steps that `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` exercises.
 
 ### The view over the store
 
@@ -11236,7 +11243,7 @@ Each item below names a status and code, then its meaning.
   Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
   an edit elsewhere in a document never meets another writer's block.
   A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-  This build creates no `ci_repo`, which block schema version 16 creates, so it holds the rules of `ci_repo` in a document that already holds one.
+  This build creates `ci_repo`, which block schema version 16 creates, so it holds the rules of `ci_repo` for every check block a write adds or changes, in a document that held none as in one that already holds one.
   A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`

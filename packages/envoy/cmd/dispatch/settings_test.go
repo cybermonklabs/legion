@@ -720,32 +720,31 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
-// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// plan_role, which its manifest stages for the next version, into a document that holds none,
+// unless DISPATCH_TEST_CREATE_STAGED=1: without it, it is refused as an element the build reads
+// but cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting
+// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
-// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
-// when but the default before_merge, and a negative control), so the setting alone decides the
-// answer. It moves to the next staged element at the version that makes them creatable. The hook
-// on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
-// creates the decision block and plan_task's merges, so each process, with the setting or without
-// it, takes a document that puts a decision, and a plan that puts merges, into a document that
-// holds none.
+// manifest stages now that stand in a document by themselves: plan_role, the one element it
+// stages. It moves to the next staged element at the version that makes it creatable. The hook on
+// a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
+// creates the decision block, plan_task's merges and check's ci_repo, so each process, with the
+// setting or without it, takes a document that puts a decision, a plan that puts merges, and a
+// document that puts a check block carrying ci_repo, into a document that holds none. The check
+// keeps the rules of a check CI proves (ci_check set, no run, no when but the default before_merge,
+// and a negative control), so the schema alone decides its answer.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	staged := []struct{ element, name, content string }{
 		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
-		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+		{"a check block carrying ci_repo", "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 	}
 	for _, run := range []struct {
 		env     map[string]string

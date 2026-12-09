@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+    The block schema is version 16 (above version 15), and `GET /api/v1/schema/blocks`
+    serves it. This release creates the `check` type's `ci_repo`, which version 14 reads and
+    version 16 creates: a write that adds `ci_repo` to a document that does not already hold it
+    is taken, where a release at version 14 or 15 refuses it with
+    `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`.
+    It holds the two rules of `ci_repo` for every check block a write adds or changes: a write
+    that leaves a check holding `ci_repo` with no `ci_check`, or a `ci_repo` that is not one
+    `owner/repo`, is refused `400 INVALID_CI_CHECK` with `check <id> (ci_repo "<value>"): <rule>`
+    and stores nothing.
+    The raise of the version also moves the `plan_role` block from being created from version 16
+    to being created from version 17, since this change does not write it, so this release creates
+    no `plan_role` either; it reads it as the release before does. Store migration
+    `20261205050631_graph_supertags_check_ci_repo_creatable` moves every block type from 15 to 16
+    and `plan_role`'s `creatable_since` from 16 to 17, keeps `waits_on_person: true` on `ask`, and
+    leaves the `check/ci_repo` attribute node and the nodes of `decision`, `reading`, `decision`'s
+    attributes and `ask`'s `shaped` as they are; it runs after
+    `20261201193844_graph_supertags_version_15`, which moves every block type to 15, and
+    `20261203111020_graph_supertags_ask_waits_on_person`, which marks `ask` as waiting on a person.
+
+    Before this release, apply the prerequisite release described in the
+    `appliedBeforeLaterMigrations` comment in `cmd/dispatch/supertag_nodes_test.go`;
+    that comment holds the release inventory and census reasoning.
+time: 2026-12-05T05:06:31Z
+custom:
+    Issue: INFRA-7087

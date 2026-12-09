@@ -427,33 +427,27 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	requireCheckMember(t, checks, "c1", "ci_repo", "")
 }
 
-// This build reads ci_repo and creates it only from the next version, so a write that puts one
-// into a document that holds none is refused as markdown it cannot write yet, and nothing is
-// stored. A document the next release's build wrote ci_repo into stays editable here: an edit
-// elsewhere is written and the check keeps its ci_repo. This build holds the rules of ci_repo in
-// such a document: a retype that takes the check's ci_check away and a replacement that makes its
-// ci_repo no repository are each refused 400 INVALID_CI_CHECK naming the block and its ci_repo,
-// and nothing of them is stored.
+// This build creates ci_repo, read from version 14 and created from version 16, so under its own
+// manifest a replacement that puts one into a document that holds none is taken. The document that
+// then holds it stays editable: an edit elsewhere is written and the check keeps its ci_repo. This
+// build holds the rules of ci_repo in such a document: a retype that takes the check's ci_check
+// away and a replacement that makes its ci_repo no repository are each refused 400
+// INVALID_CI_CHECK naming the block and its ci_repo, and nothing of them is stored.
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CIT", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Intro.\n\n"+ciCheckBlock("c1", ciCheckKept))
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
+	if strings.Contains(before, "ci_repo=") {
+		t.Fatalf("verification.md = %q, want a document that holds no ci_repo", before)
+	}
 	withRepo := before + "\n" + ciCheckBlock("c2", ciCheckKept+" "+ciRepoWidgets)
 
-	requireMarkdownRefused(t, uploadVerification(t, handler, issue.Key, withRepo), "a replacement adding ci_repo to a document that holds none",
-		`this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`)
-	if after := documentMarkdown(t, handler, id); after != before {
-		t.Fatalf("verification.md after the refused replacement = %q, want %q unchanged", after, before)
-	}
-
-	restore := useTheNextReleasesManifest(t)
 	if response := uploadVerification(t, handler, issue.Key, withRepo); response.Code != http.StatusCreated {
-		t.Fatalf("the next release's build adding ci_repo: status=%d body=%s, want 201", response.Code, response.Body.String())
+		t.Fatalf("this build adding ci_repo to a document that holds none: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
-	restore()
 
 	if response := applyOp(t, handler, id, map[string]any{"op": "replace", "find": "Intro.", "with": "Introduction."}); response.Code != http.StatusOK {
 		t.Fatalf("an edit beside the check carrying ci_repo: status=%d body=%s, want 200", response.Code, response.Body.String())

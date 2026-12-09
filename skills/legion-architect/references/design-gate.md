@@ -41,6 +41,11 @@ A `run` that names tests names specific tests or files; a whole suite is the CI 
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 
+5. On an issue with pull requests in more than one repository, write beside `ci_check` the `ci_repo` that names, as `owner/repo`, the repository whose CI runs the job.
+   Dispatch reads a check carrying `ci_repo` at the heads of the issue's pull requests in that repository alone.
+   Without it, Dispatch reads the check at the heads of every repository, and at a head whose repository has no job of that name the check reads `absent`, so its pass never stands.
+   `ci_repo` goes only beside `ci_check`.
+
 ## Which steps are gated
 
 The `Design gate steps` sentence of your `Legion addressing` line names the gated steps, or `none`.
