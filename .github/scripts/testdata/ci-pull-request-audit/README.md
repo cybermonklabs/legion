@@ -19,6 +19,9 @@ files hold the answer of the read that succeeded. After the capture each JSON fi
 `node_modules/.bin/biome format --write <file>` (Biome 2.5.15), as the lint job's whole-tree Biome
 check requires; formatting changes no value.
 
+The listing under `listing/` is a later, unformatted capture.
+The `files.includes` exclusion in `biome.json` keeps its bytes unchanged.
+
 ## Captured
 
 - `pulls/<n>.json`, for 7347 and 7357:
@@ -71,10 +74,32 @@ check requires; formatting changes no value.
     --jq '.[] | {id, ref, before, after, timestamp, activity_type, actor: .actor.login}' | jq -s . > activity/<n>.json
   ```
 
+- `listing/ci-audit-run-list.json`, the complete response page for one head:
+
+  ```bash
+  gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&head_sha=b44953014a0b38d19166125b14277a0971af98e5&per_page=100'
+  ```
+
+  Its SHA-256 is `e2e4e2454be2636cbffcc9fd04db6308aacea7c9138d2b645e3f1a2fee111273`; its size is 13,735 bytes.
+  Its `total_count` and distinct run count both equal 1.
+  The file is copied byte for byte from the captured response, not formatted or reduced to the fields the audit reads.
+  Its source artifact is `dispatch://INFRA-7843/artifact/ci-audit-run-list-e2e4e245-json`.
+
 ## Hand-made
 
 - `meta.json`, the window the recount judges: `cybermonklabs/legion` from 2026-12-06T00:00:00Z to
   2026-12-06T05:00:00Z, which holds the seven runs above and no other run of the two pull requests.
+
+- The harness's `derived-stage-*`, `derived-window-*` and `derived-branch-*` cases are derived, not captured.
+  They copy the listing's response envelope and run shape, then substitute the built-in `Case` builder's pull requests, branches, heads, timestamps, attempts, jobs and logs.
+  The mismatch responses advertise more runs than their distinct rows.
+  The cap responses contain 1,000 distinct rows, with complete child responses, refused child responses or an indivisible second as the case requires.
+  The duplicate-page responses repeat a page while advertising a second distinct run.
+  The boundary responses place runs on the split and window boundaries.
+  Initial-window fillers have no resolved pull request; branch-history fillers ended before the measurement window and need no attempt reads.
+  A complete split must expose the omitted run's failed cancel step, not merely satisfy a row-count assertion.
+  The stand-in applies the requested `created` bounds inclusively, as GitHub does, and records each route, its bounds and the response it served.
+  Stage cases refuse a selected GET or remove one saved input, then judge both the live result and its saved answers through the existing CLI.
 
 ## What the recount of these files shows
 

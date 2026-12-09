@@ -39,6 +39,7 @@
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!.github/scripts/testdata/go-cpu",
+      "!!.github/scripts/testdata/ci-pull-request-audit/listing",
       "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/cmd/bazel-tags/testdata",
       "!!tools/bazelci/testdata",
