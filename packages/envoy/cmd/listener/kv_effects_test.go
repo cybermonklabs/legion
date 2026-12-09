@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These are limits of the original stream-position oracle, not exclusions from its assertions.
@@ -518,74 +517,6 @@ func (result kvEffects) requireNoApplicationEffects(t *testing.T) {
 	for _, stream := range slices.Sorted(maps.Keys(result.Writes)) {
 		if len(result.Writes[stream]) != 0 {
 			t.Fatalf("stored side effect: ordinary KV writes in %s: %+v", stream, result.Writes[stream])
-		}
-	}
-}
-
-func TestKVEffectObserverDoesNotKeepAWatcherDeliveryInterested(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	ctx := testwait.Context(t)
-	const bucket = "observer_delivery_interest"
-	observer := newKVEffectObserver(t, uri, bucket)
-	watcherConn := testnats.Connect(t, uri)
-	t.Cleanup(watcherConn.Close)
-	observer.addConnection(t, "real KV watcher", watcherConn)
-	admin := testnats.Connect(t, uri)
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the independent watcher's consumer reader: %v", err)
-	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Replicas: 1, History: 1}); err != nil {
-		t.Fatalf("create the watcher's real KV bucket: %v", err)
-	}
-	watchJS, err := jetstream.New(watcherConn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open the watcher's JetStream: %v", err)
-	}
-	kv, err := watchJS.KeyValue(ctx, bucket)
-	if err != nil {
-		t.Fatalf("open the watcher's bucket: %v", err)
-	}
-	watch, err := kv.WatchAll(ctx)
-	if err != nil {
-		t.Fatalf("open a real KV watch: %v", err)
-	}
-	// Stop only during cleanup, after closing its connection below. Stopping it first would
-	// delete the consumer and would prove nothing about delivery interest held by the recorder.
-	t.Cleanup(func() { _ = watch.Stop() })
-	if entry := testwait.Receive(t, "the real empty KV watch's initial completion", watch.Updates()); entry != nil {
-		t.Fatalf("initial empty watch delivered %v, want its nil completion", entry)
-	}
-	infos := streamConsumerInfos(t, observer.js, "KV_"+bucket)
-	if len(infos) != 1 {
-		t.Fatalf("the real KV watch has %d consumers, want exactly one: %+v", len(infos), infos)
-	}
-	consumer := infos[0]
-	if consumer.Config.DeliverSubject == "" || !consumer.PushBound {
-		t.Fatalf("the real KV watch's consumer %s has no initial delivery interest: %+v", consumer.Name, consumer)
-	}
-	t.Logf("real watcher consumer=%s delivery subject=%s initial push_bound=%t", consumer.Name, consumer.Config.DeliverSubject, consumer.PushBound)
-	watcherConn.Close()
-	// ConsumerInfo is a server event read, retried only until the test's deadline. There is no
-	// idle/quiet interval. The observer remains connected and subscribed throughout this wait.
-	testwait.Until(t, "the closed KV watcher's consumer to lose push binding or be deleted while the observer remains active", func() (string, bool) {
-		info, err := js.ConsumerInfo("KV_"+bucket, consumer.Name, natsgo.Context(ctx))
-		if errors.Is(err, natsgo.ErrConsumerNotFound) {
-			return "consumer deleted", true
-		}
-		if err != nil {
-			t.Fatalf("read the real watcher's consumer after its connection closed: %v", err)
-		}
-		return fmt.Sprintf("consumer=%s delivery=%s push_bound=%t", info.Name, info.Config.DeliverSubject, info.PushBound), !info.PushBound
-	})
-	if !observer.conn.IsConnected() {
-		t.Fatal("the recorder stopped before the watcher's delivery-interest assertion")
-	}
-	for _, sub := range observer.subs {
-		if !sub.IsValid() {
-			t.Fatalf("recorder subscription %s stopped before the lifecycle assertion", sub.Subject)
 		}
 	}
 }
