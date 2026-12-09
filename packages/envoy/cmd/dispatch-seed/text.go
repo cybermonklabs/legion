@@ -263,15 +263,55 @@ func (p *seedPlan) itemBody(random *rand.Rand, blocks int, mention string, bytes
 	return builder.String()
 }
 
-// askQuestion is an ask's question, with its mention when it writes one. The question is a part
-// of the ask (refs.AskParts), so a mention it carries is a row of `refs` and a row of
+// askCitations is the references each ask's question writes, by the ask's index in the plan. An
+// expert-press question its own ask indexes takes its share of AskMentions as that many distinct
+// targets, as expertPressDocumentMentions fills a document's, so the profile's count of ask
+// references is exact at every scale: a share of two is two references, which one citation would
+// lose. A question a document block holds belongs to its document (refs.AskIndexedText), so it
+// shares in no ask budget and keeps the one citation the plain allocation gives it, which the
+// one-source reading is read against. Every other profile gives an ask at most one citation.
+func (p *seedPlan) askCitations() [][]string {
+	s := p.sizes
+	citations := make([][]string, len(p.asks))
+	standalone := 0
+	if s.expertPress {
+		for _, ask := range p.asks {
+			if ask.BlockDoc < 0 {
+				standalone++
+			}
+		}
+	}
+	position := 0
+	for index, ask := range p.asks {
+		if !s.expertPress || ask.BlockDoc >= 0 {
+			if share(index, len(p.asks), s.AskMentions) > 0 {
+				citations[index] = []string{p.mentionText(index%len(mentionKinds), index)}
+			}
+			continue
+		}
+		distinct := share(position, standalone, s.AskMentions)
+		position++
+		for slot := 0; len(citations[index]) < distinct; slot++ {
+			target := p.mentionText((index+slot)%len(mentionKinds), index+slot/len(mentionKinds))
+			// documentReference gives one spelling per document and block; the other kinds use
+			// full ids, so equal spellings here are precisely the collisions to skip.
+			if !slices.Contains(citations[index], target) {
+				citations[index] = append(citations[index], target)
+			}
+		}
+	}
+	return citations
+}
+
+// askQuestion is an ask's question, opening with the citations it writes. The question is a part
+// of the ask (refs.AskParts), so a citation it carries is a row of `refs` and a row of
 // `ask_block_refs`: the 100,000 mentions of `refs` are twice the 50,000 rows the three block
 // mention tables of the documents, the comments and the messages hold, and the parts of the asks
 // hold their own beside them.
-func (p *seedPlan) askQuestion(random *rand.Rand, mention string, bytes int) string {
+func (p *seedPlan) askQuestion(random *rand.Rand, citations []string, bytes int) string {
 	var builder strings.Builder
-	if mention != "" {
-		builder.WriteString(mention)
+	for _, citation := range citations {
+		builder.WriteString(citation)
 		builder.WriteByte(' ')
 	}
 	p.vocabulary.paragraph(&builder, random, bytes)
