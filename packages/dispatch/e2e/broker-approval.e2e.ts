@@ -552,12 +552,15 @@ pendingProcessTest(
       const currentOnce = await settles(() => expect(current).toHaveCount(1));
       // Measure the settled tuple even when it is wrong, so a control records FAIL
       // rather than timing out before its terminal event.
-      const approvalCounts = await settledValue("the signed-in approval page's counts", async () => ({
-        buttons: await buttons.count(),
-        eligible: await eligibleButtons.count(),
-        unshown: await unshown.count(),
-        current: await current.count(),
-      }));
+      const approvalCounts = await settledValue(
+        "the signed-in approval page's counts",
+        async () => ({
+          buttons: await buttons.count(),
+          eligible: await eligibleButtons.count(),
+          unshown: await unshown.count(),
+          current: await current.count(),
+        })
+      );
       record(
         "approval/100-151-current-once",
         buttonCount &&
