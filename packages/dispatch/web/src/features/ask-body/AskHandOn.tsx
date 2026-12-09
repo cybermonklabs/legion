@@ -49,6 +49,9 @@ function askCardReadKeys(client: QueryClient, ask: Ask): QueryKey[] {
 }
 
 /** Promotes existing exact ask-source fetches and returns this opening's uncertainty check.
+ * A source is uncertain at opening or at the pick where a read of it is out, or where a refresh
+ * of it is owed (`isInvalidated`) that no fetch has paid yet, such as one the refresh scheduler
+ * holds back for its interval.
  * Query identity and success counts also catch a later answer before its observer renders,
  * including a replaced query whose count restarted. No clock comparison is needed. */
 export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolean {
@@ -56,7 +59,9 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
   let uncertain = false;
   const sources = askCardReadKeys(client, ask).map((queryKey) => {
     const query = cache.find({ exact: true, queryKey });
-    if (query !== undefined && query.state.fetchStatus !== "idle") uncertain = true;
+    if (query !== undefined && (query.state.fetchStatus !== "idle" || query.state.isInvalidated)) {
+      uncertain = true;
+    }
     promoteFetchOutOf(client, queryKey);
     return { dataUpdateCount: query?.state.dataUpdateCount, query, queryKey };
   });
@@ -69,7 +74,9 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
     }
     for (const key of askCardReadKeys(client, ask)) {
       const state = client.getQueryState(key);
-      if (state !== undefined && state.fetchStatus !== "idle") uncertain = true;
+      if (state !== undefined && (state.fetchStatus !== "idle" || state.isInvalidated)) {
+        uncertain = true;
+      }
       promoteFetchOutOf(client, key);
     }
     return uncertain;
@@ -86,9 +93,10 @@ export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolea
  * `MultiSelect` opens its people list, and typing narrows it.
  * Picking somebody else hands the ask on in one step.
  * Picking the marked person writes nothing when the sources are unchanged since opening and
- * no ask read was out at opening or is out at the pick.
- * An unanswered read or a source answer or replacement during the opening permits an explicit
- * same-person hand-on, even before the card renders the answer. Closing ends that uncertainty.
+ * no ask read was out, and no refresh of one was owed unfetched, at opening or at the pick.
+ * An unanswered read, an owed refresh not yet fetched, or a source answer or replacement during
+ * the opening permits an explicit same-person hand-on, even before the card renders the answer.
+ * Closing ends that opening's uncertainty; the next opening judges the sources afresh.
  * `usersQuery` reads everyone who has signed in when the reader first reaches for the control and keeps them for the session.
  * The Inbox row's `issue.assignee` is offered first, since handing the ask back empties its stored target and lets it follow the issue.
  * Other surfaces pass null for `assignee`, so that person appears under their own login instead.
