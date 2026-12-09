@@ -1,8 +1,9 @@
 """The repository rule of the Ubuntu and PostgreSQL packages a test runs: deb_package.
 
 deb_package: the packages of one entry of packages.lock.json for the host's machine, each a .deb
-  fetched by its address in snapshot.ubuntu.com's dated snapshot of Ubuntu 24.04 (or the pool of
-  apt.postgresql.org, whose archive host serves the same file once the pool drops it) and held to
+  fetched by its address in snapshot.ubuntu.com's dated snapshot of Ubuntu 24.04, then the same
+  file of the Ubuntu pool while that version stays there (or the pool of apt.postgresql.org, whose
+  archive host serves the same file once the pool drops it), and held to
   its sha256, which Bazel's repository cache, and the bucket's remote downloader where a run names
   one, serve before any network source. Each package's data is unpacked into one tree under
   root/, as dpkg would place it under /, and nothing a package's maintainer scripts do is run.
