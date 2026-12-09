@@ -11,31 +11,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// RendererVersion numbers this build's document rendering (Render, RenderWithBlockOffsets) and
-// its read token (EncodeTokenJSON), so a change to either raises it. The current-text reader
-// (docs' TextWithToken) reuses a stored rendering only while its renderer version matches.
-// Otherwise it answers this build's rendering, which the room may already cache. This stamp does
-// not rewrite numbered historical versions.
-// The golden testdata/renderer-version.json holds this number, the corpus rendering hash and the
-// corpus token hash. TestRendererVersionGoldenHoldsTheCorpus checks all three.
-// The number moves when a document whose own text did not change renders differently, whether or
-// not the corpus holds that document. A change to the parser can make one render differently: the
-// writer keeps a run's spelling only where the run reads back as written (inlineWithEscapes), so a
-// parser change that moves what a run reads back as moves what the renderer writes of it. The
-// number stays where it is when the corpus only gained or lost a document, which moves the hashes
-// through that document alone and changes nothing a stored rendering holds.
+// RendererVersion numbers what this build writes of a document: its rendering (Render,
+// RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
+// rendering is served in place of rendering the document again only while the version that stored
+// it was written by a build standing at this number (docs' TextWithToken), so a change to either
+// raises it and every stored rendering made before it is rendered again. The stamp does not
+// rewrite numbered historical versions. The golden testdata/renderer-version.json holds it beside
+// a hash of the corpus's renderings and one of the corpus's document tokens, and
+// TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
+// A hash also moves when the corpus itself gains or loses a document, which changes nothing a
+// stored rendering holds: that writes the new hash and leaves this number where it is. Only a
+// change to what the renderer writes of a document raises it, whether or not the corpus holds such
+// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
+// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
+// reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 6 writes a carriage return as `&#13;` in a text node outside code, in a link or image
+// title and in an image alt, where earlier versions wrote the character, which a reader that
+// normalizes line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\`
+// right before a carriage return in text, right before any control character in a destination and
+// right before white space in a footnote label, each written as a reference, so that the backslash
+// does not escape the reference's `&`.
+//
+// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
+// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
+// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
+// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
+// rendering stamped 4 can hold either.
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-//
-// Version 5 writes a carriage return as `&#13;` in a text node outside code, in a link or image
-// title and in an image alt, where version 4 wrote the character, which a reader that normalizes
-// line endings (LineFeeds) reads as a line feed. It writes a literal backslash as `\\` right before
-// a carriage return in text, right before any control character in a destination and right before
-// white space in a footnote label, each written as a reference, so that the backslash does not
-// escape the reference's `&`.
-const RendererVersion = 5
+const RendererVersion = 6
 
 type renderer struct {
 	b                bytes.Buffer
