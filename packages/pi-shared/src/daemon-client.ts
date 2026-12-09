@@ -14,6 +14,8 @@ import {
   LegionDefectWithdrawResponse,
   LegionEmptyResponse,
   LegionErrorResponse,
+  LegionForceStartRequest,
+  LegionForceStartResponse,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -375,6 +377,21 @@ export interface LegionDaemonClient {
   readonly taskStop: (
     input: z.input<typeof LegionTaskStopRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** Force start of `issue` (`POST /legion/v1/issues/{key}/force-start`): the daemon applies the
+   * start a person already authorized in Dispatch, named by that request's id, and nothing the
+   * call asserts beside the id authorizes a start. The answer is the daemon's decision for that
+   * request, `started` with the generation it started or `refused` with the code and sentence of
+   * the prerequisite that failed, and the same request asked again answers the same decision. An
+   * answer that names another request or another issue answers no call of this client, and is
+   * refused as a contract error. A transport failure is the daemon's Failure
+   * (`FORCE_START_READ_FAILED` or `FORCE_START_APPLY_FAILED`, 503), thrown as a
+   * `LegionDaemonApiError` as every refusal is, and never a decision: its outcome is unknown, and
+   * the request is recovered from Dispatch by its id. A `request_id` that is no uuid is refused
+   * before the request goes. */
+  readonly forceStart: (
+    issue: string,
+    input: z.input<typeof LegionForceStartRequest>
+  ) => Promise<z.output<typeof LegionForceStartResponse>>;
 }
 
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
@@ -736,10 +753,13 @@ export function createFailureLogGate(now: () => number): (key: string) => boolea
  * JSON, a missing required field, and a field of a type the schema does not describe. A body that
  * is not JSON is said to be so and no more: the parser's own message quotes the body (Bun's names
  * up to about 200 characters of a bare word), and `LegionDaemonContractError` quotes none of it,
- * while a non-success answer's refusal shows only the body's length (`unreadableBody`). */
+ * while a non-success answer's refusal shows only the body's length (`unreadableBody`).
+ * `mismatch` names what is wrong with a body the schema read, where the answer must also match
+ * the request that asked for it: a body it names a problem in is refused as well. */
 function parseBody<T>(
   schema: z.ZodType<T>,
-  body: string
+  body: string,
+  mismatch?: (value: T) => string | undefined
 ): { readonly value: T } | { readonly problem: string } {
   let json: unknown;
   try {
@@ -749,7 +769,10 @@ function parseBody<T>(
     return { problem: "not JSON" };
   }
   const parsed = schema.safeParse(json);
-  if (parsed.success) return { value: parsed.data };
+  if (parsed.success) {
+    const problem = mismatch?.(parsed.data);
+    return problem === undefined ? { value: parsed.data } : { problem };
+  }
   return {
     problem: parsed.error.issues
       .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
@@ -860,16 +883,19 @@ export function createLegionDaemonClient(
     );
   };
 
+  /** The route's success body, read through `schema` and held to `mismatch` where it is given
+   * (`parseBody`); `statusAlone` is `call`'s. */
   const read = async <T>(
     method: "GET" | "POST",
     path: string,
     schema: z.ZodType<T>,
     body?: object,
     signal?: AbortSignal,
+    mismatch?: (value: T) => string | undefined,
     statusAlone = false
   ): Promise<T> => {
     const { status, text, daemonContract } = await call(method, path, body, signal, statusAlone);
-    const parsed = parseBody(schema, text);
+    const parsed = parseBody(schema, text, mismatch);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
         method,
@@ -883,17 +909,19 @@ export function createLegionDaemonClient(
     return parsed.value;
   };
 
-  /** Parses the request before it leaves the pane, then reads the route's success body. `signal`
-   * aborts the request, its answer's body included; `statusAlone` is `call`'s. */
+  /** Parses the request before it leaves the pane, then reads the route's success body, held to
+   * `mismatch` where it is given (`read`). `signal` aborts the request, its answer's body
+   * included; `statusAlone` is `call`'s. */
   const post = <Input, Output>(
     path: string,
     request: z.ZodType<Input>,
     response: z.ZodType<Output>,
     body: Input,
     signal?: AbortSignal,
+    mismatch?: (value: Output) => string | undefined,
     statusAlone = false
   ): Promise<Output> =>
-    read("POST", path, response, request.parse(body) as object, signal, statusAlone);
+    read("POST", path, response, request.parse(body) as object, signal, mismatch, statusAlone);
 
   /** The claim routes that answer 204 and nothing else. */
   const acknowledge = async (path: string, body: object, signal?: AbortSignal): Promise<void> => {
@@ -963,6 +991,7 @@ export function createLegionDaemonClient(
         LegionModelRequestsResponse,
         input,
         options?.signal,
+        undefined,
         true
       ),
     activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
@@ -1079,5 +1108,25 @@ export function createLegionDaemonClient(
       ),
     taskStop: (input) =>
       post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
+    // async, so a request the contract refuses comes back as a rejected promise, not a throw.
+    // The key goes in the path, encoded as the record read encodes it, and the answer is held to
+    // the request and the issue this call sent.
+    forceStart: async (issue, input) =>
+      post(
+        `/legion/v1/issues/${encodeURIComponent(issue)}/force-start`,
+        LegionForceStartRequest,
+        LegionForceStartResponse,
+        input,
+        undefined,
+        (answer) => {
+          const problems = [
+            ...(answer.request_id === input.request_id
+              ? []
+              : ["request_id: not the request this call sent"]),
+            ...(answer.issue === issue ? [] : ["issue: not the issue this call named"]),
+          ];
+          return problems.length === 0 ? undefined : problems.join("; ");
+        }
+      ),
   };
 }

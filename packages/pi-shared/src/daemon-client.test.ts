@@ -739,6 +739,153 @@ test("a workflow refusal surfaces its stable code and message", async () => {
   });
 });
 
+/** The Dispatch request the daemon's Force start golden answers (`force-start.json`). */
+const FORCE_START_REQUEST = "b812db76-195c-432d-a076-389a9ce25b14";
+
+/** A client whose daemon answers every request with `body` at `status`, and the requests it was
+ * sent. */
+function forceStarting(
+  body: unknown,
+  status = 200
+): {
+  readonly client: LegionDaemonClient;
+  readonly requests: Recorded[];
+} {
+  const { fetch, requests } = daemon(() => Response.json(body, { status }));
+  return {
+    client: createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch }),
+    requests,
+  };
+}
+
+// Force start sends the id of a request a person authorized in Dispatch and nothing else, on the
+// issue's own route, and reads the daemon's decision as its golden wrote it: started, at the
+// generation the run started.
+test("forceStart posts the authorized request's id on the issue's route and reads the started decision", async () => {
+  const { client, requests } = forceStarting(daemonFixture("force-start.json"));
+
+  const answer = await client.forceStart("LEGION-208", { request_id: FORCE_START_REQUEST });
+  expect(answer).toEqual({
+    request_id: FORCE_START_REQUEST,
+    issue: "LEGION-208",
+    state: "started",
+    generation: 1,
+  });
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      url: "http://daemon.test/legion/v1/issues/LEGION-208/force-start",
+      body: { request_id: FORCE_START_REQUEST },
+    },
+  ]);
+});
+
+// A refused decision is an answer, not a refusal: a 200 whose state is `refused`, with the code
+// and the sentence of the prerequisite that failed and no generation, since no run started.
+test("forceStart reads a refused decision with the prerequisite's code and sentence", async () => {
+  const message = "this run already has permission or started work; Force start is not a resume";
+  const { client } = forceStarting({
+    ...without(daemonFixture("force-start.json"), "generation"),
+    state: "refused",
+    code: "FORCE_START_ALREADY_STARTED",
+    message,
+  });
+
+  const answer = await client.forceStart("LEGION-208", { request_id: FORCE_START_REQUEST });
+  expect(answer).toEqual({
+    request_id: FORCE_START_REQUEST,
+    issue: "LEGION-208",
+    state: "refused",
+    code: "FORCE_START_ALREADY_STARTED",
+    message,
+  });
+});
+
+// The decision is one of two words, which the caller decides by. An answer whose state is
+// neither, such as Dispatch's `pending`, which the daemon never answers, or that carries none, is
+// refused by the path of `state` rather than handed on as a decision.
+test("a Force start answer whose state is no decision, or that has none, is refused by the path of state", async () => {
+  const started = daemonFixture("force-start.json");
+  for (const answer of [{ ...started, state: "pending" }, without(started, "state")]) {
+    const { client } = forceStarting(answer);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, JSON.stringify(answer)).toBeInstanceOf(LegionDaemonContractError);
+    expect((refused as Error).message, JSON.stringify(answer)).toContain(
+      "POST /legion/v1/issues/LEGION-208/force-start answered 200 with a body the daemon API contract does not describe: state: "
+    );
+  }
+});
+
+// The answer is the decision for the request this call sent, on the issue it named: a decision
+// for another request or another issue answers no call of this client. It is refused as a
+// contract error naming the field that differs, and the value the body carries is not quoted.
+test("a Force start answer naming another request or another issue is refused as a contract error naming the field", async () => {
+  const started = daemonFixture("force-start.json");
+  const otherRequest = "0f9c3e27-5d41-4b8a-9e6f-2a7c1d0b3e58";
+  for (const [answer, problem, other] of [
+    [
+      { ...started, request_id: otherRequest },
+      "request_id: not the request this call sent",
+      otherRequest,
+    ],
+    [{ ...started, issue: "LEGION-209" }, "issue: not the issue this call named", "LEGION-209"],
+  ] as const) {
+    const { client } = forceStarting(answer);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, problem).toBeInstanceOf(LegionDaemonContractError);
+    expect((refused as Error).message, problem).toContain(
+      `POST /legion/v1/issues/LEGION-208/force-start answered 200 with a body the daemon API contract does not describe: ${problem}. `
+    );
+    expect((refused as Error).message, problem).not.toContain(other);
+  }
+});
+
+// A transport failure is the daemon's Failure, which says it holds no settled decision: the call
+// throws it with its status, its stable code and its sentence, as every refusal is thrown, and
+// sends nothing again.
+test("a Force start Failure surfaces its status, stable code and sentence, and is no decision", async () => {
+  for (const [code, sentence] of [
+    [
+      "FORCE_START_READ_FAILED",
+      "the authorized request could not be read; no outcome is known; recover the request by its id",
+    ],
+    [
+      "FORCE_START_APPLY_FAILED",
+      "Force start has no settled answer; recover the request by its id",
+    ],
+  ] as const) {
+    const { client, requests } = forceStarting({ code, error: sentence }, 503);
+    const refused = await client
+      .forceStart("LEGION-208", { request_id: FORCE_START_REQUEST })
+      .catch((error: unknown) => error);
+    expect(refused, code).toBeInstanceOf(LegionDaemonApiError);
+    expect(refused, code).toMatchObject({
+      status: 503,
+      code,
+      detail: sentence,
+      refusalShape: true,
+      message: `POST /legion/v1/issues/LEGION-208/force-start failed with 503 ${code}: ${sentence}`,
+    });
+    expect(requests, code).toHaveLength(1);
+  }
+});
+
+// The request names a Dispatch request by its uuid, so an id that is no uuid never leaves the
+// pane: the daemon would refuse it (`FORCE_START_REQUEST_INVALID`).
+test("a Force start whose request_id is no uuid is refused before it goes", async () => {
+  const { client, requests } = forceStarting(daemonFixture("force-start.json"));
+
+  const refused = await client
+    .forceStart("LEGION-208", { request_id: "not-a-uuid" })
+    .catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(z.ZodError);
+  expect(requests).toEqual([]);
+});
+
 // The defect routes: report_defect's and withdraw_defect's requests go on their own routes as the
 // contract shapes them, and each answer is read as the daemon wrote it. No plugin code reads the
 // answer, which the tool hands to its agent whole, so a state word a later daemon adds is read
@@ -1736,9 +1883,8 @@ function once<T>(compute: () => T): () => T {
 // is the rows of `packages/contracts/fixtures/daemon-api/answers.json`, which are the numbered
 // entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
 // per response schema. This census reads the client's source and fails when either side names an
-// answer the other does not, except the answers UNPARSED_ANSWERS names with why no client call
-// parses them. The two sides are joined by route and by nothing else: no mapping of schema to row
-// id is written here, so neither side can be taught to agree with the other.
+// answer the other does not. The two sides are joined by route and by nothing else: no mapping of
+// schema to row id is written here, so neither side can be taught to agree with the other.
 //
 // What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
 // (the state's row its typed settings keys too, which the settings census below reads), and no
@@ -1937,16 +2083,7 @@ const clientSource = once(() => {
 /** The parse sites of the client's source, read once. */
 const clientParseSites = once(() => parseSites(clientSource()));
 
-/** Answers the daemon shapes but this client never parses, with why. The census refuses a stale
- * entry whose answer no longer exists or whose routes the client starts parsing. */
-const UNPARSED_ANSWERS: Record<string, string> = {
-  "force-start":
-    "`legion issue force-start` runs `dispatch force-start`, which calls Dispatch, not the daemon's Force start route.",
-};
-
-/** Compares current client calls with the current routes of the historical answer rows: each
- * answer the client parses that no row holds, each row no parse site parses without a stated
- * reason, and each stale or unexplained exclusion.
+/** Compares current client calls with the current routes of the historical answer rows.
  * A request route recorded at an earlier contract but absent at this build's contract is
  * proven retired. GETs have no request-body record, and route-less refusal rows have no route
  * to retire: absence alone must not drop either. */
@@ -1962,17 +2099,8 @@ function tableMismatches(
       .filter((request) => request.contract === contract)
       .map((request) => normalize(request.route))
   );
-  const wrong: string[] = [];
-  const unparsed = new Set(Object.keys(UNPARSED_ANSWERS));
   const unmatched = new Map<string, AnswerRow[]>();
   for (const answer of answers) {
-    if (unparsed.has(answer.id)) {
-      if (!UNPARSED_ANSWERS[answer.id]?.trim()) {
-        wrong.push(`${answer.id} has no reason for not being parsed`);
-      }
-      unparsed.delete(answer.id);
-      continue;
-    }
     const routes = answer.routes.filter(
       (route) => !known.has(normalize(route)) || current.has(normalize(route))
     );
@@ -1982,9 +2110,7 @@ function tableMismatches(
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }
 
-  for (const id of unparsed) {
-    wrong.push(`${id} is declared unparsed but answers.json has no row for it`);
-  }
+  const wrong: string[] = [];
   for (const answer of clientAnswers(sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
@@ -2006,7 +2132,7 @@ function tableMismatches(
   return wrong;
 }
 
-test("every answer the client parses is a row of the daemon's table, and every unparsed row has a reason", () => {
+test("every answer the client parses is a row of the daemon's table, and every row is parsed", () => {
   const { sites, problems } = clientParseSites();
   // Fails closed: a call this pass could not read is named here, never passed over.
   expect(problems).toEqual([]);

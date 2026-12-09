@@ -25,6 +25,7 @@ GET recovers `{request, result}` under issue read access without creating anothe
 
 The grant inventory reads the actual explicit grants with only holder, giver and time.
 Its `AllCredentialsRead` declaration admits every authenticated credential to that read alone.
+A read-only token that carries a cut is still refused `403 AS_OF_TOKEN_NOT_SERVED`, as on every read that holds no past answer.
 It writes nothing and grants no authority to another route.
 
 The OpenAPI `itemUnions` registry describes both Force start result types as closed unions of their complete state arms.

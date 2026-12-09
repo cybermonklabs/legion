@@ -20,6 +20,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
+import { z } from "zod";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -498,6 +499,56 @@ function noAnswer(
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
 }
 
+/** Each path inside `schema` at which an object refuses a member it does not name (a
+ *  `z.strictObject`, whose catchall is `never`), against the rule that a row keeps each one. A
+ *  kind it does not open is refused, naming it: it could hold such an object. */
+function strictPaths(schema: z.core.$ZodType, at: string): string[] {
+  // `$ZodTypes` is zod's union of its own types, which a switch on the definition's type narrows.
+  const def = (schema as z.core.$ZodTypes)._zod.def;
+  switch (def.type) {
+    case "object":
+      return [
+        ...(def.catchall?._zod.def.type === "never" ? [at] : []),
+        ...Object.entries(def.shape).flatMap(([name, member]) =>
+          strictPaths(member, `${at}.${name}`)
+        ),
+      ];
+    case "array":
+      return strictPaths(def.element, `${at}[]`);
+    case "union":
+      return def.options.flatMap((option) => strictPaths(option, at));
+    case "intersection":
+      return [...strictPaths(def.left, at), ...strictPaths(def.right, at)];
+    case "record":
+      return strictPaths(def.valueType, `${at}{}`);
+    case "pipe":
+      return [...strictPaths(def.in, at), ...strictPaths(def.out, at)];
+    case "optional":
+    case "nullable":
+    case "readonly":
+    case "nonoptional":
+    case "default":
+    case "prefault":
+    case "catch":
+      return strictPaths(def.innerType, at);
+    // A value that holds no member holds no closed object.
+    case "string":
+    case "number":
+    case "boolean":
+    case "bigint":
+    case "null":
+    case "undefined":
+    case "unknown":
+    case "any":
+    case "enum":
+    case "literal":
+    case "date":
+      return [];
+    default:
+      throw new Error(`strictPaths opens no ${def.type} schema (${at})`);
+  }
+}
+
 test("accept sends optional timing as flat fields on the existing v1 request", async () => {
   const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
   const sent: unknown[] = [];
@@ -536,6 +587,13 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       "markdownRoundTrip",
       "related",
     ]);
+  });
+
+  // A newer Dispatch may answer a member the row does not name, at any depth, and an older client
+  // must still read the answer as its own: a row that refused it would print a landing.
+  test("no row refuses a member it does not name, at any depth", () => {
+    const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
+    expect(strict).toEqual([]);
   });
 
   // A newer Dispatch may add a member to a Force start answer. The answer is still the call's,
@@ -603,6 +661,19 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       );
       expect(read.answered, row.method).toEqual(body);
     }
+  });
+
+  // The walk above opens every kind a row is built of, and reads a value that holds no member as
+  // holding no closed object. A kind it does not open (a tuple, a lazy schema) could hold one, so
+  // it is refused by name rather than read as clean.
+  test("the walk refuses a kind it does not open, naming it", () => {
+    for (const [kind, schema] of [
+      ["tuple", z.tuple([z.strictObject({ id: z.string() })])],
+      ["lazy", z.lazy(() => z.strictObject({ id: z.string() }))],
+    ] as const) {
+      expect(() => strictPaths(schema, "row"), kind).toThrow(`opens no ${kind} schema (row)`);
+    }
+    expect(strictPaths(z.looseObject({ id: z.string(), n: z.number().int() }), "row")).toEqual([]);
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {

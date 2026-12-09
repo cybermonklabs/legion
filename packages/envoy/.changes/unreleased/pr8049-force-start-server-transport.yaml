@@ -8,9 +8,11 @@ body: |-
   of the daemon's owner cannot hold the daemon's keyed publication for 24 hours. Delayed
   publication preserves committed decisions after the deadline. Add an
   authenticated inventory of every explicit Force start grant, including reads by limited
-  credentials. Boot distinguishes an unset owner, a written seed and an already present seed
-  without changing an earlier grant. Token and consent forms stop offering or delegating Force
-  start after a failed scope refresh, even when the query cache retains an earlier grant.
+  credentials. A read-only token that carries a cut is refused 403 AS_OF_TOKEN_NOT_SERVED there,
+  as on every read that holds no past answer. Boot distinguishes an unset owner, a written seed
+  and an already present seed without changing an earlier grant. Token and consent forms stop
+  offering or delegating Force start after a failed scope refresh, even when the query cache
+  retains an earlier grant.
   GET /auth/whoami answers force_start as true or false from the signed-in person's current stored
   grant, using the same grant read as the cookie's Force start POST. Its cookie or trusted-header
   authentication is unchanged, and a bearer-only caller is still refused. A failed grant read

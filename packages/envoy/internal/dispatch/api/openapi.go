@@ -955,7 +955,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
 		codes = append(codes, apicode.ReadOnlyToken)
 	}
-	if !allCredentialsRead && route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
+	if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
