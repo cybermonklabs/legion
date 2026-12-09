@@ -23,6 +23,9 @@ Below the `xl` breakpoint (1280 px at a 16 px default font), controls have a def
 A touch screen is a coarse pointer.
 With only a mouse, each control keeps the size set by its own classes.
 
+A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
+Its accessible name does not wait for the remaining document blocks to finish building.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
@@ -298,7 +301,7 @@ A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layou
 It reads the routes of `e2e/layout-routes.ts` - every reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a reader's choice in this browser draws another way (the new issue page, the project's board), and the project page and its Architecture tab, which a project with an architecture source draws - over the review corpus and a stress layer that writes production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in each state a route names (the Peek drawer open, rows or agents selected, the issues table searched for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened, the Inbox's first item opened and left, and the stress layer's approval of a spec and its Verification document opened by its own row, whatever item the Inbox lists first).
 A state is read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs `measureLayout` (`e2e/layout-measure.ts`) in the page:
-a page that scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a data table or a board's lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N" control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
+a page that scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a data table, a board's lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N" control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control, which is marked `data-layout-more`;
 so each child must be one chip, since a child that draws several chips still counts as one and its group can show more chips than its cap and pass.
 The rows are `e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request:
@@ -716,7 +719,7 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
