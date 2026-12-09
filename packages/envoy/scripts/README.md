@@ -248,6 +248,7 @@ Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
 `--one-broker`, `--judge-skip-checks`, and `--help`. A usage error exits 2.
+
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
 database, each taking its intermediate from the `ca` stand on the one clock file, the stand's
@@ -1129,8 +1130,10 @@ calls and reserved purposes, failure/handover/two-owner pending lists, commit-ba
 terminal-state races, audit persistence and owner-scoped revoke), plus the existing `k10`, `k10b`,
 `k10c`, `k10d`, `k10e`, `k10f`, `k10g`, `k43` (using the native keyed model barrier) and `k8j`
 checks. Passing `--keep-stack` to `b3` retains an actionable two-owner partial-handover request and
-prints its approval URL for browser inspection. `judge-check.test.sh` tests the stack/control
-helpers, selector registration, and classified source audit with no stack or database.
+prints its approval URL for browser inspection. `judge-check.test.sh` tests the stack and control
+helpers, selector registration, the classified source audit and the Go test classification, with
+no stack, no broker build and no Postgres.
+
 ## listener-deploy-probe.sh
 
 Watches an Envoy listener from a client's seat while its deployment rolls, and

@@ -262,8 +262,10 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `--guidance 'grant for the release job when the reason names its run'`. On Google Secret Manager
   and the memory store it holds up to 2,000 Unicode code points. On AWS Secrets Manager it is a tag
   value, so it holds at most 256 characters from AWS's allowed character set (`_ . : / = + - @`,
-  letters, digits and spaces). A blank, whitespace-only or over-limit value is refused before
-  writing. The judge shows guidance to its model and `GET /v1/settings` returns it for served judge
+  letters, digits and spaces). A value past either limit is refused before anything is written. At
+  judge tier, missing or whitespace-only guidance is refused before anything is written
+  (`guidance-required`); `--guidance ''` is the same as leaving the flag off. The judge shows
+  guidance to its model and `GET /v1/settings` returns it for served judge
   keys, so never put secrets in guidance. A profile inherits its source's guidance and cannot set
   its own. Editing guidance to another valid value ends no live grant. Remove it with
   `retag --guidance none` only after moving the secret off `--tier judge`.
@@ -315,10 +317,18 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
 - **`--max-grant`** is required with `--tier judge` (from `1s` through `15m`, including fractional
   durations such as `1.5s`), and with `--admin true`, `--type google-service-account` and
   `--type anthropic-federation` (each `1h` or less). It is the longest `--ttl` a request for this
-  secret may use, for both a model grant and a person's grant after handover.
-- **`--default-grant session`** is optional. On an agent-tier secret, a request with no `--ttl`
+  secret may use, for both a model grant and a person's grant after handover. It must be a
+  duration of at least one second. A retag that takes a key off `--tier judge`, or lowers its
+  `--max-grant` below a live judged grant's lifetime, ends that grant at its next release, and
+  putting the tier or cap back does not bring the grant back. Any change of a profile's effective
+  tier or `--max-grant`, one it inherits from its source included, also ends that judge profile's
+  live grants, since its fingerprint holds both; guidance is not in the fingerprint.
+- **`--default-grant session`** is optional. A request with no `--ttl` for secrets that all carry it
   gets a grant that lasts until its session ends, instead of the default: 15 minutes when any
-  secret the request names is human or judge tier, and 12 hours otherwise.
+  secret the request names is human or judge tier, and 12 hours otherwise. A secret that also
+  carries `--max-grant`, as every judge-tier secret does, still bounds the grant: a request the
+  judge holds gets the smallest judge cap, and any other such request is refused, naming the
+  `--ttl` to ask with.
 - **The value.** At a terminal the CLI reads one hidden line. Enter or Ctrl-D ends it; Backspace,
   Ctrl-W and the terminal's kill-line character edit it. An unhandled control byte, including
   Tab, Escape, Ctrl-S, Ctrl-Q, and Ctrl-C, Ctrl-\\ or Ctrl-Z inside a bracketed paste, refuses the
@@ -626,10 +636,18 @@ max_grant: -
 default_grant: -
 created: 2026-10-06T20:31:08Z
 last_changed: 2026-10-06T20:31:08Z
+effective_tier: unknown
 guidance: -
 decides: nobody, for a session its tags allow; otherwise a person, on the broker page
+proxy: -
+proxy_narrowed: -
+kinds_rollback_guard: -
 version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 ```
+
+`effective_tier` is the tier the broker reports it serves the key at. The broker reports only
+judge-tier keys, and only where it runs a judge, so the line reads `judge` for such a key and
+`unknown` for every other key.
 
 Neither ever prints a value, and both take `--json`.
 

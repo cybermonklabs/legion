@@ -96,10 +96,11 @@ In a file that declares a kind, a `proxy` block of any kind but `dpop` is refuse
 which replaced it. A file that declares no kind is read as the broker before the kinds read it,
 until every deployment's file declares kinds: each block of no kind, `aws` or `azure` serves its
 profile's name behind the block's hosts, headers and `allow`, under a kind of its own that no
-`proxy` tag names, and a block's `judge` or `guidance` is refused, naming the source's tag that
-holds it now. The results profile `DISPATCH_RESULTS_TOKEN` is outside that older reading: its
-block is held to kind `dpop` in every file, since the broker mints and holds that credential and
-releases it to nobody.
+`proxy` tag names. A block's `judge` is refused, naming the `tier=judge`, `max-grant` and
+`guidance` tags to set on the source instead, and a block's `guidance` is refused, naming the
+source's `guidance` tag. The results profile `DISPATCH_RESULTS_TOKEN` is outside that older
+reading: its block is held to kind `dpop` in every file, since the broker mints and holds that
+credential and releases it to nobody.
 `--private-upstream` takes the value `BROKER_PROXY_PRIVATE_UPSTREAM` gives the broker, and holds
 each destination's address to the start's rule: an address no broker takes as a destination
 (loopback, link-local, a metadata server, an IPv6 form that carries an IPv4 address and the rest of
@@ -265,7 +266,7 @@ Each adoption writes `broker: policy revision` with one `identity` field holding
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
 The committing transaction writes one `policy.changed` audit row per served name whose effective
-owner, tier, requesters or max-grant changed; the first revision writes none.
+owner, tier, requesters, max-grant or guidance changed; the first revision writes none.
 Creation, terminal policy decisions and releases record their captured revision as a decimal string;
 existing request rows stay null, and successful reuse keeps the original decision revision.
 The head orders observed snapshots, not provider writes, so an older store observation can commit.

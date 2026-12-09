@@ -932,6 +932,7 @@ Each of them is behind the kind `judged`, which binds a host, by its `proxy` tag
 judge grants leaves the airlock. To make another key judge tier, set all three fields:
 `agent-secrets secret retag <NAME> --tier judge --max-grant 15m --guidance 'grant for the release job'`,
 then ask with `--ttl 15m`.
+
 `agent-secrets secret show "$AIRLOCK_JUDGED_SECRET"` prints the same: its `decides:` line names the
 judge, and its `guidance:` line the text the judge decides on, `$AIRLOCK_JUDGE_GUIDANCE`. Ask for it
 with a reason that meets that guidance:

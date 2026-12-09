@@ -30,16 +30,19 @@ whether it was granted automatically or approved by someone, and every grant who
 you, on anyone's session — the ones you approved, and the ones the model judge approved in your
 stead — or a Google group the broker's last read lists you in, whichever member approved it
 ([A group's secret](/legion/broker/concepts/#a-groups-secret)). It lists to everyone, in the same
-way, every live grant the judge approved in anyone's
-stead: a shared secret's, whose approver is the sentinel `anyone`, so it names no person who
-could end it. It also lists, to everyone, every live grant that belongs to no person: one a
-pod or a VM got without asking, under a machine login that is a service's rather than a person's.
+way, every live grant the judge approved in anyone's stead: a grant with a key of a shared secret,
+whose approver is the sentinel `anyone`, so it names no person who could end it. The grant row of
+such a judged grant records `broker:per-key` as its approver, and each key keeps its own approver,
+which is who may end the grant. It also lists, to everyone, every live grant that belongs to no
+person: one a pod or a VM got without asking, under a machine login that is a service's rather than
+a person's.
 Nobody operates such a session and nobody approved such a grant, so without this nobody would see
 what a pod had taken. A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person is
 that person's session here: its grants are listed to that person, as their own sessions' are
 ([Concepts](/legion/broker/concepts/#a-persons-pod)). Each row names its enrollment, its secrets,
-how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email, or
-`judge:<model id>` where the model judge decided it in an approver's stead), and when it was
+how it was **Granted** (**Automatically**, or **Approved by** whoever decided it: an email,
+`judge:<model id>` where the model judge decided every key of yours in it in an approver's stead,
+or `broker:aggregate` where its keys were decided by different actors), and when it was
 created and expires. Click
 **Revoke** to end one at once; the session's next read of it is refused `GRANT_NOT_LIVE`. The
 broker allows it when you are the grant's approver or the person its session acts for, whatever
@@ -109,7 +112,10 @@ as `group:<address>`, any member of which may end it. `DECIDED_BY` is who
 decided the request it rests on: that same person for a person's own approval, the member who
 approved it for a group's, and
 `judge:<model id>` where [the model judge](/legion/broker/concepts/#the-model-judge) approved it
-in that person's stead. Both are `-` for an automatic grant, which nobody decided. `EXPIRES` is
+in that person's stead. Both are `-` for an automatic grant, which nobody decided. For a grant
+whose keys were decided one by one, such as a grant the judge decided, both name each key:
+`APPROVER` as `<NAME>=<approver>` and `DECIDED_BY` as `<NAME>=<actor>(<result>,<controller>)`,
+joined by `;`. `EXPIRES` is
 `session-end` for a grant that lasts until its session ends, and a time for one its request gave a
 `--ttl`. `--json` prints the broker's answer, the same body the **Live grants** page reads, whose
 `expires_at` is null for a grant that lasts until its session ends.

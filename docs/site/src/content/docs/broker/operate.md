@@ -700,15 +700,22 @@ before you roll the broker back past this release.
 
 Rolling the broker back past the release in which a key's judge and guidance became its own tags
 gives the judge nothing: an older broker reads them from the profiles file's `proxy` blocks, and
-ignores the `judge` and `guidance` tags, so every request goes to its person until the file sets
-them again. A broker of this release refuses a profiles file that still sets `judge` or
-`guidance` on a profile, naming the tag to write instead, and does not start with one: tag the
-keys (`agent-secrets secret retag <NAME> --judge <seconds> --guidance '<text>'`) and take the two
-fields out of the file before you roll this release out. A profile behind a kind is served with
-its source's `judge` seconds in its fingerprint, where its block held them, so tagging the source
-with the seconds its block held and then taking the two fields out ends no grant. Tag it with
-other seconds, or leave it untagged, and each live grant of that profile ends at the first broker
-of this release.
+ignores the tags, so every request goes to its person until the file sets them again. A broker of
+this release reads no numeric `judge` tag: a key the judge decides is `tier=judge`, with
+`guidance` and a `max-grant` from `1s` through `15m`
+([Concepts](/legion/broker/concepts/#the-model-judge)). A numeric `judge` tag selects nothing: a
+key that carries one is decided by its tier alone. A broker of this release refuses a profiles
+file whose `proxy` block still sets `judge` or `guidance`, naming the source tags to set instead,
+refuses either field at a profile's top level as an unknown field, and does not start with such a
+file.
+Before you roll this release out, retag each key the judge is to decide
+(`agent-secrets secret retag <NAME> --tier judge --max-grant <1s to 15m> --guidance '<text>'`) and
+take the two fields out of the file. A profile's fingerprint no longer holds its source's judge
+seconds: a `proxy` block holds a fixed `"judge": null` in their place, and a judge-tier profile, or
+a profile of a judge-tier source, holds its effective tier and `max-grant`. So each live grant of
+a profile whose source carried a numeric `judge` tag, or that is judge tier now, ends at its next
+release on a broker of this release, while a profile that is neither keeps its fingerprint and its
+grants.
 
 Whoever can get a token for a listed account logs in as its service. Kubernetes access control on
 the daemon's namespace is that boundary: anyone who may create pods there naming the account,
@@ -1916,16 +1923,18 @@ gets one until the broker is rolled forward again.
   without which `agent-secrets` writes no typed secret
   ([People who manage secrets](#people-who-manage-secrets)).
   It names no Kubernetes exchange audience: a pod's trade mints no launcher credential, so no
-  machine could register a session under it. When a key's `judge` tag gives the model judge
-  seconds of it it also answers `judge_keys`: each such name with its judge seconds and its
-  `guidance` tag — the key owner's own words, never a value — and, for a profile made from a
-  stored secret of another name, that secret as `source`. It is the live policy's answer, the
-  same on a broker that runs no judge, and `agent-secrets secret show` reads it to say who decides a
-  request for a secret and what the judge looks for: for a source the broker serves only through
-  its profiles, it names the judged profiles made from it. An administrator's secret is listed there when
-  its `judge` tag gives it seconds, and its person decides it all the same; `secret show` reads its tag and
-  says so. The route answers any caller, so it tells anyone who can reach the broker which secrets
-  the judge may take and on what guidance. Guidance is no secret: write nothing in it that a
+  machine could register a session under it. On a broker that runs a model judge it also answers
+  `judge_keys`: each served name whose effective tier is `judge`, with its `tier`, its effective
+  cap as `max_grant` (exact, a fraction of a second included) and as whole `seconds`, where that
+  cap comes from (`max_grant_source`, the source or profile that set it, and `max_grant_from`,
+  `source` or `profile`), its `guidance` — the key owner's own words, never a value — and, for a
+  profile made from a stored secret of another name, that secret as `source`. A broker that runs
+  no judge answers no `judge_keys`. `agent-secrets secret show` reads it to say who decides a
+  request for a secret and what the judge looks for, and names the judged profiles made from a
+  source. An administrator's or Anthropic federation secret is never listed there: neither can be
+  judge tier, and a person decides every release of it. The route answers any caller, so it tells
+  anyone who can reach the broker which secrets the judge may take and on what guidance. Guidance
+  is no secret: write nothing in it that a
   caller of the broker may not read.
   `POST /v1/secrets/{name}/reread` makes the broker read one secret from the store, on this pod
   and then on every other. Whether it says what the broker serves depends on the caller, never on
@@ -2413,9 +2422,9 @@ Its transaction reads the policy head for share before it decides or writes, com
 revision, profile generation, file digest and configuration digest with the set the operation
 captured when it started, and holds that lock through its writes, so a revision commit waits for
 it and it never decides under a policy the head
-has moved past. A grant end that the
-policy calls for, such as a judge tag that no longer admits the judge's approval, commits under the
-same lock or not at all. The approval-chain check and the Dispatch reads run before that
+has moved past. A grant end that the policy calls for, such as a key's judge tier or `max-grant`
+that no longer admits the judge's approval, commits under the same lock or not at all. The
+approval-chain check and the Dispatch reads run before that
 transaction, as they always did, and hold no lock across a network call; Dispatch's project
 answers are checked again for their own age at their use, and an answer older than its bound
 refuses the operation as an unreachable Dispatch does.
@@ -3822,14 +3831,17 @@ A secret request's state is its request's (`request_state`), which is what the b
 request an older broker cancelled when its session ended carries no event on its record. A machine
 login has no request, and its events alone say how it was decided.
 
-A decision the model judge made names `judge:<model id>` in the event's `actor` and in the
-request's `decided_by`, with no login beside it, and writes one `request.judged` row of its own.
-That row is there for every judge run that reached a verdict, the hand-overs to a person and the
-failed checks included, so it is where a request the judge did not take says why
-([Concepts](/legion/broker/concepts/#the-model-judge)). Its `verdict` is what became of the
-request (`granted`, `refused`, `handed to the person`, `not pending` or `unknown`), and its `calls`
-say what each judge key's model call did (`granted`, `denied`, or `failed` with its error), so a
-model that timed out reads `failed` beside a request handed to its person, never a deny:
+A key the model judge decided names `judge:<model id>` in its scoped decision event's `actor`,
+with no login beside it, and in its `request_secrets` row's `key_actor`. The request's own
+`decided_by` is `broker:aggregate` once its one grant is written, `judge:<model id>` for a model
+refusal that ended it, and `broker:policy` for a policy denial. Each key a judge run wrote a result
+or a paid answer for has one `request.judged` row of its own, a key a check stopped included, so it
+is where a key the judge did not take says why
+([Concepts](/legion/broker/concepts/#the-model-judge)). The row names the `key`, its
+`attempt_id`, its `purpose`, the `verdict` of its call (`grant`, `deny`, or `none` for no verdict),
+its `key_result` and whether the result `applied`, and its `calls` say what the model call did
+(`granted`, `denied`, or `failed` with its error), so a model that timed out reads `failed` beside
+a key handed to its person, never a deny:
 
 ```sql
 select at, actor, request_id, detail
