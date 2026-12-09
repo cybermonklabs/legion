@@ -52,6 +52,7 @@ import {
   emptyRecord,
   type PageRead,
   type ProcessVerdict,
+  type ProducerTrial,
   type VerdictRead,
   type WitnessRecord,
   writeWitnessRecord,
@@ -112,12 +113,15 @@ export interface StepPlace {
 }
 
 /** One writer's step as a row prepared it: the producer `gestures.ts` chose for the case's step,
- *  whether it is a fallback and whether it is programmatic, and how to run it. */
+ *  whether it is a fallback and whether it is programmatic, the candidates it tried, and how to
+ *  run it. */
 export interface PreparedStep {
   readonly step: WitnessStep;
   readonly producer: string;
   readonly programmatic: boolean;
   readonly fallback: boolean;
+  /** Each producer candidate tried for the step, which the record keeps with its producer. */
+  readonly trials?: readonly ProducerTrial[];
   /** Makes the step: on the writer's page for a page's step, through the API for the API's. An
    *  API step that Dispatch refuses throws, which makes the case unexercised. */
   run(place: StepPlace): Promise<void>;
@@ -178,7 +182,7 @@ const QUIET_MS = 1_500;
 const RECHECK_MS = (liveWindowSeconds + 2) * 1_000;
 
 /** The login each page writer signs in as. */
-const LOGINS: Readonly<Record<"A" | "B", string>> = { A: "alice", B: "bob" };
+export const writerLogins: Readonly<Record<"A" | "B", string>> = { A: "alice", B: "bob" };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -653,6 +657,7 @@ async function prepare(driving: Driving): Promise<void> {
       fallback: prepared.fallback,
       producer: prepared.producer,
       programmatic: prepared.programmatic,
+      ...(prepared.trials === undefined ? {} : { trials: prepared.trials }),
     };
   }
   const source = await sourceCommit();
@@ -706,7 +711,7 @@ async function seedAndOpen(driving: Driving): Promise<void> {
     const page = await openDocumentPage(browser, {
       issueKey: driving.issueKey,
       label: step.writer,
-      login: LOGINS[step.writer],
+      login: writerLogins[step.writer],
       process: processOf(driving, step.writer),
     });
     driving.pages.set(step.writer, page);
@@ -929,7 +934,9 @@ async function collectLogs(driving: Driving): Promise<void> {
       closes: probe.closes,
       failure: failed ?? null,
       frames: probe.frames,
+      handshakes: probe.handshakes,
       scope: probe.scope() ?? null,
+      sent: probe.sent,
     };
     if (failed !== undefined) {
       record.errors.push(`the observer on ${probe.process} failed: ${failed}`);
@@ -950,9 +957,18 @@ async function collectLogs(driving: Driving): Promise<void> {
 }
 
 /** Runs `run` in `testInfo`'s row and answers its record, written and attached; throws
- *  `WitnessError`, after the record is attached, where the run met an error. */
+ *  `WitnessError`, after the record is attached, where the run met an error. `rowStartedAt` lets a
+ *  row that first tries its producers keep the record's deadline inside its own. */
 export async function runWitness(
-  { browser, testInfo }: { readonly browser: Browser; readonly testInfo: TestInfo },
+  {
+    browser,
+    testInfo,
+    rowStartedAt,
+  }: {
+    readonly browser: Browser;
+    readonly testInfo: TestInfo;
+    readonly rowStartedAt?: number;
+  },
   run: WitnessRun
 ): Promise<WitnessRecord> {
   const startedAt = Date.now();
@@ -964,7 +980,7 @@ export async function runWitness(
     browser,
     contexts: [],
     // The record is written and attached in the time the row keeps after this deadline.
-    deadline: startedAt + budget - 20_000,
+    deadline: (rowStartedAt ?? startedAt) + budget - 20_000,
     gate: undefined,
     held: new Map(),
     issueKey: "",

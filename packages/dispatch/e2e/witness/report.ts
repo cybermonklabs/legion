@@ -101,6 +101,20 @@ function commitsOf(records: readonly WitnessRecord[]): string[] {
   return [...lines];
 }
 
+/** The first line of a record in its document says when a transaction made a step, rather than
+ *  a reader's gesture or an agent's API write. */
+export function recordHeading(record: WitnessRecord): string {
+  const transactions = Object.entries(record.producer)
+    .filter(([, producer]) => producer?.programmatic)
+    .map(([writer, producer]) => `${writer}: ${producer?.producer}`);
+  const programmatic =
+    transactions.length === 0 ? "" : ` — programmatic (${transactions.join(", ")})`;
+  return (
+    `## ${record.case.id} ${record.order.id}, ${record.topology.processes} process(es)` +
+    programmatic
+  );
+}
+
 /** One document of `records`, titled `name`. */
 function documentOf(
   name: string,
@@ -129,7 +143,7 @@ function documentOf(
     ),
     "",
     ...ordered.flatMap((record) => [
-      `## ${record.case.id} ${record.order.id}, ${record.topology.processes} process(es)`,
+      recordHeading(record),
       "",
       "```json",
       JSON.stringify(record, null, 2),

@@ -72,12 +72,30 @@ export interface ServingBuild {
   readonly dashboardEntry: string | null;
 }
 
-/** The producer that made one writer's step, as the row prepared it. */
+/** One producer candidate a row tried for a writer's step before its run (`gestures.ts`), on a
+ *  fresh document in a fresh context: the tree the writer held before and after the producer ran,
+ *  and why that tree does not show the step's edit, null where it does. */
+export interface ProducerTrial {
+  readonly producer: string;
+  readonly programmatic: boolean;
+  /** The row that made this trial. Each row qualifies its own candidates from fresh seeds. */
+  readonly madeIn: string;
+  readonly at: number;
+  readonly process: DispatchProcess;
+  readonly issue: string;
+  readonly before: DocumentJSON | null;
+  readonly tree: DocumentJSON | null;
+  readonly why: string | null;
+}
+
+/** The producer that made one writer's step, as the row prepared it, with each candidate it tried
+ *  where the step names more than one. */
 export interface ProducerRecord {
   readonly producer: string;
   readonly programmatic: boolean;
   readonly fallback: boolean;
   readonly does: string;
+  readonly trials?: readonly ProducerTrial[];
 }
 
 /** One writer's admission: its process, each connection's granted scope, and its own tree once

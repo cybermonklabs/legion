@@ -442,6 +442,43 @@ A record names the commits it ran from.
 `bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text>` turns a run's records into one Markdown document for each class of the case table, and one for the runs across two builds.
 It exits 1 when any record holds an error.
 
+`concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
+`concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, in the multiprocess job.
+The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
+Neither file takes `@pr`.
+Outside witness mode, the negative controls use one seed shape per class (`oneShapeControls`); witness mode runs every shape.
+Each row asserts `no loss` after attaching its record.
+Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
+A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
+
+`gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
+The record keeps each attempted producer's tree and the reason it did not make the step.
+The selected producer then runs from a fresh seed; the single-writer controls use the same step, seed and producer order.
+A programmatic producer is identified in the first line of its record in the generated report.
+The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
+The whole-table control first tries a table-node selection and Delete, then the API's block delete if the click did not select the table.
+
+Before baseline collection, run the observer and store-gate controls alone, on each topology:
+
+```bash
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.e2e.ts --grep 'witness control:(observer|store-gate)'
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness control:(observer|store-gate)'
+```
+
+Do not collect witnesses if either control fails.
+The observer control proves each raw observer receives new editor words while sending only authentication and SyncStep1, never content.
+The store-gate control proves each local room edit arrives while storage stays at the seed, and that the held API edit completes after release with every word in storage and fresh pages.
+Both use the default settlement delay.
+After those controls pass, collect every case without stopping at the first preservation assertion:
+
+```bash
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.multiprocess.e2e.ts
+```
+
+Preservation assertions alone may make a baseline run exit nonzero.
+Keep that exit status and every corresponding loss record; any missing record or other error prevents the witness check from passing.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

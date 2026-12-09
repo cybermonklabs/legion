@@ -2,9 +2,14 @@ import { expect, test } from "bun:test";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
+  knownLoss,
+  oneShapeControls,
   ordersOf,
+  type ProducerSpec,
+  producers,
   realStackControls,
   type WitnessCase,
+  type WitnessClass,
   witnessCases,
   witnessControls,
 } from "../witness/cases";
@@ -132,7 +137,7 @@ test("line 3: a case for each header-row step on the table seed, beside KEPT typ
       ],
     },
     {
-      id: "T-drag-delete-type",
+      id: "T-drag-empty-type",
       orders: PAGE_ORDERS,
       steps: [
         { adds: [], deletes: header, producers: ["drag-across-cells-backspace"], writer: "A" },
@@ -160,7 +165,7 @@ test("line 4: a case for each cell producer, once on one process and once on two
     ["C-drag", "text-drag"],
     ["C-api-insert", "api-anchored-insert"],
     ["C-programmatic", "programmatic-two-paragraphs"],
-  ];
+  ] as const;
   const ids = producers.map(([id]) => id ?? "");
   expect(missing(ids)).toEqual([]);
   const lineFour = witnessCases.filter((entry) => entry.line === 4).map((entry) => entry.id);
@@ -216,8 +221,8 @@ test("line 6: each writer alone and a whole-container delete for each shape of l
         (control) => `control:A-${kind}-delete-p2:${control}`
       )
     ),
-    "control:T-menu-delete-type:delete-table-menu",
-    "control:C-enter:delete-table-menu",
+    "control:T-menu-delete-type:delete-table",
+    "control:C-enter:delete-table",
     "control:K-tab:delete-list-whole",
     "control:K-shift-tab:delete-list-whole",
   ];
@@ -267,5 +272,81 @@ test("every case names a seed of the corpus, which holds the words, marks and bo
         writer: step.writer,
       });
     }
+  }
+});
+
+test("every producer can make its step's edit, with API fallback confined to whole-table controls", () => {
+  for (const entry of everyCase) {
+    for (const step of entry.steps) {
+      expect(step.producers.length, `${entry.id} ${step.writer}`).toBeGreaterThan(0);
+      for (const name of step.producers) {
+        const producer: ProducerSpec = producers[name];
+        expect(producer.makes, `${entry.id} ${name}`).toContain(step.edit.kind);
+        if (step.edit.kind !== "table-removed") {
+          expect(producer.by, `${entry.id} ${name}`).toBe(step.writer === "api" ? "api" : "page");
+        }
+      }
+    }
+  }
+  expect(new Set(everyCase.map((entry) => entry.id)).size).toBe(everyCase.length);
+});
+
+test("the header drag empties cells, while the table menu removes a row with no transaction fallback", () => {
+  const drag = byId.get("T-drag-empty-type")?.steps[0];
+  expect(drag?.edit).toEqual({ from: "H1", kind: "cells-cut", to: "H2" });
+  expect(drag?.producers).toEqual(["drag-across-cells-backspace"]);
+  const menu = byId.get("T-menu-delete-type")?.steps[0];
+  expect(menu?.edit).toEqual({ kind: "row-removed", text: "H1" });
+  expect(menu?.producers).toEqual(["table-menu-delete-row", "mod-slash-delete-row"]);
+  expect(byId.get("control:T-menu-delete-type:delete-table")?.steps[0]?.producers).toEqual([
+    "table-node-selection-delete",
+    "api-block-delete",
+  ]);
+});
+
+test("outside witness mode the controls cover exactly one seed shape of each class", () => {
+  const wanted: Readonly<Record<WitnessClass, string>> = {
+    "api-delete": "witness-L-plain-bullet-list-only",
+    "cell-producers": "witness-T-header-delete-type",
+    "list-items": "witness-L-checked-bullet-list-only",
+    "list-kind-and-tab": "witness-K-bullet",
+    tables: "witness-T-header-delete-type",
+  };
+  expect([...new Set(oneShapeControls.map((entry) => entry.className))].sort()).toEqual(
+    (Object.keys(wanted) as WitnessClass[]).sort()
+  );
+  expect(oneShapeControls).toEqual(
+    witnessControls.filter((entry) => entry.seed === wanted[entry.className])
+  );
+  for (const entry of oneShapeControls) {
+    expect(entry.line).toBe(6);
+    expect(ordersOf(entry, 1)).toEqual(["alone"]);
+    expect(ordersOf(entry, 2)).toEqual(["alone"]);
+  }
+});
+
+test("real-stack control words are new and pairwise distinct, so seed sync cannot satisfy them", () => {
+  for (const control of realStackControls) {
+    expect(control.typed.map((entry) => entry.writer)).toEqual(["A", "B"]);
+    const added = [
+      ...control.typed.map((entry) => entry.word),
+      ...(control.agent ? [control.agent] : []),
+    ];
+    const words = [...control.fixture.words, ...added];
+    for (const word of added) {
+      expect(control.fixture.words).not.toContain(word);
+      expect(words.filter((other) => other.includes(word))).toEqual([word]);
+    }
+    for (const typed of control.typed) expect(control.fixture.words).toContain(typed.after);
+  }
+});
+
+test("known losses name measured cases and link their baseline record; controls are never fixme", () => {
+  for (const [id, link] of knownLoss) {
+    expect(
+      witnessCases.some((entry) => entry.id === id),
+      id
+    ).toBe(true);
+    expect(link.startsWith("dispatch://") || link.startsWith("https://"), id).toBe(true);
   }
 });

@@ -9,10 +9,12 @@
  *  as an empty document. Cases that share a shape share its seed.
  *
  *  A step names its producers, the gestures that make it, in the order a row tries them
- *  (`e2e/witness/gestures.ts` drives each), what it deletes on purpose and the words it adds. The
- *  judge (`judge.ts`) holds every surface to the seed's words, marks and box states less what the
- *  steps deleted and with what they added. Every case and every control expects no loss: no row
- *  asserts a loss, and a measured loss on `main` is marked in `knownLoss` from its record.
+ *  (`e2e/witness/gestures.ts` drives each), the edit each of them must make, which the writer's
+ *  own tree must show before the run takes the producer (`step-edits.ts`), what it deletes on
+ *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
+ *  marks and box states less what the steps deleted and with what they added. Every case and
+ *  every control expects no loss: no row asserts a loss, and a measured loss on `main` is marked
+ *  in `knownLoss` from its record.
  *
  *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
  *  and each seed to the words, marks and box states its case names. */
@@ -48,6 +50,94 @@ export type OrderId =
   | "page-before-api"
   | "alone";
 
+/** The edit a step makes, which a page writer's own tree must show once a producer ran before the
+ *  run takes that producer (`editShown`, `step-edits.ts`), and which names what an agent's write
+ *  addresses. Each names its target by text the seed holds once. */
+export type StepEdit =
+  /** The paragraph whose whole text is `text` gone, and nothing else of the tree changed. */
+  | { readonly kind: "paragraph-removed"; readonly text: string }
+  /** The list item whose first paragraph reads `text` gone, with every word it held. */
+  | { readonly kind: "item-removed"; readonly text: string }
+  /** The list holding the item whose first paragraph reads `text` gone, with every word it held. */
+  | { readonly kind: "list-removed"; readonly text: string }
+  /** The table row holding the cell that reads `text` gone, the table keeping its other rows. */
+  | { readonly kind: "row-removed"; readonly text: string }
+  /** The whole table holding the cell reading `text` gone. */
+  | { readonly kind: "table-removed"; readonly text: string }
+  /** `text` typed directly `edge` the text `quote`, in its block, and nothing else changed. */
+  | {
+      readonly kind: "typed";
+      readonly text: string;
+      readonly quote: string;
+      readonly edge: "before" | "after";
+    }
+  /** Enter pressed at the end of `text`: the tree changed as the editor answers Enter there. */
+  | { readonly kind: "enter"; readonly text: string }
+  /** The step's added words pasted at the end of `text`, the first of them into its cell. */
+  | { readonly kind: "pasted"; readonly text: string }
+  /** The text `text` cut from its cell, every cell of the table kept. */
+  | { readonly kind: "text-cut"; readonly text: string }
+  /** The cells from the one reading `from` to the one reading `to` cut, every cell kept. */
+  | { readonly kind: "cells-cut"; readonly from: string; readonly to: string }
+  /** The text `text` dragged out of its paragraph into the cell holding `into`. */
+  | { readonly kind: "dragged"; readonly text: string; readonly into: string }
+  /** The cell holding `text` holding two paragraphs, which its schema refuses. */
+  | { readonly kind: "cell-split"; readonly text: string }
+  /** The list holding the item that reads `text` changed to a list of type `type`. */
+  | { readonly kind: "list-retyped"; readonly text: string; readonly type: string }
+  /** The item that reads `text` nested one level deeper. */
+  | { readonly kind: "item-sunk"; readonly text: string }
+  /** The item that reads `text` one level shallower. */
+  | { readonly kind: "item-lifted"; readonly text: string }
+  /** A paragraph of the step's added words inserted after the paragraph that reads `after`. */
+  | { readonly kind: "paragraph-inserted"; readonly after: string }
+  /** The whole document replaced by each corpus fixture of `with`, in order. */
+  | { readonly kind: "document-replaced"; readonly with: readonly string[] };
+
+/** A producer as the table knows it: whether a page or an agent's write through the API makes
+ *  it, whether it is programmatic, a transaction a row dispatches in the page where no gesture
+ *  makes the edit, and the kinds of edit it makes. */
+export interface ProducerSpec {
+  readonly by: "page" | "api";
+  readonly programmatic: boolean;
+  readonly makes: readonly StepEdit["kind"][];
+}
+
+/** Every producer a step names. `gestures.ts` drives each. The whole-table control first tries
+ *  a node selection and Delete; if no click selects the table, it deletes its block as an agent.
+ *  The selected producer decides which writer and topology that control records. */
+export const producers = {
+  "api-anchored-insert": { by: "api", makes: ["paragraph-inserted"], programmatic: false },
+  "api-block-delete": {
+    by: "api",
+    makes: ["paragraph-removed", "item-removed", "table-removed"],
+    programmatic: false,
+  },
+  "api-delete-row": { by: "api", makes: ["row-removed"], programmatic: false },
+  "api-markdown-replace": { by: "api", makes: ["document-replaced"], programmatic: false },
+  "cell-selection-cut": { by: "page", makes: ["cells-cut"], programmatic: false },
+  "clipboard-paste": { by: "page", makes: ["pasted"], programmatic: false },
+  "drag-across-cells-backspace": { by: "page", makes: ["cells-cut"], programmatic: false },
+  "emptied-paragraph-join": { by: "page", makes: ["paragraph-removed"], programmatic: false },
+  "item-node-selection-delete": { by: "page", makes: ["item-removed"], programmatic: false },
+  "keyboard-cut": { by: "page", makes: ["text-cut"], programmatic: false },
+  "keyboard-enter": { by: "page", makes: ["enter"], programmatic: false },
+  "keyboard-shift-tab": { by: "page", makes: ["item-lifted"], programmatic: false },
+  "keyboard-tab": { by: "page", makes: ["item-sunk"], programmatic: false },
+  "keyboard-type": { by: "page", makes: ["typed"], programmatic: false },
+  "list-selection-delete": { by: "page", makes: ["list-removed"], programmatic: false },
+  "mod-slash-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
+  "node-selection-delete": { by: "page", makes: ["paragraph-removed"], programmatic: false },
+  "programmatic-delete": { by: "page", makes: ["paragraph-removed"], programmatic: true },
+  "programmatic-set-node-markup": { by: "page", makes: ["list-retyped"], programmatic: true },
+  "programmatic-two-paragraphs": { by: "page", makes: ["cell-split"], programmatic: true },
+  "table-node-selection-delete": { by: "page", makes: ["table-removed"], programmatic: false },
+  "table-menu-delete-row": { by: "page", makes: ["row-removed"], programmatic: false },
+  "text-drag": { by: "page", makes: ["dragged"], programmatic: false },
+} as const satisfies Readonly<Record<string, ProducerSpec>>;
+
+export type ProducerName = keyof typeof producers;
+
 /** One writer's step. */
 export interface WitnessStep {
   readonly writer: Writer;
@@ -55,7 +145,9 @@ export interface WitnessStep {
   readonly does: string;
   /** The producers that make the step, in the order a row tries them; the last is the
    *  programmatic fallback where the case has one. */
-  readonly producers: readonly string[];
+  readonly producers: readonly ProducerName[];
+  /** The edit each producer must make. */
+  readonly edit: StepEdit;
   readonly deletes: Deletion;
   readonly adds: readonly string[];
 }
@@ -122,7 +214,7 @@ export const paragraphDeleteProducers = [
   "node-selection-delete",
   "emptied-paragraph-join",
   "programmatic-delete",
-] as const;
+] as const satisfies readonly ProducerName[];
 
 /** The orders of a run of two pages, and of a run of the API and one page. */
 const pageOrders = {
@@ -183,6 +275,7 @@ const deleteAlpha: WitnessStep = {
   adds: [],
   deletes: deleting(["ALPHA"]),
   does: "deletes the item's first paragraph, ALPHA",
+  edit: { kind: "paragraph-removed", text: "ALPHA" },
   producers: paragraphDeleteProducers,
   writer: "A",
 };
@@ -191,6 +284,7 @@ const deleteBravo: WitnessStep = {
   adds: [],
   deletes: deleting(["BRAVO"]),
   does: "deletes the item's second paragraph, BRAVO",
+  edit: { kind: "paragraph-removed", text: "BRAVO" },
   producers: paragraphDeleteProducers,
   writer: "B",
 };
@@ -219,6 +313,7 @@ const apiDeleteAlpha: WitnessStep = {
   adds: [],
   deletes: deleting(["ALPHA"]),
   does: 'deletes the item\'s first paragraph, ALPHA, by its block id ({"op":"delete","block":…}) as an agent',
+  edit: { kind: "paragraph-removed", text: "ALPHA" },
   producers: ["api-block-delete"],
   writer: "api",
 };
@@ -229,6 +324,7 @@ const apiEditSteps: Record<ApiEdit, WitnessStep> = {
     adds: [KEPT],
     deletes: deleting([]),
     does: `types ${KEPT} at the end of the nested list's item, CHARLIE DELTA`,
+    edit: { edge: "after", kind: "typed", quote: "DELTA", text: KEPT },
     producers: ["keyboard-type"],
     writer: "B",
   },
@@ -236,6 +332,7 @@ const apiEditSteps: Record<ApiEdit, WitnessStep> = {
     adds: [KEPT],
     deletes: deleting([]),
     does: `types ${KEPT} at the end of the item's second paragraph, BRAVO`,
+    edit: { edge: "after", kind: "typed", quote: "BRAVO", text: KEPT },
     producers: ["keyboard-type"],
     writer: "B",
   },
@@ -273,6 +370,7 @@ const headerMenuDelete = (writer: Writer): WitnessStep => ({
   adds: [],
   deletes: headerRow,
   does: "deletes the header row through the table menu (Edit table, or Mod-/, then Delete row) with the caret in H1",
+  edit: { kind: "row-removed", text: "H1" },
   producers: ["table-menu-delete-row", "mod-slash-delete-row"],
   writer,
 });
@@ -281,6 +379,7 @@ const typeKeptInFirstBodyCell: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
   does: `types ${KEPT} at the start of the first body cell, **A1**`,
+  edit: { edge: "before", kind: "typed", quote: "A1", text: KEPT },
   producers: ["keyboard-type"],
   writer: "B",
 };
@@ -306,12 +405,13 @@ const tableCases: WitnessCase[] = [
   tableCase("T-menu-delete-type", [headerMenuDelete("A"), typeKeptInFirstBodyCell], false),
   tableCase("T-two-header-deletes", [headerMenuDelete("A"), headerMenuDelete("B")], false),
   tableCase(
-    "T-drag-delete-type",
+    "T-drag-empty-type",
     [
       {
         adds: [],
         deletes: headerRow,
-        does: "drags across every header cell, then presses Backspace (dragAcrossCells, the table keyboard plugin's row delete)",
+        does: "drags across every header cell then presses Backspace, emptying H1 and H2 while keeping the header row",
+        edit: { from: "H1", kind: "cells-cut", to: "H2" },
         producers: ["drag-across-cells-backspace"],
         writer: "A",
       },
@@ -326,6 +426,7 @@ const tableCases: WitnessCase[] = [
         adds: [],
         deletes: headerRow,
         does: 'deletes row 0, the header row, with {"op":"delete_row","index":0} as an agent',
+        edit: { kind: "row-removed", text: "H1" },
         producers: ["api-delete-row"],
         writer: "api",
       },
@@ -342,6 +443,7 @@ const typeKeptInCell: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
   does: `types ${KEPT} at the start of the cell ${CELL}`,
+  edit: { edge: "before", kind: "typed", quote: CELL, text: KEPT },
   producers: ["keyboard-type"],
   writer: "B",
 };
@@ -355,6 +457,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: [],
       deletes: deleting([]),
       does: `presses Enter at the end of the cell ${CELL}'s text`,
+      edit: { kind: "enter", text: CELL },
       producers: ["keyboard-enter"],
       writer: "A",
     },
@@ -365,6 +468,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: ["PASTEONE", "PASTETWO"],
       deletes: deleting([]),
       does: `pastes two paragraphs, PASTEONE and PASTETWO, at the end of the cell ${CELL}'s text (paste(), e2e/editor.ts)`,
+      edit: { kind: "pasted", text: CELL },
       producers: ["clipboard-paste"],
       writer: "A",
     },
@@ -375,6 +479,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: [],
       deletes: deleting([CELL]),
       does: `selects the text ${CELL} within its cell and cuts it`,
+      edit: { kind: "text-cut", text: CELL },
       producers: ["keyboard-cut"],
       writer: "A",
     },
@@ -385,6 +490,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: [],
       deletes: deleting([CELL, "B2"]),
       does: `cuts a cell selection over the cells ${CELL} and B2`,
+      edit: { from: CELL, kind: "cells-cut", to: "B2" },
       producers: ["cell-selection-cut"],
       writer: "A",
     },
@@ -395,6 +501,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: [],
       deletes: deleting([]),
       does: `drags the selected text of the paragraph Intro into the cell ${CELL}`,
+      edit: { into: CELL, kind: "dragged", text: "Intro" },
       producers: ["text-drag"],
       writer: "A",
     },
@@ -405,6 +512,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: ["INSERTED"],
       deletes: deleting([]),
       does: `inserts a paragraph, INSERTED, anchored after the cell ${CELL}'s paragraph, as an agent`,
+      edit: { after: CELL, kind: "paragraph-inserted" },
       producers: ["api-anchored-insert"],
       writer: "api",
     },
@@ -415,6 +523,7 @@ const cellSteps: readonly (readonly [string, WitnessStep])[] = [
       adds: [],
       deletes: deleting([]),
       does: `dispatches a transaction that makes the cell ${CELL} hold two paragraphs`,
+      edit: { kind: "cell-split", text: CELL },
       producers: ["programmatic-two-paragraphs"],
       writer: "A",
     },
@@ -448,6 +557,7 @@ const typeKeptInTarget: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
   does: `types ${KEPT} at the end of item 2, KTARGET`,
+  edit: { edge: "after", kind: "typed", quote: "KTARGET", text: KEPT },
   producers: ["keyboard-type"],
   writer: "B",
 };
@@ -479,6 +589,7 @@ const listKindCases: WitnessCase[] = [
       adds: [],
       deletes: deleting([]),
       does: "replaces the whole document with the ordered list (witness-K-ordered), then with the bullet list again (witness-K-bullet), as an agent",
+      edit: { kind: "document-replaced", with: ["witness-K-ordered", "witness-K-bullet"] },
       producers: ["api-markdown-replace"],
       writer: "api",
     },
@@ -488,6 +599,7 @@ const listKindCases: WitnessCase[] = [
     adds: [],
     deletes: deleting([]),
     does: "changes the list to an ordered list with a programmatic setNodeMarkup, since no command changes a list's type in place",
+    edit: { kind: "list-retyped", text: "KTARGET", type: "ordered_list" },
     producers: ["programmatic-set-node-markup"],
     writer: "A",
   }),
@@ -495,6 +607,7 @@ const listKindCases: WitnessCase[] = [
     adds: [],
     deletes: deleting([]),
     does: "presses Tab in item 2, KTARGET (list-tab.ts)",
+    edit: { kind: "item-sunk", text: "KTARGET" },
     producers: ["keyboard-tab"],
     writer: "A",
   }),
@@ -502,6 +615,7 @@ const listKindCases: WitnessCase[] = [
     adds: [],
     deletes: deleting([]),
     does: "presses Shift-Tab in the nested item, KTARGET",
+    edit: { kind: "item-lifted", text: "KTARGET" },
     producers: ["keyboard-shift-tab"],
     writer: "A",
   }),
@@ -548,6 +662,7 @@ function itemDeleteControls(of: WitnessCase, kind: ItemKind, block: ListBlock): 
         adds: [],
         deletes: whole,
         does: "selects the whole item as a node and presses Delete",
+        edit: { kind: "item-removed", text: "ALPHA" },
         producers: ["item-node-selection-delete"],
         writer: "A",
       },
@@ -557,6 +672,7 @@ function itemDeleteControls(of: WitnessCase, kind: ItemKind, block: ListBlock): 
         adds: [],
         deletes: whole,
         does: "deletes the item's block by its id as an agent",
+        edit: { kind: "item-removed", text: "ALPHA" },
         producers: ["api-block-delete"],
         writer: "api",
       },
@@ -567,8 +683,9 @@ function itemDeleteControls(of: WitnessCase, kind: ItemKind, block: ListBlock): 
 const deleteWholeTable: WitnessStep = {
   adds: [],
   deletes: { boxes: [], marks: tableFixture.marks, words: tableFixture.words.slice(1) },
-  does: "deletes the whole table through the table menu",
-  producers: ["table-menu-delete-table"],
+  does: "selects the table node and presses Delete, or deletes the table block by id as an agent when the click does not select it",
+  edit: { kind: "table-removed", text: "H1" },
+  producers: ["table-node-selection-delete", "api-block-delete"],
   writer: "A",
 };
 
@@ -576,6 +693,7 @@ const deleteWholeList: WitnessStep = {
   adds: [],
   deletes: deleting(listFixture.words.slice(1)),
   does: "selects the whole list and presses Delete",
+  edit: { kind: "list-removed", text: "KFIRST" },
   producers: ["list-selection-delete"],
   writer: "A",
 };
@@ -595,31 +713,63 @@ export const witnessControls: readonly WitnessCase[] = [
     itemDeleteControls(caseNamed(`A-${kind}-delete-p2`), kind, "bullet-list")
   ),
   ...tableCases.flatMap(aloneControls),
-  control(caseNamed("T-menu-delete-type"), "delete-table-menu", [deleteWholeTable]),
+  control(caseNamed("T-menu-delete-type"), "delete-table", [deleteWholeTable]),
   ...cellCases.flatMap(aloneControls),
-  control(caseNamed("C-enter"), "delete-table-menu", [deleteWholeTable]),
+  control(caseNamed("C-enter"), "delete-table", [deleteWholeTable]),
   ...listKindCases.flatMap(aloneControls),
   control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
 ];
 
-/** The two real-stack controls every witness collection runs first (`witness control:observer`
- *  and `witness control:store-gate`), each with its own seed: the raw observers receive the
- *  words the editor types, and the document lock holds storage at the seed while rooms apply. */
-export const realStackControls: readonly {
+/** The controls a run outside witness mode takes (`DISPATCH_E2E_WITNESS` unset): for each class,
+ *  those of one shape, the seed the class's first control starts from. Witness mode takes every
+ *  control. */
+export const oneShapeControls: readonly WitnessCase[] = (() => {
+  const shapes = new Map<WitnessClass, string>();
+  for (const control of witnessControls) {
+    if (!shapes.has(control.className)) shapes.set(control.className, control.seed);
+  }
+  return witnessControls.filter((control) => shapes.get(control.className) === control.seed);
+})();
+
+/** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed
+ *  holds, the word each page types through its editor right after a word of the seed, and the
+ *  word an agent's write adds at the end where the control makes one. No typed word holds or is
+ *  held in another word of the control. */
+export interface RealStackControl {
   readonly id: "observer" | "store-gate";
   readonly seed: string;
   readonly fixture: FixtureExpectation;
-}[] = [
+  readonly typed: readonly {
+    readonly writer: "A" | "B";
+    readonly after: string;
+    readonly word: string;
+  }[];
+  readonly agent?: string;
+}
+
+/** The two real-stack controls every witness collection runs first (`witness control:observer`
+ *  and `witness control:store-gate`), each with its own seed: the raw observers receive the
+ *  words the editor types, and the document lock holds storage at the seed while rooms apply. */
+export const realStackControls: readonly RealStackControl[] = [
   {
     fixture: { boxes: [], marks: [], words: ["Intro", "OBSERVEONE", "OBSERVETWO"] },
     id: "observer",
     seed: "witness-control-observer",
+    typed: [
+      { after: "OBSERVEONE", word: "WATCHEDA", writer: "A" },
+      { after: "OBSERVETWO", word: "WATCHEDB", writer: "B" },
+    ],
   },
   {
+    agent: "GATEAGENT",
     fixture: { boxes: [], marks: [], words: ["Intro", "GATEONE", "GATETWO"] },
     id: "store-gate",
     seed: "witness-control-store-gate",
+    typed: [
+      { after: "GATEONE", word: "GATEPAGEA", writer: "A" },
+      { after: "GATETWO", word: "GATEPAGEB", writer: "B" },
+    ],
   },
 ];
 
@@ -628,7 +778,8 @@ export function ordersOf(witnessCase: WitnessCase, processes: 1 | 2): readonly O
   return processes === 1 ? witnessCase.orders.oneProcess : witnessCase.orders.twoProcesses;
 }
 
-/** The cases whose record on `main` is a measured loss, each with its record's link; the fix that
- *  keeps a case's content takes it out. Written from the records (`witness-records`), so it is
- *  empty until they exist. */
+/** The cases whose record on `main` is a measured loss, each with its record's link: a row of
+ *  such a case is `test.fixme` outside witness mode, and the fix that keeps the case's content
+ *  takes it out. Written from the records (`witness-records`, `report.ts`), so it is empty until
+ *  the baseline Job has measured them. */
 export const knownLoss: ReadonlyMap<string, string> = new Map();

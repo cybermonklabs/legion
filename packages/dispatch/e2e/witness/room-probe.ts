@@ -4,18 +4,27 @@
  *  of its own from the server's SyncStep2 and every update after it, so a run reads what each
  *  room holds while the frames of its writers are held, released or locked out of storage.
  *
- *  The page it runs in is a blank document of the dashboard's origin, which a route answers
- *  without reaching Dispatch, so the socket carries the context's sign-in cookie and origin as a
- *  page's does and is pinned the same way (`dispatch-e2e-process`). The socket is routed
- *  (`routeWebSocket`) so this process speaks for it: the page only opens it. The frames are
- *  Hocuspocus's, as `e2e/acceptance/socket-scope.ts` writes the authentication and
- *  `e2e/visual-guard.ts` reads the sync. Unlike `followServer`, which leaves a frame it cannot read
- *  aside, every frame is decoded strictly (`decodeFrame`): a malformed frame, an update that
- *  leaves the document pending, or a refused authentication fails the probe, and the run carries
- *  that failure as an error, never as an observation. A close the server sends is the room's own
- *  verdict, such as a room outside the schema, and is kept as one (`closes`), with the state the
- *  probe held until then. Every raw frame is kept. The token it sends is the schema version, as
- *  the page's is: public, never a credential. */
+ *  The page it runs in is the process's own `/healthz` answer, a document of the dashboard's
+ *  origin that runs no script of its own, so the socket carries the context's sign-in cookie and
+ *  origin as a page's does and is pinned the same way (`dispatch-e2e-process`). A page a route
+ *  fulfilled came from no server, and its socket to the harness failed before the upgrade reached
+ *  any server: the Go server logged no request, the page's socket never opened behind the
+ *  round-robin proxy, which answers every upgrade itself, and the page saw a bare 1006. The
+ *  page's own `WebSocket` opens the socket, with no `routeWebSocket` between the page and the
+ *  server, and this process reads every frame the socket sends and receives off the browser's
+ *  network events, so what the record says the observer sent is what crossed the network. The
+ *  upgrade's HTTP answer is read over Chromium's DevTools protocol (`handshakes`), and a failure
+ *  the browser reports for the socket off its `socketerror` event, since either reaches the page
+ *  as a bare 1006 with no reason. The frames are Hocuspocus's, as
+ *  `e2e/acceptance/socket-scope.ts` writes the authentication and `e2e/visual-guard.ts` reads
+ *  the sync. Unlike `followServer`, which leaves a frame it cannot read aside, every frame is
+ *  decoded strictly (`decodeFrame`): a malformed frame, an update that leaves the document
+ *  pending, a refused authentication, or a socket that ended before the room's state arrived
+ *  fails the probe, and the run carries that failure as an error, never as an observation. A
+ *  close the server sends after the state arrived is the room's own verdict, such as a room
+ *  outside the schema, and is kept as one (`closes`), with the state the probe held until then.
+ *  Every raw frame is kept. The token it sends is the schema version, as the page's is: public,
+ *  never a credential. */
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -47,8 +56,19 @@ import {
 } from "./doc-wire";
 import { containsUpdate, pendingIn, treeOf } from "./shadow";
 
-/** The blank page of the dashboard's origin a probe opens its socket from. */
-const PROBE_PAGE = new URL("/__witness/room-probe", baseUrl).href;
+declare global {
+  interface Window {
+    /** What the room probe's page calls as its socket closes (`openRoomProbe`). */
+    witnessRoomProbeClosed?: (closed: {
+      readonly code: number;
+      readonly reason: string;
+    }) => Promise<void>;
+  }
+}
+
+/** The document of the dashboard's origin a probe opens its socket from: the server's own health
+ *  answer, which every process serves above its dashboard and API routes and which mounts nothing. */
+const PROBE_PAGE = new URL("/healthz", baseUrl).href;
 
 /** packages/envoy, whose manifest names this tree's schema, and the directory of B's build. */
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
@@ -64,11 +84,18 @@ function manifestOf(process: DispatchProcess): BlockSchema {
   return { ...manifest, types: manifest.types ?? [] };
 }
 
-/** One frame the probe's server sent, raw and decoded. */
+/** One frame the probe's socket received or sent, raw and decoded. */
 export interface ProbeFrame {
   readonly at: number;
   readonly bytes: string;
   readonly frame: DecodedFrame;
+}
+
+/** The HTTP answer the server gave one upgrade of the probe's socket: 101 where it accepted it. */
+export interface ProbeHandshake {
+  readonly at: number;
+  readonly status: number;
+  readonly statusText: string;
 }
 
 export interface RoomProbe {
@@ -76,11 +103,17 @@ export interface RoomProbe {
   /** The signed-in context the probe's page runs in, whose cookies a record must never hold. */
   readonly context: BrowserContext;
   readonly frames: readonly ProbeFrame[];
+  /** Every frame the observer sent, as the network carried it. */
+  readonly sent: readonly ProbeFrame[];
   readonly closes: readonly WireClose[];
+  /** The server's answer to the socket's upgrade. */
+  readonly handshakes: readonly ProbeHandshake[];
   /** The scope the server's authentication granted, once it has answered. */
   scope(): string | undefined;
   /** Why the probe failed: a malformed frame, an update it could not apply or that left its
-   *  document pending, a refused authentication. A close is no failure: it is in `closes`. */
+   *  document pending, a refused authentication, or a socket that ended before the room's state
+   *  arrived, with the upgrade's answer. A close after that state arrived is no failure: it is in
+   *  `closes`. */
   failure(): string | undefined;
   /** Whether the probe has its scope and has applied the server's SyncStep2. */
   synced(): boolean;
@@ -112,60 +145,90 @@ export async function openRoomProbe(
   const context: BrowserContext = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
-  await context.route(PROBE_PAGE, (route) =>
-    route.fulfill({ body: "<!doctype html><title>room probe</title>", contentType: "text/html" })
-  );
   const page = await context.newPage();
   const doc = new Y.Doc();
   const frames: ProbeFrame[] = [];
+  const sent: ProbeFrame[] = [];
   const closes: WireClose[] = [];
+  const handshakes: ProbeHandshake[] = [];
   const name = `probe-${process}`;
   let scope: string | undefined;
   let failure: string | undefined;
+  // Chromium's own account of a socket it failed, which the page's close event never carries.
+  let socketError: string | undefined;
   let stepTwo = false;
-  const routed = Promise.withResolvers<void>();
-  // The page's own frames, the token and SyncStep1, reach the server unrouted: no handler reads
-  // them, so Playwright forwards them as the page sends them once its socket is open.
-  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
-    const server = route.connectToServer();
-    server.onMessage((received) => {
-      const bytes = frameBytes(received);
-      const frame = decodeFrame(typeof received === "string" ? received : bytes);
-      frames.push({ at: Date.now(), bytes: Buffer.from(bytes).toString("base64"), frame });
-      if (frame.kind === "malformed") {
-        failure ??= `a malformed frame: ${frame.reason}`;
-        return;
+  const decoded = (message: string | Buffer): ProbeFrame => {
+    const bytes = frameBytes(message);
+    const frame = decodeFrame(typeof message === "string" ? message : bytes);
+    return { at: Date.now(), bytes: Buffer.from(bytes).toString("base64"), frame };
+  };
+  const received = (message: string | Buffer) => {
+    const entry = decoded(message);
+    frames.push(entry);
+    const { frame } = entry;
+    if (frame.kind === "malformed") {
+      failure ??= `a malformed frame: ${frame.reason}`;
+      return;
+    }
+    if (frame.kind === "auth" && frame.subtype === "authenticated") scope = frame.text;
+    if (frame.kind === "auth" && frame.subtype === "permission-denied") {
+      failure ??= `the server denied the probe: ${frame.text}`;
+    }
+    if (frame.kind === "sync" && frame.step !== "step1") {
+      try {
+        Y.applyUpdate(doc, new Uint8Array(Buffer.from(frame.payload.base64, "base64")));
+      } catch (error) {
+        failure ??= `a ${frame.step} the probe could not apply: ${String(error)}`;
       }
-      if (frame.kind === "auth" && frame.subtype === "authenticated") scope = frame.text;
-      if (frame.kind === "auth" && frame.subtype === "permission-denied") {
-        failure ??= `the server denied the probe: ${frame.text}`;
-      }
-      if (frame.kind === "sync" && frame.step !== "step1") {
-        try {
-          Y.applyUpdate(doc, new Uint8Array(Buffer.from(frame.payload.base64, "base64")));
-        } catch (error) {
-          failure ??= `a ${frame.step} the probe could not apply: ${String(error)}`;
-        }
-        if (pendingIn(doc)) failure ??= `a ${frame.step} left the probe's document pending`;
-        if (frame.step === "step2") stepTwo = true;
+      if (pendingIn(doc)) failure ??= `a ${frame.step} left the probe's document pending`;
+      if (frame.step === "step2") stepTwo = true;
+    }
+  };
+  const created = Promise.withResolvers<void>();
+  page.on("websocket", (socket) => {
+    if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
+    socket.on("framereceived", ({ payload }) => received(payload));
+    socket.on("framesent", ({ payload }) => {
+      const entry = decoded(payload);
+      sent.push(entry);
+      if (entry.frame.kind === "malformed") {
+        failure ??= `a malformed sent frame: ${entry.frame.reason}`;
       }
     });
-    server.onClose((code, reason) => {
-      const means = code === undefined ? undefined : DOCUMENT_CLOSE_CODES[code];
+    socket.on("socketerror", (error) => {
+      socketError ??= String(error);
+    });
+    created.resolve();
+  });
+  const devtools = await context.newCDPSession(page);
+  devtools.on("Network.webSocketHandshakeResponseReceived", ({ response }) => {
+    handshakes.push({ at: Date.now(), status: response.status, statusText: response.statusText });
+  });
+  await devtools.send("Network.enable");
+  await page.exposeBinding(
+    "witnessRoomProbeClosed",
+    (_source, closed: { readonly code: number; readonly reason: string }) => {
+      const means = DOCUMENT_CLOSE_CODES[closed.code];
       closes.push({
         at: Date.now(),
         by: "server",
+        code: closed.code,
         connection: name,
         page: name,
+        reason: closed.reason,
         unsent: 0,
-        ...(code === undefined ? {} : { code }),
-        ...(reason === undefined ? {} : { reason }),
         ...(means === undefined ? {} : { means }),
       });
-      void route.close(code === undefined ? {} : { code });
-    });
-    routed.resolve();
-  });
+      if (stepTwo) return;
+      const answer = handshakes.at(-1);
+      failure ??=
+        answer === undefined
+          ? `the observer's socket closed ${closed.code} with no answer to its upgrade`
+          : answer.status === 101
+            ? `the server took the observer's upgrade, then closed it ${closed.code} unsynced`
+            : `the server refused the observer's upgrade: ${answer.status} ${answer.statusText}`;
+    }
+  );
   await page.goto(PROBE_PAGE);
   const manifest = manifestOf(process);
   const query = new URLSearchParams({
@@ -188,20 +251,29 @@ export async function openRoomProbe(
       socket.addEventListener("open", () => {
         for (const bytes of first) socket.send(new Uint8Array(bytes));
       });
+      socket.addEventListener("close", (event) => {
+        void window.witnessRoomProbeClosed?.({ code: event.code, reason: event.reason });
+      });
       Object.assign(window, { witnessRoomProbe: socket });
     },
     { address: `${baseUrl.replace(/^http/u, "ws")}${socketPath}`, first: [token, stepOne] }
   );
-  await routed.promise;
+  await created.promise;
   return {
     close: () => context.close(),
     closes,
     context,
-    failure: () => failure,
+    // Read when asked: the browser's error and the page's close arrive in either order.
+    failure: () =>
+      failure === undefined || socketError === undefined
+        ? failure
+        : `${failure} (Chromium: ${socketError})`,
     frames,
+    handshakes,
     holds: (update) => containsUpdate(doc, update),
     process,
     scope: () => scope,
+    sent,
     state: () => Y.encodeStateAsUpdate(doc),
     synced: () => scope !== undefined && stepTwo,
     tree: () => treeOf(doc),
