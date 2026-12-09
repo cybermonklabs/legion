@@ -186,18 +186,18 @@ const trailingHeads = () =>
 
 /** Answers each Force start create, by its path, when the row says how. */
 function holdCreates() {
-  const answers = new Map<string, PromiseWithResolvers<unknown>>();
+  const answers = new Map<string, (answer: unknown) => void>();
   const send = spyOn(api, "send").mockImplementation((request) => {
-    const answer = Promise.withResolvers<unknown>();
-    answers.set(request.path, answer);
-    return answer.promise as never;
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    answers.set(request.path, resolve);
+    return promise as never;
   });
   restores.push(() => send.mockRestore());
   const sent = () => send.mock.calls.map(([{ body, method, path }]) => ({ body, method, path }));
   const answer = async (key: string, result: object) => {
-    const held = answers.get(createPath(key));
-    if (held === undefined) throw new Error(`no Force start create for ${key} is out`);
-    await act(async () => held.resolve({ issue: key, request_id: ID, ...result }));
+    const resolve = answers.get(createPath(key));
+    if (resolve === undefined) throw new Error(`no Force start create for ${key} is out`);
+    await act(async () => resolve({ issue: key, request_id: ID, ...result }));
   };
   return { answer, send, sent };
 }
@@ -235,7 +235,7 @@ for (const [label, seed] of [
       await client.fetchQuery(whoAmIQuery()).catch(() => undefined);
       failed.mockRestore();
       expect(client.getQueryState(whoAmIQuery().queryKey)?.status).toBe("error");
-      expect(client.getQueryData(whoAmIQuery().queryKey)).toEqual(granted);
+      expect(client.getQueryData<AuthenticatedUser>(whoAmIQuery().queryKey)).toEqual(granted);
       return client;
     },
   ],
