@@ -97,15 +97,18 @@ type PaneShot = Awaited<ReturnType<typeof steadyShotOf>>;
  * For each band along the inner edges of the pane `before` and `after` were shot of - its bottom
  * edge, and the lower halves of its left and right edges, away from a drop point in the pane's
  * header and the dragged row's chip there - the share of the band's device pixels whose colour
- * differs between the two shots. The page decodes the shots, as `task-items.e2e.ts` does.
+ * differs between the two shots. The page decodes the shots, as `task-items.e2e.ts` does. A
+ * `left-half` read shortens the bottom band and skips the right band, excluding the empty-right
+ * zone and its middle border.
  */
 function changedEdgeBands(
   page: Page,
   before: PaneShot,
-  after: PaneShot
-): Promise<{ bottom: number; left: number; right: number }> {
+  after: PaneShot,
+  portion: "pane" | "left-half" = "pane"
+): Promise<{ bottom: number; left: number; right?: number }> {
   return page.evaluate(
-    async ({ band, clear, clip, rect, shots }) => {
+    async ({ band, clear, clip, portion, rect, shots }) => {
       const decode = async (base64: string): Promise<ImageData> => {
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
@@ -134,18 +137,23 @@ function changedEdgeBands(
         return total > 0 ? differ / total : 0;
       };
       const right = rect.x + rect.width;
+      const bottomRight = portion === "left-half" ? rect.x + rect.width / 2 : right;
       const bottom = rect.y + rect.height;
       const middle = rect.y + rect.height / 2;
       return {
-        bottom: changed(rect.x + clear, bottom - band, right - clear, bottom),
+        bottom: changed(rect.x + clear, bottom - band, bottomRight - clear, bottom),
         left: changed(rect.x, middle, rect.x + band, bottom - clear),
-        right: changed(right - band, middle, right, bottom - clear),
+        right:
+          portion === "left-half"
+            ? undefined
+            : changed(right - band, middle, right, bottom - clear),
       };
     },
     {
       band: EDGE_BAND,
       clear: CORNER_CLEAR,
       clip: before.clip,
+      portion,
       rect: before.rect,
       shots: [before.shot.toString("base64"), after.shot.toString("base64")],
     }
@@ -646,7 +654,7 @@ test("invalid live addresses open no row and preserve the last valid workspace",
   await expectOrder(column, [first, second]);
 });
 
-// SLOW(>=2s): four row or pane moves and real divider drags at two window widths.
+// SLOW(>=2s): row and pane moves, drag-mark pixel checks, and divider drags at two window widths.
 test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ page }) => {
   const [first, second, third] = await seedWorkspaceAgents(3);
   for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
@@ -659,6 +667,70 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
   const divider = paneDivider(page);
 
   await expectOrder(column, [first, second, third]);
+  await expectPane(left, third);
+  await expect(right).toHaveCount(0);
+  await expect(rowHandle(column, first)).toBeVisible();
+  // The third session is the only pane; a different row makes the empty-right zone available.
+  // Blur before the rest shot so the pane's focus outline cannot count as its drag mark.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  const singleRest = await steadyShotOf(left, PANE_SHOT_PADDING, "the single left pane at rest");
+  const singleHeader = await centerOf(left.getByTestId("agent-view-header"));
+  const halfMark = page.getByTestId("agent-pane-drop-mark");
+  const emptyRight = page.getByTestId("agent-right-drop-zone");
+  const releaseHalf = await holdDrag(page, rowHandle(column, first), {
+    x: singleRest.rect.x + singleRest.rect.width / 4,
+    y: singleHeader.y,
+  });
+  try {
+    await expect(emptyRight).toBeVisible();
+    await expect(right).toHaveCount(0);
+    await expectPane(left, third);
+    await expect(async () => {
+      const hover = await steadyShotOf(
+        left,
+        PANE_SHOT_PADDING,
+        "the single left pane under a left-half drag"
+      );
+      expect(hover.clip, "the single left pane's screenshot clip must not move").toEqual(
+        singleRest.clip
+      );
+      expect(hover.rect, "the single left pane's geometry must not move").toEqual(singleRest.rect);
+      const bands = await changedEdgeBands(page, singleRest, hover, "left-half");
+      expect(
+        Math.min(bands.left, bands.bottom),
+        `the single left pane's left-half drop mark must paint its inner edges: left=${bands.left}, bottom=${bands.bottom}; each changed-pixel share must be at least ${MARKED_SHARE}`
+      ).toBeGreaterThanOrEqual(MARKED_SHARE);
+    }).toPass({ timeout: 5_000 });
+
+    await expect(halfMark).toBeVisible();
+    const [markBox, zoneBox] = await Promise.all([
+      halfMark.boundingBox(),
+      emptyRight.boundingBox(),
+    ]);
+    if (markBox === null || zoneBox === null) {
+      throw new Error("The left-half drop mark and empty-right zone must have boxes");
+    }
+    expect(markBox).toEqual({ ...singleRest.rect, width: singleRest.rect.width / 2 });
+    expect(zoneBox).toEqual({
+      ...singleRest.rect,
+      width: singleRest.rect.width / 2,
+      x: singleRest.rect.x + singleRest.rect.width / 2,
+    });
+    await expect(right).toHaveCount(0);
+  } finally {
+    await releaseHalf();
+  }
+  await expect(halfMark, "the left-half drop mark must disappear after the drop").toHaveCount(0);
+  await expect(emptyRight).toHaveCount(0);
+  await expectPane(left, first);
+  await expect(right).toHaveCount(0);
+  await agentLink(openRow(column, third), third).click();
+  await expectPane(left, third);
+  await expect(right).toHaveCount(0);
+  await expectOrder(column, [first, second, third]);
+
   await expect(openAtSide(column, third)).toBeDisabled();
   await expect(openAtSide(column, first)).toBeEnabled();
   await left.getByRole("button", { name: "Open next agent to the side" }).click();
@@ -701,7 +773,7 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
           return {
             bottom: bands.bottom >= MARKED_SHARE,
             left: bands.left >= MARKED_SHARE,
-            right: bands.right >= MARKED_SHARE,
+            right: bands.right !== undefined && bands.right >= MARKED_SHARE,
           };
         },
         {
