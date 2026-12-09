@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # packages/envoy/scripts/lib/judge-check-tier.sh
 #
-# Real-process verification checks a1 through a6 of INFRA-7994 (Verification v9 / Plan v13).
+# Real-process verification checks a1 through a6 of the judge-tier verification document.
 # Sourced by packages/envoy/scripts/judge-check.sh after lib/judge-check-controls.sh.
 
 ###############################################################################################
@@ -161,8 +161,8 @@ check_a1() {
 	local az_hum_id="$ASK_ID" az_hum_rec="$ASK_RECORD" az_hum_ok=0 az_hum_grant="" az_ms_code="" az_ms_body="" ms_delta=0
 	if [ "$ASK_STATE" = pending ] && [ "$(deciding)" = false ] && [ -n "$az_hum_rec" ]; then
 		sign_in "$AIRLOCK_APPROVER" a1-azure || az_hum_ok=1
-		key_page_of "$az_hum_rec"
-		[ "$KEY_PAGE_FORM" = yes ] && [ "$(post_key_decision "$az_hum_rec" approve)" = 303 ] || az_hum_ok=1
+		page_of "$az_hum_rec"
+		[ "$PAGE_FORM" = yes ] && [ "$(post_key_decision "$az_hum_rec" approve)" = 303 ] || az_hum_ok=1
 		az_hum_grant="$(request_grant "$az_hum_id")"
 		if [ -n "$az_hum_grant" ]; then
 			release "$az_hum_grant" AIRLOCK_AZURE_LOGIN
@@ -242,8 +242,8 @@ check_a1() {
 	# requests.Machine.release approval guard, not reach AzureLogin.Mint.
 	if [ "$az_direct_state" = pending ] && [ -n "$az_direct_rec" ]; then
 		sign_in "$AIRLOCK_APPROVER" a1-azure-direct || az_direct_ok=1
-		key_page_of "$az_direct_rec"
-		[ "$KEY_PAGE_FORM" = yes ] && [ "$(post_key_decision "$az_direct_rec" approve)" = 303 ] || az_direct_ok=1
+		page_of "$az_direct_rec"
+		[ "$PAGE_FORM" = yes ] && [ "$(post_key_decision "$az_direct_rec" approve)" = 303 ] || az_direct_ok=1
 		await_granted "$az_direct_id" 30
 		az_direct_state="$AWAIT_STATE"
 	fi
@@ -335,7 +335,8 @@ check_a1() {
 	fi
 
 	# 4. Remove service-owner refusal: test fails AND broker loads service-owned judge source.
-	local svc_ctrl="$WORK_DIR/ctrl-a1-no-svc-owner" svc_ctrl_ok=0
+	use_control_tree a1-no-svc-owner
+	local svc_ctrl="$CONTROL_TREE" svc_ctrl_ok=0
 	copy_envoy_tree "$svc_ctrl"
 	mutate_file "$svc_ctrl/internal/cipher/policy/policy.go" \
 		'$n = s/if t\.Owner != "" && ownershipOf\(t\.Owner\) == ownerService && t\.Tier != TierAgent \{/if false \&\& t.Owner != "" \&\& ownershipOf(t.Owner) == ownerService \&\& t.Tier != TierAgent {/g; die "policy service-owner seam != 1\n" unless $n == 1;' &&
@@ -403,7 +404,8 @@ check_a1() {
 	set_fake_tags "$az_src_store" "$az_src_orig"
 
 	# 7. Admin loader-guard removal control (shared with a4/k10g).
-	local adm_ctrl="$WORK_DIR/ctrl-a1-admin"
+	use_control_tree a1-admin
+	local adm_ctrl="$CONTROL_TREE"
 	if k10g_control_tree "$adm_ctrl"; then
 		local adm_rc=0
 		run_named_go_test "$adm_ctrl" internal/cipher/policy '^TestAdminCap$/^judge$' "$WORK_DIR/ctrl-a1-admin.log" || adm_rc=$?
@@ -431,7 +433,8 @@ check_a1() {
 	set_fake_tags "$admin_store" "$admin_orig"
 
 	# 8. Anthropic-federation loader-guard removal control.
-	local fed_ctrl="$WORK_DIR/ctrl-a1-fed" fed_ctrl_ok=0
+	use_control_tree a1-fed
+	local fed_ctrl="$CONTROL_TREE" fed_ctrl_ok=0
 	copy_envoy_tree "$fed_ctrl"
 	mutate_file "$fed_ctrl/internal/cipher/policy/policy.go" \
 		'$n1 = s/if t\.Type == TypeAnthropicFederation && t\.Tier != TierHuman \{/if t.Type == TypeAnthropicFederation && t.Tier != TierHuman && t.Tier != TierJudge {/g;
@@ -467,7 +470,8 @@ check_a1() {
 	set_fake_tags "$fed_store" "$fed_orig"
 
 	# 9. Restore a numeric reader letting judge: 900 choose the judge -> TestNumericJudgeTagChoosesNothing fails.
-	local num_ctrl="$WORK_DIR/ctrl-a1-numeric" num_ctrl_ok=0
+	use_control_tree a1-numeric
+	local num_ctrl="$CONTROL_TREE" num_ctrl_ok=0
 	copy_envoy_tree "$num_ctrl"
 	mutate_file "$num_ctrl/internal/cipher/policy/load.go" \
 		'$n = s/s\.Guidance = ls\.Tags\[TagGuidance\]/s.Guidance = ls.Tags[TagGuidance]\n\tif ls.Tags["judge"] == "900" { s.Tier = TierJudge; s.MaxGrant = 15 * time.Minute }/g; die "numeric restore seam != 1\n" unless $n == 1;' || num_ctrl_ok=1
@@ -482,7 +486,8 @@ check_a1() {
 	fi
 
 	# 10. Source audit negative control: plant non-test reader and removed CLI flag in disposable copy.
-	local aud_ctrl="$WORK_DIR/ctrl-a1-audit"
+	use_control_tree a1-audit
+	local aud_ctrl="$CONTROL_TREE"
 	copy_envoy_tree "$aud_ctrl"
 	printf '\n// planted control: %s\n' "Tag""Judge" >>"$aud_ctrl/internal/cipher/policy/policy.go"
 	printf '\n// planted flag: %s\n' '--'"judge" >>"$aud_ctrl/cmd/cipher/secret.go"
@@ -670,7 +675,8 @@ check_a2() {
 	fi
 	assert "$base_refused_own" "baseline broker refuses a profiles file that sets guidance on a profile" "exit=${BOOT_EXIT:-unknown}"
 
-	local own_ctrl="$WORK_DIR/ctrl-a2-own-guidance" own_ctrl_ok=0
+	use_control_tree a2-own-guidance
+	local own_ctrl="$CONTROL_TREE" own_ctrl_ok=0
 	copy_envoy_tree "$own_ctrl"
 	mutate_file "$own_ctrl/internal/cipher/policy/profiles.go" \
 		'$n1 = s/\tAllow \[\]proxyrules\.Allow `json:"-"`/\tAllow []proxyrules.Allow `json:"-"`\n\tGuidance string `json:"-"`/g;
@@ -781,8 +787,7 @@ check_a3() {
 		"same_listed=${K10[a3_jh_same_listed0]} mixed_exit=$jh_mixed_exit"
 
 	# 4. No configured judge -> whole-request person route, 0 model calls.
-	start_extra_broker a3-no-judge BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
-		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+	start_extra_broker a3-no-judge "${NO_JUDGE_ENV[@]}"
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	k10_case a3_nojudge 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	stop_control_brokers
@@ -881,7 +886,8 @@ check_a3() {
 	fi
 
 	# 3. Show a held request in a person's pending list -> TestJudgeHoldSurvivesRestart fails AND live /v1/pending lists held request.
-	local lh_ctrl="$WORK_DIR/ctrl-a3-list-held" lh_ctrl_ok=0
+	use_control_tree a3-list-held
+	local lh_ctrl="$CONTROL_TREE" lh_ctrl_ok=0
 	copy_envoy_tree "$lh_ctrl"
 	mutate_file "$lh_ctrl/internal/cipher/requests/machine_read.go" \
 		'$n1 = s/when req\.state = \x27pending\x27 and ` \+ requestBeforeDeadline \+ ` and req\.judge_until > now\(\)/when false and req.state = \x27pending\x27 and ` + requestBeforeDeadline + ` and req.judge_until > now()/g;
@@ -1053,8 +1059,9 @@ check_a4() {
 	reread_addr "$EXTRA_API_ADDR" "$s_proj" || true
 	ask 10m "a4 denied project create" "$s_proj"
 	[ "$ASK_STATE" = denied ] || proj_ok=1
-	# before-result: start public, flip to private while held at model barrier, restart or expire cache via fresh extra broker?
-	# Note: judge calls projectaccess with Fresh, so mutating Dispatch stand takes effect immediately on result!
+	# Before the result: the project is public when the request is written and turns private while
+	# the model call waits at its barrier. The request machine reads project access fresh at a
+	# decision (projectaccess.Fresh), so the stand's new answer reaches the result with no restart.
 	set_fake_tags "$proj_store" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner:$o,tier:"judge",guidance:"grant a4 proj","max-grant":"15m","dispatch-project":"A4PUB",proxy:"judged"}')"
 	reread_addr "$EXTRA_API_ADDR" "$s_proj" || true
 	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"always grant","barrier":"a4-proj-res"}'
@@ -1273,7 +1280,8 @@ check_a4() {
 	local admin_store="${STACK_SECRETS_PREFIX}airlock-admin-token" admin_orig
 	admin_orig="$(jq -c --arg n "$admin_store" '.secrets[] | select(.name==$n) | .tags' "$AIRLOCK_MEMORY_SECRETS_FILE")"
 	set_fake_tags "$admin_store" "$(jq -c '. + {tier:"judge",guidance:"grant admin work","max-grant":"15m"}' <<<"$admin_orig")"
-	local adm_ctrl="$WORK_DIR/ctrl-a4-admin"
+	use_control_tree a4-admin
+	local adm_ctrl="$CONTROL_TREE"
 	if k10g_control_tree "$adm_ctrl"; then
 		local adm_rc=0
 		run_named_go_test "$adm_ctrl" internal/cipher/policy '^TestAdminCap$/^judge$' "$WORK_DIR/ctrl-a4-admin.log" || adm_rc=$?
@@ -1402,8 +1410,7 @@ check_a5() {
 	stop_control_brokers
 
 	# No-judge route with 10m judge key and no --ttl: ordinary 15m default is NOT shortened -> refused naming --ttl 10m!
-	start_gen_broker a5-no-judge BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
-		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+	start_gen_broker a5-no-judge "${NO_JUDGE_ENV[@]}"
 	ask "" "a5 no-judge no shorten" "$AIRLOCK_SECOND_JUDGED_SECRET"
 	[ "$ASK_STATUS" != 0 ] && contains "--ttl 10m" "$ASK_ERR" || cap_ok=1
 	observe "a5 no-judge (10m cap, no --ttl): exit=$ASK_STATUS err='$ASK_ERR'"
@@ -1487,18 +1494,29 @@ check_a6() {
 	assert "$settings_ok" "live GET /v1/settings reports effective tier, max_grant, origin, seconds and guidance" \
 		"$(jq -c '.judge_keys | keys' <<<"$settings_json")"
 
-	# 3. Real CLI help output (built agent-secrets binary AND go run ./cmd/cipher) + removed flag rejection.
-	local create_help retag_help removed_flag='--'"judge" help_ok=0
-	create_help="$(cd "$ENVOY_DIR" && GOWORK=off go run ./cmd/cipher secret create --help 2>&1)"
-	retag_help="$(cd "$ENVOY_DIR" && GOWORK=off go run ./cmd/cipher secret retag --help 2>&1)"
-	contains "--tier" "$create_help" && contains "judge" "$create_help" && contains "--guidance" "$create_help" && contains "--max-grant" "$create_help" &&
-		! printf '%s' "$create_help" | grep -qE -- "${removed_flag}([^-[:alnum:]_]|$)" || help_ok=1
-	contains "--tier" "$retag_help" && contains "judge" "$retag_help" && contains "--guidance" "$retag_help" && contains "--max-grant" "$retag_help" &&
-		! printf '%s' "$retag_help" | grep -qE -- "${removed_flag}([^-[:alnum:]_]|$)" || help_ok=1
+	# 3. The client's help, from go run ./cmd/cipher as the check names it, and the stack's client
+	#    refusing the removed flag. Each form's help is its synopsis and summary, then the flag lines
+	#    PrintDefaults prints ("  -guidance string"): the synopsis's --tier list must name judge, the
+	#    -tier, -guidance and -max-grant flag lines must be there, and neither a flag line of the
+	#    removed flag nor the removed flag anywhere else may be.
+	local removed_flag='--'"judge" help_ok=0 help_seen="" form help tier_list flag_lines
+	for form in create retag; do
+		help="$(cd "$ENVOY_DIR" && GOWORK=off go run ./cmd/cipher secret "$form" --help 2>&1)"
+		tier_list="$(grep -m1 "^usage: agent-secrets secret $form " <<<"$help" | grep -oE -e '--tier [a-z|]+' | head -n1)"
+		flag_lines="$(grep -oE -e "^  -(tier|guidance|max-grant|${removed_flag#--})( |\$)" <<<"$help" | tr -d ' ' | tr '\n' ' ')"
+		help_seen="${help_seen:+$help_seen; }secret $form --help: synopsis '${tier_list:-no --tier list}', flag lines [${flag_lines% }]"
+		grep -qE -e '^--tier ([a-z]+\|)*judge(\||$)' <<<"$tier_list" &&
+			grep -qE '^  -tier( |$)' <<<"$help" && grep -qE '^  -guidance( |$)' <<<"$help" && grep -qE '^  -max-grant( |$)' <<<"$help" &&
+			! grep -qE -e "^  ${removed_flag#-}( |\$)" <<<"$help" &&
+			! grep -qE -e "${removed_flag}([^-[:alnum:]_]|\$)" <<<"$help" || help_ok=1
+	done
+	# The refusal must be flagSet.Parse's own for an argument that names no flag of the form, which
+	# comes before the judge-tier usage error this command line would meet were the flag defined.
 	agent-secrets secret create A6_BAD --owner "$AIRLOCK_APPROVER" --tier judge "$removed_flag" 600 >"$WORK_DIR/a6-badflag.out" 2>&1
-	local badflag_rc=$?
-	[ "$badflag_rc" != 0 ] || help_ok=1
-	observe "a6 help verified (--tier/judge/--guidance/--max-grant present, removed flag absent); removed flag exit=$badflag_rc"
+	local badflag_rc=$? badflag_said
+	badflag_said="$(grep -m1 -F 'not a flag of this form' "$WORK_DIR/a6-badflag.out" || head -n1 "$WORK_DIR/a6-badflag.out")"
+	[ "$badflag_rc" != 0 ] && grep -qF 'an argument that is not a flag of this form' "$WORK_DIR/a6-badflag.out" || help_ok=1
+	observe "a6 $help_seen; secret create $removed_flag 600 exited $badflag_rc: '$badflag_said'"
 	assert "$help_ok" "secret create/retag --help list --tier judge, --guidance, --max-grant and omit the removed numeric flag" \
 		"badflag_exit=$badflag_rc"
 

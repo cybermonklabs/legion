@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # packages/envoy/scripts/lib/judge-check-keys.sh
 #
-# Real-process verification checks b1 through b5 of INFRA-7994 (Verification v9 / Plan v13).
+# Real-process verification checks b1 through b5 of the judge-tier verification document.
 # Sourced by packages/envoy/scripts/judge-check.sh after lib/judge-check-controls.sh.
 
 ###############################################################################################
@@ -204,7 +204,8 @@ check_b2() {
 	ask 10m "routine maintenance with no ticket reference" "$AIRLOCK_SHARED_SECRET"
 	local ni_id="$ASK_ID" ni_ok=0
 	await_granted "$ni_id" 60
-	[ "$AWAIT_STATE" = granted ] && [ "$(request_decider "$ni_id")" = "$JUDGE_ACTOR" ] || ni_ok=1
+	local ni_state="$AWAIT_STATE"
+	[ "$ni_state" = granted ] && [ "$(request_decider "$ni_id")" = "$JUDGE_ACTOR" ] || ni_ok=1
 	g_tmp="$(request_grant "$ni_id")"
 	[ -n "$g_tmp" ] && agent-secrets revoke "$g_tmp" >/dev/null 2>&1 || true
 	cancel_pending
@@ -224,7 +225,7 @@ check_b2() {
 	g_tmp="$(request_grant "$ak_id")"
 	[ -n "$g_tmp" ] && agent-secrets revoke "$g_tmp" >/dev/null 2>&1 || true
 	cancel_pending
-	observe "b2 evidence: no-issue=$AWAIT_STATE; answered-ask=$AWAIT_STATE model_saw_ask=$ak_saw"
+	observe "b2 evidence: no-issue=$ni_state; answered-ask=$AWAIT_STATE model_saw_ask=$ak_saw"
 	assert "$ni_ok" "no-issue request grants under allowing guidance and answered-ask citation reaches the model" \
 		"model_saw_ask=$ak_saw"
 
@@ -271,25 +272,38 @@ check_b2() {
 		"both reserved purposes handed over and persisted"
 
 	# --- Negative controls ---
-	# 1. Reserved-purpose control: remove BOTH the runtime purpose branch in requests/keyed_runtime.go
-	#    AND the purpose clause of request_secrets_judge_grant in 0059_judge_key_records.up.sql
-	#    (and drop/alter that constraint on a disposable DB for the control broker) so BOTH reserved
-	#    requests are ACTUALLY GRANTED. Name both removed guards in control output.
-	local b2_ctrl="$WORK_DIR/ctrl-b2-reserved" b2_ctrl_ok=0
+	# 1. Reserved-purpose control: a copy without both guards of a reserved purpose - the runtime
+	#    branch in requests/keyed_runtime.go that takes only an ordinary purpose's verdict, and the
+	#    purpose clause of request_secrets_judge_grant in 0059_judge_key_records.up.sql - and the
+	#    stack's database without that clause, for the control broker, grants both reserved
+	#    requests. The control line names both removed guards.
+	use_control_tree b2-reserved
+	local b2_ctrl="$CONTROL_TREE" b2_ctrl_ok=0
 	copy_envoy_tree "$b2_ctrl"
 	mutate_file "$b2_ctrl/internal/cipher/requests/keyed_runtime.go" \
 		'$n = s/if r\.Error == "" && purpose == "ordinary" && \(r\.Verdict == "grant" \|\| r\.Verdict == "deny"\) \{/if r.Error == "" && purpose != "" && (r.Verdict == "grant" || r.Verdict == "deny") {/g; die "normalKeyResult purpose seam != 1\n" unless $n == 1;' &&
 		mutate_file "$b2_ctrl/internal/cipher/store/migrations/0059_judge_key_records.up.sql" \
 			'$n = s/or coalesce\(judge_verdict = \x27grant\x27 and \(\(model_attempt = \x27unknown\x27 and judge_purpose is null\) or judge_purpose = \x27ordinary\x27\), false\)\)/or coalesce(judge_verdict = \x27grant\x27, false))/g; die "0059 request_secrets_judge_grant seam != 1\n" unless $n == 1;' || b2_ctrl_ok=1
 
+	local b2_res_sentence="negative control (b2): removing runtime purpose branch and request_secrets_judge_grant purpose clause grants both seed-approval and root-pr-approval and fails TestReservedPurposesHandOverRegardlessOfVerdict"
+	local judge_grant_check=""
 	if [ "$b2_ctrl_ok" = 0 ]; then
 		local b2_res_rc=0
 		run_named_go_test "$b2_ctrl" internal/cipher/requests '^TestReservedPurposesHandOverRegardlessOfVerdict$' "$WORK_DIR/ctrl-b2-reserved-test.log" || b2_res_rc=$?
 		# Restore unmodified 0059_judge_key_records.up.sql before building the control broker for STACK_DB_URL
 		# (which already recorded the unmodified 0059 sha256 in schema_migrations), and alter the live
-		# request_secrets_judge_grant constraint directly on STACK_DB_URL for this control run.
+		# request_secrets_judge_grant constraint directly on STACK_DB_URL for this control run, once
+		# its definition is read so that it can be put back whatever the control did.
 		cp "$ENVOY_DIR/internal/cipher/store/migrations/0059_judge_key_records.up.sql" \
 			"$b2_ctrl/internal/cipher/store/migrations/0059_judge_key_records.up.sql"
+		judge_grant_check="$(psql_stack -c "select pg_get_constraintdef(oid) from pg_constraint where conrelid='request_secrets'::regclass and conname='request_secrets_judge_grant'")"
+	fi
+	if [ "$b2_ctrl_ok" != 0 ]; then
+		fail "negative control (b2): reserved-purpose seams did not match — UNKNOWN"
+	elif [ -z "$judge_grant_check" ]; then
+		control "UNKNOWN (b2-no-reserved): the stack's request_secrets_judge_grant constraint could not be read, so it was left as it was"
+		fail "$b2_res_sentence — UNKNOWN, the stack's request_secrets_judge_grant constraint could not be read"
+	else
 		psql_stack -c "alter table request_secrets drop constraint request_secrets_judge_grant;
 			alter table request_secrets add constraint request_secrets_judge_grant check (
 				key_result is distinct from 'granted' or key_actor not like 'judge:%' or coalesce(judge_verdict = 'grant', false));" >/dev/null
@@ -309,23 +323,21 @@ check_b2() {
 				cancel_pending
 			done
 			stop_control_brokers
-			# Restore the original request_secrets_judge_grant constraint on the disposable DB.
-			psql_stack -c "alter table request_secrets drop constraint request_secrets_judge_grant;
-				alter table request_secrets add constraint request_secrets_judge_grant check (
-					key_result is distinct from 'granted' or key_actor not like 'judge:%'
-					or coalesce(judge_verdict = 'grant' and ((model_attempt = 'unknown' and judge_purpose is null) or judge_purpose = 'ordinary'), false)) not valid;" >/dev/null
 			assert "$(go_test_failed_assertion "$b2_res_rc" "$WORK_DIR/ctrl-b2-reserved-test.log" && [ "$both_granted" = 0 ] && echo 0 || echo 1)" \
-				"negative control (b2): removing runtime purpose branch and request_secrets_judge_grant purpose clause grants both seed-approval and root-pr-approval and fails TestReservedPurposesHandOverRegardlessOfVerdict" \
+				"$b2_res_sentence" \
 				"test_rc=$b2_res_rc both_granted=$both_granted"
 		else
 			fail "negative control (b2): reserved-purpose control broker failed to build"
 		fi
-	else
-		fail "negative control (b2): reserved-purpose seams did not match — UNKNOWN"
+		# Put back the definition read before the control, on every path. The control's own grants
+		# break it, so it goes back NOT VALID: it holds every later write and leaves the control's rows.
+		psql_stack -c "alter table request_secrets drop constraint request_secrets_judge_grant;
+			alter table request_secrets add constraint request_secrets_judge_grant ${judge_grant_check% NOT VALID} NOT VALID;" >/dev/null
 	fi
 
 	# 2. Put a second key's guidance into one call -> TestEachJudgeKeyIsDecidedInACallOfItsOwn fails.
-	local b2_one="$WORK_DIR/ctrl-b2-one-call"
+	use_control_tree b2-one-call
+	local b2_one="$CONTROL_TREE"
 	if k43_control_tree "$b2_one"; then
 		local oc_rc=0
 		run_named_go_test "$b2_one" internal/cipher/judge '^TestEachJudgeKeyIsDecidedInACallOfItsOwn$' "$WORK_DIR/ctrl-b2-one-call.log" || oc_rc=$?
@@ -338,7 +350,7 @@ check_b2() {
 
 	# 3. Let one refusal leave the request pending -> TestOneRefusalEndsTheRequest fails.
 	run_control_test_and_assert b2-refusal-pending internal/cipher/requests/keyed_runtime.go \
-		'$n = s/if verdict == "deny" \{\n\t\t\t\t\tdetail := judgeKeyRefusal\(claim\.Name, result\.Reason\)\n\t\t\t\t\terr := endKeyParent\(ctx, tx, s, "denied", who\.actor\(\), detail, f\.set\)\n\t\t\t\t\tout\.State, out\.Detail = "denied", detail\n\t\t\t\t\treturn out, err\n\t\t\t\t\}/if verdict == "deny" {\n\t\t\t\t\treturn out, nil\n\t\t\t\t}/g; die "refusal-pending seam != 1\n" unless $n == 1;' \
+		'$n = s/if verdict == "deny" \{\n\t\t\t\t\tdetail := judgeKeyRefusal\(claim\.Name, result\.Reason\)\n\t\t\t\t\terr := endKeyParent\(ctx, tx, s, who\.actor\(\), detail, f\.set\)\n\t\t\t\t\tout\.State, out\.Detail = "denied", detail\n\t\t\t\t\treturn out, err\n\t\t\t\t\}/if verdict == "deny" {\n\t\t\t\t\treturn out, nil\n\t\t\t\t}/g; die "refusal-pending seam != 1\n" unless $n == 1;' \
 		internal/cipher/requests '^TestOneRefusalEndsTheRequest$' '' \
 		"negative control (b2): letting one refusal leave the request pending fails TestOneRefusalEndsTheRequest"
 
@@ -366,10 +378,6 @@ check_b3() {
 		"b3-owner-y-value"
 	reread_all "$key_b" || return
 
-	listed_for() { # <approver email> <record id>
-		account_get "/v1/pending?approver=$1" |
-			jq -r --arg r "$2" 'if ([.pending[]? | select(.record_id == $r)] | length) > 0 then "yes" else "no" end'
-	}
 	listed_names_for() { # <approver email> <record id>
 		account_get "/v1/pending?approver=$1" |
 			jq -r --arg r "$2" '[.pending[]? | select(.record_id == $r) | .identifiers[]] | join(",")'
@@ -394,8 +402,8 @@ check_b3() {
 	[ "$o1_x" = yes ] && [ "$o1_y" = no ] && [ "$o1_x_names" = "$key_a" ] && [ "$o1_kb_res" = granted ] && [ "$o1_ka_ctrl" = person ] || o1_ok=1
 	# Owner X approves Key A on the page -> finalizes aggregate grant!
 	sign_in "$owner_x" b3-o1 || o1_ok=1
-	key_page_of "$o1_rec"
-	[ "$KEY_PAGE_FORM" = yes ] && [ "$(post_key_decision "$o1_rec" approve)" = 303 ] || o1_ok=1
+	page_of "$o1_rec"
+	[ "$PAGE_FORM" = yes ] && [ "$(post_key_decision "$o1_rec" approve)" = 303 ] || o1_ok=1
 	[ "$(request_state "$o1_id")" = granted ] || o1_ok=1
 	local g_tmp
 	g_tmp="$(request_grant "$o1_id")"
@@ -439,8 +447,8 @@ check_b3() {
 	local dp_y_before dp_y_after dp_state dp_ok=0
 	dp_y_before="$(listed_for "$owner_y" "$dp_rec")"
 	sign_in "$owner_x" b3-deny || dp_ok=1
-	key_page_of "$dp_rec"
-	[ "$KEY_PAGE_FORM" = yes ] && [ "$(post_key_decision "$dp_rec" deny)" = 303 ] || dp_ok=1
+	page_of "$dp_rec"
+	[ "$PAGE_FORM" = yes ] && [ "$(post_key_decision "$dp_rec" deny)" = 303 ] || dp_ok=1
 	dp_state="$(request_state "$dp_id")"
 	dp_y_after="$(listed_for "$owner_y" "$dp_rec")"
 	[ "$dp_y_before" = yes ] && [ "$dp_state" = denied ] && [ "$dp_y_after" = no ] || dp_ok=1
@@ -467,8 +475,7 @@ check_b3() {
 	dispatch_answers '{"reset_defaults":true}'
 	cancel_pending
 	# Unavailable judge (extra broker with no judge config) -> person-routed immediately.
-	start_extra_broker b3-no-judge BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
-		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+	start_extra_broker b3-no-judge "${NO_JUDGE_ENV[@]}"
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	ask 10m "b3 unavailable judge" "$key_a"
 	[ "$(deciding)" = false ] && [ -n "$(page_url)" ] && [ "$(listed "$ASK_RECORD")" = yes ] || fail_ok=1
@@ -656,7 +663,8 @@ check_b3() {
 		"negative control (b3): accepting a verdict after handover fails TestALateVerdictAfterHandoverIsRejected"
 
 	# 3. List a request only by the record's one approver -> undecided key's person sees nothing in GET /v1/pending.
-	local l1_ctrl="$WORK_DIR/ctrl-b3-record-approver-only" l1_ok=0
+	use_control_tree b3-record-approver-only
+	local l1_ctrl="$CONTROL_TREE" l1_ok=0
 	copy_envoy_tree "$l1_ctrl"
 	mutate_file "$l1_ctrl/internal/cipher/requests/machine_read.go" \
 		'$n = s/where r\.decision_mode=\x27per-key\x27 and k\.key_result=\x27pending\x27/where false and r.decision_mode=\x27per-key\x27 and k.key_result=\x27pending\x27/g; die "pendingListFrom per-key seam != 1\n" unless $n == 1;' || l1_ok=1
@@ -688,7 +696,8 @@ check_b3() {
 	fi
 
 	# 4. Drop only the list's check of parent state while keeping key-row conditions intact -> Y sees denied request!
-	local l2_ctrl="$WORK_DIR/ctrl-b3-no-parent-state" l2_ok=0
+	use_control_tree b3-no-parent-state
+	local l2_ctrl="$CONTROL_TREE" l2_ok=0
 	copy_envoy_tree "$l2_ctrl"
 	mutate_file "$l2_ctrl/internal/cipher/requests/machine_read.go" \
 		'$n1 = s/\ts\.state, ` \+ recordDeadlineSQL/\tcoalesce(s.state, \x27pending\x27), ` + recordDeadlineSQL/g;
@@ -922,8 +931,8 @@ check_b4() {
 	local pjh_card_id="$ASK_ID" pjh_card_rec="$ASK_RECORD"
 	page_of "$pjh_card_rec"
 	local pjh_page_app pjh_page_den pjh_api_app pjh_api_app_code pjh_api_den pjh_api_den_code pjh_body
-	pjh_page_app="$(post_raw_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" approve)"
-	pjh_page_den="$(post_raw_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" deny)"
+	pjh_page_app="$(post_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" approve)"
+	pjh_page_den="$(post_decision "$pjh_rec" "$PAGE_TOKEN_FIELDS" deny)"
 	pjh_body="$(jq -nc --arg a "$AIRLOCK_APPROVER" '{approver:$a}')"
 	pjh_api_app="$(account_post "/v1/credential-requests/$pjh_rec/approve" "$pjh_body")"
 	pjh_api_app_code="$(jq -r '.code // ""' "$WORK_DIR/account.out" 2>/dev/null)"
@@ -985,7 +994,7 @@ check_b4() {
 	done
 	[ "$pj_ready" = yes ] || pj_ok=1
 	sign_in "$owner_y" b4-pj || pj_ok=1
-	key_page_of "$pj_rec"
+	page_of "$pj_rec"
 	local pj_post pj_grant pj_status="" pj_header="" pj_actors
 	pj_post="$(post_key_decision "$pj_rec" approve)"
 	await_granted "$pj_id" 20
@@ -1020,9 +1029,12 @@ check_b4() {
 		# Disable Runner.finish()'s post-hoc FinalizeKeyRequest retry in the real control broker copy
 		# (after the unit test already verified keyed_runtime.go alone) so finish() does not mask the
 		# lost grant caused by removing the parent row lock across the two racing ApplyJudgeKeyResult calls.
-		if mutate_file "$CONTROL_TREE/internal/cipher/judge/judge.go" \
-			'$n = s/} else if allGranted \{/} else if false \&\& allGranted {/g; die "finish allGranted seam != 1\n" unless $n == 1;' &&
-			start_control_broker b4-no-parent-lock "$CONTROL_TREE"; then
+		if ! mutate_file "$CONTROL_TREE/internal/cipher/judge/judge.go" \
+			'$n = s/} else if allGranted \{/} else if false \&\& allGranted {/g; die "finish allGranted seam != 1\n" unless $n == 1;' \
+			2>"$WORK_DIR/ctrl-b4-finish-mutate.err"; then
+			control "UNKNOWN (b4-no-parent-lock): the judge.go finish seam did not match: $(tr '\n' ' ' <"$WORK_DIR/ctrl-b4-finish-mutate.err")"
+			fail "negative control (b4): removing only the parent row lock lets both completions reach the commit barrier and leaves zero grants in the real-process race — UNKNOWN, the judge.go finish seam did not match"
+		elif start_control_broker b4-no-parent-lock "$CONTROL_TREE"; then
 			b4_install_commit_barrier
 			b4_hold_advisory_lock
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"b4 no-parent-lock","barrier":"b4-npl"}'
@@ -1062,7 +1074,8 @@ check_b4() {
 	# 2. Remove parent-terminal-state fences from keyedTx -> TestJudgeKeyDecisionRaces/terminal-cancel
 	#    AND terminal-sibling-deny fail, AND on the real control broker BOTH requester cancel AND sibling
 	#    final deny allow the held late key's result to mutate its key row!
-	local term_ctrl="$WORK_DIR/ctrl-b4-no-terminal-fence" term_ctrl_ok=0
+	use_control_tree b4-no-terminal-fence
+	local term_ctrl="$CONTROL_TREE" term_ctrl_ok=0
 	copy_envoy_tree "$term_ctrl"
 	mutate_file "$term_ctrl/internal/cipher/requests/keyed_runtime.go" \
 		'$n1 = s/\tif state != "pending" \{\n\t\treturn KeyDecision\{\}, ErrTerminal\n\t\}/\t_ = state/g;

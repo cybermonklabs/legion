@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # packages/envoy/scripts/lib/judge-check-controls.sh
 #
-# Shared proof helpers for judge-check.sh selectors a1-a6 and b1-b5:
-# disposable control trees, strict Go test classification (never treating skips,
-# build errors or missing seams as passes), mutable stand routes, named barriers,
-# per-key approval page submission, isolated broker reread, and the classified
-# source audit for removed numeric judge-tag symbols and flags.
+# Shared proof helpers for judge-check.sh's checks, a1-a6 and b1-b5 most of all: the one
+# disposable control tree of a run, its edits and its broker build, strict Go test classification
+# (never treating skips, build errors or missing seams as passes), mutable stand routes, named
+# barriers, per-key approval page submission, isolated broker reread, and the classified source
+# audit for removed numeric judge-tag symbols and flags.
 
 # test_pg_url returns the isolated Postgres server URL for Go tests run inside a
 # selector, never OMP_SESSION_SQL_DSN_FILE: DEV_BROKER_POSTGRES_URL where it is set, else the
@@ -21,7 +21,24 @@ test_pg_url() {
 	fi
 }
 
-# copy_envoy_tree copies packages/envoy into a disposable directory under WORK_DIR.
+# use_control_tree points CONTROL_TREE at the one directory every control of a run makes its
+# disposable copy of this module in, $WORK_DIR/control-tree, and names the control <label> for it.
+# Go keys its build cache by a package's absolute directory, so one directory lets each control's
+# test run and broker build reuse every package the control left unchanged, where a copy at a new
+# directory compiles the whole module again. copy_envoy_tree empties the directory first, so each
+# control still starts from a fresh copy, and no control reads its copy once the next one starts:
+# a control broker is built to a binary under $WORK_DIR, outside the copy. Under --keep-stack the
+# copy the previous control left is moved aside first, to control-tree-<its label>, so every
+# control's copy is kept for a person to look at.
+use_control_tree() { # <label>
+	CONTROL_TREE="$WORK_DIR/control-tree"
+	if [ "${KEEP_STACK:-false}" = true ] && [ -n "${CONTROL_TREE_LABEL:-}" ] && [ -d "$CONTROL_TREE" ]; then
+		mv "$CONTROL_TREE" "$CONTROL_TREE-$CONTROL_TREE_LABEL"
+	fi
+	CONTROL_TREE_LABEL="$1"
+}
+
+# copy_envoy_tree copies packages/envoy into a disposable directory under WORK_DIR, emptied first.
 copy_envoy_tree() { # <dest dir>
 	local dest="$1"
 	rm -rf "$dest"
@@ -40,11 +57,6 @@ build_control_broker() { # <tree> <binary> <log>
 	(cd "$1" && GOWORK=off go build -p 1 -o "$2" ./cmd/cipherd) >"$3" 2>&1
 }
 
-# build_control_cli builds ./cmd/cipher from a disposable tree with -p 1.
-build_control_cli() { # <tree> <binary> <log>
-	(cd "$1" && GOWORK=off go build -p 1 -o "$2" ./cmd/cipher) >"$3" 2>&1
-}
-
 # run_named_go_test runs one Go test -run pattern verbatim (supporting slash-separated
 # subtest patterns such as ^TestFoo$/^subtest$) in a tree against test_pg_url().
 run_named_go_test() { # <tree> <pkg> <run pattern> <log>
@@ -58,21 +70,26 @@ run_named_go_test() { # <tree> <pkg> <run pattern> <log>
 				go test -p 1 -v -count=1 -run "$regex" "./${pkg}"
 	) >"$log" 2>&1
 }
+# GO_TEST_UNPROVEN matches the Go test output that proves nothing either way: a build or setup
+# failure, a SKIP at any depth, a package with no test files, or a -run that selected no test.
+GO_TEST_UNPROVEN='\[build failed\]|\[setup failed\]|^[[:space:]]*--- SKIP:|\[no test files\]|testing: warning: no tests to run'
+
 # go_test_passed returns 0 only when the Go test exited 0, ran at least one PASS
-# and recorded zero SKIPs or missing-test warnings.
+# and recorded none of GO_TEST_UNPROVEN.
 go_test_passed() { # <exit code> <log>
 	[ "$1" = 0 ] &&
 		grep -qE '^--- PASS:' "$2" &&
-		! grep -qE '\[build failed\]|\[setup failed\]|^[[:space:]]*--- SKIP:|\[no test files\]|testing: warning: no tests to run' "$2"
+		! grep -qE "$GO_TEST_UNPROVEN" "$2"
 }
 
 # go_test_failed_assertion returns 0 only when the Go test exited nonzero on an
 # actual test assertion (--- FAIL:), never on a build failure, setup failure,
-# skip or empty test selection. Optional third argument pins expected failure text.
+# skip or empty test selection (GO_TEST_UNPROVEN). Optional third argument pins expected
+# failure text.
 go_test_failed_assertion() { # <exit code> <log> [expected grep -E pattern]
 	[ "$1" != 0 ] &&
 		grep -qE '^--- FAIL:' "$2" &&
-		! grep -qE '\[build failed\]|\[setup failed\]|\[no test files\]|^[[:space:]]*--- SKIP:|testing: warning: no tests to run' "$2" &&
+		! grep -qE "$GO_TEST_UNPROVEN" "$2" &&
 		{ [ -z "${3:-}" ] || grep -qE "$3" "$2"; }
 }
 
@@ -81,7 +98,7 @@ go_test_failed_assertion() { # <exit code> <log> [expected grep -E pattern]
 # Leaves CONTROL_TREE and CONTROL_LOG set for callers that also build a broker.
 run_control_test_and_assert() { # <label> <file-rel> <perl> <pkg> <regex> <pattern> <sentence>
 	local label="$1" rel="$2" script="$3" pkg="$4" regex="$5" pat="$6" sentence="$7"
-	CONTROL_TREE="$WORK_DIR/ctrl-$label"
+	use_control_tree "$label"
 	CONTROL_LOG="$WORK_DIR/ctrl-$label-test.log"
 	copy_envoy_tree "$CONTROL_TREE"
 	if ! mutate_file "$CONTROL_TREE/$rel" "$script" 2>"$WORK_DIR/ctrl-$label-mutate.err"; then
@@ -196,7 +213,6 @@ try_start_broker_expect_exit() { # <name> <expect pattern> [NAME=value...]
 		if ! kill -0 "$pid" 2>/dev/null; then
 			wait "$pid" || rc=$?
 			BOOT_EXIT="$rc"
-			BOOT_LOG="$log"
 			[ "$rc" != 0 ] && grep -qE "$pattern" "$log"
 			return $?
 		fi
@@ -206,7 +222,6 @@ try_start_broker_expect_exit() { # <name> <expect pattern> [NAME=value...]
 	kill "$pid" 2>/dev/null || true
 	wait "$pid" 2>/dev/null || true
 	BOOT_EXIT=0
-	BOOT_LOG="$log"
 	return 1
 }
 
@@ -242,10 +257,14 @@ google_answers() { # <json body>
 	curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' --data "$1" "$AIRLOCK_GOOGLE_ANSWER_URL"
 }
 
+barrier_waiting() { # <base url> <name>
+	curl -sS "$1/$2" 2>/dev/null | jq -r '.waiting // 0' 2>/dev/null || echo 0
+}
+
 await_barrier() { # <base url> <name> <min waiting> <seconds>
 	local base="$1" name="$2" want="$3" bound="$4" waited=0 waiting
 	while [ "$waited" -lt "$((bound * 5))" ]; do
-		waiting="$(curl -sS "$base/$name" 2>/dev/null | jq -r '.waiting // 0' 2>/dev/null || echo 0)"
+		waiting="$(barrier_waiting "$base" "$name")"
 		if [ "$waiting" -ge "$want" ]; then
 			return 0
 		fi
@@ -261,10 +280,6 @@ release_barrier() { # <base url> <name>
 
 reset_barrier() { # <base url> <name>
 	curl -fsS -o /dev/null -X POST "$1/$2/reset"
-}
-
-barrier_waiting() { # <base url> <name>
-	curl -sS "$1/$2" 2>/dev/null | jq -r '.waiting // 0' 2>/dev/null || echo 0
 }
 
 await_barrier_drained() { # <base url> <name> <seconds>
@@ -326,19 +341,6 @@ judge_key_logged_rejected() { # <request id> <key name> <log file>...
 	if [ "${count:-0}" -ge 1 ]; then printf 'yes'; else printf 'no'; fi
 }
 
-# post_raw_decision POSTs approve or deny on /approve with explicit urlencoded token fields.
-post_raw_decision() { # <record id> <token fields> <approve|deny>
-	local code
-	code="$(curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
-		-H "Origin: $AGENT_SECRETS_URL" -H 'Content-Type: application/x-www-form-urlencoded' \
-		--data "$2&record=$1&decision=$3" "$AGENT_SECRETS_URL/approve")"
-	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$WORK_DIR/decide.out"; then
-		printf '%s\n' "$1" >>"$WORK_DIR/policy-stale"
-		code="503 POLICY_STALE"
-	fi
-	printf '%s' "$code"
-}
-
 # _reread_retry_delay parses Retry-After (whole seconds, default 1, capped at 5)
 # from a curl -D header file so reread helpers back off on HTTP 429 without
 # weakening production rate limits.
@@ -361,12 +363,19 @@ _reread_retry_delay() { # <header file>
 
 # reread_addr asks one broker address to reread a secret with a signed proof,
 # retrying up to 5 times on HTTP 429 while honoring Retry-After (capped at 5s).
-# Sets REREAD_CODE, REREAD_SERVED, REREAD_REASON, REREAD_BODY.
+# Sets REREAD_CODE, REREAD_SERVED, REREAD_REASON, REREAD_BODY. REREAD_CODE is "" only where the
+# session could not sign the reread, a retry's included: curl answers a code to every call it
+# makes, 000 where no broker answered. The body file is emptied before each call, since curl
+# writes none where no broker answered, and the previous call's answer must not stand in for it.
 reread_addr() { # <host:port> <secret name>
 	local addr="$1" name="$2" proof attempt=0 hdr="$WORK_DIR/reread-one.hdr"
 	REREAD_CODE="" REREAD_SERVED="" REREAD_REASON="" REREAD_BODY=""
 	while :; do
-		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$name/reread")" || return 1
+		proof="$(agent-secrets sign --method POST --url "$AGENT_SECRETS_URL/v1/secrets/$name/reread")" || {
+			REREAD_CODE=""
+			return 1
+		}
+		: >"$WORK_DIR/reread-one.json"
 		REREAD_CODE="$(curl -sS -D "$hdr" -o "$WORK_DIR/reread-one.json" -w '%{http_code}' -X POST -H "Proof: $proof" "http://$addr/v1/secrets/$name/reread" 2>/dev/null)"
 		if [ "$REREAD_CODE" = 429 ] && [ "$attempt" -lt 5 ]; then
 			sleep "$(_reread_retry_delay "$hdr")"
@@ -376,7 +385,7 @@ reread_addr() { # <host:port> <secret name>
 		break
 	done
 	REREAD_BODY="$(cat "$WORK_DIR/reread-one.json" 2>/dev/null || true)"
-	REREAD_SERVED="$(jq -r '.served // ""' <<<"$REREAD_BODY" 2>/dev/null)"
+	REREAD_SERVED="$(jq -r 'if .served == null then "" else (.served | tostring) end' <<<"$REREAD_BODY" 2>/dev/null)"
 	REREAD_REASON="$(jq -r '.reason // ""' <<<"$REREAD_BODY" 2>/dev/null)"
 	[ "$REREAD_CODE" = 200 ]
 }
@@ -394,30 +403,13 @@ upsert_fake_secret() { # <store name> <tags json> <value>
 	rm -f "$tmp"
 }
 
-# key_page_of reads an approval page for SIGNED_IN_COOKIE, capturing both legacy
-# and per-key form fields (including key_scope).
-key_page_of() { # <record id>
-	local body="$WORK_DIR/key-page-$1.html"
-	curl -sS -o "$body" -H "Cookie: $SIGNED_IN_COOKIE" "$AGENT_SECRETS_URL/approve/$1"
-	KEY_PAGE_BODY="$body"
-	KEY_PAGE_FORM=no
-	if grep -q "name=\"record\" value=\"$1\"" "$body"; then KEY_PAGE_FORM=yes; fi
-	KEY_PAGE_NOTE=no
-	if grep -q 'The model judge is deciding this request, so nobody approves or denies it here' "$body"; then KEY_PAGE_NOTE=yes; fi
-	KEY_PAGE_SCOPES=()
-	local line
-	while IFS= read -r line; do
-		[ -n "$line" ] && KEY_PAGE_SCOPES+=("$line")
-	done < <(grep -o 'name="key_scope" value="[^"]*"' "$body" | sed 's/name="key_scope" value="\([^"]*\)"/\1/' || true)
-}
-
-# post_key_decision submits an approve or deny form using every hidden token
-# field read from KEY_PAGE_BODY (printed, token, expires, scope_digest, key_scope).
+# post_key_decision submits an approve or deny form using every hidden token field of the page
+# page_of last read for that record (printed, token, expires, scope_digest, key_scope).
 post_key_decision() { # <record id> <approve|deny>
 	local rec="$1" dec="$2" args=() name val
 	while IFS=$'\t' read -r name val; do
 		[ -n "$name" ] && args+=(--data-urlencode "$name=$val")
-	done < <(grep -o 'name="\(printed\|token\|expires\|scope_digest\|key_scope\)" value="[^"]*"' "$KEY_PAGE_BODY" |
+	done < <(grep -o 'name="\(printed\|token\|expires\|scope_digest\|key_scope\)" value="[^"]*"' "$WORK_DIR/page-$rec.html" |
 		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1\t\2/' || true)
 	args+=(--data-urlencode "record=$rec" --data-urlencode "decision=$dec")
 	local code
@@ -444,13 +436,31 @@ audit_numeric_judge_pattern() {
 	printf '%s|%s|%s|%s|%s' "$p1" "$p2" "$p3" "$p4" "$p5"
 }
 
-# run_numeric_source_audit runs the classified source audit over a directory
-# representing packages/envoy, keeping only the approved exclusions (.changes,
-# *_test.go, *.test.sh) so judge-check.sh and its libraries are audited too.
+# removed_flag_lines prints the first and last line numbers of the removed-flag subtest in a copy
+# of cmd/cipher/secret_judge_test.go: the one test whose matches the audit lets stand, since it
+# runs each spelling of the removed flag and requires the client to refuse it. It prints nothing,
+# and answers 0, for a file with no such block or no file at all.
+removed_flag_lines() { # <test file>
+	[ -f "$1" ] || return 0
+	awk -v opener='t.Run("removed-flag", func(t *testing.T) {' '
+		!first && index($0, opener) { first = NR; closer = substr($0, 1, index($0, opener) - 1) "})"; next }
+		first && $0 == closer { print first, NR; exit }
+	' "$1"
+}
+
+# run_numeric_source_audit runs the classified source audit over a directory representing
+# packages/envoy, keeping only the approved exclusions (.changes, *_test.go, *.test.sh) so
+# judge-check.sh and its libraries are audited too. It reads the tracked sources, as the approved
+# text's git grep does: in a git checkout, the files git tracks under the directory; in a tree with
+# no git metadata (the git archive a build Job unpacks, or a control's copy), every file but those
+# the tree's own .gitignore files name, which are build products such as a stale local binary whose
+# symbol table still holds a removed name. A test-file match stands only inside the removed-flag
+# subtest of cmd/cipher/secret_judge_test.go (removed_flag_lines) and only where it calls no
+# policy reader; every other one is unexpected.
 # Distinguishes git-grep exit 1 (no match) from exit >= 2 (tool error, returning 1).
 # Sets AUDIT_NONTEST_HITS, AUDIT_TEST_HITS, AUDIT_UNEXPECTED_TEST_HITS, AUDIT_ERROR.
 run_numeric_source_audit() { # <envoy dir> <out prefix>
-	local dir="$1" prefix="$2" pattern rc1=0 rc2=0
+	local dir="$1" prefix="$2" pattern rc1=0 rc2=0 grep_from=(--no-index --exclude-standard)
 	pattern="$(audit_numeric_judge_pattern)"
 	AUDIT_ERROR=""
 	AUDIT_NONTEST_HITS=0
@@ -465,10 +475,15 @@ run_numeric_source_audit() { # <envoy dir> <out prefix>
 	: >"$prefix-unexpected-test.txt"
 	: >"$prefix-grep.err"
 
+	# A directory that holds files git tracks is a checkout, and git grep reads those files alone.
+	if git -C "$dir" ls-files --error-unmatch -- . >/dev/null 2>&1; then
+		grep_from=()
+	fi
+
 	# Primary pass: every non-test, non-changelog file under packages/envoy.
 	(
 		cd "$dir" &&
-			git grep --no-index -n -E "$pattern" -- . \
+			git grep ${grep_from[@]+"${grep_from[@]}"} -n -E "$pattern" -- . \
 				':!.changes/**' ':!**/*_test.go' ':!**/*.test.sh'
 	) >"$prefix-nontest.txt" 2>"$prefix-grep.err" || rc1=$?
 	if [ "$rc1" -gt 1 ]; then
@@ -479,29 +494,32 @@ run_numeric_source_audit() { # <envoy dir> <out prefix>
 	# Secondary pass: classify every hit in excluded test files; only removal/absence assertions pass.
 	(
 		cd "$dir" &&
-			git grep --no-index -n -E "$pattern" -- '**/*_test.go' '**/*.test.sh'
+			git grep ${grep_from[@]+"${grep_from[@]}"} -n -E "$pattern" -- '**/*_test.go' '**/*.test.sh'
 	) >"$prefix-test.txt" 2>>"$prefix-grep.err" || rc2=$?
 	if [ "$rc2" -gt 1 ]; then
 		AUDIT_ERROR="test-file git grep exited $rc2: $(tr '\n' ' ' <"$prefix-grep.err")"
 		return 1
 	fi
 
-	local line
+	local block first=0 last=0 line file num
+	block="$(removed_flag_lines "$dir/cmd/cipher/secret_judge_test.go")"
+	[ -z "$block" ] || read -r first last <<<"$block"
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
+		file="${line%%:*}"
+		num="${line#*:}"
+		num="${num%%:*}"
+		case "$num" in '' | *[!0-9]*) num=0 ;; esac
 		case "$line" in
-		*"cmd/cipher/secret_judge_test.go:"* | *"scripts/judge-check.test.sh:"*)
-			# Verified removal/absence assertions: reject active policy-reader calls.
-			case "$line" in
-			*"policy.Tag""Judge"* | *"policy.Parse""Judge"* | *"policy.MaxJudge""Seconds"*)
-				printf '%s\n' "$line" >>"$prefix-unexpected-test.txt"
-				;;
-			esac
-			;;
+		*"policy.Tag""Judge"* | *"policy.Parse""Judge"* | *"policy.MaxJudge""Seconds"*) ;;
 		*)
-			printf '%s\n' "$line" >>"$prefix-unexpected-test.txt"
+			# A removal assertion: a line inside the removed-flag subtest.
+			if [ "$file" = cmd/cipher/secret_judge_test.go ] && [ "$num" -gt "$first" ] && [ "$num" -lt "$last" ]; then
+				continue
+			fi
 			;;
 		esac
+		printf '%s\n' "$line" >>"$prefix-unexpected-test.txt"
 	done <"$prefix-test.txt"
 
 	AUDIT_NONTEST_HITS="$(wc -l <"$prefix-nontest.txt" | tr -d ' ')"
@@ -509,7 +527,7 @@ run_numeric_source_audit() { # <envoy dir> <out prefix>
 	AUDIT_UNEXPECTED_TEST_HITS="$(wc -l <"$prefix-unexpected-test.txt" | tr -d ' ')"
 }
 
-# --- Disposable Postgres database helper (for b1 migration & b2 control DB) ------------------
+# --- Disposable Postgres database helpers (b1's pre-change migration database) ---------------
 
 admin_psql_server() {
 	pg_url_run "$(test_pg_url)" psql -Atq -v ON_ERROR_STOP=1 "$@"
@@ -526,7 +544,8 @@ db_url_for() { # <db name>
 	fi
 }
 
-# apply_migrations_up_to applies every *.up.sql migration <= max_num to a database URL.
+# apply_migrations_up_to applies every *.up.sql migration <= max_num to a database URL, in order,
+# and returns 1 at the first one psql refuses, applying none after it.
 apply_migrations_up_to() { # <db url> <migrations dir> <max num>
 	local url="$1" mdir="$2" max="$3" file base num
 	for file in "$mdir"/*.up.sql; do
@@ -535,7 +554,7 @@ apply_migrations_up_to() { # <db url> <migrations dir> <max num>
 		num="${base%%_*}"
 		# Strip leading zeros safely for integer compare.
 		if [ "$((10#$num))" -le "$((10#$max))" ]; then
-			pg_url_run "$url" psql -q -v ON_ERROR_STOP=1 -f "$file" >/dev/null
+			pg_url_run "$url" psql -q -v ON_ERROR_STOP=1 -f "$file" >/dev/null || return 1
 		fi
 	done
 }

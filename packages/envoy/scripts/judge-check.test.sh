@@ -30,7 +30,8 @@
 #       lines and answers one empty array for a missing log;
 #   (j) k10's control tree disables this module's single tier-eligibility read in policy.go,
 #       preserves the original source, and builds inside its disposable copy. A missing,
-#       duplicate or unmatched read reports UNKNOWN and builds nothing;
+#       duplicate or unmatched read reports UNKNOWN, naming which of the three it met, and builds
+#       nothing;
 #   (k) page_of and post_decision post back every signed scope_digest the page printed, against a
 #       stand-in page that refuses a missing one 403 PAGE_TOKEN_INVALID; with scope_digest taken
 #       out of page_of, the same approval is refused. post_decision answers a 503 POLICY_STALE page
@@ -47,7 +48,10 @@
 #   (n) the classified source audit (run_numeric_source_audit) finds no removed numeric
 #       judge-tag symbol or flag in this packages/envoy tree outside its tests and changelog,
 #       ignores --judge-skip-checks, flags a planted removed symbol, a planted removed flag and an
-#       unexpected reference in a test file, and fails, rather than report no hits, when its git
+#       unexpected reference in a test file, lets a test-file match stand only inside the
+#       removed-flag subtest of cmd/cipher/secret_judge_test.go, counts a tracked file's removed
+#       name and not an ignored build product's, in a git checkout and in a tree with no git
+#       metadata, and fails, rather than report no hits, for a missing directory and when its git
 #       grep fails.
 # The libs are sourced into this shell, each other function is read out of the script that
 # defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
@@ -129,15 +133,13 @@ for go_bad_case in build setup no-files no-tests; do
   check "Go control classifier rejects an assertion failure with $go_bad_case output" \
     test "$(go_test_failed_assertion 1 "$work/go-fail-with-$go_bad_case.log" && echo assertion || echo refused)" = refused
 done
-# The same rules for a test with no subtests, and a build failure that ran no test at all.
-printf '=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\n' >"$work/gt-pass.log"
-printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/gt-skip.log"
-printf '=== RUN   TestX\n--- FAIL: TestX (0.00s)\n    x_test.go:10: want reason\nFAIL\n' >"$work/gt-fail.log"
-printf '# pkg [pkg.test]\nx.go:1: syntax error\nFAIL\tpkg [build failed]\n' >"$work/gt-build.log"
-check "go_test_passed accepts a real PASS with no SKIP" go_test_passed 0 "$work/gt-pass.log"
-check "go_test_passed rejects a skipped test" bash -c '. "$1"; ! go_test_passed 0 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-skip.log"
-check "go_test_failed_assertion accepts a real assertion failure" go_test_failed_assertion 1 "$work/gt-fail.log" 'want reason'
-check "go_test_failed_assertion rejects a build failure" bash -c '. "$1"; ! go_test_failed_assertion 2 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-build.log"
+# A root SKIP with no PASS line, and a build failure that ran no test and printed no --- FAIL: line.
+printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/go-root-skip.log"
+check "Go test classifier rejects a root SKIP with no PASS" \
+  test "$(go_test_passed 0 "$work/go-root-skip.log" && echo pass || echo refused)" = refused
+printf '# pkg [pkg.test]\nx.go:1: syntax error\nFAIL\tpkg [build failed]\n' >"$work/go-build-only.log"
+check "Go control classifier rejects a build failure that ran no test" \
+  test "$(go_test_failed_assertion 2 "$work/go-build-only.log" && echo assertion || echo refused)" = refused
 
 # --- (i) log_records. ---
 # log_records is the one JSON-lines reader every shared helper and proxy-chain check takes.
@@ -383,15 +385,15 @@ control_run() { # <module>: the control lines k10_tag_control wrote, after a run
 said="$(control_run "$work/untagged-module")"
 # shellcheck disable=SC2016 # the bash -c text is expanded by the inner shell, from its arguments
 check "k10's control reports UNKNOWN, naming the tier eligibility read, and builds nothing when it is absent" \
-  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"secret.Tier != TierJudge"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
+  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"secret.Tier != TierJudge"*"appears 0 times, not exactly once"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
 said="$(control_run "$work/unmatched-module")"
 # shellcheck disable=SC2016 # the bash -c text is expanded by the inner shell, from its arguments
 check "k10's control reports UNKNOWN, naming the control's pattern, and builds nothing for an unmatched eligibility read" \
-  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"no longer matches the control"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
+  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"no longer matches the control"* && "$1" != *"exactly once"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
 said="$(control_run "$work/duplicate-module")"
 # shellcheck disable=SC2016 # expanded by the inner shell from its arguments
 check "k10's control reports UNKNOWN and builds nothing for duplicate tier eligibility reads" \
-  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"exactly once"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
+  bash -c '[[ "$1" == *UNKNOWN* && "$1" == *"appears 2 times, not exactly once"* && "$1" != *"no longer matches"* && "$1" == *FAIL-CALLED* && ! -e "$2" ]]' _ "$said" "$work/control-go-ran"
 said="$(control_run "$work/tagged-module")"
 built_in="$(cat "$work/control-go-ran" 2>/dev/null || true)"
 check "k10's control builds inside its own copy whose policy.go no longer admits judge tier" \
@@ -556,21 +558,25 @@ bash "$script_dir/judge-check.sh" unknown-selector >/dev/null 2>&1 || bad_rc=$?
 check "judge-check.sh exits 2 on an unknown selector" test "$bad_rc" -eq 2
 
 # --- (n) The classified source audit (run_numeric_source_audit, lib/judge-check-controls.sh): on
-# this tree, on a clean copy, on planted removed names, and when its git grep fails. ---
+# this tree, on a clean copy, on planted removed names, on test-file matches inside and outside
+# the removed-flag subtest, on a tracked file and an ignored one in a git checkout and in a tree
+# with no git metadata, for a missing directory, and when its git grep fails. Every removed name
+# below is written in two pieces, so that this file holds none of them whole. ---
 audit_clean_rc=0
 run_numeric_source_audit "$script_dir/.." "$work/real-audit" || audit_clean_rc=$?
 check "classified source audit succeeds with zero non-test and zero unexpected test hits on the real packages/envoy tree (including judge-check.sh and its libs)" \
   test "$audit_clean_rc" -eq 0 -a "$AUDIT_NONTEST_HITS" -eq 0 -a "$AUDIT_UNEXPECTED_TEST_HITS" -eq 0
 
 audit_fix="$work/audit-fixture"
-mkdir -p "$audit_fix/internal/cipher/policy" "$audit_fix/cmd/cipher" "$audit_fix/scripts"
+removed_flag='--'"judge"
+mkdir -p "$audit_fix/internal/cipher/policy" "$audit_fix/cmd/cipher"
 printf 'package policy\n// --judge-skip-checks is unrelated\n' >"$audit_fix/internal/cipher/policy/ok.go"
 run_numeric_source_audit "$audit_fix" "$work/fix-clean"
 check "classified source audit ignores --judge-skip-checks and reports zero hits on a clean copy" \
   test "$AUDIT_NONTEST_HITS" -eq 0 -a "$AUDIT_UNEXPECTED_TEST_HITS" -eq 0
 
 printf 'package policy\nconst x = %s\n' "Tag""Judge" >"$audit_fix/internal/cipher/policy/bad.go"
-printf 'package main\n// %s\n' '--'"judge" >"$audit_fix/cmd/cipher/bad.go"
+printf 'package main\n// %s\n' "$removed_flag" >"$audit_fix/cmd/cipher/bad.go"
 run_numeric_source_audit "$audit_fix" "$work/fix-planted"
 check "classified source audit flags both a planted non-test removed symbol and a planted removed CLI flag" \
   test "$AUDIT_NONTEST_HITS" -eq 2
@@ -581,10 +587,71 @@ run_numeric_source_audit "$audit_fix" "$work/fix-badtest"
 check "classified source audit flags an unexpected active reference inside a test file" \
   test "$AUDIT_UNEXPECTED_TEST_HITS" -eq 1
 
+# The removed flag in cmd/cipher/secret_judge_test.go stands inside the removed-flag subtest, line
+# 5, which asserts that the client refuses it, and nowhere else in that file, line 8.
+rm -f "$audit_fix/internal/cipher/policy/unexpected_test.go"
+cat >"$audit_fix/cmd/cipher/secret_judge_test.go" <<EOF
+package main
+
+func TestJudgeTierSecretCLI(t *testing.T) {
+	t.Run("removed-flag", func(t *testing.T) {
+		refused := []string{"create", "KEY", "${removed_flag}=900"}
+	})
+	t.Run("create", func(t *testing.T) {
+		used := []string{"create", "KEY", "${removed_flag}", "900"}
+	})
+}
+EOF
+run_numeric_source_audit "$audit_fix" "$work/fix-removed-flag"
+removed_flag_seen="$AUDIT_TEST_HITS:$AUDIT_UNEXPECTED_TEST_HITS:$(cut -d: -f1,2 "$work/fix-removed-flag-unexpected-test.txt" | tr '\n' ' ')"
+check "classified source audit lets a removed-flag match stand inside the removed-flag subtest and flags one outside it in the same file" \
+  test "$removed_flag_seen" = "2:1:cmd/cipher/secret_judge_test.go:8 "
+[[ "$removed_flag_seen" == "2:1:cmd/cipher/secret_judge_test.go:8 " ]] || printf 'the audit counted test hits:unexpected:where %s\n' "$removed_flag_seen"
+
+# A build product is no source. git_isolated, run in a subshell, takes this shell's GIT_* settings
+# out and gives git a home of the test's, so no git that subshell starts in a repository this test
+# made reads or reaches any other.
+git_isolated() {
+  unset "${!GIT_@}"
+  export HOME="$work/git-home" XDG_CONFIG_HOME="$work/git-home/config" GIT_CONFIG_NOSYSTEM=1
+}
+mkdir -p "$work/git-home"
+for audit_tree in checkout no-git; do
+  audit_dir="$work/audit-$audit_tree"
+  mkdir -p "$audit_dir/internal/cipher/policy"
+  printf 'package policy\nconst x = %s\n' "Tag""Judge" >"$audit_dir/internal/cipher/policy/tracked.go"
+  printf '/cipherd\n' >"$audit_dir/.gitignore"
+  printf 'a stale local binary still naming policy.%s\n' "Parse""Judge" >"$audit_dir/cipherd"
+  if [[ "$audit_tree" == checkout ]]; then
+    (git_isolated && git -C "$audit_dir" init -q && git -C "$audit_dir" add .gitignore internal)
+  fi
+  audit_said="$(
+    git_isolated
+    rc=0
+    run_numeric_source_audit "$audit_dir" "$work/fix-$audit_tree" || rc=$?
+    echo "$rc:$AUDIT_NONTEST_HITS:$(cut -d: -f1 "$work/fix-$audit_tree-nontest.txt" | tr '\n' ' ')"
+  )"
+  check "in a $audit_tree tree the classified source audit counts a tracked file's removed symbol and not an ignored build product's" \
+    test "$audit_said" = "0:1:internal/cipher/policy/tracked.go "
+  [[ "$audit_said" == "0:1:internal/cipher/policy/tracked.go " ]] || printf 'the audit of the %s tree answered exit:hits:files %s\n' "$audit_tree" "$audit_said"
+done
+
 audit_err_rc=0
 run_numeric_source_audit "$work/does-not-exist" "$work/fix-err" || audit_err_rc=$?
-check "classified source audit returns nonzero error rather than silent zero hits when git grep fails" \
+check "classified source audit returns nonzero with its error, rather than zero hits, for a missing directory" \
   test "$audit_err_rc" -ne 0 -a -n "$AUDIT_ERROR"
+
+# A git that fails: the stand-in first on PATH exits 128, as git does for an error, so the audit
+# reaches its git grep and must report that exit rather than no hits.
+mkdir -p "$work/failing-git"
+printf '#!/usr/bin/env bash\necho "fatal: the stand-in git fails" >&2\nexit 128\n' >"$work/failing-git/git"
+chmod +x "$work/failing-git/git"
+audit_err_rc=0
+PATH="$work/failing-git:$PATH" run_numeric_source_audit "$audit_fix" "$work/fix-git-fails" || audit_err_rc=$?
+git_fails_seen="$audit_err_rc:${AUDIT_ERROR%%:*}"
+check "classified source audit returns nonzero with git grep's exit, rather than silent zero hits, when git grep fails" \
+  test "$git_fails_seen" = "1:primary git grep exited 128"
+[[ "$git_fails_seen" == "1:primary git grep exited 128" ]] || printf 'the audit with a failing git answered %s (%s)\n' "$git_fails_seen" "$AUDIT_ERROR"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"
