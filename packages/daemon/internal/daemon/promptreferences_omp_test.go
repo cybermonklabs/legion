@@ -306,16 +306,7 @@ func packedPlugin(t *testing.T, base, name, entry string) string {
 	if packErr != nil {
 		t.Fatalf("bun pm pack in %s: %v\n%s", pkg, packErr, output)
 	}
-	// The tarballs are the names in out that end in .tgz, read from the directory rather than with
-	// filepath.Glob: a pattern made from out's path reads a '\' there as an escape and a '[' as the
-	// start of a class.
-	entries, err := os.ReadDir(out)
-	var tarballs []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tgz") {
-			tarballs = append(tarballs, filepath.Join(out, entry.Name()))
-		}
-	}
+	tarballs, err := filepath.Glob(filepath.Join(out, "*.tgz"))
 	if err != nil || len(tarballs) != 1 {
 		t.Fatalf("bun pm pack wrote %v (%v), want one tarball", tarballs, err)
 	}
