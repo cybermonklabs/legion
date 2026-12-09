@@ -370,9 +370,7 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	plan := &seedPlan{
 		sizes:    fixture,
 		projects: []projectPlan{{Key: project}},
-		// The issue's row stands in triage, the column's default, and so does its plan, so
-		// planStatusMoves draws no move into another status.
-		issues: []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
+		issues:   []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
 	}
 	plan.planSessions()
 	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan, legion: newLegionPlan(fixture)}
