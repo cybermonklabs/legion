@@ -3,6 +3,7 @@ package contracts
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,10 @@ type githubDelivery struct {
 	Event string
 	// ID is the delivery's X-GitHub-Delivery, from which each envelope's dedupe key is built.
 	ID string
+	// Parsed is the event already decoded by the receiver; raw-body replay leaves it nil.
+	Parsed GithubEvent
+	// BaseOnly builds the single-envelope API without publication-only workflow filters.
+	BaseOnly bool
 	// Body is the delivery's body, the bytes its signature covers.
 	Body []byte
 	// EventID and TraceID are the ids every envelope of the delivery carries.
@@ -110,17 +115,27 @@ type mapperDecl struct {
 	Text githubText
 	// Map is the mapper: an envelopeMapper or an observationMapper.
 	Map githubMapper
+	// Decode is this event's typed decoder, shared by its envelope and observation mappers.
+	Decode func([]byte) (GithubEvent, error)
+	// Kinds are the topic tokens this mapper introduces.
+	Kinds []string
 }
 
 // mapperRegistry is every mapper a mapper file declares, in the order the files were initialized.
 // Nothing appends to it once the package is initialized.
 var mapperRegistry []mapperDecl
 
+var githubMappers = map[string][]mapperDecl{}
+
 // declareMapper adds one mapper to mapperRegistry and answers it. Each mapper file calls it once,
 // from a package-level declaration, `var _ = declareMapper(mapperDecl{...})`, and never from an
 // init function: Go initializes every package-level variable before main or a test starts, so the
 // registry is whole before any function of the package runs.
 func declareMapper(d mapperDecl) mapperDecl {
+	githubMappers[d.Event] = append(githubMappers[d.Event], d)
+	GithubTopicKinds = append(GithubTopicKinds, d.Kinds...)
+	slices.Sort(GithubTopicKinds)
+	GithubTopicKinds = slices.Compact(GithubTopicKinds)
 	mapperRegistry = append(mapperRegistry, d)
 	return d
 }

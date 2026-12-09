@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -66,7 +67,6 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			"target_url": "https://example.invalid/build/1", "repository": githubRepository(),
 			"sender": map[string]any{"login": "octocat", "type": "User"},
 		}},
-		{name: "sub_issues added", event: "sub_issues", body: githubFixture(t, "sub-issues-added")},
 		{name: "workflow_run completed", event: "workflow_run", body: githubFixture(t, "workflow-run-completed")},
 		{name: "workflow_run completed on the default branch, published again under its event", event: "workflow_run", body: githubFixture(t, "workflow-run-default-branch-schedule")},
 	}
@@ -133,10 +133,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 // githubFixture is the body of a GitHub delivery in packages/envoy/scripts/fixtures/github.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
+	raw := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), name)
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode the fixture %s: %v", name, err)
@@ -186,10 +183,7 @@ func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 // githubTopics is the topics the listener publishes body on, in its publish order.
 func githubTopics(t *testing.T, event string, body []byte) []string {
 	t.Helper()
-	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode the delivery: %v", err)
-	}
+	decoded := contractstest.Github(t, event, body)
 	return envelopeTopics(contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: event, Delivery: "topics", Body: decoded, EventID: "topics", TraceID: "topics",
 	}, "@legion"))

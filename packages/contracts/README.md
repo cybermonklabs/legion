@@ -27,6 +27,10 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), and here `src/block-schema.generated.ts`.
+- `scripts/gen-go.ts` also renders `schemas/github-payload.schema.json` into
+  `src/github-payload.generated.ts` and Envoy's `internal/contracts/payload_author_generated.go`.
+  The generated `GithubTextAuthor` supplies the `author` and `author_association` members of
+  normalized comment, review, issue and pull-request payloads, including their fan-out copies.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)
@@ -52,6 +56,24 @@ Change the source and regenerate; never edit these by hand.
   `export type *`, so a type check in a tree that never ran `bun install` fails naming one.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Webhook fixtures
+
+Envoy's `scripts/fixtures/github/recorded/` holds scrubbed upstream examples and their source notes.
+Its `actions/<event>.json` files retain the known actions from the pinned upstream schema directories,
+so deleting a payload and its golden cannot remove an action from the coverage inventory.
+Runtime wildcard mappers still accept actions GitHub adds later.
+
+From `packages/envoy`, run
+`go test -run '^(TestGithubEnvelopeGoldens|TestSlackEnvelopeGoldens)$' ./internal/contracts/ -update`
+to regenerate normalized outputs.
+GitHub goldens under `fixtures/github-envelopes/recorded/` preserve every envelope in publish order
+and the actual CI observation output.
+The top-level goldens retain the daemon's single-envelope replay contract, with deterministic
+consumer scenarios built from the recorded examples.
+Slack goldens under `fixtures/slack-envelopes/` replay the authoritative Events API examples in
+Envoy's `internal/intake/receiver/testdata/slack/`.
+
 
 ## GitHub Topic Hierarchy
 

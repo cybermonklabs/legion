@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -50,24 +52,6 @@ func TestGitHubHandler(t *testing.T) {
 		"issue": {"number": 42, "title": "test issue"},
 		"comment": {"body": "automated response", "user": {"login": "github-actions[bot]"}},
 		"sender": {"login": "github-actions[bot]", "type": "Bot"},
-		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
-	}`
-
-	// sub_issues event from a user sender
-	subIssuesUser := `{
-		"action": "sub_issue_added",
-		"parent_issue": {"number": 42, "title": "parent issue"},
-		"sub_issue": {"number": 99, "title": "child issue"},
-		"sender": {"login": "octocat", "type": "User"},
-		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
-	}`
-
-	// sub_issues event from a bot sender
-	subIssuesBot := `{
-		"action": "sub_issue_added",
-		"parent_issue": {"number": 42, "title": "parent issue"},
-		"sub_issue": {"number": 99, "title": "child issue"},
-		"sender": {"login": "linear[bot]", "type": "Bot"},
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
@@ -226,28 +210,6 @@ func TestGitHubHandler(t *testing.T) {
 			secret:        "s",
 			wantStatus:    200,
 			wantPublished: 1,
-		},
-		{
-			name:          "sub_issues user sender — publishes 1 envelope",
-			method:        "POST",
-			body:          subIssuesUser,
-			delivery:      "d-sub-1",
-			event:         "sub_issues",
-			secret:        "s",
-			wantStatus:    200,
-			wantPublished: 1,
-			wantTopics:    []string{"notifications.github.sjawhar.legion.issue.42.sub_issue"},
-		},
-		{
-			name:          "sub_issues bot sender — publishes 1 envelope",
-			method:        "POST",
-			body:          subIssuesBot,
-			delivery:      "d-sub-2",
-			event:         "sub_issues",
-			secret:        "s",
-			wantStatus:    200,
-			wantPublished: 1,
-			wantTopics:    []string{"notifications.github.sjawhar.legion.issue.42.sub_issue"},
 		},
 		{
 			name:          "push event — publishes 1 envelope",
@@ -683,7 +645,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 			t.Fatal(err)
 		}
 		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-			Event: "push", Delivery: guid, Body: body, EventID: "event-" + guid, TraceID: "trace-" + guid,
+			Event: "push", Delivery: guid, Body: contractstest.Github(t, "push", body), EventID: "event-" + guid, TraceID: "trace-" + guid,
 		}, "@legion")
 		if len(items) != 1 || !contracts.DedupeKeyNamesTheUpstreamEvent(items[0]) {
 			t.Fatalf("a push to %s makes %d envelopes, want one published under a Nats-Msg-Id", branch, len(items))
@@ -781,38 +743,6 @@ func githubSign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
-}
-
-// TestGitHubHandlerSubIssuesFixture exercises a production-shaped sub_issues webhook payload
-// (captured from GitHub's documented schema) end-to-end through GitHubHandler and asserts
-// the published topic matches the parent issue's number, not the child's.
-func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("testdata", "sub_issues_added.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	pub := &mockPublisher{}
-	handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
-
-	req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(body)))
-	req.Header.Set("X-GitHub-Delivery", "d-fixture-sub-issues")
-	req.Header.Set("X-GitHub-Event", "sub_issues")
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != 200 {
-		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
-	}
-	if len(pub.published) != 1 {
-		t.Fatalf("published = %d, want 1", len(pub.published))
-	}
-	want := "notifications.github.sjawhar.legion.issue.641.sub_issue"
-	if got := pub.published[0].Topic; got != want {
-		t.Errorf("Topic = %q, want %q", got, want)
-	}
 }
 
 // TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200,
@@ -1476,10 +1406,7 @@ func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
 func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnvelope(t *testing.T) {
 	logged := captureLog(t)
 	client := githubStream(t)
-	body, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "workflow-run-default-branch-schedule.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
+	body := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), "workflow-run-default-branch-schedule")
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 	postDelivery(t, handler, "workflow_run", "delivery-default-branch-run", body, nil)
 

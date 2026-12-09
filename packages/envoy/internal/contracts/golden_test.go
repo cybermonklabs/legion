@@ -1,151 +1,135 @@
 package contracts
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"os"
 	"path/filepath"
-	"reflect"
+	"strings"
 	"testing"
 )
 
 var updateGoldens = flag.Bool("update", false, "update golden files")
 
 type githubEnvelopeGolden struct {
-	Topic          string `json:"topic"`
-	PayloadSummary string `json:"payload_summary"`
-	Payload        any    `json:"payload"`
+	Topic          string          `json:"topic"`
+	PayloadSummary string          `json:"payload_summary"`
+	Payload        json.RawMessage `json:"payload"`
 }
+type githubGoldenFixture struct{ name, event string }
 
-// githubEnvelopeGoldenFixtures is TestGithubEnvelopeGoldens's table: each golden's name, which names
-// both the delivery under packages/envoy/scripts/fixtures/github and its golden under
-// packages/contracts/fixtures/github-envelopes, and the event the delivery is of.
-// TestEveryMappedEventAndActionHasAGolden reads it for the event and action each golden holds.
-var githubEnvelopeGoldenFixtures = []struct {
-	name  string
-	event string
-}{
-	{name: "pull-request-opened", event: "pull_request"},
-	// A dot in a repository's name is one subject segment's `_`, so the name stays one segment.
-	{name: "pull-request-opened-dotted-repository", event: "pull_request"},
-	{name: "pull-request-synchronize", event: "pull_request"},
-	{name: "pull-request-closed-merged", event: "pull_request"},
-	{name: "issue-comment-created", event: "issue_comment"},
-	{name: "issue-comment-pr-created", event: "issue_comment"},
-	{name: "issue-comment-pr-legion-footer", event: "issue_comment"},
-	{name: "pull-request-review-submitted", event: "pull_request_review"},
-	{name: "pull-request-review-comment-created", event: "pull_request_review_comment"},
-	{name: "push", event: "push"},
-	// A finished Actions job on the default branch, of a run with no pull request, on its run's
-	// job topic.
-	{name: "check-run-actions-job-without-pr", event: "check_run"},
-	// A completed run of a workflow on the default branch, of a run with no pull request (a real
-	// sjawhar/legion release.yaml push run on main), on its workflow's topic: the Legion daemon
-	// wakes a production check from it when the project names the workflow a deploy.
-	{name: "workflow-run-completed", event: "workflow_run"},
-	// A sub-issue added to an issue, on its parent's topic.
-	{name: "sub-issues-added", event: "sub_issues"},
-}
+// The top-level goldens remain the daemon's single-envelope contract. Recorded deliveries replay
+// every fan-out copy and the actual CI mapper output in recorded/, including intentional no-output
+// observations. A newly recorded wildcard action joins the table without a shared event list.
+var githubEnvelopeGoldenFixtures = func() []githubGoldenFixture {
+	fixtures := []githubGoldenFixture{
+		{"pull-request-opened", "pull_request"}, {"pull-request-opened-dotted-repository", "pull_request"},
+		{"pull-request-synchronize", "pull_request"}, {"pull-request-closed-merged", "pull_request"},
+		{"issue-comment-created", "issue_comment"}, {"issue-comment-pr-created", "issue_comment"}, {"issue-comment-pr-legion-footer", "issue_comment"},
+		{"pull-request-review-submitted", "pull_request_review"}, {"pull-request-review-comment-created", "pull_request_review_comment"},
+		{"push", "push"}, {"check-run-actions-job-without-pr", "check_run"}, {"workflow-run-completed", "workflow_run"},
+	}
+	entries, err := os.ReadDir(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded"))
+	if err != nil {
+		panic(err)
+	}
+	for _, entry := range entries {
+		stem, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
+		}
+		event, _, _ := strings.Cut(stem, "-")
+		fixtures = append(fixtures, githubGoldenFixture{"recorded/" + stem, event})
+	}
+	return fixtures
+}()
 
 func TestGithubEnvelopeGoldens(t *testing.T) {
-	// Not parallel: under -update it rewrites the goldens, which
-	// TestGithubTopicKindsHoldEveryTokenAfterTheRepository reads.
-	fixtures := githubEnvelopeGoldenFixtures
-
-	for _, fixture := range fixtures {
+	// Not parallel: -update rewrites the shared goldens that other tests read.
+	written := map[string]bool{}
+	for _, fixture := range githubEnvelopeGoldenFixtures {
+		written[fixture.name+".json"] = true
 		t.Run(fixture.name, func(t *testing.T) {
-			rawPath := filepath.Join("..", "..", "scripts", "fixtures", "github", fixture.name+".json")
-			raw, err := os.ReadFile(rawPath)
+			raw := fixturetest.Github(t, githubGoldenDeliveries, fixture.name)
+			body, err := DecodeGithubEvent(fixture.event, raw)
 			if err != nil {
-				t.Fatalf("read raw fixture: %v", err)
+				t.Fatalf("decode typed body: %v", err)
 			}
-
-			body := map[string]any{}
-			if err := json.Unmarshal(raw, &body); err != nil {
-				t.Fatalf("decode raw fixture: %v", err)
+			input := GithubEnvelopeInput{Event: fixture.event, Delivery: "golden-" + fixture.name, Body: body}
+			var got any
+			goldenOf := func(item Envelope) githubEnvelopeGolden {
+				if !json.Valid([]byte(item.Payload)) {
+					t.Fatalf("invalid payload on %s: %q", item.Topic, item.Payload)
+				}
+				return githubEnvelopeGolden{item.Topic, item.PayloadSummary, json.RawMessage(item.Payload)}
 			}
-			envelope := GithubEnvelope(GithubEnvelopeInput{
-				Event:    fixture.event,
-				Delivery: "golden-" + fixture.name,
-				Body:     body,
-			})
-			payload := any(nil)
-			if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
-				t.Fatalf("decode normalized payload: %v", err)
+			if strings.Contains(fixture.name, "/") {
+				items := GithubEnvelopes(input, "@legion")
+				envelopes := make([]githubEnvelopeGolden, 0, len(items))
+				for _, item := range items {
+					envelopes = append(envelopes, goldenOf(item))
+				}
+				observations := GithubCIObservations(fixture.event, body, "")
+				if observations == nil {
+					observations = []CIObservation{}
+				}
+				got = struct {
+					Envelopes      []githubEnvelopeGolden `json:"envelopes"`
+					CIObservations []CIObservation        `json:"ci_observations"`
+				}{envelopes, observations}
+			} else {
+				got = goldenOf(GithubEnvelope(input))
 			}
-			got := githubEnvelopeGolden{
-				Topic:          envelope.Topic,
-				PayloadSummary: envelope.PayloadSummary,
-				Payload:        payload,
-			}
-
-			// The golden is json.MarshalIndent's output and a newline, byte for byte: biome.json's
-			// formatter excludes the directory, as it does the other generated JSON, and the bytes
-			// check below holds the file to what -update writes, so neither a formatter nor a hand
-			// edit moves it.
-			goldenPath := filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", fixture.name+".json")
 			encoded, err := json.MarshalIndent(got, "", "  ")
 			if err != nil {
-				t.Fatalf("encode golden: %v", err)
+				t.Fatal(err)
 			}
 			encoded = append(encoded, '\n')
+			path := filepath.Join(githubGoldens, fixture.name+".json")
 			if *updateGoldens {
-				if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
-					t.Fatalf("create golden directory: %v", err)
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
 				}
-				if err := os.WriteFile(goldenPath, encoded, 0o644); err != nil {
-					t.Fatalf("write golden: %v", err)
+				if err := os.WriteFile(path, encoded, 0644); err != nil {
+					t.Fatal(err)
 				}
 			}
-
-			goldenBytes, err := os.ReadFile(goldenPath)
+			want, err := os.ReadFile(path)
 			if err != nil {
-				t.Fatalf("read golden: %v", err)
+				t.Fatal(err)
 			}
-			want := githubEnvelopeGolden{}
-			if err := json.Unmarshal(goldenBytes, &want); err != nil {
-				t.Fatalf("decode golden: %v", err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("normalized envelope mismatch\ngot:  %#v\nwant: %#v", got, want)
-			}
-			if string(goldenBytes) != string(encoded) {
-				t.Fatalf("%s holds the envelope but not the bytes -update writes (json.MarshalIndent and a newline); write it again with `go test -run TestGithubEnvelopeGoldens ./internal/contracts/ -update`", goldenPath)
+			if !bytes.Equal(encoded, want) {
+				t.Fatalf("normalized output mismatch in %s\ngot:\n%s\nwant:\n%s\nupdate with go test -run TestGithubEnvelopeGoldens ./internal/contracts/ -update", path, encoded, want)
 			}
 		})
 	}
-
-	// The directory holds the goldens this list writes and nothing else, at any depth and of any
-	// name or kind. biome.json's formatter excludes the whole directory, and two other tests read
-	// its .json files as goldens (packages/daemon/internal/intake/intake_test.go and normalize_test.go
-	// here), so anything this test does not write would sit there with no formatter and no check.
-	written := map[string]bool{}
-	for _, fixture := range fixtures {
-		written[fixture.name+".json"] = true
-	}
-	goldenDir := filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes")
 	listed := 0
-	err := filepath.WalkDir(goldenDir, func(path string, _ os.DirEntry, err error) error {
+	err := filepath.WalkDir(githubGoldens, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path == goldenDir {
+		if path == githubGoldens {
+			return nil
+		}
+		if entry.IsDir() {
 			return nil
 		}
 		listed++
-		name, err := filepath.Rel(goldenDir, path)
+		name, err := filepath.Rel(githubGoldens, path)
 		if err != nil {
 			return err
 		}
-		if name = filepath.ToSlash(name); !written[name] {
-			t.Errorf("%s holds %s, which this test's list does not write: add it to the list, or remove it", goldenDir, name)
+		if !written[filepath.ToSlash(name)] {
+			t.Errorf("%s holds %s, which this test does not write", githubGoldens, name)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk %s: %v", goldenDir, err)
+		t.Fatal(err)
 	}
 	if listed == 0 {
-		t.Fatalf("%s holds no entry, so this check read nothing", goldenDir)
+		t.Fatal("no golden was read")
 	}
 }

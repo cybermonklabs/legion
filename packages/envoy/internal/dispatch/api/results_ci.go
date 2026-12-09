@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -569,13 +570,11 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 			return nil, err
 		}
 		for _, object := range page.Objects {
-			name, _ := object["name"].(string)
+			name := object.Name
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			// encoding/json decodes a number into float64, which holds a check run's id exactly:
-			// GitHub's ids are far below 2^53.
-			id, _ := object["id"].(float64)
+			id := object.ID.Positive()
 			if held, ok := newest[name]; !ok || int64(id) > held.id {
 				newest[name] = ciRunOf(int64(id), name, object)
 			}
@@ -653,21 +652,10 @@ func withGitHubMessage(reason, body, message string) string {
 // ciRunOf reads the check run id named name out of the object GitHub listed. A field GitHub
 // left null or out reads as its zero value: a run not completed carries no conclusion and no
 // completion time, and GitHub Actions fills no output for its own jobs.
-func ciRunOf(id int64, name string, object map[string]any) *ciRun {
-	run := &ciRun{id: id, name: name}
-	run.status, _ = object["status"].(string)
-	run.conclusion, _ = object["conclusion"].(string)
-	run.htmlURL, _ = object["html_url"].(string)
-	if completed, ok := object["completed_at"].(string); ok {
-		run.completedAt, _ = time.Parse(time.RFC3339, completed)
-	}
-	if output, ok := object["output"].(map[string]any); ok {
-		run.title, _ = output["title"].(string)
-		run.summary, _ = output["summary"].(string)
-	}
-	if app, ok := object["app"].(map[string]any); ok {
-		run.appSlug, _ = app["slug"].(string)
-	}
+func ciRunOf(id int64, name string, object contracts.GithubCheckRun) *ciRun {
+	run := &ciRun{id: id, name: name, status: object.Status, conclusion: object.Conclusion,
+		htmlURL: object.HTMLURL, title: object.Output.Title, summary: object.Output.Summary, appSlug: object.App.Slug}
+	run.completedAt, _ = time.Parse(time.RFC3339, object.CompletedAt)
 	return run
 }
 

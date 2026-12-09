@@ -2,9 +2,7 @@ package cireconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -473,26 +471,14 @@ func permanentVerifyFailure(err error) bool {
 // runningSuite names a check suite that has not completed and has runs in it
 // (latest_check_runs_count above zero), and answers "" when there is none. A suite another App
 // leaves queued with no run of its own holds nothing, as it holds nothing in the record.
-func runningSuite(suites []object) string {
-	for _, raw := range suites {
-		if status, _ := raw["status"].(string); status == "" || status == "completed" {
+func runningSuite(suites []contracts.GithubCheckSuite) string {
+	for _, suite := range suites {
+		if suite.Status == "" || suite.Status == "completed" {
 			continue
 		}
-		if count, ok := jsonCount(raw["latest_check_runs_count"]); ok && count > 0 {
-			return fmt.Sprint(raw["id"])
+		if suite.LatestCheckRunsCount > 0 {
+			return suite.ID.Text()
 		}
 	}
 	return ""
-}
-
-// jsonCount is a JSON number as a decoded object carries it.
-func jsonCount(value any) (float64, bool) {
-	switch n := value.(type) {
-	case float64:
-		return n, true
-	case json.Number:
-		f, err := n.Float64()
-		return f, err == nil
-	}
-	return 0, false
 }

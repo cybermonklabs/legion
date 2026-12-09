@@ -49,13 +49,14 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = [
-        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/recorded/push.json",  # keep
     ],
     embed = [":architecture"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -418,7 +419,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 }
 
 // pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
-const pushFixture = "../../../scripts/fixtures/github/push.json"
+const pushFixture = "../../../scripts/fixtures/github/recorded/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
 // delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
@@ -499,7 +500,7 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	b.sent++
 	id := fmt.Sprintf("push-%d", b.sent)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
+		Event: "push", Delivery: id, Body: contractstest.Github(t, "push", body), EventID: "event-" + id, TraceID: "trace-" + id,
 	}, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a push of %s to %s/%s makes %d envelopes, want 1", ref, owner, name, len(items))

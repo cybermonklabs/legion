@@ -88,6 +88,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

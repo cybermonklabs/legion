@@ -34,6 +34,8 @@ const generated = [
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
+  resolve(import.meta.dir, "../../envoy/internal/contracts/payload_author_generated.go"),
+  resolve(import.meta.dir, "../src/github-payload.generated.ts"),
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),

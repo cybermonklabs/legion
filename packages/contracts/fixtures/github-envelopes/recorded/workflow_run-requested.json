@@ -1,0 +1,45 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.octo-repo.default_branch.workflow.test_yml.requested.repository_dispatch",
+      "payload_summary": "workflow  master run 1000006 queued",
+      "payload": {
+        "action": "requested",
+        "branch": "master",
+        "event": "repository_dispatch",
+        "head_branch": "master",
+        "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+        "kind": "workflow",
+        "path": ".github/workflows/test.yml",
+        "repo": "scrubbed-login-1/octo-repo",
+        "run_attempt": "1",
+        "run_id": "1000006",
+        "run_started_at": "2020-10-05T16:33:49Z",
+        "status": "queued",
+        "updated_at": "2020-10-05T16:33:24Z",
+        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/289782451"
+      }
+    },
+    {
+      "topic": "notifications.github.scrubbed-login-1.octo-repo.workflow.test_yml.requested",
+      "payload_summary": "workflow  master run 1000006 queued",
+      "payload": {
+        "action": "requested",
+        "branch": "master",
+        "event": "repository_dispatch",
+        "head_branch": "master",
+        "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+        "kind": "workflow",
+        "path": ".github/workflows/test.yml",
+        "repo": "scrubbed-login-1/octo-repo",
+        "run_attempt": "1",
+        "run_id": "1000006",
+        "run_started_at": "2020-10-05T16:33:49Z",
+        "status": "queued",
+        "updated_at": "2020-10-05T16:33:24Z",
+        "url": "https://example.invalid/scrubbed-login-1/octo-repo/actions/runs/289782451"
+      }
+    }
+  ],
+  "ci_observations": []
+}

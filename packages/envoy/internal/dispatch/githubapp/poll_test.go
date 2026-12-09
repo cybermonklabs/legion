@@ -144,7 +144,7 @@ func TestCommitCheckRunsReadsThePageWithItsETag(t *testing.T) {
 	if page.NotModified || page.Full || page.ETag != `"runs-1"` || len(page.Objects) != 2 {
 		t.Fatalf("CommitCheckRuns = %+v, want two runs, ETag \"runs-1\", neither 304 nor full", page)
 	}
-	if page.Objects[1]["name"] != "lint" || page.Objects[1]["conclusion"] != "failure" {
+	if page.Objects[1].Name != "lint" || page.Objects[1].Conclusion != "failure" {
 		t.Fatalf("the second run decoded as %+v, want GitHub's own object", page.Objects[1])
 	}
 }
@@ -187,7 +187,7 @@ func TestCommitCheckSuitesReadsThePageAndA304(t *testing.T) {
 	if sent.path != "/repos/acme/web/commits/c0ffee/check-suites" || sent.query != "per_page=100&page=1" {
 		t.Fatalf("CommitCheckSuites asked for %s?%s, want the commit's check suites, 100 a page, page 1", sent.path, sent.query)
 	}
-	if len(page.Objects) != 1 || page.Objects[0]["id"] != float64(21) || page.ETag != `"suites-1"` || page.NotModified || page.Full {
+	if len(page.Objects) != 1 || page.Objects[0].ID.Positive() != 21 || page.ETag != `"suites-1"` || page.NotModified || page.Full {
 		t.Fatalf("CommitCheckSuites = %+v, want one suite with ETag \"suites-1\"", page)
 	}
 
@@ -232,7 +232,7 @@ func TestCommitStatusesReadsThePageWithItsETag(t *testing.T) {
 	if page.NotModified || page.Full || page.ETag != `"statuses-1"` || len(page.Objects) != 2 {
 		t.Fatalf("CommitStatuses = %+v, want two statuses, ETag \"statuses-1\", neither 304 nor full", page)
 	}
-	if page.Objects[1]["context"] != "ci/lint" || page.Objects[1]["state"] != "failure" || page.Objects[1]["target_url"] != nil {
+	if page.Objects[1].Context != "ci/lint" || page.Objects[1].State != "failure" || page.Objects[1].TargetURL != "" {
 		t.Fatalf("the second status decoded as %+v, want GitHub's own object", page.Objects[1])
 	}
 

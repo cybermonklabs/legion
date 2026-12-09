@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -68,34 +69,32 @@ func kindOf(m githubMapper) string {
 	return m.kind()
 }
 
-// recordedActions is the action of each payload of event under recordedGithubPayloads, sorted, ""
-// standing for <event>.json.
-func recordedActions(t *testing.T, event string) []string {
+// schemaActions is the finite action inventory from the pinned upstream schema directory, not
+// from whichever fixtures happen to remain. Runtime wildcard dispatch still accepts future actions.
+func schemaActions(t *testing.T, event string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(recordedGithubPayloads)
+	path := filepath.Join("..", "..", "scripts", "fixtures", "github", "actions", event+".json")
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read the recorded payloads: %v", err)
+		t.Fatalf("read known schema actions for %s: %v", event, err)
 	}
-	var actions []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == recordedPayloadName(event, "") {
-			actions = append(actions, "")
-			continue
-		}
-		rest, ofEvent := strings.CutPrefix(name, event+"-")
-		if action, isPayload := strings.CutSuffix(rest, ".json"); ofEvent && isPayload {
-			actions = append(actions, action)
-		}
+	var inventory struct {
+		Source  string   `json:"source"`
+		Actions []string `json:"actions"`
 	}
-	slices.Sort(actions)
-	return actions
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inventory.Source, "aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-schemas/api.github.com/"+event) {
+		t.Fatalf("%s has no pinned upstream schema provenance", path)
+	}
+	if len(inventory.Actions) == 0 {
+		t.Fatalf("%s names no known action", path)
+	}
+	return inventory.Actions
 }
 
-// declaredActions is each action of d's event that d maps, "" standing for a body with no action:
-// the actions d names, or, where d maps every action, the action of each payload of its event that
-// is recorded. It fails the test for a declaration that maps no action, and for one that maps
-// every action of an event no payload of which is recorded.
+// declaredActions is each named action, or every known schema action for a wildcard declaration.
 func declaredActions(t *testing.T, d mapperDecl) []string {
 	t.Helper()
 	if !d.Actions.every {
@@ -104,17 +103,18 @@ func declaredActions(t *testing.T, d mapperDecl) []string {
 		}
 		return d.Actions.names
 	}
-	actions := recordedActions(t, d.Event)
-	if len(actions) == 0 {
-		t.Errorf("the %s mapper of %s maps every action, and %s holds no recorded payload of %s", kindOf(d.Map), d.Event, recordedGithubPayloads, d.Event)
-	}
+	actions := schemaActions(t, d.Event)
 	return actions
 }
 
 // recordedPayloadProblem says what is missing of the recorded payload of event and action: the
 // payload itself, its note, or the note's record of the scrub. It is empty where nothing is.
 func recordedPayloadProblem(event, action string) string {
-	payload := filepath.Join(recordedGithubPayloads, recordedPayloadName(event, action))
+	return payloadProblemAt(recordedGithubPayloads, event, action)
+}
+
+func payloadProblemAt(directory, event, action string) string {
+	payload := filepath.Join(directory, recordedPayloadName(event, action))
 	if _, err := os.Stat(payload); err != nil {
 		return fmt.Sprintf("no payload is recorded at %s (%v)", payload, err)
 	}
@@ -136,10 +136,7 @@ func goldenPairs(t *testing.T) map[[2]string][]string {
 	t.Helper()
 	pairs := map[[2]string][]string{}
 	for _, fixture := range githubEnvelopeGoldenFixtures {
-		raw, err := os.ReadFile(filepath.Join(githubGoldenDeliveries, fixture.name+".json"))
-		if err != nil {
-			t.Fatalf("read the delivery of the golden %s: %v", fixture.name, err)
-		}
+		raw := fixturetest.Github(t, githubGoldenDeliveries, fixture.name)
 		var delivery struct {
 			Action string `json:"action"`
 		}
@@ -155,31 +152,77 @@ func goldenPairs(t *testing.T) map[[2]string][]string {
 	return pairs
 }
 
-// Every event and action a declaration maps, an envelope mapper's and a CI observation mapper's
-// alike, has a payload GitHub sent, recorded and scrubbed under recordedGithubPayloads with its
-// note, and a golden in TestGithubEnvelopeGoldens's table (githubEnvelopeGoldenFixtures) whose
-// delivery is of that event and action and whose golden file is in githubGoldens. A mapper is then
-// held to a body GitHub really sends, and its output to a golden, for each delivery it maps; a
-// declaration that maps every action is held to each action whose payload is recorded, and to at
-// least one. The walk is over the registry, so a mapper declared later is held to it with no edit
-// here.
+// A wildcard mapper is held to the pinned schema's known actions, independently of fixture and
+// golden presence. Deleting both a payload and its golden cannot make an action disappear.
 func TestEveryMappedEventAndActionHasAGolden(t *testing.T) {
 	t.Parallel()
 	if len(mapperRegistry) == 0 {
 		t.Fatal(emptyMapperRegistry)
 	}
 	goldens := goldenPairs(t)
-	for _, d := range mapperRegistry {
-		for _, action := range declaredActions(t, d) {
-			pair := describePair(d.Event, action)
-			if problem := recordedPayloadProblem(d.Event, action); problem != "" {
-				t.Errorf("the %s mapper of %s: %s", kindOf(d.Map), pair, problem)
-			}
-			if len(goldens[[2]string{d.Event, action}]) == 0 {
-				t.Errorf("the %s mapper of %s: no row of TestGithubEnvelopeGoldens's table maps a delivery of %s to a golden in %s", kindOf(d.Map), pair, pair, githubGoldens)
+	t.Run("control: deleting a wildcard payload and golden still names its action", func(t *testing.T) {
+		var wildcard mapperDecl
+		for _, d := range mapperRegistry {
+			if d.Actions.every {
+				wildcard = d
+				break
 			}
 		}
+		if wildcard.Map == nil {
+			t.Fatal("no wildcard mapper to test")
+		}
+		action := declaredActions(t, wildcard)[0]
+		pair := [2]string{wildcard.Event, action}
+		withoutGolden := maps.Clone(goldens)
+		// Remove an actual copy of the payload, not just its fixture-table entry.
+		temporary := t.TempDir()
+		name := recordedPayloadName(pair[0], pair[1])
+		raw, err := os.ReadFile(filepath.Join(recordedGithubPayloads, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(temporary, name)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		delete(withoutGolden, pair)
+		problems := mappingCoverageProblems(t, wildcard, withoutGolden, func(event, candidate string) string {
+			if [2]string{event, candidate} == pair {
+				return payloadProblemAt(temporary, event, candidate)
+			}
+			return ""
+		})
+		label := "the " + kindOf(wildcard.Map) + " mapper of " + describePair(pair[0], pair[1]) + ": "
+		if len(problems) != 2 || !strings.HasPrefix(problems[0], label+"no payload is recorded") || !strings.HasPrefix(problems[1], label+"no row") {
+			t.Fatalf("deleting both artifacts did not retain exactly the missing action: %q", problems)
+		}
+	})
+	t.Run("every known action has its required source and golden", func(t *testing.T) {
+		for _, d := range mapperRegistry {
+			for _, problem := range mappingCoverageProblems(t, d, goldens, recordedPayloadProblem) {
+				t.Error(problem)
+			}
+		}
+	})
+}
+
+func mappingCoverageProblems(t *testing.T, d mapperDecl, goldens map[[2]string][]string, payloadProblem func(string, string) string) []string {
+	t.Helper()
+	var problems []string
+	for _, action := range declaredActions(t, d) {
+		pair := describePair(d.Event, action)
+		prefix := fmt.Sprintf("the %s mapper of %s: ", kindOf(d.Map), pair)
+		if problem := payloadProblem(d.Event, action); problem != "" {
+			problems = append(problems, prefix+problem)
+		}
+		if len(goldens[[2]string{d.Event, action}]) == 0 {
+			problems = append(problems, prefix+fmt.Sprintf("no row of TestGithubEnvelopeGoldens's table maps a delivery of %s to a golden in %s", pair, githubGoldens))
+		}
 	}
+	return problems
 }
 
 // duplicateMappings names, sorted, each event and action that two declarations of one kind map: an

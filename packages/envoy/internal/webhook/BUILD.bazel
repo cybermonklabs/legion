@@ -37,18 +37,21 @@ go_test(
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
+        "typed_body_test.go",
         "verdict_suite_filter_test.go",
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/intake/receiver:files_testdata_slack",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
-        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":webhook"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/logging",

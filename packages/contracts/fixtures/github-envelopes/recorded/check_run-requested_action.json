@@ -1,0 +1,20 @@
+{
+  "envelopes": [],
+  "ci_observations": [
+    {
+      "Owner": "scrubbed-login-1",
+      "Repo": "scrubbed-login-1",
+      "Number": "26764",
+      "SHA": "5bd5f196a46b8222fb7484f05faba41a73cf34bd",
+      "AppID": "1000005",
+      "CheckName": "API Review",
+      "CheckRunID": 1000001,
+      "SuiteID": "",
+      "SuiteListsNoPullRequest": false,
+      "URL": "https://example.invalid/scrubbed-login-1/scrubbed-login-1/runs/1494503112",
+      "Status": "in_progress",
+      "Conclusion": "",
+      "ObservedAt": "2020-12-03T18:27:27Z"
+    }
+  ]
+}

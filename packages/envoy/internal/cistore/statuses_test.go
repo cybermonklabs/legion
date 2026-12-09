@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -170,7 +171,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	}
 
 	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
-	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); ok {
+	if observation, ok := contracts.GithubStatusObservation(contractstest.Status(t, pending), h.owner, h.repo, h.number, h.sha); ok {
 		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
 	}
 	before := getRecord(t, s, h.key()).revision
@@ -557,9 +558,9 @@ func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<
 // check of bigCheckName does.
 func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	t.Helper()
-	observation, ok := contracts.GithubStatusObservation(map[string]any{
-		"context": bigText(i), "state": "failure", "created_at": "2026-11-17T05:00:00Z",
-		"target_url": bigText(i), "description": bigText(i),
+	observation, ok := contracts.GithubStatusObservation(contracts.GithubCommitStatus{
+		Context: bigText(i), State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
+		TargetURL: bigText(i), Description: bigText(i),
 	}, h.owner, h.repo, h.number, h.sha)
 	if !ok {
 		t.Fatal("a big failed status maps to no observation")

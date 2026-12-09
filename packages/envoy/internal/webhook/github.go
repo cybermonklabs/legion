@@ -16,32 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// githubEvent returns true for event types where sender logging and bot filtering apply.
-func githubEvent(event string) bool {
-	switch event {
-	case "issue_comment", "pull_request_review_comment", "pull_request_review":
-		return true
-	}
-	return false
-}
-
-// githubSenderField extracts a string field from the sender map.
-func githubSenderField(payload map[string]any, field string) string {
-	sender, ok := payload["sender"].(map[string]any)
-	if !ok {
-		return fmt.Sprintf("<no sender map: %T>", payload["sender"])
-	}
-	v, ok := sender[field]
-	if !ok {
-		return fmt.Sprintf("<missing %s>", field)
-	}
-	s, ok := v.(string)
-	if !ok {
-		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
-	}
-	return s
-}
-
 // CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
@@ -135,8 +109,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
+		payload, err := contracts.DecodeGithubEvent(event, body)
+		if err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -149,10 +123,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
 		// published line target_id, delivery and the key built from the delivery, and the github
 		// mention detected line delivery. A value holding a space or an `=` adds no field.
-		if githubEvent(event) {
+		if contracts.GithubCommentEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
-				githubSenderField(payload, "login"),
-				githubSenderField(payload, "type"),
+				contracts.GithubSender(payload).Login,
+				contracts.GithubSender(payload).Type,
 				targetType, targetID,
 				delivery, event)
 		}
@@ -203,7 +177,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}, trigger)
-		action, _ := payload["action"].(string)
+		action := contracts.GithubAction(payload)
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -231,7 +205,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
-		if len(items) > 1 && githubEvent(event) {
+		if len(items) > 1 && contracts.GithubCommentEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		w.WriteHeader(http.StatusOK)

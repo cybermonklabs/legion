@@ -1,0 +1,11 @@
+# The authoritative Slack example bodies and their source notes, replayed by the normalizer and
+# the signed HTTP handler tests.
+# keep
+filegroup(
+    name = "files_testdata_slack",
+    srcs = glob(["testdata/slack/**"]),
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+    ],
+)

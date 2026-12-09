@@ -1,0 +1,21 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.issue.1.comment",
+      "payload_summary": "comment on scrubbed-login-1/Hello-World#1 by scrubbed-login-1: You are totally right! I'll get this fixed right away.",
+      "payload": {
+        "action": "created",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "body": "You are totally right! I'll get this fixed right away.",
+        "kind": "comment",
+        "number": "1",
+        "parent_kind": "issue",
+        "repo": "scrubbed-login-1/Hello-World",
+        "title": "Spelling error in the README file",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/issues/1#issuecomment-492700400"
+      }
+    }
+  ],
+  "ci_observations": []
+}

@@ -21,11 +21,13 @@ go_test(
         "publisher_test.go",
     ],
     data = [
-        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":ghrename"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/logging",
     ],
 )

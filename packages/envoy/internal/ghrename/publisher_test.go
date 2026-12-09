@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
+	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -457,15 +458,12 @@ func TestPublisherLogsNothingForAnUnnamedRepository(t *testing.T) {
 // workflow topic's rewrite still fits, costs the copy's twin under the former name alone, with the
 // one warning a declined rewrite earns.
 func TestPublisherRewritesTheDefaultBranchWorkflowCopy(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "workflow-run-default-branch-schedule.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
+	raw := fixturetest.Github(t, filepath.Join("..", "..", "scripts", "fixtures", "github"), "workflow-run-default-branch-schedule")
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: contractstest.Github(t, "workflow_run", body)}, "@legion")
 	const (
 		current      = "notifications.github.cybermonklabs.legion"
 		copyTail     = ".default_branch.workflow.e2e_yaml.completed.schedule"

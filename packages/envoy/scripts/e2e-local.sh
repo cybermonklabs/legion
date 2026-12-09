@@ -362,9 +362,8 @@ readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
 printf 'starting listener\n'
-# The verdict App is 2, an App no fixture names, so the listener still records the check suites of
-# App 1 (check-suite-first.json, check-suite-second.json) rather than leaving them out as the
-# verdict App's own.
+# The verdict App is 2. The CI scenarios below explicitly use App 1 and keep the original
+# run-attempt ordering; the webhook captures themselves remain unchanged.
 PORT="${E2E_PORT:-0}" \
   ENVOY_MACHINE_ID=e2e-local \
   NATS_URLS="$nats_url" \
@@ -653,11 +652,156 @@ jq -e \
   exit 1
 }
 
+# Each deterministic scenario starts with an authoritative recorded body. The overrides below
+# choose only the repository, routing edge and run attempts the assertions exercise; no generated
+# scenario is described as a captured delivery.
+github_scenario() {
+  local scenario=$1
+  local capture filter
+  local base='def repository: {name:"example-repo",full_name:"example-org/example-repo",owner:{login:"example-org"}};
+    .repository = repository | .sender = {login:"octocat",type:"User"} | '
+  case "$scenario" in
+  issue-comment-created|issue-comment-edited|issue-comment-pr-created)
+    capture=issue_comment-created
+    filter='.issue.number=7 | .issue.title="Acceptance issue" |
+      .issue.html_url="https://example.invalid/example-org/example-repo/issues/7" |
+      del(.issue.pull_request) | .comment.user.login="octocat" |
+      .comment.body="Please verify the local acceptance driver." |
+      .comment.html_url="https://example.invalid/example-org/example-repo/issues/7#issuecomment-1"'
+    if [[ "$scenario" == issue-comment-edited ]]; then
+      capture=issue_comment-edited
+      filter+=' | .comment.body="Please verify the completed local acceptance driver."'
+    elif [[ "$scenario" == issue-comment-pr-created ]]; then
+      filter+=' | .issue.number=42 | .issue.title="Add local acceptance driver" |
+        .issue.html_url="https://example.invalid/example-org/example-repo/pull/42" |
+        .issue.pull_request={url:"https://example.invalid/example-org/example-repo/pulls/42"} |
+        .comment.body="Please review the pull request." |
+        .comment.html_url="https://example.invalid/example-org/example-repo/pull/42#issuecomment-42"'
+    fi
+    ;;
+  pull-request-opened|pull-request-synchronize|pull-request-closed-merged)
+    capture=pull_request-opened
+    filter='.number=42 | .pull_request |= (.number=42 | .title="Add local acceptance driver" |
+      .body="Exercise the listener with public fixture data." |
+      .html_url="https://example.invalid/example-org/example-repo/pull/42" |
+      .user.login="octocat" | .head={sha:("1"*40),ref:"acceptance-driver",repo:{full_name:"example-org/example-repo"}} |
+      .base={ref:"main"} | .state="open" | .draft=false | .merged=false |
+      .updated_at="2026-09-07T03:00:00Z" | .merge_commit_sha="" | .merged_at=null | .merged_by=null | del(.stack))'
+    if [[ "$scenario" == pull-request-synchronize ]]; then
+      capture=pull_request-synchronize
+      filter+=' | .before=("1"*40) | .after=("2"*40) |
+        .pull_request.head.sha=("2"*40) | .pull_request.body="Exercise the listener with a new head." |
+        .pull_request.updated_at="2026-09-07T03:05:00Z"'
+    elif [[ "$scenario" == pull-request-closed-merged ]]; then
+      capture=pull_request-closed
+      filter+=' | .pull_request.head.sha=("2"*40) | .pull_request.state="closed" |
+        .pull_request.body="Exercise the listener with a merged close." | .pull_request.merged=true |
+        .pull_request.merge_commit_sha=("3"*40) | .pull_request.merged_by={login:"octocat"} |
+        .pull_request.updated_at="2026-09-07T03:10:00Z"'
+    fi
+    ;;
+  check-suite-first|check-suite-second)
+    capture=check_suite-completed
+    filter='.check_suite |= (.id=1001 | .status="completed" | .conclusion="success" |
+      .head_sha=("1"*40) | .app={id:1} | .pull_requests=[{number:42}] | del(.updated_at))'
+    if [[ "$scenario" == check-suite-second ]]; then
+      filter+=' | .check_suite.id=1002 | .check_suite.head_sha=("2"*40)'
+    fi
+    ;;
+  check-run-first|check-run-second|check-run-cancelled|check-run-superseding)
+    capture=check_run-completed
+    filter='.check_run |= (.id=2001 | .check_suite={id:1001} | .name="build" |
+      .status="completed" | .conclusion="success" | .head_sha=("1"*40) | .app={id:1} |
+      .pull_requests=[{number:42}] | .started_at="2026-09-07T03:10:00Z" |
+      .completed_at="2026-09-07T03:12:00Z" |
+      .html_url="https://example.invalid/example-org/example-repo/runs/2001")'
+    case "$scenario" in
+    check-run-second)
+      filter+=' | .check_run |= (.id=2002 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .started_at="2026-09-07T03:15:00Z" | .completed_at="2026-09-07T03:17:00Z" |
+        .html_url="https://example.invalid/example-org/example-repo/runs/2002")' ;;
+    check-run-cancelled)
+      filter+=' | .check_run |= (.id=2005 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .name="integration" | .conclusion="cancelled" | .started_at="2026-09-07T03:14:00Z" |
+        .completed_at="2026-09-07T03:16:00Z" | .html_url="https://example.invalid/example-org/example-repo/runs/2005")' ;;
+    check-run-superseding)
+      filter+=' | .check_run |= (.id=2004 | .check_suite.id=1002 | .head_sha=("2"*40) |
+        .conclusion="failure" | .started_at="2026-09-07T03:14:30Z" |
+        .completed_at="2026-09-07T03:15:00Z" | .html_url="https://example.invalid/example-org/example-repo/runs/2004")' ;;
+    esac
+    ;;
+  workflow-run-with-pr|workflow-run-without-pr)
+    capture=workflow_run-completed
+    filter='.workflow_run |= (.id=3002 | .name="CI" | .path=".github/workflows/ci.yml" |
+      .head_branch="main" | .head_sha=("4"*40) | .status="completed" | .conclusion="success" |
+      .run_attempt=1 | .pull_requests=[] |
+      .html_url="https://example.invalid/example-org/example-repo/actions/runs/3002" |
+      del(.event,.head_repository,.run_started_at,.updated_at))'
+    if [[ "$scenario" == workflow-run-with-pr ]]; then
+      filter+=' | .workflow_run |= (.id=3001 | .head_branch="acceptance-driver" |
+        .head_sha=("2"*40) | .pull_requests=[{number:42}] |
+        .html_url="https://example.invalid/example-org/example-repo/actions/runs/3001")'
+    fi
+    ;;
+  e2e-workflow-run-default-branch-schedule|e2e-workflow-run-default-branch-push|e2e-workflow-run-other-branch-dispatch)
+    capture=workflow_run-completed
+    filter='.repository.default_branch="main" |
+      .workflow_run |= (.id=46014564776 | .name="E2E proofs" | .path=".github/workflows/e2e.yaml" |
+      .event="schedule" | .head_branch="main" | .head_sha="e3cb409d2ae4c463022653a8612b80a9a029100e" |
+      .status="completed" | .conclusion="failure" | .run_attempt=1 | .pull_requests=[] |
+      .run_started_at="2026-11-27T14:17:20Z" | .updated_at="2026-11-27T14:40:41Z" |
+      .html_url="https://github.com/example-org/example-repo/actions/runs/46014564776" |
+      .head_repository={full_name:"example-org/example-repo"})'
+    if [[ "$scenario" == e2e-workflow-run-default-branch-push ]]; then
+      filter+=' | .workflow_run |= (.id=46040978654 | .name="Release Envoy Listener" |
+        .path=".github/workflows/release-envoy-listener.yaml" | .event="push" |
+        .head_sha="b45ed05c4f8599f408bb67f225778922c4c64e33" | .conclusion="cancelled" |
+        .run_started_at="2026-11-27T17:19:57Z" | .updated_at="2026-11-27T17:28:57Z" |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/46040978654")'
+    elif [[ "$scenario" == e2e-workflow-run-other-branch-dispatch ]]; then
+      filter+=' | .workflow_run |= (.id=45906624721 | .name="Dispatch browser nightly" |
+        .path=".github/workflows/dispatch-browser-nightly.yaml" | .event="workflow_dispatch" |
+        .head_branch="acme-1-browser-shards" | .head_sha="d03572cc3f9e5e8a4c5236bf89307f129904bb74" |
+        .conclusion="cancelled" | .run_started_at="2026-11-26T22:43:53Z" | .updated_at="2026-11-26T22:44:21Z" |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/45906624721")'
+    fi
+    ;;
+  check-run-actions-job-without-pr|check-run-actions-job-merge-queue)
+    capture=check_run-completed
+    filter='.repository.default_branch="main" | .sender={login:"github-actions[bot]",type:"Bot"} |
+      .check_run |= (.id=3101 | .name="deploy / production" | .head_sha=("4"*40) |
+      .status="completed" | .conclusion="success" | .started_at="2026-09-07T03:20:00Z" |
+      .completed_at="2026-09-07T03:24:00Z" | .check_suite={id:1003,head_branch:"main",head_sha:("4"*40)} |
+      .app={id:15368,slug:"github-actions"} | .pull_requests=[] |
+      .html_url="https://github.com/example-org/example-repo/actions/runs/3002/job/3101" | .details_url=.html_url)'
+    if [[ "$scenario" == check-run-actions-job-merge-queue ]]; then
+      filter+=' | .check_run |= (.id=3102 | .head_sha=("6"*40) | .started_at="2026-09-07T03:25:00Z" |
+        .completed_at="2026-09-07T03:27:00Z" |
+        .check_suite={id:1004,head_branch:("gh-readonly-queue/main/pr-42-"+("6"*40)),head_sha:("6"*40)} |
+        .html_url="https://github.com/example-org/example-repo/actions/runs/3003/job/3102" | .details_url=.html_url)'
+    fi
+    ;;
+  push)
+    capture=push
+    filter='.ref="refs/heads/main" | .deleted=false | .before=("4"*40) | .after=("5"*40) |
+      .compare="https://example.invalid/example-org/example-repo/compare/4444444...5555555" |
+      .head_commit={message:"Exercise the local acceptance driver"} | .pusher={name:"octocat"} |
+      .commits=[{id:("5"*40),added:["docs/acceptance.md"],removed:[],modified:["README.md"]}]'
+    ;;
+  *)
+    printf 'ERR: no recorded-body scenario %s.\n' "$scenario" >&2
+    return 1
+    ;;
+  esac
+  jq "${base}${filter}" "${fixture_dir}/recorded/${capture}.json"
+}
+
 post_github() {
   local event=$1
-  local fixture=$2
-  local delivery
-  delivery="e2e-${event}-$(basename "$fixture" .json)"
+  local scenario=$2
+  local fixture="${out_dir}/scenario-${scenario}.json"
+  github_scenario "$scenario" >"$fixture"
+  local delivery="e2e-${event}-${scenario}"
   local signature
   local status
 
@@ -1292,20 +1436,20 @@ fi
 printf 'resume record: the delete recorded floor %s for %s, and its new consumer starts at %s\n' \
   "$resume_floor" "$session_id" "$consumer_start"
 
-post_github issue_comment "${fixture_dir}/issue-comment-created.json"
-post_github issue_comment "${fixture_dir}/issue-comment-edited.json"
-post_github issue_comment "${fixture_dir}/issue-comment-pr-created.json"
-post_github pull_request "${fixture_dir}/pull-request-opened.json"
-post_github check_suite "${fixture_dir}/check-suite-first.json"
-post_github check_run "${fixture_dir}/check-run-first.json"
+post_github issue_comment issue-comment-created
+post_github issue_comment issue-comment-edited
+post_github issue_comment issue-comment-pr-created
+post_github pull_request pull-request-opened
+post_github check_suite check-suite-first
+post_github check_run check-run-first
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 1
 
-post_github pull_request "${fixture_dir}/pull-request-synchronize.json"
-post_github check_suite "${fixture_dir}/check-suite-second.json"
-post_github check_run "${fixture_dir}/check-run-second.json"
+post_github pull_request pull-request-synchronize
+post_github check_suite check-suite-second
+post_github check_run check-run-second
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 2
 
-post_github check_run "${fixture_dir}/check-run-cancelled.json"
+post_github check_run check-run-cancelled
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 3
 
 # The pass-6 trace. Before: build 2002 completed 03:17 (the head's latest
@@ -1315,20 +1459,19 @@ wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks
 # head's highest run id (2005) and its latest completion (03:17 -> 03:16) do
 # not rise. A consumer ordering by the set accepts it; one ordering by scalar
 # maxima would drop it forever.
-post_github check_run "${fixture_dir}/check-run-superseding.json"
+post_github check_run check-run-superseding
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 4
 
-post_github pull_request "${fixture_dir}/pull-request-closed-merged.json"
-post_github workflow_run "${fixture_dir}/workflow-run-with-pr.json"
-post_github workflow_run "${fixture_dir}/workflow-run-without-pr.json"
-# Three real runs of a repository, named here as the placeholder one: a scheduled run and a push
-# run on its default branch, of its own head, and a workflow_dispatch run on another branch.
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-schedule.json"
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-default-branch-push.json"
-post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.json"
-post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
-post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
-post_github push "${fixture_dir}/push.json"
+post_github pull_request pull-request-closed-merged
+post_github workflow_run workflow-run-with-pr
+post_github workflow_run workflow-run-without-pr
+# Three scenarios: schedule and push on the default branch, and workflow_dispatch on another.
+post_github workflow_run e2e-workflow-run-default-branch-schedule
+post_github workflow_run e2e-workflow-run-default-branch-push
+post_github workflow_run e2e-workflow-run-other-branch-dispatch
+post_github check_run check-run-actions-job-without-pr
+post_github check_run check-run-actions-job-merge-queue
+post_github push push
 # Twenty-four frames: the five before window (ii) (three direct messages, two reviewer-role
 # forwards), the escalation role's kept copy its claim was handed after the relaunch, and the
 # eighteen GitHub frames the tally below names - one for each of sixteen deliveries, and one more

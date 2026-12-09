@@ -1,0 +1,20 @@
+{
+  "envelopes": [],
+  "ci_observations": [
+    {
+      "Owner": "scrubbed-login-2",
+      "Repo": "Hello-World",
+      "Number": "2",
+      "SHA": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+      "AppID": "1000005",
+      "CheckName": "Octocoders-linter",
+      "CheckRunID": 1000001,
+      "SuiteID": "",
+      "SuiteListsNoPullRequest": false,
+      "URL": "https://example.invalid/scrubbed-login-2/Hello-World/runs/128620228",
+      "Status": "completed",
+      "Conclusion": "success",
+      "ObservedAt": "2019-05-15T15:21:12Z"
+    }
+  ]
+}

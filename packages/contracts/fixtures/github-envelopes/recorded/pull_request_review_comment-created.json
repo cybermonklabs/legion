@@ -1,0 +1,24 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.pr.2.comment",
+      "payload_summary": "review comment on scrubbed-login-1/Hello-World#2 by scrubbed-login-1 (README.md:265): Maybe you should use more emoji on this line.",
+      "payload": {
+        "action": "created",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "body": "Maybe you should use more emoji on this line.",
+        "head_sha": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+        "kind": "comment",
+        "line": "265",
+        "number": "2",
+        "parent_kind": "pr",
+        "path": "README.md",
+        "repo": "scrubbed-login-1/Hello-World",
+        "title": "Update the README with new information.",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/pull/2#discussion_r284312630"
+      }
+    }
+  ],
+  "ci_observations": []
+}

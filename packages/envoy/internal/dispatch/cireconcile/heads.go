@@ -42,10 +42,6 @@ type Writer interface {
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
-// object is one GitHub check run, check suite or commit status as its listing answers it, the
-// shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
-type object = map[string]any
-
 // pullHead is one pull request's head, as a read takes it: the installation token and the shared
 // scope its reads are budgeted under, the owner and name GitHub itself gives the repository, and
 // the pull request's number and head commit. statuses says the read takes the head's commit
@@ -80,8 +76,8 @@ var errTooManyPages = fmt.Errorf("the listing did not end within %d pages", maxP
 // head is read when an event or a listener says its record may be behind GitHub, which is the one
 // thing an ETag kept from an earlier read could not say. It counts each request among the REST
 // reads of c, which the pace is left between.
-func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) (githubapp.ObjectPage, error)) ([]object, error) {
-	var items []object
+func readList[T any](ctx context.Context, r *Reconciler, c *counts, read func(ctx context.Context, page int) (githubapp.ObjectPage[T], error)) ([]T, error) {
+	var items []T
 	for number := 1; number <= maxPages; number++ {
 		r.pace(ctx, c)
 		c.restRequests++
@@ -100,7 +96,9 @@ func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx conte
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
 // and its commit statuses where the read took them and GitHub answered them.
 type headAnswer struct {
-	runs, suites, statuses []object
+	runs     []contracts.GithubCheckRun
+	suites   []contracts.GithubCheckSuite
+	statuses []contracts.GithubCommitStatus
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
@@ -112,13 +110,13 @@ type headAnswer struct {
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
 	var err error
-	answer.runs, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
+	answer.runs, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage[contracts.GithubCheckRun], error) {
 		return r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 	})
 	if err != nil {
 		return headAnswer{}, err
 	}
-	answer.suites, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
+	answer.suites, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage[contracts.GithubCheckSuite], error) {
 		return r.GitHub.CommitCheckSuites(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 	})
 	if err != nil {
@@ -127,7 +125,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 	if !head.statuses {
 		return answer, nil
 	}
-	answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
+	answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage[contracts.GithubCommitStatus], error) {
 		return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 	})
 	if err != nil {
@@ -177,7 +175,7 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 // context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
 // change and no error, so a write error here is one a later read can retry.
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []contracts.GithubCommitStatus) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
 		observation, mapped := contracts.GithubStatusObservation(raw, head.owner, head.repo, head.number, head.sha)
@@ -214,10 +212,10 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
 // settles (refused).
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []contracts.GithubCheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for _, raw := range items {
-		observation, mapped := contracts.GithubCIObservation("check_run", raw, head.owner, head.repo, head.number)
+		observation, mapped := contracts.GithubCIObservation(raw, head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
@@ -239,10 +237,10 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 // recordSuites writes completed suites whose App can hold a head. An unfinished suite already
 // holds the head (suiteHolds). Suites of other Apps add no CI result, and recording one on
 // completion would re-arm a settled head. Check runs themselves still come from every App.
-func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
+func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []contracts.GithubCheckSuite) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
-		observation, mapped := contracts.GithubCIObservation("check_suite", raw, head.owner, head.repo, head.number)
+		observation, mapped := contracts.GithubSuiteObservation(raw, head.owner, head.repo, head.number)
 		if !mapped || observation.Status != "completed" ||
 			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue

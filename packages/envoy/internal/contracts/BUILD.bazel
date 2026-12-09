@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "contracts",
     srcs = [
+        "ci_observations.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -70,14 +71,29 @@ go_library(
         "dispatch_tools.go",
         "dispatch_tools_head_generated.go",
         "generated.go",
+        "github_check_run.go",
+        "github_check_run_ci.go",
+        "github_check_suite_ci.go",
+        "github_issue_comment.go",
+        "github_issues.go",
+        "github_merge_group.go",
+        "github_pull_request.go",
+        "github_pull_request_review.go",
+        "github_pull_request_review_comment.go",
+        "github_push.go",
+        "github_workflow_run.go",
+        "jsonbody.go",
         "listenerwire.go",
         "mappers.go",
         "message_envelope.go",
         "normalize.go",
+        "payload_author_generated.go",
         "plan_rating.go",
         "step_answers.go",
         "step_place.go",
         "subject_project.go",
+        "webhook_github.go",
+        "webhook_slack.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -99,26 +115,31 @@ go_test(
         "golden_test.go",
         "mappers_test.go",
         "message_envelope_test.go",
+        "normalize_fixtures_test.go",
         "normalize_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
+        "typed_events_test.go",
         "verdict_app_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+        "//packages/contracts:files_fixtures_slack_envelopes",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
+        "//packages/envoy/internal/intake/receiver:files_testdata_slack",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":contracts"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -147,6 +168,7 @@ filegroup(
     srcs = glob(["dispatch_tool*_generated.go"]) + [
         "dispatch_frame_generated.go",
         "generated.go",
+        "payload_author_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )

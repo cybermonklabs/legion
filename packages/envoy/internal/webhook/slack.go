@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-func typeName(value any) string {
-	text, _ := value.(string)
-	return text
-}
-
-func stringValue(value any) string {
-	text, _ := value.(string)
-	return text
-}
-
 // SlackAnswerBudget bounds a Slack event's publishes by default, from the handler's start.
 // Slack retries an event it has no answer to within 3 s. This budget leaves half a second to
 // return a 503 when the bus does not answer, rather than waiting for the bus's own 5 s bound.
@@ -62,17 +52,19 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
+		payload, err := contracts.DecodeSlackBody(body)
+		if err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		if typeName(payload["type"]) == "url_verification" {
+		if payload.Type == "url_verification" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": payload["challenge"]})
+			_ = json.NewEncoder(w).Encode(struct {
+				Challenge json.RawMessage `json:"challenge"`
+			}{payload.Challenge})
 			return
 		}
-		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
+		if payload.Type == "event_callback" && payload.EventID != "" {
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
 				if err := item.Validate(); err != nil {

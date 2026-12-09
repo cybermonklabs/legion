@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# packages/envoy/scripts/scrub-github-fixture
+#
+# Scrubs one recorded GitHub webhook body (JSON) for the load corpus: it writes the same body with
+# every host, login, email and numeric or node id it holds replaced by a fixed test value, and
+# every other value as it came. It refuses a body it cannot scrub whole.
+#
+#   scrub-github-fixture [<body.json> | -]
+#
+# It reads the body from the path, or from standard input with no argument or `-`, and writes
+# the scrubbed body to standard output.
+#
+# What it rewrites:
+#
+#   - Logins: the value of each `login` and `username` key becomes `scrubbed-login-<n>`, with a
+#     `[bot]` suffix kept. The same login, in any letter case, takes the same <n> everywhere in
+#     the body, numbered in the order of the body's `login` and `username` values, then of its
+#     emails' local parts (below). Every occurrence of such a login
+#     as a word of its own in any other string (a URL's path, a `full_name`, a `label`, a
+#     comment's text) is rewritten to the same value. A word of its own is one with no letter,
+#     digit or `-` before it, no `.` right before it, and no letter, digit, `-` or `.`-and-a-letter
+#     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
+#     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
+#     `<login>.git` is.
+#   - Hosts: the host of each URL (`<scheme>://<host>`, and `ssh://git@<host>` with its `git@`
+#     kept) in any string becomes `example.invalid`, its scheme, port, path and query kept, and
+#     so does the host of a `git@<host>:<path>` address and of GitHub's SSH address for an
+#     organization, `org-<digits>@<host>:<path>`, its user kept.
+#   - Emails: an email address in any string, a whole `email` value or a word in a text, becomes
+#     `<scrubbed login>@example.invalid`. Its login is the one the body already maps the local
+#     part to (less a `<digits>+` prefix, as in `<id>+<login>@users.noreply.github.com`), or a new
+#     `scrubbed-login-<n>` that the local part then takes everywhere in the body.
+#   - Ids: each number under an `id` key, or a key ending `_id`, becomes 1000000 + <n>, and each
+#     string under a `node_id` key, or a key ending `_node_id`, becomes `SCRUBBED_NODE_ID_<n>`,
+#     each numbered by the distinct values in the order the body first holds them. A string
+#     under another `*_id` key (a commit's `id` and `tree_id`, `gravatar_id`, `external_id`) is a
+#     text like any other. A number inside a URL or a text is kept.
+#
+# Every other value is the same JSON value it was. The output is jq's own form of the body: two
+# spaces of indentation, the keys in their input order, and each string escaped as jq writes it.
+#
+# What it refuses, naming each field (its jq path) on standard error and writing nothing:
+#
+#   - a URL that carries userinfo (`https://user@host`, `https://user:password@host`), but for
+#     the `git@` of an `ssh://git@<host>` URL;
+#   - an IP address anywhere, a URL's host included;
+#   - a `<user>@<host>:<path>` address whose user is neither `git` nor `org-<digits>`;
+#   - a host outside a URL or an email: a name ending in a public suffix (.com, .net, .org, .io,
+#     .dev, .app, .ai, .co, .cloud, .me, .us, .info, .biz, .edu, .gov, .xyz, .tech) or in
+#     .internal or .local that is left in a string once its URLs, git addresses and emails are
+#     rewritten, such as `github.com/octocat` in a text.
+#
+# It exits 0 with the scrubbed body, 1 on a refusal or on an input that is not exactly one JSON
+# value, and 2 on a usage error. It needs jq 1.7 or later.
+set -euo pipefail
+
+me=scrub-github-fixture
+
+usage() {
+  printf 'usage: %s [<body.json> | -]\n' "$me" >&2
+  exit 2
+}
+
+if (($# > 1)); then
+  usage
+fi
+input=/dev/stdin
+if (($# == 1)); then
+  case $1 in
+  -) ;;
+  -*) usage ;;
+  *)
+    if [[ ! -f $1 ]]; then
+      printf '%s: no such file: %s\n' "$me" "$1" >&2
+      exit 2
+    fi
+    input=$1
+    ;;
+  esac
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/scrub-github-fixture.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# The program reads the whole input as one array (--slurp), answers {"refusals": [...]} when a
+# value cannot be scrubbed whole, and {"body": <the scrubbed body>} otherwise.
+read -r -d '' program <<'JQ' || true
+def key_of($p): $p[-1] | if type == "string" then . else "" end;
+def field_of($p): $p | map(if type == "number" then "[\(.)]" else ".\(.)" end) | join("") | if . == "" then "." else . end;
+def login_key: . == "login" or . == "username";
+def id_key: . == "id" or endswith("_id");
+def node_key: . == "node_id" or endswith("_node_id");
+def bare_login: sub("\\[bot\\]$"; "");
+def escaped: gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\/-])"; "\\\(.c)");
+
+def url_re: "(?<![A-Za-z0-9+.-])(?<s>[A-Za-z][A-Za-z0-9+.-]*)://(?<u>git@)?(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)";
+def userinfo_re: "(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^/?#\\s\"<>@]*@";
+def ipv6_url_re: "[A-Za-z][A-Za-z0-9+.-]*://(?:git@)?\\[";
+def ipv4_re: "(?<![0-9.])[0-9]{1,3}(?:\\.[0-9]{1,3}){3}(?![0-9]|\\.[0-9])";
+def scp_re: "(?<![A-Za-z0-9._%+-])(?<u>[A-Za-z0-9._%+-]+)@(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):(?=[A-Za-z0-9~/])";
+def email_re: "(?<![A-Za-z0-9._%+-])(?<!://)(?<e>[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
+def bare_host_re: "(?<![A-Za-z0-9.@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local)(?![A-Za-z0-9-]|\\.[A-Za-z0-9])";
+
+def email_local: split("@")[0] | sub("^[0-9]+\\+"; "") | ascii_downcase;
+def hosts_rewritten: gsub(url_re; "\(.s)://\(.u // "")example.invalid") | gsub(scp_re; "\(.u)@example.invalid:");
+
+def refusals_of($field):
+  . as $s
+  | [ (if any(match(userinfo_re; "g"); .string != "ssh://git@") then "a URL that carries userinfo" else empty end),
+      (if test(ipv6_url_re) then "an IP address as a URL's host" else empty end),
+      (match(ipv4_re; "g") | "an IP address (\(.string))"),
+      (match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
+      ($s | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))") ]
+  | map("\($field): \(.)");
+
+.[0] as $doc
+| [ $doc | paths(type == "string") as $p | {p: $p, k: key_of($p), s: ($doc | getpath($p))} ] as $strings
+| [ $doc | paths(type == "number") as $p | select(key_of($p) | id_key) | {p: $p, n: ($doc | getpath($p))} ] as $ids
+| [ $strings[] | select((.k | login_key) or (.k | node_key) | not) ] as $texts
+| [ $texts[] | .s | match(email_re; "g") | .string ] as $emails
+| ( reduce (([ $strings[] | select(.k | login_key) | .s | bare_login | ascii_downcase | select(. != "") ] + [ $emails[] | email_local | select(. != "") ])[]) as $l
+      ({}; if has($l) then . else . + {($l): "scrubbed-login-\(length + 1)"} end) ) as $logins
+| ( reduce ($emails[] | ascii_downcase) as $e ({}; if has($e) then . else . + {($e): "\($logins[$e | email_local])@example.invalid"} end) ) as $mails
+| ( reduce ($ids[] | .n | tostring) as $n ({}; if has($n) then . else . + {($n): (1000000 + length + 1)} end) ) as $numbers
+| ( reduce ($strings[] | select(.k | node_key) | .s | select(. != "")) as $n ({}; if has($n) then . else . + {($n): "SCRUBBED_NODE_ID_\(length + 1)"} end) ) as $nodes
+| ( $logins | keys | sort_by(-length) | map(escaped) | join("|") ) as $alternatives
+| ( if $alternatives == "" then null else "(?<![A-Za-z0-9.-])(?<l>\($alternatives))(?![A-Za-z0-9-]|\\.(?!git(?![A-Za-z0-9-]|\\.[A-Za-z0-9]))[A-Za-z0-9])" end ) as $login_re
+| [ $texts[] | .s as $s | .p as $p | $s | refusals_of(field_of($p)) | .[] ] as $refusals
+| if length != 1 then {refusals: ["the input holds \(length) JSON values, not one"]}
+  elif ($doc | type) != "object" then {refusals: [".: the body is a JSON \($doc | type), not an object"]}
+  elif ($refusals | length) > 0 then {refusals: $refusals}
+  else
+    { body:
+        ( reduce $strings[] as $x ($doc;
+            setpath($x.p;
+              if $x.s == "" then ""
+              elif ($x.k | login_key) then $logins[$x.s | bare_login | ascii_downcase] + (if ($x.s | test("\\[bot\\]$")) then "[bot]" else "" end)
+              elif ($x.k | node_key) then $nodes[$x.s]
+              else $x.s
+                | hosts_rewritten
+                | gsub(email_re; $mails[.e | ascii_downcase])
+                | if $login_re == null then . else gsub($login_re; $logins[.l | ascii_downcase]; "i") end
+              end))
+          | reduce $ids[] as $x (.; setpath($x.p; $numbers[$x.n | tostring]))
+        ) }
+  end
+JQ
+
+if ! jq -c --slurp "$program" "$input" >"$work/result.json" 2>"$work/jq.err"; then
+  printf '%s: jq could not read the input as JSON: %s\n' "$me" "$(head -n 1 "$work/jq.err")" >&2
+  exit 1
+fi
+if jq -e 'has("refusals")' "$work/result.json" >/dev/null; then
+  jq -r --arg me "$me" '.refusals[] | "\($me): refused: \(.)"' "$work/result.json" >&2
+  printf '%s: wrote nothing\n' "$me" >&2
+  exit 1
+fi
+jq '.body' "$work/result.json"

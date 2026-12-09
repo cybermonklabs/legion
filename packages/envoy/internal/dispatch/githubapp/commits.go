@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -303,103 +305,83 @@ func pageNumber(page int) int {
 	return page
 }
 
-// ObjectPage is one page of a conditional read of GitHub check objects or commit statuses: the
-// objects as contracts.GithubCIObservation or contracts.GithubStatusObservation takes them, the
-// answer's ETag, whether GitHub answered 304 Not Modified (Objects is then empty), and whether the
-// page was full, so a caller knows another page may follow.
-type ObjectPage struct {
-	Objects     []map[string]any
+// ObjectPage is one conditional page of typed GitHub objects, its ETag, a 304 flag, and whether
+// another full page may follow. A 304 has no Objects.
+type ObjectPage[T any] struct {
+	Objects     []T
 	ETag        string
 	NotModified bool
 	Full        bool
 }
 
-// CommitCheckRuns reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100, conditional on etag.
-// filter=all, not GitHub's default latest, because a run Envoy's listener never recorded may be
-// an earlier attempt of a check that has since run again.
-func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
+// CommitCheckRuns reads every attempt (filter=all), not just GitHub's latest attempt.
+func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage[contracts.GithubCheckRun], error) {
 	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
+		return ObjectPage[contracts.GithubCheckRun]{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/check-runs?filter=all&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?filter=all&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
+	return readObjectPage(c, ctx, token, path, repoFull, etag, func(body []byte) ([]contracts.GithubCheckRun, error) {
 		var answer struct {
-			CheckRuns []map[string]any `json:"check_runs"`
+			CheckRuns []contracts.GithubCheckRun `json:"check_runs"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := contracts.DecodeGithubObject(body, &answer); err != nil {
 			return nil, fmt.Errorf("decode the check_runs of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.CheckRuns, nil
 	})
 }
 
-// CommitCheckSuites reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/check-suites?per_page=100, conditional on etag.
-func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
+// CommitCheckSuites reads one page of a commit's check suites.
+func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage[contracts.GithubCheckSuite], error) {
 	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
+		return ObjectPage[contracts.GithubCheckSuite]{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/check-suites?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-suites?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
+	return readObjectPage(c, ctx, token, path, repoFull, etag, func(body []byte) ([]contracts.GithubCheckSuite, error) {
 		var answer struct {
-			CheckSuites []map[string]any `json:"check_suites"`
+			CheckSuites []contracts.GithubCheckSuite `json:"check_suites"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := contracts.DecodeGithubObject(body, &answer); err != nil {
 			return nil, fmt.Errorf("decode the check_suites of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.CheckSuites, nil
 	})
 }
 
-// CommitStatuses reads page page (1-based) of GET
-// /repos/{owner}/{repo}/commits/{sha}/status?per_page=100, conditional on etag: GitHub's combined
-// status of the commit, whose statuses list holds the newest status of each context. Only that
-// list is decoded, each status as GitHub lists it (context, state, created_at, target_url,
-// description); the combined state beside it is GitHub's verdict over those statuses, which no
-// caller reads. A token without Commit statuses is answered 403, which is ErrRepositoryUnreadable
-// as every 403 here is.
-func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage, error) {
+// CommitStatuses reads the newest status of each context from the combined-status listing.
+// The combined verdict beside the statuses is not consumed.
+func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, page int, etag string) (ObjectPage[contracts.GithubCommitStatus], error) {
 	if c == nil {
-		return ObjectPage{}, ErrNoAppKey
+		return ObjectPage[contracts.GithubCommitStatus]{}, ErrNoAppKey
 	}
 	repoFull := owner + "/" + repo
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
-		"/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
+	return readObjectPage(c, ctx, token, path, repoFull, etag, func(body []byte) ([]contracts.GithubCommitStatus, error) {
 		var answer struct {
-			Statuses []map[string]any `json:"statuses"`
+			Statuses []contracts.GithubCommitStatus `json:"statuses"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := contracts.DecodeGithubObject(body, &answer); err != nil {
 			return nil, fmt.Errorf("decode the statuses of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.Statuses, nil
 	})
 }
 
-// readObjectPage reads one page of a commit's check objects or commit statuses: path is the page's
-// whole API path, and objects decodes the answer GitHub sends, {"total_count":n,"<key>":[…]}, into
-// the objects under the one key that listing carries. The caller passes that decode rather than
-// the key's name, so a listing nobody has written a decode for cannot be asked for at all, where a
-// name this function chose a field by could answer no objects and no error. Each decode takes the
-// objects alone into maps, as the webhook's own bodies reach contracts.GithubCIObservation:
-// total_count is GitHub's count of the whole list, which the page size and Full already say what
-// a caller needs of.
-func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag string, objects func([]byte) ([]map[string]any, error)) (ObjectPage, error) {
+// readObjectPage leaves the listing shape to its typed decoder; no field-name dispatch table or
+// map-to-typed-object roundtrip stands between GitHub and a consumer.
+func readObjectPage[T any](c *Client, ctx context.Context, token, path, repoFull, etag string, objects func([]byte) ([]T, error)) (ObjectPage[T], error) {
 	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, path, repoFull, etag)
 	if err != nil {
-		return ObjectPage{}, err
+		return ObjectPage[T]{}, err
 	}
 	if status == http.StatusNotModified {
-		return ObjectPage{ETag: answerETag, NotModified: true}, nil
+		return ObjectPage[T]{ETag: answerETag, NotModified: true}, nil
 	}
 	decoded, err := objects(body)
 	if err != nil {
-		return ObjectPage{}, err
+		return ObjectPage[T]{}, err
 	}
-	return ObjectPage{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
+	return ObjectPage[T]{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
 }

@@ -30,6 +30,12 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
+- Each GitHub event declares its typed decoder and mapper in `internal/contracts/github_<event>.go`
+  (or `github_<event>_ci.go` for CI observations), through `declareMapper`, never `init` or a shared
+  event switch.
+  Keep known-action fixture inventories independent of the payload and golden files being checked.
+  `packages/contracts/README.md` describes the recorded inputs and golden regeneration.
+
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.
 
