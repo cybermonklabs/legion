@@ -485,7 +485,6 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
-                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
