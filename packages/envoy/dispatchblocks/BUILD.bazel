@@ -15,4 +15,5 @@ go_test(
     name = "dispatchblocks_test",
     srcs = ["dispatchblocks_test.go"],
     embed = [":dispatchblocks"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
