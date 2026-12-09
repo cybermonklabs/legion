@@ -237,14 +237,6 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // search_items_kind_written_at (store's searchIndexes), whose order within a kind is that order,
 // and stops at its limit, so the conditions and the reader's visibility are tested on the items
 // the index answers until the kind's depth is met, not on every item that meets the conditions.
-// On production's shape, 701,617 items, `the -spec` (!'spec', which 399,689 of them meet) read
-// through one numbering of every asked kind's matches, which kept each kind's first ones, tested
-// the visibility of all 399,689 and took 5.4 to 6.1 s warm (4.6 million buffers) and 77 s from a
-// cold cache, where a meaning statement's timeout leaves its keyword fallback 1 s
-// (searchTimeoutFallbackBudget); read so, it reads 1,420 items, tests 500 of them, and takes 12 to
-// 14 ms warm (9,532 buffers) and 1.1 s from a cold cache. A kind whose newest items mostly fail
-// the conditions reads as many more as it takes to meet its depth, and at most every item of the
-// kind.
 func searchBM25NewestSQL(kinds searchKinds, filters string) string {
 	var reads []string
 	for index, kind := range searchIndexedKinds {

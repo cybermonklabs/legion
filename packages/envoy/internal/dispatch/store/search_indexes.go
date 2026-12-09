@@ -94,10 +94,7 @@ type SearchIndex struct {
 // by (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of
 // negations alone only by reading every entry of it; this index reads a kind's items in the
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
-// reads until the kind's depth is met and stops there. Without it the read numbered every item
-// the conditions kept: on production's shape (701,617 items) it tested 399,689 items' visibility,
-// 5.4 to 6.1 s warm, and through it the read tests 500 and takes 12 to 14 ms. Built concurrently
-// on that table with the runner's build settings it took 3.9 s and holds 52 MB.
+// reads until the kind's depth is met and stops there.
 //
 // What a build costs. Each is CREATE INDEX CONCURRENTLY: two passes over the table's heap under
 // SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and a wait for every older
