@@ -642,12 +642,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 // not, it settles the repository itself, with its pass line and its pending input left incomplete
 // (finishPass), and answers nil and the moment the repository is due again.
 //
-// The worker's work has askTimeout from the moment judge makes the worker's context, the token
-// mint included. The approval carry runs under a context that ends carryTimeout after that moment,
-// half of it, whenever the carry starts; the conflict questions (ask) then run under what is left
-// of the whole, with no budget of their own, so a forward-merge request the worker holds to its
-// end leaves them half the budget at least, and a carry that ends sooner leaves them its unused
-// time too.
+// askTimeout and carryTimeout bound the worker's work, token minting included. Both budgets
+// start when judge makes the worker's context, not when the approval carry begins.
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass

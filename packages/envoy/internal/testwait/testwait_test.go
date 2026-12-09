@@ -400,7 +400,7 @@ func TestQuietFailsWhenItsChannelYields(t *testing.T) {
 }
 
 // The stall meter credits code timed from a start to an end, which OnTimeWithin reads, only with
-// the stalls between the two (heldWithin): each stall it kept, and that of the sleep it is in, cut
+// the stalls between the two (heldWithinLocked): each stall it kept, and that of the sleep it is in, cut
 // to that span. A stall wholly before the start or after the end counts nothing, and neither does
 // one that only touches either, so the second-long stall of a row's setup before the window
 // excuses none of the 100 ms by which code that ran twice its 100 ms deadline is late. A stall that
@@ -448,7 +448,7 @@ func TestStallMeterCountsOnlyTheMeasuredWindow(t *testing.T) {
 		},
 	} {
 		meter := &StallMeter{lastWake: row.woke, stalls: row.stalls}
-		if got := meter.heldWithin(start, end, row.now); got != row.want {
+		if got := meter.heldWithinLocked(start, end, row.now); got != row.want {
 			t.Errorf("%s: the meter counted %v held up between %v and %v, want %v", row.name, got, start, end, row.want)
 		}
 	}

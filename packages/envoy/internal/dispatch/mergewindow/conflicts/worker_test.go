@@ -633,14 +633,10 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(res)
 			}))
 			t.Cleanup(server.Close)
-			type call struct {
-				res conflicts.ForwardMergeResponse
-				err error
-			}
-			done := make(chan call, 1)
+			done := make(chan forwardCall, 1)
 			go func() {
 				res, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: strings.Repeat("a", 40), Pairs: pairs})
-				done <- call{res, err}
+				done <- forwardCall{res, err}
 			}()
 			if row.holdsThird {
 				testwait.Receive(t, "the third request to reach the worker", held)
@@ -661,7 +657,7 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 			}
 			for i, a := range got.res.Answers {
 				if i < 64 || i >= 128 && row.third == "" {
-					if want := answered(pairs[i]); !forwardAnswersEqual([]conflicts.ForwardMergeAnswer{a}, []conflicts.ForwardMergeAnswer{want}) {
+					if want := answered(pairs[i]); !answersEqual([]conflicts.ForwardMergeAnswer{a}, []conflicts.ForwardMergeAnswer{want}) {
 						t.Fatalf("answer %d: %+v, want the worker's %+v", i, a, want)
 					}
 					continue
@@ -763,7 +759,7 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 		t.Fatalf("%d answers for %d pairs", len(got.res.Answers), len(pairs))
 	}
 	requireLateAnswer(t, got.res.Answers[1], pairs[1], deadline)
-	if kept := []conflicts.ForwardMergeAnswer{got.res.Answers[0], got.res.Answers[2]}; !forwardAnswersEqual(kept, []conflicts.ForwardMergeAnswer{want[0], want[2]}) {
+	if kept := []conflicts.ForwardMergeAnswer{got.res.Answers[0], got.res.Answers[2]}; !answersEqual(kept, []conflicts.ForwardMergeAnswer{want[0], want[2]}) {
 		t.Fatalf("the answers of the pairs held nothing of:\n  got:  %+v\n  want: %+v", kept, []conflicts.ForwardMergeAnswer{want[0], want[2]})
 	}
 	release()
@@ -776,7 +772,7 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	default:
 		t.Fatal("the next request for the held pair re-merged nothing: the stopped re-merge kept a verdict")
 	}
-	if !forwardAnswersEqual(again, want[1:2]) {
+	if !answersEqual(again, want[1:2]) {
 		t.Fatalf("the held pair's answer once let go: %+v, want %+v", again, want[1:2])
 	}
 }
@@ -863,7 +859,8 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 
 	fake := clocktest.New(workerArrival)
 	puts := make(chan pairPut, 1)
-	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, observePuts(puts))
+	gitDir := t.TempDir()
+	h := conflicts.NewHandlerOn(gitDir, o.URL(), 1, fake, observePuts(puts))
 	server := httptest.NewServer(h)
 	// Every git of h reads gitWaitDelay, so this cleanup, which runs after the fifo's close lets the
 	// stub go and before SetGitWaitDelay's restore, ends each goroutine of h that can still run
@@ -897,7 +894,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	clone := conflicts.CloneDir(t, h, "o/r")
+	clone := filepath.Join(gitDir, "o", "r")
 	o.Git(t, clone, "config", "remote.origin.uploadpack", stub)
 	mergeTrees := func() int64 {
 		st, _ := conflicts.Stats(h, "o/r")
@@ -1022,7 +1019,7 @@ func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
 			if got.err != nil {
 				t.Fatal(got.err)
 			}
-			if !forwardAnswersEqual(got.answers, want) {
+			if !answersEqual(got.answers, want) {
 				t.Fatalf("answers:\n  got:  %+v\n  want: %+v", got.answers, want)
 			}
 		})
@@ -1058,7 +1055,7 @@ func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
 	if len(got) != len(pairs) {
 		t.Fatalf("%d answers for %d pairs", len(got), len(pairs))
 	}
-	if !forwardAnswersEqual(got[:2], timely) {
+	if !answersEqual(got[:2], timely) {
 		t.Fatalf("the answers put while the pair work's context was live:\n  got:  %+v\n  want: %+v", got[:2], timely)
 	}
 	// The third pair's answer came once the context had ended, and the fourth has none.
@@ -1610,15 +1607,8 @@ func looseObjects(t *testing.T, objects string) []string {
 	return names
 }
 
-func answersEqual(a, b []conflicts.Answer) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return bytes.Equal(x, y)
-}
-
-// forwardAnswersEqual reports whether a and b are the same answers, as their JSON is: an empty
-// list of conflict merges and none differ.
-func forwardAnswersEqual(a, b []conflicts.ForwardMergeAnswer) bool {
+// answersEqual compares the exact JSON of a and b, including empty slices versus null.
+func answersEqual[T any](a, b []T) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)

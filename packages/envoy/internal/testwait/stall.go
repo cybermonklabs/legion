@@ -123,12 +123,12 @@ func (m *StallMeter) sleepingLocked(now time.Time) (stall, bool) {
 	return stall{start: m.lastWake.Add(stallTick), end: now}, true
 }
 
-// heldWithin is how long this process was held up between from and to: each stall the meter kept,
-// and that of the sleep it is in at now (sleepingLocked), cut to that span. A stall that ends by from
-// or begins at to or later counts nothing, and one that crosses either counts only its part between
-// the two: to is read before now, and the goroutine can keep a stall in between, which counts only
-// up to to. Its caller holds m.mu, or holds m alone, as a test of the accounting does.
-func (m *StallMeter) heldWithin(from, to, now time.Time) time.Duration {
+// heldWithinLocked is how long this process was held up between from and to: each stall the meter
+// kept, and that of the sleep it is in at now (sleepingLocked), cut to that span. A stall that ends by
+// from or begins at to or later counts nothing, and one that crosses either counts only its part
+// between the two: to is read before now, and the goroutine can keep a stall in between, which counts
+// only up to to. Its caller holds m.mu, or holds m alone, as a test of the accounting does.
+func (m *StallMeter) heldWithinLocked(from, to, now time.Time) time.Duration {
 	var held time.Duration
 	within := func(s stall) {
 		start, end := s.start, s.end
@@ -191,7 +191,7 @@ const LateSlack = time.Second
 // OnTimeWithin fails t where code started at start under a deadline of its own, deadline after
 // start (0 for code that should not wait at all), and ended just now, ended later than that
 // deadline by more than slack plus the time meter, started no later than start, counted this
-// process held up between start and that end (heldWithin): that is code whose own deadline came
+// process held up between start and that end (heldWithinLocked): that is code whose own deadline came
 // late, or that waited for something it should not. No stall before start, such as one of the
 // row's setup, excuses any of it. It answers how long the code took, and logs how late it was. what
 // names the code for the failure's text. Code in this process takes LateSlack; a command in
@@ -201,7 +201,7 @@ func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time,
 	end := time.Now()
 	took := end.Sub(start)
 	meter.mu.Lock()
-	held := meter.heldWithin(start, end, time.Now())
+	held := meter.heldWithinLocked(start, end, time.Now())
 	meter.mu.Unlock()
 	late := took - deadline - held
 	if late > slack {

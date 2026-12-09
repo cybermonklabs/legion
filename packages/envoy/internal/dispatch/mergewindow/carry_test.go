@@ -670,14 +670,12 @@ func finishHeldCarryPass(t *testing.T, h *mergewindowtest.Harness, held <-chan c
 	t.Helper()
 	h.Clock = clocktest.New(h.Clock.Now())
 	h.Evaluator.Clock = h.Clock
-	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.Evaluator.Pass(ctx)
+		h.Pass()
 	}()
 	t.Cleanup(func() {
-		cancel()
 		testwait.Receive(t, "the held-carry pass to stop", done)
 	})
 	req := testwait.Receive(t, "the forward-merge request to reach its hold", held)

@@ -230,16 +230,6 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 	return release
 }
 
-// CloneDir answers the directory of the bare, blobless clone of repo that h holds.
-func CloneDir(t testing.TB, h http.Handler, repo string) string {
-	t.Helper()
-	r, err := heldRepository(h, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r.dir
-}
-
 // RollCount exposes rollCount: how many of the lightest packs, of object counts sorted ascending,
 // a maintenance pass rolls into one.
 func RollCount(weights []int64) int { return rollCount(weights) }
