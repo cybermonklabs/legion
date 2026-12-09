@@ -9,6 +9,7 @@ import {
   installActTiming,
   judgeActTiming,
   readAct,
+  waitForActPainted,
 } from "./act-timing";
 import { setLiveSessions } from "./agents";
 import {
@@ -1163,6 +1164,10 @@ export async function runFirstLoadAct(
       });
     const observationStartedAt = Date.now();
     await ready.press();
+    // The instrument's own record ends this wait, in the page and with no polling, so the
+    // Playwright assertions of `drawn()` start after the paints the act is timed to. Its answer
+    // decides nothing: `drawn()` and `judgeActTiming` below still do.
+    if (timing) await waitForActPainted(page, 15_000);
     await ready.drawn();
     release();
     if (act.attributeScheduledReads === true) {

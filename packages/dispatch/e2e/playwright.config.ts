@@ -316,7 +316,9 @@ const firstLoadTimingProjects = [
     name: "chromium-first-load-timing",
     default: false,
     testMatch: firstLoadTimingSpecPattern,
-    use: { ...devices["Desktop Chrome"] },
+    // No trace: its snapshotter serializes the DOM on the page's main thread around each action
+    // and expect, inside the window these rows time (e2e/README.md, "Projects").
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },

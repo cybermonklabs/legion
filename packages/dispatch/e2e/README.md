@@ -477,6 +477,8 @@ subscription budget and times a sleeping conversation's wake.
 `chromium-first-load-timing` project, outside CI and `bun run e2e:clock`.
 Its timing rows create Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 contexts themselves.
 Run it with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
+The project records no trace, since Playwright's trace snapshotter serializes the DOM on the page's main thread around each action and assertion.
+Each timed act waits in the page on the instrument's own record of its declared paints (`waitForActPainted`, `e2e/act-timing.ts`) before its Playwright assertions run, so the harness adds no main-thread work beyond the instrument's observers inside the window the act is timed over.
 Read-only acts share one seeded issue but create a fresh browser context and page for every row.
 Acts that seed extra records, post replies or replace the live-session registry keep their own seed.
 The untimed request inventories, absence checks and functional rows run in `e2e/issue-page-first-load-reads.e2e.ts`, in the ordinary `chromium` and `iphone` projects.
@@ -1126,7 +1128,8 @@ should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) 
 `firstLoadTimingProjects`:
 `chromium-first-load-timing` runs only `issue-page-first-load.e2e.ts`, including its explicit Desktop Chrome 1440x900 CPU2 and iPhone13 390x844 CPU4 variants.
 `firstLoadTimingSpecNames` and `firstLoadTimingSpecPattern` (`e2e/configurations.ts`) supply its `testMatch` and the parallel projects' `testIgnore`.
-It sets `default: false`, `workers: 1`, `retries: 0` and no dependencies.
+It sets `default: false`, `workers: 1`, `retries: 0`, `trace: "off"` and no dependencies.
+It records no trace, unlike the global `trace` setting below, because the trace snapshotter runs on the page's main thread inside the act window its rows time.
 It is outside CI and `bun run e2e:clock`, which keeps the original five clock specs in the existing three projects.
 Run it explicitly with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
 The bare-file refusal prints that command rather than selecting a CI clock project.

@@ -60,6 +60,9 @@ export interface ActSnapshot {
 interface ActInstrument {
   arm(options: ActArm): void;
   read(): ActSnapshot;
+  /** Resolves `true` once the record holds every declared target of the current arm drawn, by
+   *  `judgeActTiming`'s rules, and `false` when `timeoutMs` passes first or a new arm begins. */
+  painted(timeoutMs: number): Promise<boolean>;
 }
 
 declare global {
@@ -99,10 +102,48 @@ export function installActTiming(isolated?: unknown): void {
   let unmatched: WeakSet<Element>[] = [];
   /** Per target, each token set while its element held that target's words. */
   let registered: string[][] = [];
+  /** Each pending `painted` wait of the current arm, ended once with its answer. */
+  const waiters = new Set<(painted: boolean) => void>();
+  // Taken before a later init script replaces the page's timers (installScheduledReadTracker),
+  // so the instrument's own timeout is no timer of the page's.
+  const setTimer = scope.setTimeout.bind(scope);
+  const clearTimer = scope.clearTimeout.bind(scope);
+  /** Whether the record already holds every declared target of `current` drawn, by the rules
+   *  `judgeActTiming` reads it with: an element target holds a paint of one of its registered
+   *  tokens at or after the latest of its answers, or after the act when it declares no read; a
+   *  frame target holds its recorded frame; held content waits for nothing. It reads the record
+   *  alone: no DOM, no layout. */
+  const recordedDrawn = (current: ActArm): boolean => {
+    const act = input[0]?.at;
+    return current.paints.every((paint, target) => {
+      if (paint.mode === "held") return true;
+      if (paint.mode === "frame") return frames.some((frame) => frame.target === target);
+      if (act === undefined) return false;
+      const answers = paint.reads.map((path) =>
+        resources.find((entry) => entry.path === path && entry.startTime >= act)
+      );
+      if (answers.some((entry) => entry === undefined || entry.responseEnd === 0)) return false;
+      const answer =
+        paint.reads.length === 0
+          ? act
+          : Math.max(...answers.map((entry) => entry?.responseEnd ?? 0));
+      const own = registered[target] ?? [];
+      return paints.some(
+        (entry) => own.includes(entry.token) && entry.renderTime > 0 && entry.renderTime >= answer
+      );
+    });
+  };
+  /** Ends every pending wait `true` once the record holds the arm drawn. */
+  const answerWaiters = () => {
+    if (waiters.size === 0 || arm === undefined || !recordedDrawn(arm)) return;
+    for (const end of [...waiters]) end(true);
+  };
   const observers: PerformanceObserver[] = [];
   const record = (type: string, consume: (entry: PerformanceEntry) => void) => {
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) consume(entry);
+      // A paint or an answer can complete what a wait reads; an event entry cannot.
+      if (type !== "event") answerWaiters();
     });
     observer.observe({
       type,
@@ -142,6 +183,7 @@ export function installActTiming(isolated?: unknown): void {
     for (const { observer, consume } of [eventObserver, elementObserver, resourceObserver]) {
       for (const entry of observer.takeRecords()) consume(entry);
     }
+    answerWaiters();
   };
   for (const name of [
     "pointerdown",
@@ -272,6 +314,7 @@ export function installActTiming(isolated?: unknown): void {
           if (!drawn) continue;
           for (const target of group.targets) frames.push({ target, at });
           pending.delete(group);
+          answerWaiters();
         }
       }
       if (pending.size > 0) frameHandle = scope.requestAnimationFrame(frame);
@@ -284,6 +327,8 @@ export function installActTiming(isolated?: unknown): void {
   scope.__dispatchActTiming = {
     arm(options) {
       flush();
+      // A wait reads the arm it began in, so a new arm ends it unanswered.
+      for (const end of [...waiters]) end(false);
       serial += 1;
       scope.cancelAnimationFrame(frameHandle);
       marked = 0;
@@ -319,6 +364,21 @@ export function installActTiming(isolated?: unknown): void {
           tokens: [...(registered[target] ?? [])],
         })),
       };
+    },
+    painted(timeoutMs) {
+      const current = arm;
+      if (current === undefined) throw new Error("Act timing was not armed");
+      flush();
+      if (recordedDrawn(current)) return Promise.resolve(true);
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const end = (painted: boolean) => {
+        waiters.delete(end);
+        clearTimer(timer);
+        resolve(painted);
+      };
+      const timer = setTimer(() => end(false), timeoutMs);
+      waiters.add(end);
+      return promise;
     },
   };
   // Hold the observers for the document's lifetime.
@@ -512,4 +572,15 @@ export function readAct(page: Page): Promise<ActSnapshot> {
       throw new Error("Act Timing observers were not installed");
     return window.__dispatchActTiming.read();
   });
+}
+
+/** Waits in one `page.evaluate` on the instrument's own record until the armed act's declared
+ *  targets are drawn (`painted`), with no polling from the test's side, so nothing the harness
+ *  runs in the page joins the window the act is timed over. `false` is a wait that timed out. */
+export function waitForActPainted(page: Page, timeoutMs: number): Promise<boolean> {
+  return page.evaluate((timeoutMs) => {
+    if (window.__dispatchActTiming === undefined)
+      throw new Error("Act Timing observers were not installed");
+    return window.__dispatchActTiming.painted(timeoutMs);
+  }, timeoutMs);
 }

@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { Window as IsolatedWindow } from "happy-dom";
 
-import { type ActArm, type ActSnapshot, installActTiming, judgeActTiming } from "../act-timing";
+import {
+  type ActArm,
+  type ActPaint,
+  type ActSnapshot,
+  installActTiming,
+  judgeActTiming,
+} from "../act-timing";
 
 function reading(change: Partial<ActSnapshot> = {}): ActSnapshot {
   return {
@@ -359,7 +365,7 @@ describe("the exact named timing instrument", () => {
 });
 
 /** An isolated DOM page for the page-side instrument: real MutationObserver and DOM matching,
- *  with the observers, listeners and animation frames the test drives itself. */
+ *  with the observers, listeners, animation frames and timers the test drives itself. */
 function isolatedPage() {
   const page = new IsolatedWindow();
   // The browser's own visibility check, which the isolated DOM does not lay out.
@@ -380,12 +386,19 @@ function isolatedPage() {
   }
   const listeners: ((event: object) => void)[] = [];
   let nextFrame: ((at: number) => void) | undefined;
+  /** Each pending timer, due at a time of the test's own clock, which `elapse` moves. */
+  const timers = new Map<number, { readonly due: number; readonly callback: () => void }>();
+  let clock = 0;
+  let nextTimer = 1;
   const scope = {
     addEventListener: (_name: string, listener: (event: object) => void) => {
       listeners.push(listener);
     },
     cancelAnimationFrame: () => {
       nextFrame = undefined;
+    },
+    clearTimeout: (handle: number) => {
+      timers.delete(handle);
     },
     document: page.document,
     Element: page.Element,
@@ -396,6 +409,11 @@ function isolatedPage() {
     requestAnimationFrame: (callback: (at: number) => void) => {
       nextFrame = callback;
       return 1;
+    },
+    setTimeout: (callback: () => void, ms: number) => {
+      const handle = nextTimer++;
+      timers.set(handle, { due: clock + ms, callback });
+      return handle;
     },
   } as unknown as Window & typeof globalThis;
   installActTiming(scope);
@@ -410,6 +428,8 @@ function isolatedPage() {
       delivered.get("resource")?.([
         { entryType: "resource", name: `http://test.invalid${path}`, startTime, responseEnd },
       ]),
+    paint: (token: string, renderTime: number) =>
+      delivered.get("element")?.([{ entryType: "element", identifier: token, renderTime }]),
     trustedPress: (target: Element, at: number) => {
       for (const listener of listeners) listener({ isTrusted: true, target, timeStamp: at });
     },
@@ -417,6 +437,14 @@ function isolatedPage() {
       const callback = nextFrame;
       nextFrame = undefined;
       callback?.(at);
+    },
+    elapse: (ms: number) => {
+      clock += ms;
+      for (const [handle, timer] of [...timers]) {
+        if (timer.due > clock) continue;
+        timers.delete(handle);
+        timer.callback();
+      }
     },
   };
 }
@@ -497,6 +525,124 @@ describe("the page instrument's registration boundary", () => {
         { target: 1, at: 340 },
         { target: 2, at: 340 },
       ]);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+const unanswered = Symbol("unanswered");
+
+/** A wait's answer so far, read without waiting for it: a wait already resolved wins the race
+ *  against the marker queued after it, and one still pending loses to it. */
+function answerOf(wait: Promise<boolean>): Promise<boolean | typeof unanswered> {
+  return Promise.race([wait, Promise.resolve(unanswered)]);
+}
+
+/** One target of `mode` that the `/answer` read draws. */
+function answerArm(mode: "element" | "frame"): ActArm {
+  return {
+    input: "button",
+    scope: "main",
+    reads: ["/answer"],
+    paints: [{ mode, selector: "[data-row]", text: "Answer words", reads: ["/answer"] }],
+  };
+}
+
+/** Draws the control, arms `arm` and presses the control at 100. */
+function armAndPress(page: ReturnType<typeof isolatedPage>, arm: ActArm): void {
+  page.document.body.innerHTML = "<main><button>Open</button></main>";
+  page.instrument.arm(arm);
+  const button = page.document.querySelector("button");
+  if (button === null) throw new Error("The control was not drawn");
+  page.trustedPress(button as unknown as Element, 100);
+}
+
+describe("the page instrument's wait for the act's drawn targets", () => {
+  test("an element target's wait ends on a registered token's paint after its answer, not on an earlier paint or another token", async () => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, answerArm("element"));
+      page.document
+        .querySelector("main")
+        ?.insertAdjacentHTML("beforeend", '<p data-row="answer">Answer words</p>');
+      await page.mutated();
+      const token = "dispatch-act-1-0";
+      expect(
+        page.document.querySelector('[data-row="answer"]')?.getAttribute("elementtiming")
+      ).toBe(token);
+      const waited = page.instrument.painted(15_000);
+      // A paint earlier than the answer is no evidence of it, before the answer arrives or after.
+      page.paint(token, 140);
+      expect(await answerOf(waited)).toBe(unanswered);
+      page.resource("/answer", 110, 150);
+      expect(await answerOf(waited)).toBe(unanswered);
+      // A token no target registered is no evidence for this one.
+      page.paint("dispatch-act-1-9", 175);
+      expect(await answerOf(waited)).toBe(unanswered);
+      page.paint(token, 175);
+      expect(await answerOf(waited)).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a frame target's wait ends on the frame recorded for it", async () => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, answerArm("frame"));
+      const waited = page.instrument.painted(15_000);
+      page.document
+        .querySelector("main")
+        ?.insertAdjacentHTML("beforeend", '<p data-row="answer">Answer words</p>');
+      // A frame before the answer records nothing for the target.
+      page.frame(140);
+      expect(await answerOf(waited)).toBe(unanswered);
+      page.resource("/answer", 110, 150);
+      page.frame(160);
+      expect(await answerOf(waited)).toBe(true);
+      expect(page.instrument.read().frames).toEqual([{ target: 0, at: 160 }]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a wait on held content alone, or on no content, ends at once", async () => {
+    const page = isolatedPage();
+    try {
+      const held: ActPaint = { mode: "held", selector: "p", text: "Held words", reads: [] };
+      page.document.body.innerHTML = "<main><p>Held words</p></main>";
+      for (const paints of [[held], []]) {
+        page.instrument.arm({ input: "button", scope: "main", reads: [], paints });
+        expect(await answerOf(page.instrument.painted(15_000))).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a wait whose timeout passes first ends false", async () => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, answerArm("element"));
+      const waited = page.instrument.painted(15_000);
+      page.elapse(14_999);
+      expect(await answerOf(waited)).toBe(unanswered);
+      page.elapse(1);
+      expect(await answerOf(waited)).toBe(false);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("a new arm ends the earlier arm's wait false and leaves its own waiting", async () => {
+    const page = isolatedPage();
+    try {
+      armAndPress(page, answerArm("element"));
+      const earlier = page.instrument.painted(15_000);
+      page.instrument.arm(answerArm("element"));
+      expect(await answerOf(earlier)).toBe(false);
+      expect(await answerOf(page.instrument.painted(15_000))).toBe(unanswered);
     } finally {
       await page.close();
     }
