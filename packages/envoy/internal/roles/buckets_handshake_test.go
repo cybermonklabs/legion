@@ -21,21 +21,20 @@ import (
 // (bus.BoundedOnConnection), so a read made while the hub holds its answer to the client's CONNECT,
 // with nats.go holding its connection lock through that handshake, begins no bucket's open. A read
 // made while the client is connected begins its open, whose STREAM.INFO waits for nats.go's lock
-// whenever something else holds it. The open was made under b.mu with no context, so it held b.mu
-// as long as nats.go held its lock, long after the read that made it had answered its caller: every
-// other read of Buckets waited behind it. The row decides by events, never by how long a call took.
+// whenever something else holds it; the open holds b.mu through none of that wait, so no other read
+// of Buckets waits behind it. The row decides by events, never by how long a call took.
 //
 // During a held handshake: the read answers its caller at its own bound, with ErrReconnecting and
 // its bound's context.DeadlineExceeded, within the attempt held when it began
-// (HandshakeHold.AnswersWithinAttempt); it begins no open (openBucketHook); and a second caller
-// takes b.mu while it waits. The read's bound is production's readTimeout on the Buckets' fake
-// clock, which the row moves to that bound once it is armed and the second caller has had its turn
-// at b.mu. The held attempt ends only when the row ends it (HoldReconnectUntilEnded), so no timer of
-// the client's ends it under the row; the client's own connect timeout, read before the hold
-// replaces it, is what the bound must lie within, so a read answers its caller before the attempt
-// that holds it could end, and the row reads the two values rather than racing them. The client
-// redials at once after the hold's cut (WithPromptReconnect), a library's timer the row does not
-// assert.
+// (HandshakeHold.AnswersWithinAttempt); it begins no open (openBucketHook); and b.mu is free once
+// the read's bound is armed (within arms it before the read waits for its connection). The read's
+// bound is production's readTimeout on the Buckets' fake clock, which the row moves to that bound
+// once it is armed and the row has read whether b.mu is free. The held attempt ends only when the
+// row ends it (HoldReconnectUntilEnded), so no timer of the client's ends it under the row; the
+// client's own connect timeout, read before the hold replaces it, is what the bound must lie
+// within, so a read answers its caller before the attempt that holds it could end, and the row
+// reads the two values rather than racing them. The client redials at once after the hold's cut
+// (WithPromptReconnect), a library's timer the row does not assert.
 //
 // Once the client is connected again: a read begins its open with b.mu free, which the row reads as
 // the open begins (openBucketHook), and then holds nats.go's connection lock itself
@@ -46,10 +45,10 @@ import (
 // The role bucket does not exist, so no read keeps a handle and each read that starts opens one, as
 // a first read after a reconnect does. The controls: a read before the hold and one after its
 // release answer the role's empty claim, so the row's answers are the hold's and the lock's. The
-// negative controls: bucket as it was (OpenKeyValue with context.Background() under b.mu), and an
-// open under b.mu with any bound, 150 ms or the read's own, begin the open with b.mu held; a
-// readTimeout past the client's connect timeout fails the read of the armed bound; and a
-// BoundedOnConnection that starts its call at once begins the open during the hold.
+// negative controls: an open made with context.Background() under b.mu, and an open under b.mu
+// with any bound, 150 ms or the read's own, begin the open with b.mu held; a readTimeout past the
+// client's connect timeout fails the read of the armed bound; and a BoundedOnConnection that starts
+// its call at once begins the open during the hold.
 func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
@@ -82,8 +81,10 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 			_, err := buckets.RoleClaim(t.Context(), "reviewer")
 			return err
 		},
-		// While the read waits for its connection, a second caller takes b.mu; then the read's
-		// bound is moved to, and the read answers there.
+		// Once the read's bound is armed, the row reads whether b.mu is free; then it moves the
+		// read's clock to that bound, and the read answers there. It moves the clock when b.mu is
+		// held too, so the read answers and the row reports errReadUnderLock, not a read that
+		// never answered.
 		func() error {
 			if err := testwait.InHelper("the move to the read's bound", fmt.Sprintf("the read's bound armed on the Buckets' clock at %s", bound.Format(time.RFC3339Nano)), func() bool {
 				armed = fake.Armed()
@@ -92,6 +93,7 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 				return err
 			}
 			if !buckets.mu.TryLock() {
+				fake.Set(bound)
 				return errReadUnderLock
 			}
 			buckets.mu.Unlock()
@@ -106,7 +108,7 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 	}
 	select {
 	case <-opened:
-		t.Fatal("the read made during the held handshake began its bucket's open: it sent a request while the connection was down")
+		t.Fatal("a read of the role's claim began its bucket's open during the held handshake")
 	default:
 	}
 	// The bound the read armed lies within the client's own connect timeout, both read from where
@@ -199,11 +201,11 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 			fake.Set(connectedBound)
 			return nil
 		})
-	if answers[2] != nil {
-		t.Fatalf("the move to the read's bound: %v", answers[2])
-	}
 	if answers[1] != nil {
 		t.Fatalf("a second caller of b.mu: %v", answers[1])
+	}
+	if answers[2] != nil {
+		t.Fatalf("the move to the read's bound: %v", answers[2])
 	}
 	if !errors.Is(answers[0], context.DeadlineExceeded) {
 		t.Fatalf("a read of the role's claim whose open waited for nats.go's lock answered %v, want its bound's context.DeadlineExceeded", answers[0])
@@ -220,5 +222,5 @@ func TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock(t
 var (
 	errOpenUnderLock = errors.New("the read began its bucket's open with b.mu held, so every other read of Buckets waits behind the open")
 	errNoOpen        = errors.New("control: the read answered without opening its bucket")
-	errReadUnderLock = errors.New("the read held b.mu while it waited for its connection, so every other read of Buckets waits behind it")
+	errReadUnderLock = errors.New("the read held b.mu once its bound was armed, so every other read of Buckets waits behind it")
 )

@@ -600,10 +600,13 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // its handle inside the read it bounds), or any other JetStream call. A client with no connection
 // is waited for as Bounded waits.
 //
-// call starts only once client's connection can take it, as BoundedOn's does: a call made while
-// nats.go reconnects that connection, or while the client replaces a closed one, waits for the
-// connection within ctx (Client.ensureConnWithContext), and a ctx that ends in that wait starts no
-// call and answers false with `bus: NATS is reconnecting` and ctx's error; on a stopped client whose
+// call starts only once client's connection can take it. A call made while nats.go reconnects that
+// connection waits for it within ctx (Client.ensureConnWithContext), as BoundedOn's does, and a ctx
+// that ends in that wait starts no call and answers false with `bus: NATS is reconnecting` and
+// ctx's error. A call made on a closed connection starts once the client has replaced it with one
+// dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
+// own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
+// ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
 // connection is no longer live it answers false with errStopped. The wait reads the connection's
 // state within ctx (readWithin), and that read waits for nats.go's connection lock, which nats.go
 // holds through a reconnect's dial and handshake: a roles.Buckets read made during a held
