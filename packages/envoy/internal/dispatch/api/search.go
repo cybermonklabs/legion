@@ -2206,8 +2206,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
-		// Reserve a slot before calling the embedder, so an overloaded request neither
-		// waits for an embedding nor sends another expensive statement to the database.
+		// Reserve a slot before calling the embedder, so a request that finds every slot held
+		// waits in line rather than piling another embedding and meaning statement on the
+		// database; if none comes free within meaningSlotWait it runs the keyword statement
+		// alone (runKeywordBusy).
 		slots := s.meaningSearchSlots()
 		admitted := true
 		if parameters.waitForMeaning {
@@ -2280,6 +2282,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			// and the fallback itself.
 			response.TookMS = time.Since(started).Milliseconds()
 		}
+	}
+	// A search that found no meaning slot and whose keyword runs found nothing does not know
+	// whether anything matches (runKeywordBusy).
+	if response.Total == 0 && response.Degraded == contracts.SearchDegradedMeaningBusy {
+		return model.SearchResponse{}, searchBusyError()
 	}
 	step = trace.start(searchStepPostMarks)
 	err = s.stampSearchPostMarks(ctx, response.Results)
@@ -2560,23 +2567,19 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 }
 
 // runKeywordBusy runs the keyword statement for a search that waited meaningSlotWait for a
-// meaning slot and found none free (admitInteractive), naming searchShapeKeywordBusy on the
-// request line first. Hits are answered marked degraded meaning_busy, so a caller knows a hit
-// that uses other words may be missing. No hit is no answer: the meaning half never ran, so an
-// empty keyword page cannot say nothing matches, and the search answers 503 SEARCH_BUSY with
-// Retry-After instead (searchBusyError), as runMeaningSearchWithFallback answers 503
-// SEARCH_TIMEOUT for an empty read after a meaning statement ran out.
+// meaning slot and found none free (meaningSlots.waitInteractive), naming searchShapeKeywordBusy
+// on the request line first. Its answer is marked degraded meaning_busy, so a caller knows a hit
+// that uses other words may be missing. A page of no hit, once runSearch's broadened run has
+// tried too, is no answer: the meaning half never ran, so runSearch answers 503 SEARCH_BUSY
+// instead (searchBusyError), as runMeaningSearchWithFallback answers 503 SEARCH_TIMEOUT for an
+// empty read after a meaning statement ran out.
 func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeywordBusy)
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
-	if err != nil {
-		return model.SearchResponse{}, err
+	if err == nil {
+		response.Degraded = contracts.SearchDegradedMeaningBusy
 	}
-	if response.Total == 0 {
-		return model.SearchResponse{}, searchBusyError()
-	}
-	response.Degraded = contracts.SearchDegradedMeaningBusy
-	return response, nil
+	return response, err
 }
 
 // runKeywordsOnly runs the keyword statement for a request that asked for keywords alone

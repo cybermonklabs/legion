@@ -908,7 +908,7 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// errMeaningSlotsBusy is admitInteractive's answer when no shared slot came free within
+// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within
 // meaningSlotWait while the search's own context still ran.
 var errMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
 

@@ -243,6 +243,13 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedBusy(t *testing.T) {
 	if len(lines) != 2 || !strings.Contains(lines[0], "search_shape=keyword-busy") || !strings.Contains(lines[1], "search_shape=keyword-busy") {
 		t.Errorf("the two searches wrote request lines %v, want two with search_shape=keyword-busy", lines)
 	}
+	// A query that matches nothing as typed is run again over its rarest words on this path too,
+	// and the broadened hits are marked busy alike, rather than answered 503 SEARCH_BUSY.
+	broadened := searchResponse(t, handler, "q=sextant+zebraquill")
+	if broadened.Degraded != contracts.SearchDegradedMeaningBusy || !broadened.Query.Broadened || broadened.Total == 0 {
+		t.Errorf("a busy search broadened to its rarest words answered degraded %q broadened %t total %d, want %q, true and the hit",
+			broadened.Degraded, broadened.Query.Broadened, broadened.Total, contracts.SearchDegradedMeaningBusy)
+	}
 
 	started := time.Now()
 	if response := searchRequest(t, handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
@@ -311,8 +318,12 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
+	// The test holds the slots itself rather than through holdEverySlot, since it gives one back
+	// midway; the server is the test's own, so a slot left held on failure harms no other test.
 	slots := srv.meaningSearchSlots().shared
-	release := holdEverySlot(t, srv)
+	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
+		t.Fatalf("hold every meaning slot: %v", err)
+	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- serveSearch(handler, searchAs("/api/v1/search?q=sextant", "alice", "")) }()
 	waitUntil(t, "the search to wait in line for a slot", func() bool { return placeIsQueued(slots) })
@@ -332,12 +343,8 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and a meaning shape",
 			record.Steps, record.Shape)
 	}
-	// The test holds three slots now, and takes back the one the search gave back, so that
-	// release gives back all four.
-	if !slots.TryAcquire(1) {
-		t.Fatal("the search kept its slot after it answered")
-	}
-	release()
+	slots.Release(meaningSearchLimit - 1)
+	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
 }
 
 // A search whose client goes away while it waits in line for a slot leaves the line holding
