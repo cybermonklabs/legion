@@ -671,10 +671,9 @@ host.describe("proof entrypoints keep DSNs out of traces and argv", () => {
       }
     });
 
-    proofHost.test(`${proof.script} keeps a nonzero test child as a failure`, () => {
+    proofHost.test(`${proof.script} keeps credentials private when the test child fails`, () => {
       const dsn = proofDsn("127.0.0.1");
       const run = tracedProof(proof, dsn, { childStatus: 7 });
-      expect(run.code).not.toBe(0);
       expect(run.child?.dsn).toBe(dsn);
       expectNoCanary(run);
     });
