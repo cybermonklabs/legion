@@ -1,15 +1,15 @@
 package workflow
 
 // Each reader of a role's claim that a merge forward of one task's pull request sends to reads the
-// agent the plan names for that role's step of that task, never the claim the role's phases row
-// names now, which runs whichever task's step entered last: the ask again at a launch (askAgain),
-// the ask again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word
-// that an ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded),
-// the completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
+// stored worker of that role's step of that task, never the claim the role's phases row names now,
+// which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
+// again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
+// ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
+// completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
 // request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
-// (awaitChildren); and so does the task of an agent that runs no step now, whose pull request
-// those readers read (agentTask, through scopeOfClaimOn). Each test stands on twoAgentTasks, where
-// each role's row now names task a's agent, and acts for task b.
+// (awaitChildren). An agent that works no open step still selects the task of its latest stored
+// run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's
+// agent, and acts for task b.
 
 import (
 	"context"
@@ -326,7 +326,7 @@ func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
 		if ended != k {
 			t.Errorf("the claim of b's tester step is %q, want k's %q", ended, k)
 		}
-		return engine.awaitChildren(ctx, tx, s, childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
+		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
 			Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, Ended: claim.RoleTester, EndedClaim: ended})
 	})
 
@@ -368,14 +368,12 @@ func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 }
 
 // Tasks a and b each stand at their tester's step, so neither implementer agent, impl-a nor
-// impl-b, holds a running step: the task of each, the one whose pull request a merge forward owed
-// to it or a conflict notice it owns is read on (agentTask), is the task whose implementer step
-// the plan names it for (scopeOfClaimOn), b for impl-b and a for impl-a, whatever the implementer's
-// row now names, a's impl-a. This test acts for a too.
+// impl-b, holds an open run. Each still selects the task of its latest stored implementation run
+// (agentTask, through claimRun): b for impl-b and a for impl-a, whatever the implementer's row
+// now names, a's impl-a. This test acts for a too.
 //
-// The fault it catches is the task read from the role's row (its control: scopeOfClaimOn reading
-// ScopeWorker on a no-plan scope, so it names no task's agent and agentTask reads the
-// implementer's row now, which names impl-a: impl-a still reads a, and impl-b reads c).
+// Reading the task from the role's latest report instead of the claim's stored run would lose
+// impl-b's task while still finding impl-a's.
 func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -402,7 +400,7 @@ func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			task, err = agentTask(ctx, engine.store, tx, *issue, stored, claim.RoleImplementer, agentClaim(t, issue.Key, tc.agent), nil)
+			task, err = agentTask(ctx, engine.store, tx, *issue, stored, claim.RoleImplementer, agentClaim(t, issue.Key, tc.agent))
 			return err
 		})
 		if task != tc.want {

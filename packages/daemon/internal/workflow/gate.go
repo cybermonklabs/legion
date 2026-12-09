@@ -1688,14 +1688,14 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
 			to := roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent}
-			if to.claim, err = StepWorker(project, member.Key, running, runs); err != nil {
+			if to.worker, err = StepWorker(project, member.Key, running, runs); err != nil {
 				if err := unnamable(to, err); err != nil {
 					return err
 				}
 				continue
 			}
 			if to.agent != "" {
-				to.agent = tokenAgent(to.claim)
+				to.agent = tokenAgent(to.worker)
 			}
 			recipients = append(recipients, to)
 		}

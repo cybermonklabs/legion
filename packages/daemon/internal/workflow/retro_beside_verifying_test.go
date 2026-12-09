@@ -68,9 +68,9 @@ func TestANextChangeEndsTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 	r.root(t, phase.Admitted)
 	// The merge's base branch is what a read's basis is held to (record.CloseFacts).
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/" + key, Base: "main", HeadSHA: "head", Failing: []string{}})
+		Branch: "legion/" + key, Base: "main", HeadSHA: headOne, Failing: []string{}})
 	r.runTo(t, key, phase.Merging)
-	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: retroOpened})
+	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
 		t.Fatalf("the run_retros row of run 1 in verifying = %+v, want the retro beside the merge open", row)
@@ -112,11 +112,14 @@ func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetroAsAReturn(t *te
 	engine := returnEngine()
 	apply := applyFacts(t, pool, engine)
 	root := stepRoot(t, pool, phase.Admitted)
+	pr := recordedPR(t, pool, root.Key)
+	pr.HeadSHA = headOne
+	seedPR(t, pool, pr)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	r := &retroRig{pool: pool, engine: engine, apply: apply}
+	r.walkTo(t, key, phase.Merging)
 	issueStandsIn(t, pool, key, phase.Merging)
 	if row, found := runRetroOf(t, pool, key, gen); !found || !row.open() {
 		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", key, row, found)

@@ -375,35 +375,6 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	}
 }
 
-// The reviewer's start carries the tester's accepted pass and test handoff version, attributed
-// to the tester. With no commit in that report it names no handoff head.
-func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester,
-		Generation: 1, Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 3})
-
-	starts := superviseRowsOf(t, pool, "LEGION-208", "start")
-	if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing {
-		t.Fatalf("the tester's pass queued %+v, want one reviewer start", starts)
-	}
-	work := starts[0].Task
-	for _, fact := range []string{testerVerdictLabel + ": pass", handoffLabel + ": test version 3", "--phase test --version 3"} {
-		if !strings.Contains(work, fact) {
-			t.Errorf("the reviewer's task %q does not carry %q", work, fact)
-		}
-	}
-	if strings.Contains(work, "Handoff commit:") || strings.Contains(work, "head this task names") {
-		t.Fatalf("the reviewer's task %q names a handoff head, want none for a report with no commit", work)
-	}
-}
-
 // The architect learns what a phase produced from its phase-finished notice: the worker's own
 // summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
 // that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.

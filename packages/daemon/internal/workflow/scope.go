@@ -149,7 +149,12 @@ func heldAsWritten(written record.Issue) bool {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
-// heldSummary identifies the held task and its place for every stored plan.
+// heldSummary is what a held notice of s's task says of the step it holds, so its owner reads which
+// of its tasks is held: `task <id>, step <i>`, or the task's retro or its merge, for every run with
+// plan rows, whatever the plan's count of tasks, and "" for a run with none, which has no task to
+// name, as the texts about a task's returns read it (taskLabel, taskSentence); arrive's journal
+// line names the task by the same rule. A plan of one task reads its workers, entries and pull
+// requests as a plan of several does: each belongs to its stored task and run.
 func heldSummary(s TaskScope) string {
 	w := s.walk
 	switch {

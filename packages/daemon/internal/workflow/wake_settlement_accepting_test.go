@@ -233,11 +233,11 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 		t.Fatalf("pod resumes of %s = %v, want none", acceptingChild.key, resumes)
 	}
 	child := issueOf(t, rig.pool, rig.engine, acceptingChild.key)
-	if got := settlementWakeRoles(child, child, ""); len(got) != 0 {
+	if got := settlementWakeRoles(child, child.Hold, child.Running); len(got) != 0 {
 		t.Fatalf("the settlement wake roles of a backlog acceptance = %v, want none", got)
 	}
 	child.Status = PhaseStatus(phase.Accepting)
-	if got, want := settlementWakeRoles(child, child, ""), []claim.Role{claim.RoleArchitect}; !slices.Equal(got, want) {
+	if got, want := settlementWakeRoles(child, child.Hold, child.Running), []claim.Role{claim.RoleArchitect}; !slices.Equal(got, want) {
 		t.Fatalf("the settlement wake roles of an accepting issue in the workflow = %v, want %v", got, want)
 	}
 }

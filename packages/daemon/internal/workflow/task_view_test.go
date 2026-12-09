@@ -29,9 +29,9 @@ type planTask struct {
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly to put each task at the case's place, then updates the issue's copy
-// from those rows (standAsRows). The issue must already have a record.
+// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
+// whose own steps passed keeps their head, "head-<id>". The store writes each task at the case's
+// place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -48,7 +48,25 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 				Type: roles[role].Type, Agent: task.agents[i]})
 		}
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if !task.state.StepsPassed() {
+				continue
+			}
+			head := "head-" + task.id
+			if err := records.SetPassedHead(ctx, tx, key, generation, task.id, head); err != nil {
+				return err
+			}
+			if err := records.SetJoinedHeads(ctx, tx, key, generation, task.id, head, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	standAsRows(t, pool, key)
 }
 

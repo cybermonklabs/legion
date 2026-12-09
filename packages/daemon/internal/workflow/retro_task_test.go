@@ -158,9 +158,9 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its retro is the ordinary
 // one, and its task names no architect's topic. The control is the same issue whose pull request
 // merged into main, whose retro task names the root architect's. Both merge in testing, after the
-// implementer's move on, which no merge into another issue's branch lets the issue make
-// (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
-// (retroRig.walkTo, which starts its walk at implementing).
+// implementer's completion, which no merge into another issue's branch lets the issue make
+// (record.LetsImplementationMove), and reach the retro through the tester's and reviewer's
+// stored-run completions and the owner's sign-off (retroRig.walkTo).
 func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -184,12 +184,9 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
 				t.Fatalf("the grandchild's pull request after its merge into %s = %s, merged into another issue's branch %t; want merged, %t",
 					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
 			}
-			for _, step := range []struct {
-				to      phase.Phase
-				trigger TriggerKind
-			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {phase.Retro, TriggerSignOff}} {
-				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
-				issueStandsIn(t, r.pool, "LEGION-210", step.to)
+			for _, to := range []phase.Phase{phase.Reviewing, phase.Accepting, phase.Retro} {
+				r.walkTo(t, "LEGION-210", to)
+				issueStandsIn(t, r.pool, "LEGION-210", to)
 			}
 
 			retro := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-210", "start"), phase.Retro)

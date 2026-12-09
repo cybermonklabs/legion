@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -31,17 +32,37 @@ func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return named
 }
 
-// joinEnds applies the end of the join of task of key (intake.TaskJoined) on the branch and the
-// needs its row holds now, with no conflict, as the executor of its task_branch row applies it, and
-// fails the test where the fact is not taken. The fact is applied raw (applyFactsRaw), so the end
-// of one join does not end another.
+// joinEnds applies the end of task's join on its stored branch, needs, attempt and source heads,
+// with no conflict, as the executor of its task_branch row applies it. In attestation mode its
+// head is the fixture's task pull request head, or head-<task> before that pull request exists.
+// The fact is applied raw (applyFactsRaw), so the end of one join does not end another.
 func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
-	row := tasksOf(t, pool, engine, key)[task]
-	id := fmt.Sprintf("task-joined:%s:%d:%s:%d:%v", key, issue.Generation, task, row.JoinAttempt, row.StepWaitSince)
-	spent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id,
-		intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key), Needs: row.Needs, Attempt: row.JoinAttempt}))
+	var joined intake.TaskJoined
+	var id string
+	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		row, _ := s.plan.TaskOf(task)
+		id = fmt.Sprintf("task-joined:%s:%d:%s:%d:%v", key, issue.Generation, task, row.JoinAttempt, row.StepWaitSince)
+		joined = intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key),
+			Needs: row.Needs, Attempt: row.JoinAttempt}
+		if s.plan.TaskAttestations {
+			inputs, ready := s.plan.JoinInputs(task)
+			if !ready {
+				t.Fatalf("task %s has no passed input heads for its join", task)
+			}
+			joined.Head, joined.SourceHeads, joined.Inputs = "head-"+task, inputs, maps.Clone(inputs)
+			pr, err := engine.scopePullRequestRow(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			if pr != nil {
+				joined.Head = pr.HeadSHA
+			}
+		}
+		return nil
+	})
+	spent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id, joined))
 }
 
 // joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
@@ -185,9 +206,9 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		joinEnds(t, pool, engine, root.Key, "c")
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitNone)
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); !row.EntryMovedBack {
-			t.Fatalf("the implementer's row after c's join has entry %d (moved back %t), want an entry raised as a move back: the start again asks for the work again",
-				row.Entry, row.EntryMovedBack)
+		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
+		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || !run.Entry.MovedBack {
+			t.Fatalf("the implementer's run after c's join is %+v, want c's first step with an entry raised as a move back: the start again asks for the work again", run)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
 			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)

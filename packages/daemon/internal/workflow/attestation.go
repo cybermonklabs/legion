@@ -40,7 +40,7 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	if len(inputs) == 0 && step.Type != plan.TypeImplementation {
 		return nil, nil
 	}
-	if intake.LateAttestationReport(s.plan, w.Task, w.Place.Position, row, fact.Role, fact.Commit) {
+	if intake.LateAttestationReport(s.plan, w.Task, w.Place.Position, row, run, fact.Commit) {
 		return nil, nil
 	}
 	if w.Wait != record.StepWaitNone {
@@ -169,6 +169,13 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
+// ownHeadCovered accepts a trusted ancestry read or the task's recorded merge at its last
+// own-step head. The recorded merge still proves that head after GitHub deletes its branch.
+func ownHeadCovered(task record.PlanTask, pr *record.PullRequest) bool {
+	return task.JoinedHead != "" && (task.JoinedInputs["head:"+task.Task] == task.JoinedHead ||
+		pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead)
+}
+
 // A final head is the head of the last own-step pass, not a branch tip an ancestry read found.
 func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	if task.JoinedHead == "" {
@@ -176,7 +183,7 @@ func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return (pr == nil || pr.HeadSHA == task.JoinedHead) && task.JoinedInputs["head:"+task.Task] == task.JoinedHead, err
+	return (pr == nil || pr.HeadSHA == task.JoinedHead) && ownHeadCovered(task, pr), err
 }
 
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -502,9 +509,10 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			if err != nil {
 				return err
 			}
-			if row.Role == claim.RoleReviewer && !row.Completed() {
-				// The rejection event can precede the handoff. Keep its entry until that
-				// first report is recorded and delivered to the returned implementation.
+			if row.Role == claim.RoleReviewer && !row.Completed() &&
+				(row.Decision == nil || row.Decision.State != "approved" || row.Decision.Person) {
+				// Only the reviewer's own approval can precede its report. Rejections keep
+				// their entry until the first report is delivered to the returned work.
 				continue
 			}
 			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
@@ -615,9 +623,18 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 }
 
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if !inputsDone(stored, task) || task.JoinedHead != "" && task.JoinedInputs["head:"+task.Task] == task.JoinedHead &&
-		joinedCurrent(stored, task) && containsAttestationHeads(stored, task, evidence) {
+	if !inputsDone(stored, task) {
 		return nil
+	}
+	if task.JoinedHead != "" && joinedCurrent(stored, task) && containsAttestationHeads(stored, task, evidence) {
+		if ownHeadCovered(task, nil) {
+			return nil
+		}
+		s, _ := scopeOn(issue, stored, task.Task)
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil || ownHeadCovered(task, pr) {
+			return err
+		}
 	}
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 	if err != nil {
@@ -645,7 +662,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !found || run.Ref.Task() != task.ID || task.Place.Position != fact.AttestationPosition || run.Entry.Entry != fact.AttestationEntry {
+	if !found || !task.ReadsRun(run, fact.AttestationPosition, fact.AttestationEntry) {
 		return intake.Result{}, nil
 	}
 	if fact.Head != task.JoinedHead {

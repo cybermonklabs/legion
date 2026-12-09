@@ -57,7 +57,8 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 					if !found || run.Ref != s.run {
 						t.Fatalf("task a's scope has %+v and its stored run is %+v (found %t)", s.run, run, found)
 					}
-					started, err := stepRunsOn(s.issue, s.walk, tc.place, tc.role)
+					plannedStep, planned := stepOf(s.walk, tc.place)
+					started, err := record.StepRunClaim(s.issue.Project, s.issue.Key, tc.role, plannedStep, planned)
 					if err != nil {
 						return err
 					}
@@ -106,7 +107,8 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 		if worker != own || s.run != run.Ref {
 			t.Fatalf("the stored run became %+v on %s, want %+v on %s", s.run, worker, run.Ref, own)
 		}
-		future, err := stepRunsOn(s.issue, s.walk, stepPlace(1), claim.RoleImplementer)
+		plannedStep, planned := stepOf(s.walk, stepPlace(1))
+		future, err := record.StepRunClaim(s.issue.Project, s.issue.Key, claim.RoleImplementer, plannedStep, planned)
 		if err == nil && future != agentClaim(t, root.Key, "impl-x") {
 			t.Fatalf("a future start names %s, want the stored plan's impl-x", future)
 		}

@@ -60,10 +60,10 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 // A tester claim keyed to a reviewer's step moves that step back as the reviewer, at its own
 // served entry 2, even after retiring both that task and tester entry 4. The route applies that
 // move in both rows, and the real workflow takes it at reviewer entry 2 and refuses it once that
-// row advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
-// tasks and the reviewer's phases row stand as they stood before the move. The harness's recorder
-// is a handler run after the workflow whatever it answered (intake.ApplyHandlers), so it holds the
-// refused move too.
+// run advances to 3, under the fact's lock: the refusal changes nothing, so the issue's phase, the
+// tasks, the reviewer's phases row and its entry's run stand as they stood before the move. The
+// harness's recorder runs after the workflow whatever it answered (intake.ApplyHandlers), so it
+// holds the refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 	const key = "LEGION-212"
 	for _, tc := range []struct {
@@ -137,8 +137,9 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				GrantID: other.grant(t), To: request.To, Reason: request.Reason, Task: "b"}, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
 			request.GrantID, request.Task = keyed.grant(t), ""
 			phaseBefore, reviewerBefore := recordedPhase(t, h, key), phaseRowOf(t, h, key, claim.RoleReviewer)
-			if reviewerBefore == nil || reviewerBefore.Entry != tc.entry {
-				t.Fatalf("the reviewer's row before the move = %+v, want it on entry %d", reviewerBefore, tc.entry)
+			reviewerRunBefore := entryRunOf(t, h, key, claim.RoleReviewer)
+			if reviewerBefore == nil || reviewerRunBefore.Entry.Entry != tc.entry {
+				t.Fatalf("the reviewer's row before the move = %+v and its entry's run = %+v, want it on entry %d", reviewerBefore, reviewerRunBefore, tc.entry)
 			}
 			answer := h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil)
 			wantPlace := 1
@@ -149,6 +150,9 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				}
 				if got := phaseRowOf(t, h, key, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerBefore) {
 					t.Fatalf("the reviewer's row after the refused move = %+v, want it as it stood, %+v", got, reviewerBefore)
+				}
+				if got := entryRunOf(t, h, key, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerRunBefore) {
+					t.Fatalf("the reviewer's entry's run after the refused move = %+v, want it as it stood, %+v", got, reviewerRunBefore)
 				}
 				wantPlace = 2
 			} else if answer.Code != http.StatusOK {

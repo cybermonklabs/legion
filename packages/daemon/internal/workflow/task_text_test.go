@@ -324,7 +324,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the own working copy of %s: %v", root.Key, err)
 		}
-		kept := task(root, at, record.PhaseRow{}, nil, "")
+		kept := task(root, at, record.PhaseRow{}, "")
 		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo), claim.RolePlanner)
 		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
 		if sent != kept {

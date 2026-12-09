@@ -1597,7 +1597,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return refusal.Result(), nil
 		}
 	}
-	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact.Role, fact.Commit)
+	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
 	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
 	attestations, attestationRefusal := completionAttestations(s, row, entry, fact, current)
 	if attestationRefusal != nil {
@@ -4028,7 +4028,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
 			head := handoff.HandoffCommit
-			if trigger == TriggerReviewApproved && handoff.Decision != nil {
+			// Final acceptance carries the reviewer's report, but accepts its approved work.
+			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
+				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {

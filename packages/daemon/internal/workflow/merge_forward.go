@@ -92,14 +92,14 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		return err
 	}
 	steps := map[claim.Role]record.MergeForwardStep{asker: record.MergeForwardAsk}
-	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, claim: askedBy}}
+	recipients := []roleRecipient{{issue: issue.Key, role: asker, row: issue.Key, worker: askedBy}}
 	if worker, held := e.mergeForwardWorker(issue, runs, s.walk.Task, at, record.MergeForwardHold); held && worker != asker {
 		to, err := mergeForwardAskedWorker(s, worker, runs)
 		if err != nil {
 			return err
 		}
 		steps[worker] = record.MergeForwardHold
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, claim: to})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, worker: to})
 	}
 	if withdrawnBy(*pr, asker) {
 		told, err := mergeForwardAskedWorker(s, claim.RoleImplementer, runs)
@@ -107,7 +107,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			return err
 		}
 		steps[claim.RoleImplementer] = record.MergeForwardWithdrawn
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key, claim: told})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: claim.RoleImplementer, row: issue.Key, worker: told})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
 	if err != nil {
@@ -719,7 +719,7 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.P
 func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, role claim.Role, to claim.Token, step record.MergeForwardStep,
 	runs []record.Run) error {
 	issue := s.issue
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, claim: to}}, nil, runs)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: role, row: issue.Key, worker: to}}, nil, runs)
 	if err != nil {
 		return err
 	}
@@ -930,7 +930,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 		if err != nil {
 			return err
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, claim: to})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: worker, row: issue.Key, worker: to})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
 	if err != nil {

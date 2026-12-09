@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // PhasesOf and PlansOf read the phases rows and the plans of many issues, each in one statement

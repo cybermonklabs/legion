@@ -358,6 +358,12 @@ func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
 }
 
+// ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
+func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
+	return !t.ID.zero() && !run.Ref.zero() && run.Ref.Task() == t.ID &&
+		run.Ref.Place() == t.Place.StepPlace(t.Task) && t.Place.Position == position && run.Entry.Entry == entry
+}
+
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
 // agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
@@ -1135,10 +1141,20 @@ func (s *planStepsScan) targets() []any {
 	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents}
 }
 
-func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
+func (s *planStepsScan) steps(issue string, generation uint64, task string) []PlanStep {
+	steps := make([]PlanStep, len(s.positions))
 	for i, position := range s.positions {
-		steps[task] = append(steps[task], PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
-			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i])})
+		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
+			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i])}
+	}
+	return steps
+}
+
+// addTo adds to steps, under task, the steps the row read of task of issue at generation, in place
+// order. A task of no step adds nothing, so it gets no entry.
+func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
+	if len(s.positions) != 0 {
+		steps[task] = s.steps(issue, generation, task)
 	}
 }
 

@@ -248,7 +248,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, from
 	oneAgent := false
 	if dropped != nil && hold.Ended != dropped.Role {
 		to := roleRecipient{issue: issue.Key, role: dropped.Role, row: issue.Key}
-		if to.claim, err = e.mergeForwardAskedWorkerOf(ctx, tx, s, dropped.Role); err != nil {
+		if to.worker, err = e.mergeForwardAskedWorkerOf(ctx, tx, s, dropped.Role); err != nil {
 			return err
 		}
 		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)

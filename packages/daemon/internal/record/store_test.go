@@ -35,49 +35,6 @@ var _ Store = NewStore()
 var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
-// readIssue reads a stored issue and fails when it has no record.
-func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
-	t.Helper()
-	var got *Issue
-	inTx(t, st, func(tx pgx.Tx) {
-		var err error
-		got, err = records.Issue(context.Background(), tx, key)
-		must(t, err)
-	})
-	if got == nil {
-		t.Fatalf("issue %s has no record", key)
-	}
-	return got
-}
-
-// written compares only fields PutIssue writes on every write, after checking the movement
-// stamp and the merge snapshot, which has a separate writer.
-func written(t *testing.T, got *Issue) *Issue {
-	t.Helper()
-	if got == nil {
-		return nil
-	}
-	if got.MovedAt.IsZero() {
-		t.Fatalf("issue %s reads back carrying no movement", got.Key)
-	}
-	if got.Merge.Merged() {
-		t.Fatalf("issue %s reads back with merge %+v, want none from PutIssue", got.Key, got.Merge)
-	}
-	bare := *got
-	bare.MovedAt, bare.TreeGeneration = time.Time{}, 0
-	bare.CloseWait = nil
-	return &bare
-}
-
-func writtenAll(t *testing.T, got []Issue) []Issue {
-	t.Helper()
-	bare := make([]Issue, 0, len(got))
-	for _, issue := range got {
-		bare = append(bare, *written(t, &issue))
-	}
-	return bare
-}
-
 // An issue's repository, its default branch and GitHub's spelling of the repository are taken
 // when the daemon first records the issue: the store refuses a record without any of them, or
 // whose GitHub spelling names another repository. A later record of the issue moves none of the
@@ -3004,7 +2961,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers", "added"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "join_unmerged", "join_attempt", "hold_reason", "hold_origin_unknown", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "start_readmission", "passed_head", "joined_head", "joined_inputs"},
+		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "legacy_phase_counts", "branch", "join_conflicts", "join_unmerged", "join_attempt", "hold_reason", "hold_origin_unknown", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "start_readmission", "passed_head", "joined_head", "joined_inputs"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task"},

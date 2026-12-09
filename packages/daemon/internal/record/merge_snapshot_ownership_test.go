@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's

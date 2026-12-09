@@ -67,7 +67,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		to.issue, to.role = owner, claim.RoleArchitect
 	} else {
 		var err error
-		if to.claim, err = e.taskWorkerOf(ctx, tx, s, to.role); err != nil {
+		if to.worker, err = e.taskWorkerOf(ctx, tx, s, to.role); err != nil {
 			return unnamable(to, err)
 		}
 	}

@@ -55,6 +55,10 @@ func (s taskRecords) Run(ctx context.Context, _ pgx.Tx, ref record.StepRef) (rec
 	return s.Store.Run(ctx, s.tx, ref)
 }
 
+func (s taskRecords) PullRequestRowOfRun(ctx context.Context, _ pgx.Tx, ref record.StepRef) (*record.PullRequest, error) {
+	return s.Store.PullRequestRowOfRun(ctx, s.tx, ref)
+}
+
 func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
 	return s.Store.Runs(ctx, s.tx, issues)
 }

@@ -360,7 +360,12 @@ func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 			}
 			reviewer := agentClaim(t, "LEGION-208", "reviewer-a")
 			if tc.released {
-				seedReleasedAgent(t, rig.pool, claim.RoleReviewer, "reviewer-a")
+				if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+					session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, $2, 'LEGION-208', 'LEGION-208', 'reviewer', 1, 'session-reviewer-a', '', 'suspended', 'released', $3, 0, 0, 0, 0)`,
+					string(reviewer), wakeProjectToken(t), wakeIssueGeneration); err != nil {
+					t.Fatalf("seed the released reviewer-a claim: %v", err)
+				}
 			}
 
 			mustTake(t, "the settlement of a's pull request", rig.apply("a-settled", settlement("head1", "build")))

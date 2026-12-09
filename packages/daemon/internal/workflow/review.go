@@ -790,29 +790,29 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
 	tell := func(task string, role claim.Role) error {
 		if role == claim.RoleArchitect {
 			return nil
 		}
-		var worker claim.Token
+		to := roleRecipient{issue: issue.Key, role: role, row: issue.Key}
 		var err error
 		if task != "" {
 			s, ok := scopeOrNoPlan(issue, stored, task)
 			if !ok {
 				return fmt.Errorf("tell the checks of %s to task %s: its plan holds no such task", issue.Key, task)
 			}
-			worker, err = mergeForwardAskedWorker(s, role, runs)
-		} else {
-			worker, err = RoleWorker(project, issue.Key, role, runs)
+			// Keep the worker of this task's selected place after its run ends or stops,
+			// including a run whose entry was uncounted.
+			var run record.Run
+			if place, placed := s.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			to.worker, err = entryWorker(s, role, run)
 		}
 		if err != nil {
 			return err
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key, claim: worker})
+		recipients = append(recipients, to)
 		return nil
 	}
 	working := record.StandsAtOf(at, hold)
@@ -838,7 +838,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, runs)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
 		return err
 	}

@@ -30,14 +30,14 @@ func TestTheReviewerReadersOfATaskReadItsOwnReviewer(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: ownTaskHeadB, state: "blocked", reason: "GitHub answers blocked for head " + ownTaskHeadB}
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		held, _, err := engine.reviewersClaim(ctx, tx, s.issue)
+		held, _, err := engine.reviewersClaim(ctx, tx, s)
 		if err != nil {
 			return err
 		}
 		if held != revB {
 			t.Errorf("b's reviewer's claim is read as %s, want %s", held, revB)
 		}
-		if err := engine.tellStuckReview(ctx, tx, s.issue, stuck, "the reviewer"); err != nil {
+		if err := engine.tellStuckReview(ctx, tx, s, stuck, "the reviewer"); err != nil {
 			return err
 		}
 		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -46,7 +46,7 @@ func TestTheReviewerReadersOfATaskReadItsOwnReviewer(t *testing.T) {
 		}
 		// The round the reviewer approved, whose stuck merge state the role message tells.
 		row.Decision = &record.ReviewDecision{State: "approved", Head: ownTaskHeadB}
-		return engine.tellStuckMergeState(ctx, tx, s.issue, row, stuck, "the reviewer")
+		return engine.tellStuckMergeState(ctx, tx, s, row, stuck, "the reviewer")
 	})
 
 	var topic string

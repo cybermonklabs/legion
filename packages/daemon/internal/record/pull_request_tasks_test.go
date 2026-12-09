@@ -146,11 +146,6 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
 	})
-	// row is pr as a row read, with no mark of the read that made it.
-	row := func(pr PullRequest) PullRequest {
-		pr.readBy = ""
-		return pr
-	}
 	keys := []string{planIssue, noPlan.Key, "LEGION-404"}
 	inTx(t, st, func(tx pgx.Tx) {
 		projected, err := records.ProjectionPullRequests(ctx, tx, keys)
@@ -166,7 +161,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 			switch {
 			case !merged && set.Merge != nil:
 				t.Errorf("%s: ProjectionPullRequests names the merge #%d, PullRequestsOf none", key, set.Merge.Number)
-			case merged && (set.Merge == nil || !reflect.DeepEqual(row(*set.Merge), row(merge))):
+			case merged && (set.Merge == nil || !reflect.DeepEqual(WithoutReadBy(*set.Merge), WithoutReadBy(merge))):
 				t.Errorf("%s: ProjectionPullRequests names the merge %+v, want %+v, the one PullRequestsOf names", key, set.Merge, merge)
 			}
 			rows, err := records.TaskPullRequestRows(ctx, tx, key)
@@ -174,12 +169,12 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 			want := map[string]PullRequest{}
 			for _, pr := range rows {
 				if pr.Task != "" {
-					want[pr.Task] = row(pr)
+					want[pr.Task] = WithoutReadBy(pr)
 				}
 			}
 			got := map[string]PullRequest{}
 			for task, pr := range set.Tasks {
-				got[task] = row(*pr)
+				got[task] = WithoutReadBy(*pr)
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
@@ -351,26 +346,26 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 			must(t, records.PutPullRequest(ctx, tx, pr))
 		}
 	})
-	merged := func(key string) bool {
+	merged := func(issue Issue) bool {
 		t.Helper()
 		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, key, pods.StepStanding{Phase: phase.Merging}, claims))
+			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
 		})
 		return claims[0].MergedInMerging
 	}
-	if merged(planIssue) {
+	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",
 			planIssue, ofB.Number, ofA.Number)
 	}
-	if !merged(single.Key) {
+	if !merged(single) {
 		t.Fatalf("the merger of %s, an issue of one task, reads not merged in merging, want merged: its one pull request #%d merged", single.Key, one.Number)
 	}
 	ofB.State, ofB.MergeSHA = PullRequestMerged, "merge-42"
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, ofB))
 	})
-	if !merged(planIssue) {
+	if !merged(issue) {
 		t.Fatalf("the merger of %s reads not merged in merging once b's #%d merged, want merged", planIssue, ofB.Number)
 	}
 }

@@ -47,7 +47,7 @@ func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
 			AgentKey: agentKey, Type: roles[role].Type})
 	}
-	seedPlanSteps(t, pool, key, generation, steps)
+	seedPlanSteps(t, pool, key, generation, record.NameAgents(nil, nil, nil, steps))
 }
 
 // seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at

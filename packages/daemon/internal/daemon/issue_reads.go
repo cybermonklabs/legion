@@ -171,9 +171,9 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 // implementer completed with no pull request recorded (readIssuesAtStart). A task in any other
 // phase, a held one, or one whose record lets the implementation move, is told nothing, and only
 // then is the handoff commit read, in a read-only transaction of its own, off the row of the
-// implementer's step the task runs (issueRecords.implementing, record.StepRowOf), or the
-// implementer's row of no step for a run with no plan rows (record.StepRowOf at no task, the one
-// row such a run keeps for each role): an implementer that has recorded no handoff commit there is
+// implementer's step the task runs (issueRecords.implementing, record.StepRowOf). The selected
+// task's standing is computed from its plan and the issue's own waits, not the copied phase.
+// An implementer that has recorded no handoff commit there is
 // told nothing either. The event id names the issue's generation and the handoff commit, so the
 // architect is told once per handoff commit, whichever read finds it, and again only for a
 // completion at another commit. A failed apply is logged, and the next read of the issue tells it.
@@ -194,7 +194,7 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	implementer, _ := record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place.Position)
+	implementer, _ := record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place)
 	commit := implementer.HandoffCommit
 	if commit == "" {
 		return
@@ -212,15 +212,15 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 // issueRecords is what the reads of an issue's pull requests read of its record, in one
 // transaction (issueRecord): the issue, nil where it is not recorded; the task of its plan at its
 // generation whose pull request the per-issue read judges, its branch (record.PlanTask.BranchOf)
-// and whether it has one (judgedTask); whether the issue has plan rows at its generation; and each
+// and whether it has one (judgedTask); the plan at its generation; and each
 // pull request of the issue, by task, as its row alone (record.Store.TaskPullRequestRows).
 type issueRecords struct {
-	issue   *record.Issue
-	task    string
-	branch  string
-	judged  bool
-	planned bool
-	prs     []record.PullRequest
+	issue  *record.Issue
+	task   string
+	branch string
+	judged bool
+	plan   *record.StoredPlan
+	prs    []record.PullRequest
 }
 
 // pullRequest is the pull request of the task the per-issue read judges (record.PullRequest.Task),
@@ -229,28 +229,27 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 	if !r.judged {
 		return nil
 	}
-	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool { return pr.Task == r.task && (r.planned || pr.Branch == r.branch) })
+	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool { return pr.Task == r.task && (r.plan != nil || pr.Branch == r.branch) })
 	if at < 0 {
 		return nil
 	}
 	return &r.prs[at]
 }
 
-// implementing is the running step at implementing of the task the per-issue read judges, and
-// whether that task stands there: for an issue whose plan holds any count of tasks, one among them,
-// that task's running step there, unheld (record.Issue.RunningAt), and a held task, which waits on
-// its owner, has none; for an issue with no plan rows, the zero step, where the issue stands in
-// implementing.
-func (r issueRecords) implementing() (record.RunningStep, bool) {
-	if !r.planned {
-		return record.RunningStep{}, r.issue.Phase == phase.Implementing
+// implementing is the place of the selected task's implementation step, if it stands there
+// unheld and waiting for no agent. StandingOfTask reads its authoritative state and issue waits,
+// so a stale copied issue phase or hold cannot suppress a missing-pull-request notice.
+func (r issueRecords) implementing() (record.StepPlace, bool) {
+	if r.plan == nil {
+		return record.StepPlace{}, false
 	}
-	steps := r.issue.RunningAt(phase.Implementing)
-	at := slices.IndexFunc(steps, func(step record.RunningStep) bool { return step.Task == r.task && !step.Held })
-	if at < 0 {
-		return record.RunningStep{}, false
+	task, found := r.plan.TaskOf(r.task)
+	if !found || task.StepWait != record.StepWaitNone {
+		return record.StepPlace{}, false
 	}
-	return steps[at], true
+	merging, _ := r.plan.MergingTask()
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], task.Task == merging))
+	return task.Place.StepPlace(task.Task), at == phase.Implementing
 }
 
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
@@ -331,7 +330,7 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 			implementer = implementerTask(*read.issue, runs)
 		}
 		task, judged := judgedTask(stored, implementer, named)
-		read.task, read.branch, read.judged, read.planned = task.Task, task.BranchOf(key), judged, stored != nil
+		read.task, read.branch, read.judged, read.plan = task.Task, task.BranchOf(key), judged, stored
 		read.prs, err = records.TaskPullRequestRows(ctx, tx, key)
 		return err
 	}); err != nil {
@@ -457,10 +456,9 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string) {
 // (record.PullRequest.Task), so each task's open pull request is read, and each task whose
 // implementer completed with none open or merged recorded on that task's branch, though another
 // task's may be open (record.Store.HandedOffWithoutOpenOrMergedPullRequest), whose pull request
-// GitHub may hold open with its opened lost: of a plan of several tasks that task by its id, read
-// off its own implementer's step's row, and of a run with no plan rows or a plan of one task the
-// task the record judges (""): the plan's one task, or the issue's own work. An issue with
-// neither - one still being planned - has no pull request to read, and costs no GitHub call.
+// GitHub may hold open with its opened lost. The stored run supplies that task's identity for
+// one-task, default and multi-task plans alike. An issue with neither - one still being planned -
+// has no pull request to read, and costs no GitHub call.
 func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]taskRead, error) {
 	var open []record.PullRequest
 	var waiting []record.HandedOff
@@ -479,7 +477,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]taskRead, err
 		reads = append(reads, taskRead{issue: pr.Issue, task: pr.Task})
 	}
 	for _, handedOff := range waiting {
-		reads = append(reads, taskRead{issue: handedOff.Issue.Key, task: handedOff.Task})
+		reads = append(reads, taskRead{issue: handedOff.Issue.Key, task: handedOff.Run.Task().String()})
 	}
 	slices.SortFunc(reads, compareTaskReads)
 	return slices.Compact(reads), nil

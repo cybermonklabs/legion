@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "logtest",
+    srcs = [
+        "buffer.go",
+        "logtest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/logtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
+
+go_test(
+    name = "logtest_test",
+    srcs = ["recorder_test.go"],
+    deps = [
+        ":logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

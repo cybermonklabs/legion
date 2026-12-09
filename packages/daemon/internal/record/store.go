@@ -753,79 +753,65 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffSQL is the statement of HandedOffWithoutOpenOrMergedPullRequest: for each issue, the
-// listing of its run's one row (handedOffNowSQL) or of its tasks (handedOffTasksSQL), whichever the
-// count of the tasks of its plan at its generation calls for (handedOffTaskCount).
-var handedOffSQL = "select " + issueColumns + ", handed.handed_commit, handed.handed_task from issues" +
-	" join lateral (" + handedOffNowSQL + " union all " + handedOffTasksSQL + ") handed (handed_commit, handed_task)" +
-	" on handed.handed_commit <> ''" +
-	" where project = $1 and github_repo <> '' order by key, handed.handed_task"
+// handedOffSQL reads each running task's latest stored run at its current place and generation,
+// whether open or ended, and the completion on that step's own row. A later attempt with no
+// completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $3 is
+// Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
+// existing meaning; starts and generation clears empty old handoffs.
+// The run's stored role and branch decide which worker and pull request the read concerns.
+// StandingOfTask applies the issue's own waits to the task after the rows are decoded.
+var handedOffSQL = "select issue.*, " + planTaskColumns +
+	", run.kind, run.place, run.starts, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents" +
+	" from (select " + issueColumns + " from issues where project = $1 and github_repo <> '') issue" +
+	" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
+	" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
+	" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
+	" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
+	" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
+	" and f.step_task = plan_tasks.task and f.step_place = run.place" +
+	" join lateral (select " + planStepArrays + " from plan_steps s where s.issue = plan_tasks.issue" +
+	" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true" +
+	" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
+	" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+	" and f.handoff_commit <> '' and (f.completed_at = $3 or run.started_at is null or f.completed_at >= run.started_at)" +
+	" and not exists (select 1 from pull_requests p where p.issue = issue.key and p.branch = run.branch" +
+	" and p.state = any($2) and not p.merged_into_issue_base)" +
+	" order by issue.key, plan_tasks.task"
 
-// handedOffTaskCount is the count of the tasks of the plan of the issue of the outer row at its
-// generation: 0 for a run with no plan rows.
-const handedOffTaskCount = "(select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation)"
-
-// handedOffPullRequest is LetsImplementationMove's rule on pull request p of the outer row's issue.
-const handedOffPullRequest = "p.issue = issues.key and p.state = any($2) and not p.merged_into_issue_base"
-
-// handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
-// task once, with no task, at the commit of the implementer's row now (rowNowOrder: the row of the
-// step of its run of the highest entry), where no pull request of the issue is open or merged as
-// the issue's own merge (handedOffPullRequest).
-var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
-	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + rowNowOrder("f") + " limit 1) now_row" +
-	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
-	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + ")"
-
-// handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
-// agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
-// commit of that step's row, where no pull request on the task's branch is open or merged as the
-// issue's own merge (handedOffPullRequest), every pull request of the issue for a task with no
-// branch of its own. The row is StepRowOf's, whose rule its lateral read states in SQL: the row of
-// the task's step, else the implementer's row of no step, which its `order by` puts after it, on
-// whether the row names no step. A change of that rule changes StepRowOf and this statement
-// together.
-var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
-	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
-	" and s.role = '" + string(claim.RoleImplementer) + "'" +
-	" join lateral (select f.handoff_commit from phases f where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "'" +
-	" and (f.step_task = t.task and f.step_place = t.position or f.step_task = '' and f.step_place = 0)" +
-	" order by f.step_task = '' limit 1) own on true" +
-	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
-	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
-	" and " + issueStandsAtStepSQL +
-	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + " and (t.branch = '' or p.branch = t.branch))"
-
-// issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
-// reads it (standsAtStep, on PlacedAt: the phase its hold is from while it is held, else
-// its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
-// awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
-// missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
-var issueStandsAtStepSQL = func() string {
-	phases := make([]string, len(stepPhases))
-	for i, p := range stepPhases {
-		phases[i] = sqlText(string(p))
-	}
-	return "coalesce(issues.held_from, issues.phase) in (" + strings.Join(phases, ", ") + ")"
-}()
-
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
-// (handedOffSQL). The implementer's row now is the first of its rows in rowNowOrder.
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
+// Its one query retains the stored task and run identities; standing comes from StandingOfTask,
+// never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
-	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates)
+	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
 	defer rows.Close()
 	var handedOff []HandedOff
 	for rows.Next() {
-		var commit, task string
-		issue, err := scanIssue(scanThen{row: rows, after: []any{&commit, &task}})
+		var taskScan planTaskScan
+		var stepsScan planStepsScan
+		var ref StepRef
+		var commit string
+		after := append(taskScan.targets(), &ref.kind, &ref.place, &ref.starts, &commit)
+		after = append(after, stepsScan.targets()...)
+		issue, err := scanIssue(scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit, Task: task})
+		task, err := taskScan.task()
+		if err != nil {
+			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
+		}
+		// Only step places reach this read, so the task's retro/merge policy cannot change its
+		// standing here. Use the same task-standing rule as the workflow and completion route.
+		steps := stepsScan.steps(task.Issue, task.Generation, task.Task)
+		if at, _ := StandingOfTask(*issue, task, Line(steps, false)); at != phase.Implementing {
+			continue
+		}
+		ref.task = task.ID
+		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit, Run: ref})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -2579,7 +2565,7 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
 				and o.issue in (select issue from slots)
-			group by 1, 2, 3)
+			group by 1, 2)
 		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
 			coalesce(d.queued_at, c.handshake_queued_at), c.starting_since, s.queued_at, r.at, d.claim_token is not null,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
@@ -3167,14 +3153,15 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err != nil {
 		return nil, err
 	}
-	// The root has opened its next generation; its earlier task rows are history. Members keep
-	// their own generation on a tree's return, so only those current task rows count anew.
+	// Converted generations marked as phases-owned keep their reset rule on every tree return.
+	// Native tasks, the root and earlier generations keep their counts.
 	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
 		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
-		where member.tree = $1 and member.key <> $1 and task.issue = member.key and task.generation = member.generation
+		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
+		and task.issue = member.key and task.generation = member.generation
 		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: reset its returning members' counts: %w", describe, err)
+		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return emptied, nil
@@ -3418,9 +3405,10 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
-// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Task counts
-// belong to their plan generation and stay there; only a tree's returning members reset their
-// current task rows (ClearTreeGeneration). A pull request that is not open is cleared first.
+// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Native task
+// counts belong to their plan generation and stay there. ClearTreeGeneration resets only the
+// converted members whose counts followed the phases-owned rule. A pull request that is not open
+// is cleared first.
 func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is

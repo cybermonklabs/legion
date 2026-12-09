@@ -8,6 +8,7 @@ package workflow
 // claim ended keeps it, the ask sent again at the ready of that role's next launch.
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
@@ -73,9 +74,17 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the implementer is told once, and the planner is not held", got, want)
 	}
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead); why == "" {
-		t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
-	}
+	engine := readsAfter(0)
+	onStored(t, pool, engine, issue.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead); why == "" {
+			t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
+		}
+		return nil
+	})
 	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); held {
 		t.Errorf("the fence's held rule names %q, want nobody: no worker was held", worker)
 	}
@@ -518,13 +527,21 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the move into merging the merge-forward messages are %+v, want %+v: the merger asked once, and held for nothing", got, want)
 	}
-	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
+	pr := recordedPR(t, pool, "LEGION-208")
 	if mf := pr.MergeForward; mf == nil || mf.Asked() != claim.RoleMerger || mf.Head != conflictHead || mf.Landed != "" {
 		t.Errorf("the record's merge forward = %+v, want the merger's open ask of %s", mf, conflictHead)
 	}
-	if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
-		t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
-	}
+	engine := readsAfter(0)
+	onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead); why != "" {
+			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
+		}
+		return nil
+	})
 
 	applyRefusingNothing(t, pool, readsAfter(9*time.Minute), conflictingRead(requiresCurrent))
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {

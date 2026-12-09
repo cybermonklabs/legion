@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "recordtest",
+    srcs = ["recordtest.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/record/recordtest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/record",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

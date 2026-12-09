@@ -34,7 +34,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	}
 	task, _ := p.plan.TaskOf(p.task)
 	row := p.roleRow(role)
-	if intake.LateAttestationReport(p.plan, p.task, p.at.Position, row, row.Role, head) {
+	if intake.LateAttestationReport(p.plan, p.task, p.at.Position, row, p.roleEntry(role), head) {
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {

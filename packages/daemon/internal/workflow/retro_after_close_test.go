@@ -61,21 +61,26 @@ func newRetroRig(t *testing.T) *retroRig {
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
 
 // root seeds the tree's root LEGION-208 standing at at (seedAt), generation 1, its open pull
-// request #42 and its tree lifecycle under the workflow (stepRoot).
+// request #42 at headOne and its tree lifecycle under the workflow (stepRoot).
 func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	t.Helper()
-	seedAt(t, r.pool, stepRoot(t, r.pool, at), at)
+	root := stepRoot(t, r.pool, at)
+	pr := recordedPR(t, r.pool, root.Key)
+	pr.HeadSHA = headOne
+	seedPR(t, r.pool, pr)
+	seedAt(t, r.pool, root, at)
 }
 
 // member seeds key, a member of LEGION-208's tree beneath parent, standing at at (seedAt),
-// generation 3, titled by its key, and its open pull request numbered pr (none for 0).
+// generation 3, titled by its key, and its open pull request numbered pr (none for 0). Its valid
+// head is derived from the PR number so different issues keep distinct heads.
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
 	t.Helper()
 	seedAt(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, at)
 	if pr != 0 {
 		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pr,
-			Branch: "legion/" + key, HeadSHA: "head-" + key, Failing: []string{}})
+			Branch: "legion/" + key, HeadSHA: fmt.Sprintf("%040x", pr), Failing: []string{}})
 	}
 }
 
@@ -96,12 +101,11 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 	r.walkTo(t, key, at)
 }
 
-// walkTo moves key on through the default steps from where it stands until it stands in at:
-// implementing, testing, reviewing, accepting, retro or merging. Each move is the trigger of the
-// phase it stands in, into the next phase of its run's line (Walk.Line). The owner's sign-off moves
-// a run of today's line into retro, which starts the retro's step row and queues the implementer's
-// start of the retro, and a run of the retro beside the merge into merging, which starts the
-// merger and opens the retro beside it.
+// walkTo moves key through its stored steps until it stands in at. Worker completions and the
+// reviewer's own approval record their passing evidence through the engine; the owner's sign-off
+// accepts that work. Queued ancestry reads complete before the next phase is asserted. On the old
+// line the sign-off starts the retro phase; on the new line it starts the merger and the retro.
+// Planning may finish before a pull request exists; later worker phases require one.
 func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
 	triggers := map[phase.Phase]TriggerKind{
@@ -117,16 +121,128 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 		if from == at {
 			return
 		}
-		line := readOnlyWalk(t, r.pool, r.engine, key).Line
+		w := readOnlyWalk(t, r.pool, r.engine, key)
+		line := w.Line
 		trigger, moves := triggers[from]
 		next := slices.Index(line, from) + 1
 		if !moves || next == 0 || next >= len(line) {
 			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
 		}
-		move(t, r.pool, r.engine, key, trigger, record.TaskPlace{}, record.PhaseRow{})
+		if from == phase.Accepting {
+			fact := rootsSignOff(t, r.pool, r.engine, key)
+			id := "retro-walk-sign-off:" + StepID(key, fact.Generation, fact.Entry.Place, fact.Entry.Starts)
+			mustTake(t, "the owner's sign-off", r.apply(id, fact))
+		} else {
+			var run record.Run
+			var pr *record.PullRequest
+			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				var found bool
+				var err error
+				run, found, err = r.engine.store.LatestRun(ctx, tx, key, s.walk.Place.StepPlace(s.walk.Task))
+				if err != nil {
+					return err
+				}
+				if !found || run.Ref.Task() != s.taskID {
+					return fmt.Errorf("the retro walk has no current run of task %s", s.walk.Task)
+				}
+				pr, err = r.engine.scopePullRequestRow(ctx, tx, s)
+				return err
+			})
+			if pr == nil && from != phase.Planning {
+				t.Fatalf("the retro walk of %s has no task pull request", key)
+			}
+			report := intake.HandoffComplete{Issue: key, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
+				Role: run.Role, Claim: run.Claim, Entry: run.Entry.Entry, Summary: "passed"}
+			if pr != nil {
+				report.Commit = pr.HeadSHA
+			}
+			if _, _, writesHandoff := phase.Handoff(from); writesHandoff {
+				report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
+			}
+			if from == phase.Testing {
+				report.Verdict = "pass"
+			}
+			if from == phase.Reviewing {
+				session := "ses-reviewer-" + key
+				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
+				mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+run.Kept.ID,
+					intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
+						Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded}))
+				mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+run.Kept.ID,
+					intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(), State: "approved",
+						CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
+						Body: reviewBodyOfEntry("approved", session, pr.HeadSHA, run.Entry.Entry)}))
+				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
+			}
+			mustTake(t, "the worker's passing completion", r.apply("retro-walk-complete:"+run.Kept.ID, report))
+		}
+		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
+	}
+}
+
+// finishRetroWalkAncestry delivers the verified result of the current queued ancestry read.
+// It uses that row's entry fence, including an acceptance run that raises no worker entry.
+func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
+	t.Helper()
+	queued := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskBranch))
+	var fact intake.TaskJoined
+	var rowID int64
+	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		at, _ := s.plan.TaskOf(task)
+		if at.StepWait != record.StepWaitAttestation {
+			return nil
+		}
+		run, found, err := engine.store.LatestRun(ctx, tx, key, at.Place.StepPlace(task))
+		if err != nil {
+			return err
+		}
+		if !found || run.Ref.Task() != at.ID {
+			return fmt.Errorf("task %s waits for ancestry without its current stored run", task)
+		}
+		var read record.TaskBranch
+		for _, row := range queued {
+			var payload record.TaskBranch
+			if err := json.Unmarshal(row.payload, &payload); err != nil {
+				return err
+			}
+			if payload.ReadAttestations && payload.Generation == s.issue.Generation && payload.Task == task &&
+				payload.Attempt == at.JoinAttempt && at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
+				rowID = row.id
+				read = payload
+				break
+			}
+		}
+		if rowID == 0 {
+			return fmt.Errorf("task %s waits for ancestry without a current queued read", task)
+		}
+		inputs, ready := s.plan.JoinInputs(task)
+		if !ready {
+			return fmt.Errorf("task %s has no passed inputs for its queued ancestry read", task)
+		}
+		evidence, err := engine.store.Attestations(ctx, tx, key, s.issue.Generation)
+		if err != nil {
+			return err
+		}
+		maps.Copy(inputs, s.plan.NeededAttestationHeads(task, evidence))
+		pr, err := engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.HeadSHA != at.JoinedHead || at.JoinedHead == "" {
+			return fmt.Errorf("task %s has no current passed PR head for its ancestry read", task)
+		}
+		fact = intake.TaskJoined{Issue: key, Generation: read.Generation, Task: task, Branch: at.BranchOf(key),
+			Needs: at.Needs, Attempt: read.Attempt, Head: at.JoinedHead, Inputs: maps.Clone(inputs), SourceHeads: inputs,
+			ReadAttestations: true, AttestationPosition: read.AttestationPosition, AttestationEntry: read.AttestationEntry}
+		fact.Inputs["head:"+task] = at.JoinedHead
+		return nil
+	})
+	if rowID != 0 {
+		id := fmt.Sprintf("retro-walk-ancestry:%s:%d", key, rowID)
+		mustTake(t, "the queued ancestry result", applyFactsRaw(t, pool, engine)(id, fact))
 	}
 }
 
@@ -1075,9 +1191,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Admitted)
 			// The merge's base branch is what a read's basis is held to (record.CloseFacts).
 			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head", Failing: []string{}})
+				Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Failing: []string{}})
 			r.runTo(t, "LEGION-208", phase.Merging)
-			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: retroOpened})
+			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
 			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
 			// The merger's completion never came, so the change starts only once the hour after the
 			// merge has passed (changeDue), at the read of the failed check then.
@@ -2435,7 +2551,7 @@ func TestARetroThatStartsMarksItsRun(t *testing.T) {
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTodaysLineTo(t, "LEGION-209", phase.Accepting)
 	r.at(time.Hour)
-	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
+	r.walkTo(t, "LEGION-209", phase.Retro)
 	first := retroStartedAt(t, r.pool, "LEGION-209")
 	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.retroStartedAt == nil || !row.retroStartedAt.Equal(first) {
 		t.Fatalf("the run_retros row once the retro started = %+v (found %t), want its retro started at %s", row, found, first)
@@ -2443,9 +2559,7 @@ func TestARetroThatStartsMarksItsRun(t *testing.T) {
 
 	r.at(2 * time.Hour)
 	move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
-	for _, trigger := range []TriggerKind{TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved, TriggerSignOff} {
-		move(t, r.pool, r.engine, "LEGION-209", trigger, record.TaskPlace{}, record.PhaseRow{})
-	}
+	r.walkTo(t, "LEGION-209", phase.Retro)
 	if again := retroStartedAt(t, r.pool, "LEGION-209"); !again.After(first) {
 		t.Fatalf("the second retro started at %s, want it after the first %s", again, first)
 	}

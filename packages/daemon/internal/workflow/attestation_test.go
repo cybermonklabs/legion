@@ -37,14 +37,6 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 				return err
 			}
 		}
-		for _, id := range []string{"a", "b"} {
-			if err := records.SetPassedHead(ctx, tx, root.Key, 1, id, "head-"+id); err != nil {
-				return err
-			}
-			if err := records.SetJoinedHeads(ctx, tx, root.Key, 1, id, "head-"+id, nil); err != nil {
-				return err
-			}
-		}
 		stored, err := records.Plan(ctx, tx, root.Key, 1)
 		if err != nil {
 			return err
@@ -380,13 +372,6 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 		if err := records.MarkRunStarted(ctx, tx, f.issue.Key, 1, f.issue.Key, stepClock); err != nil {
 			return err
 		}
-		for _, task := range tasks {
-			if task.state.StepsPassed() {
-				if err := records.SetPassedHead(ctx, tx, f.issue.Key, 1, task.id, "head-"+task.id); err != nil {
-					return err
-				}
-			}
-		}
 		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
 		if err != nil {
 			return err
@@ -423,7 +408,7 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	for _, task := range tasks {
 		if task.state == record.TaskRunning {
 			onTask(t, f.pool, f.engine, f.issue.Key, task.id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return f.engine.start(ctx, tx, s, s.walk.endingRole(s.issue.Phase), record.WaitedStart{}, taskPull{})
+				return f.engine.start(ctx, tx, s, s.walk.endingRole(s.workPhase()), record.WaitedStart{}, taskPull{})
 			})
 		}
 	}

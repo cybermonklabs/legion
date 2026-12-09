@@ -31,22 +31,36 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
 	}
 	var evidence []record.Attestation
-	var entry int64
+	var current bool
+	var mergedHead string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.records.Phases(ctx, tx, issue.Key)
+		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
 			return err
 		}
-		steps := stored.Steps[task.Task]
-		at := record.PhaseAt(record.Line(steps, false), task.Place, record.TaskRunning)
-		completion, _, _ := record.RoleRowAt(rows, record.StepRoleAt(steps, task.Place), task.Task, task.Place, steps, false, at)
-		entry = completion.Entry
+		current = found && task.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry)
+		if !current {
+			r.log.Info("outbox task attestation read serves a stale run; finished without acting", "issue", issue.Key,
+				"task", task.Task, "found", found, "run_entry", run.Entry.Entry, "payload_entry", payload.AttestationEntry,
+				"position", task.Place.Position, "payload_position", payload.AttestationPosition)
+			return nil
+		}
 		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		return err
+		if err != nil {
+			return err
+		}
+		pr, err := r.records.PullRequestRowOfTask(ctx, tx, task.ID)
+		if err != nil {
+			return err
+		}
+		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
+			mergedHead = pr.HeadSHA
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if task.Place.Position != payload.AttestationPosition || entry != payload.AttestationEntry {
+	if !current {
 		return nil
 	}
 	maps.Copy(inputs, stored.NeededAttestationHeads(task.Task, evidence))
@@ -56,9 +70,12 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	if err != nil {
 		return err
 	}
-	head, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-	if err != nil {
-		return err
+	head := mergedHead
+	if head == "" {
+		head, err = ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
+		if err != nil {
+			return err
+		}
 	}
 	if task.JoinedHead == "" || head != task.JoinedHead {
 		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
@@ -82,22 +99,24 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 	}
 	covered["head:"+task.Task] = head
-	now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-	if err != nil {
-		return err
-	}
-	if now != head {
-		return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
+	if mergedHead == "" {
+		now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
+		if err != nil {
+			return err
+		}
+		if now != head {
+			return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
+		}
 	}
 	snapshot, err := json.Marshal(inputs)
 	if err != nil {
 		return err
 	}
-	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, entry, head, sha256.Sum256(snapshot))
+	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, head, sha256.Sum256(snapshot))
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
 		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
 		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,
-		AttestationPosition: task.Place.Position, AttestationEntry: entry}, r.handlers...)
+		AttestationPosition: task.Place.Position, AttestationEntry: payload.AttestationEntry}, r.handlers...)
 	if err != nil {
 		return err
 	}

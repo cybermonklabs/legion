@@ -56,12 +56,6 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool)
 	records := record.NewStore()
-	// The store reads a role's step worker as the daemon wires it (store.ReadWorkerClaimWith), so
-	// the cancel and the arm of a backstop act on the step's worker, the claim of the role's open
-	// run (roleWorkerTx).
-	st.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-		return roleWorkerTx(ctx, tx, records, project, issue, role)
-	})
 	putOutboxIssue(t, pool, records, podIssueRecord())
 	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
 	for _, role := range roles {

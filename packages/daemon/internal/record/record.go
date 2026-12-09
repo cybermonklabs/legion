@@ -785,14 +785,13 @@ type DeclaredExperiment struct {
 	Unit       string
 }
 
-// HandedOff is an issue whose implementer recorded its handoff, with the commit the handoff
-// recorded (PhaseRow.HandoffCommit) and the task of the issue's plan whose implementer's step
-// recorded it: "" for a run with no plan rows and for a plan of one task, whose implementer's row
-// now is read (Store.HandedOffWithoutOpenOrMergedPullRequest).
+// HandedOff is a task whose implementer recorded a handoff with no pull request that lets it move.
+// Run identifies the stored run at the task's current place, open or ended, and Commit is the
+// completion on that step's own phases row.
 type HandedOff struct {
 	Issue  Issue
 	Commit string
-	Task   string
+	Run    StepRef
 }
 
 // RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
@@ -1354,9 +1353,7 @@ func standsAtStep(p phase.Phase) bool {
 // (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
-// runs as, and one at done has left its task. The one statement that cannot call
-// standsAtStep, the start's list of the tasks handed off with no pull request (handedOffTasksSQL),
-// reads this same list written into its text (issueStandsAtStepSQL), so the two cannot drift.
+// runs as, and one at done has left its task.
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
@@ -3504,24 +3501,15 @@ type Store interface {
 	// note belongs to rather than FillIssueRepository or NameIssueRepository, whose records carry
 	// no repository to change.
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
-	// HandedOffWithoutOpenOrMergedPullRequest is every record of the Dispatch project key project,
-	// named on its repository as GitHub spells it, whose implementer has recorded its handoff while
-	// its work waits in implementing with no open or merged pull request recorded for it, by key and
-	// then by task, each with its implementer's handoff commit: an issue, or a task of it, whose
-	// completion waits for an open pull request record, which the daemon's start reads GitHub for and
-	// tells the architect of when GitHub lists none on its branch. A merged record waits for none: a
-	// completion moves on it, and its merge told the architect. A record merged into another issue's
-	// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and waits as no record does
-	// (LetsImplementationMove). For a run with no plan rows and a plan of one task, the issue stands
-	// in implementing and is listed once, with no task, at the commit of the implementer's row now, as
-	// RoleRowNow picks it (the row of the step of its run of the highest entry), with every pull request of the
-	// issue. For a plan of several tasks, each task that runs unheld at its implementer's step, which
-	// waits for no agent, while the issue stands at a step (standsAtStep: an issue in
-	// awaiting_children has no running step), is listed with its id, at the commit of that step's row
-	// (StepRowOf: the row of the task's step, else the role's row of no step), with the pull requests
-	// of its branch, or every pull request of the issue for a task that holds no branch of its own:
-	// another task's implementer's row can stand above that row, where that task's implementer started
-	// since, so the row now would list the task at another task's commit, or not at all.
+	// HandedOffWithoutOpenOrMergedPullRequest lists the running, unheld tasks of project's
+	// issues, named on their repository as GitHub spells it, whose implementer recorded a
+	// handoff with no pull request that LetsImplementationMove. Each task reads its latest stored
+	// run at its current generation and place, whether open or ended, that run's immutable role
+	// and branch, and the completion on that step's own phases row. A higher entry of the same
+	// role, another task's pull request and the copied issue phase or hold decide nothing.
+	// StandingOfTask supplies the task's standing, including the issue's wait on its children;
+	// a held, stopped, done, left or agent-waiting task is not listed. Results are ordered by
+	// issue and task, and retain the stored run's StepRef for the caller.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.

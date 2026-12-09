@@ -317,11 +317,25 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
+		seeded, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+		if err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff, Summary: "implemented"})
+		step := seeded.RunningAt(phase.Implementing)[0]
+		run, found, err := records.LatestRun(ctx, tx, seeded.Key, step.Place.StepPlace(step.Task))
+		if err != nil {
+			return err
+		}
+		if !found {
+			t.Fatal("the seeded implementation step has no stored run")
+		}
+		var completed time.Time
+		if handoff != "" {
+			completed = time.Now().UTC()
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: run.Claim,
+			StepTask: step.Task, StepPlace: step.Place.Position, HandoffCommit: handoff, Summary: "implemented", CompletedAt: completed})
 	}); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}

@@ -79,8 +79,12 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. Each prompt names the claim of its role's open run of this task (taskWorkerNamedIn).
-// A firing that reaches none of the named roles writes nothing.
+// issue. Each prompt names the claim of the worker on its role's step of s's task as the move's
+// transaction reads it: the latest run of that role's place at the task's generation, even after
+// it ended, or the claim the selected step will start under (entryWorker). A numbered agent hears
+// the words for its round before the return starts its next run. A row naming no claim goes to
+// the role's own token (the daemon's hookPrompt, record.ClaimOrOwn). A firing that reaches none
+// of its named roles writes nothing.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -112,14 +116,30 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		prompted = append(prompted, string(role))
 		if recordsSteps(s.issue) && !runsRead {
 			var err error
-			if runs, err = e.store.OpenRuns(ctx, tx, []string{s.issue.Key}); err != nil {
+			if runs, err = e.store.Runs(ctx, tx, []string{s.issue.Key}); err != nil {
 				return err
 			}
 			runsRead = true
 		}
-		worker, err := taskWorkerNamedIn(s, role, runs)
-		if err != nil {
-			return err
+		var worker claim.Token
+		if recordsSteps(s.issue) {
+			var run record.Run
+			if place, placed := s.walk.runPlace(role); placed {
+				run, _ = record.RunOfStep(runs, s.issue.Key, record.RunningStep{Task: place.Task, Place: place.TaskPlace()})
+			}
+			var err error
+			worker, err = entryWorker(s, role, run)
+			if err != nil {
+				return err
+			}
+			project, err := claim.ProjectToken(s.issue.Project)
+			if err != nil {
+				return err
+			}
+			worker, err = record.SuperviseClaimNamed(project, s.issue.Key, role, worker)
+			if err != nil {
+				return err
+			}
 		}
 		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: taskLabel(s.walk) + hook.Prompt}); err != nil {

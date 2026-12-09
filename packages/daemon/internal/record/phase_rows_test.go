@@ -89,12 +89,12 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 		at    TaskPlace
 		rows  []PhaseRow
 		want  PhaseRow
-		place TaskPlace
+		place int
 		found RowFound
 	}{
-		{"the implementer at its first step", claim.RoleImplementer, step(1), rows, rows[0], step(1), RowOfTheStep},
-		{"the implementer while the reviewer's step runs", claim.RoleImplementer, step(2), rows, rows[0], step(1), RowOfTheStep},
-		{"the implementer at its second step", claim.RoleImplementer, step(3), rows, rows[2], step(3), RowOfTheStep},
+		{"the implementer at its first step", claim.RoleImplementer, step(1), rows, rows[0], 1, RowOfTheStep},
+		{"the implementer while the reviewer's step runs", claim.RoleImplementer, step(2), rows, rows[0], 1, RowOfTheStep},
+		{"the implementer at its second step", claim.RoleImplementer, step(3), rows, rows[2], 3, RowOfTheStep},
 		{"the implementer's second step before its row stands", claim.RoleImplementer, step(3), rows[:2],
 			PhaseRow{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3}, 3, NoRowOfTheStep},
 		{"the implementer at the retro", claim.RoleImplementer, retro, rows, rows[3], 0, RowOfTheStep},
@@ -115,7 +115,7 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 			standsIn := PhaseAt(Line(steps, true), tc.at, TaskRunning)
 			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn)
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
-				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %+v, found %d; want %+v at place %+v, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
+				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
 			}
 		})
 	}
@@ -152,8 +152,8 @@ func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
 		{"a task at no act in admitted", claim.RoleImplementer, TaskPlace{}, phase.Admitted, rows[0]},
 		{"a task at no act in a phase its line does not hold", claim.RoleImplementer, TaskPlace{}, phase.Testing, rows[0]},
 	} {
-		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, true, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place.Position != tc.want.StepPlace || found != RowOfTheStep {
-			t.Errorf("%s: RoleRowAt(%s, %+v, %s) = %+v at place %+v, found %d; want %+v, the row of its step", tc.name, tc.role, tc.at, tc.standsIn, got, place, found, tc.want)
+		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, true, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place != tc.want.StepPlace || found != RowOfTheStep {
+			t.Errorf("%s: RoleRowAt(%s, %+v, %s) = %+v at place %d, found %d; want %+v, the row of its step", tc.name, tc.role, tc.at, tc.standsIn, got, place, found, tc.want)
 		}
 	}
 }
@@ -205,11 +205,10 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 	})
 }
 
-// An issue in implementing whose implementer's row now holds no handoff is no issue handed off
-// with no pull request, whatever the row of another place of the implementer holds: the row of an
-// earlier step holds the commit it reported and the row of the step whose run raised the highest
-// entry none. Once that row reports, the issue is listed once, with that row's commit.
-func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
+// A task at its second implementer step has no handoff until that step reports, whatever its
+// earlier implementer step reported. Both starts keep their own stored run, and the task's place
+// selects its current step.
+func TestAnIssueHandedOffIsReadFromItsCurrentImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -233,15 +232,17 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 			StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"}))
 		startEntryRun(t, tx, issue, stepOf("a", 1), token, 1, at(1))
 		now := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, StepTask: "a", StepPlace: 3}
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID,
+			TaskPlace{Kind: PlaceStep, Position: 3}, TaskRunning))
 		must(t, records.PutPhase(ctx, tx, now))
 		startEntryRun(t, tx, issue, stepOf("a", 3), token, 3, at(3))
 		if got := read(tx); len(got) != 0 {
-			t.Fatalf("the issues handed off before the report of the row now = %+v, want none: the implementer's row now holds no handoff", got)
+			t.Fatalf("the tasks handed off before the current step's report = %+v, want none: step 3 holds no handoff", got)
 		}
 		now.HandoffCommit = "step-3-head"
 		must(t, records.PutPhase(ctx, tx, now))
-		if got := read(tx); len(got) != 1 || got[0].Issue.Key != issue.Key || got[0].Commit != "step-3-head" {
-			t.Fatalf("the issues handed off after the report of the row now = %+v, want %s once, at its commit", got, issue.Key)
+		if got := read(tx); len(got) != 1 || got[0].Issue.Key != issue.Key || got[0].Commit != "step-3-head" || got[0].Run.Task().String() != "a" || got[0].Run.Position() != 3 {
+			t.Fatalf("the tasks handed off after the current step's report = %+v, want %s task a once at step 3's commit", got, issue.Key)
 		}
 	})
 }
@@ -278,8 +279,13 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, tc := range cases {
 			issue := issueFixture(tc.key)
-			seedAt(t, tx, issue, issue.Phase)
-			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"}))
+			seeded := seedAt(t, tx, issue, issue.Phase)
+			steps := seeded.RunningAt(phase.Implementing)
+			if len(steps) != 1 {
+				t.Fatalf("the seeded issue has running steps %+v, want its one implementation step", steps)
+			}
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim",
+				StepTask: steps[0].Task, StepPlace: steps[0].Place.Position, HandoffCommit: "handoff"}))
 			var pr *PullRequest
 			if tc.pr != nil {
 				pr = &PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key, Base: issue.DefaultBranch,
@@ -311,27 +317,15 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	}
 }
 
-// Of a plan of several tasks, each task that runs at its implementer's step while its issue stands
-// at a step is listed as handed off with no pull request at the commit of that step's row, whatever
-// row of the role stands above it. Tasks a and b of LEGION-298 run at their implementer's steps:
-// b's implementer reported b-head with no pull request recorded, and a's implementer started
-// since, raising the implementer's highest entry on the run of a's step, so a's row, which holds no
-// commit, is the implementer's row now (RoleRowNow). The issue is listed once, for task b at
-// b-head; a pull request open on a's branch lists it all the same, and one open on b's branch lists
-// it no more. LEGION-299 holds the same plan, rows and runs and stands in awaiting_children, where
-// it has no running step (RunningOf), and is never listed.
+// Each task reads the completion of its current implementer step, including an ended stored run
+// while the task still waits in implementing. A later entry of another task of the same role and
+// an open pull request on that task's branch do not hide b's handoff. A pull request on b's own
+// branch does. The same tasks and completions under the issue's children wait are excluded by
+// StandingOfTask, not by the copied issue phase.
 //
-// The faults it catches are a task of a plan of several read off the implementer's row now, which
-// lists the issue at another task's commit, or not at all (its control: handedOffSQL as the one
-// lateral read of every issue's implementer's row now, `order by rowNowOrder("f") limit 1`, with
-// its filter `phase = implementing`: its join
-// `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task)" +`
-// and handedOffNowSQL's line
-// `" where issues.phase = '" + string(phase.Implementing) + "'" +`
-// in place of the join of handedOffNowSQL `union all` handedOffTasksSQL and of that line's count
-// of the tasks, under which LEGION-298 is not listed); and a task listed while its issue stands at
-// no step, whose read tells nothing (its control: handedOffTasksSQL without its line
-// `" and " + issueStandsAtStepSQL +`, under which LEGION-299 is listed for task b at b-head).
+// Negative controls: replace the exact phases join in handedOffSQL with the role's row-now
+// lateral read to lose b's handoff; prefix the StandingOfTask guard's predicate with `false &&`
+// to list LEGION-299 too.
 func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -347,7 +341,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		var steps []PlanStep
 		for _, id := range []string{"a", "b"} {
 			tasks = append(tasks, PlanTask{Issue: key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
-				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+				State: TaskWaiting})
 			steps = append(steps,
 				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
 				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
@@ -360,7 +354,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		must(t, err)
 		listed := make([]string, len(handedOff))
 		for i, one := range handedOff {
-			listed[i] = one.Issue.Key + " task " + one.Task + " at " + one.Commit
+			listed[i] = one.Issue.Key + " task " + one.Run.Task().String() + " at " + one.Commit
 		}
 		return listed
 	}
@@ -368,14 +362,24 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		return PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: branch, HeadSHA: "head-" + branch, State: PullRequestOpen,
 			Failing: []string{}, Cancelled: []string{}}
 	}
+	branches := map[string]string{}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, one := range []Issue{issue, waiting} {
 			v, tasks, steps := plan(one.Key)
 			putPlan(t, tx, v, tasks, steps)
+			for _, id := range []string{"a", "b"} {
+				branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID)
+				must(t, err)
+				if one.Key == issue.Key {
+					branches[id] = branch
+				}
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, one.Key, one.Generation, id).ID,
+					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			}
 			seeded := seedAt(t, tx, one, one.Phase)
 			token := claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer")
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token,
-				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head"}))
+				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head", CompletedAt: planGivenAt.Add(2 * time.Minute)}))
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token + "-2",
 				StepTask: "a", StepPlace: 1}))
 			// b's step started first and a's since, each raising the implementer's entry on its run,
@@ -383,17 +387,12 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			for _, started := range []struct {
 				task  string
 				entry int64
-			}{{"b", 1}, {"a", 2}} {
-				run := startEntryRun(t, tx, seeded, stepOf(started.task, 1), token, started.entry, planGivenAt.Add(time.Duration(started.entry)*time.Minute))
+				claim claim.Token
+			}{{"b", 1, token}, {"a", 2, token + "-2"}} {
+				run := startEntryRun(t, tx, seeded, stepOf(started.task, 1), started.claim, started.entry, planGivenAt.Add(time.Duration(started.entry)*time.Minute))
 				_, _, err := records.EndRun(ctx, tx, run.Ref)
 				must(t, err)
 			}
-		}
-		branches := map[string]string{}
-		for _, id := range []string{"a", "b"} {
-			branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID)
-			must(t, err)
-			branches[id] = branch
 		}
 		want := []string{"LEGION-298 task b at b-head"}
 		if got := read(tx); !slices.Equal(got, want) {
@@ -409,4 +408,154 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			t.Fatalf("the tasks handed off with b's pull request open on %s = %q, want none", branches["b"], got)
 		}
 	})
+}
+
+// One-task, upgraded-default and multi-task plans use the same stored task/run/branch rule.
+// The stale issue hold and a higher copied role entry are deliberate adverse inputs, not fixture
+// writers: neither copy owns the task's standing or completion. Ended runs remain readable while
+// the task waits in implementing. Legacy completions keep the stored zero time for an unknown
+// completion date. Dated reports from an older attempt or generation do not decide the result.
+//
+// Negative controls in handedOffSQL:
+//   - Replace its exact phases join with a lateral phases read for the issue and implementer,
+//     ordered by rowNowOrder("f") and limited to one. The first listed-run assertion then gets
+//     wrong-role-head instead of own-head.
+//   - Add `and issue.phase = 'implementing'` to its where clause. The same assertion gets none.
+//   - Replace its completion-date predicate with `and $3::timestamptz is not null`. This keeps
+//     the zero-time argument bound but lists the preceding attempt's report at the newer attempt.
+//   - Replace `f.completed_at = $3` with `(false and f.completed_at = $3)`. The legacy-completion
+//     assertion then lists nothing, although the handoff still belongs to its own stored run.
+func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task string
+		defaults   bool
+		many       bool
+	}{
+		{name: "one task", task: "a"},
+		{name: "upgraded default task", task: "default", defaults: true},
+		{name: "several tasks", task: "b", many: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			issue := issueFixture("LEGION-430")
+			at := planGivenAt
+			inTx(t, st, func(tx pgx.Tx) {
+				position := 1
+				if tc.defaults {
+					position = 2
+				} else {
+					ids := []string{tc.task}
+					if tc.many {
+						ids = []string{"a", tc.task}
+					}
+					var tasks []PlanTask
+					var steps []PlanStep
+					for _, id := range ids {
+						tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id,
+							PlanVersion: 1, State: TaskWaiting, BlockText: "Build " + id + "."})
+						steps = append(steps,
+							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
+							PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
+					}
+					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+						ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: at}, tasks, steps)
+					for _, id := range ids {
+						_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID)
+						must(t, err)
+						must(t, records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, id).ID,
+							TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+					}
+				}
+				issue = seedAt(t, tx, issue, phase.Implementing)
+				task := taskOf(t, tx, issue.Key, issue.Generation, tc.task)
+				token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+				must(t, err)
+				run := startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 1, at)
+				own := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+					StepTask: tc.task, StepPlace: position, HandoffCommit: "own-head", CompletedAt: at.Add(time.Minute)}
+				must(t, records.PutPhase(ctx, tx, own))
+				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+					StepTask: tc.task, HandoffCommit: "wrong-role-head"}))
+				_, err = tx.Exec(ctx, `update phases set entry = 100 where issue = $1 and role = 'implementer' and step_place = 0`, issue.Key)
+				must(t, err)
+				_, err = tx.Exec(ctx, `update issues set phase = 'held', held_from = 'admitted', hold_reason = 'escalated' where key = $1`, issue.Key)
+				must(t, err)
+				otherBranch := claim.IssueBranch(issue.Key) + ".former-task"
+				if tc.many {
+					otherBranch = taskOf(t, tx, issue.Key, issue.Generation, "a").BranchOf(issue.Key)
+				}
+				pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 86, Branch: otherBranch,
+					Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "another-task-head", Failing: []string{}}
+				must(t, records.PutPullRequest(ctx, tx, pr))
+				listed := func(label string, want *Run, commit string) {
+					t.Helper()
+					got, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
+					must(t, err)
+					if want == nil {
+						if len(got) != 0 {
+							t.Fatalf("%s: handed-off tasks = %+v, want none", label, got)
+						}
+						return
+					}
+					if len(got) != 1 || got[0].Run != want.Ref || got[0].Commit != commit {
+						t.Fatalf("%s: handed-off tasks = %+v, want stored run %+v at %s", label, got, want.Ref, commit)
+					}
+				}
+				listed("own run despite stale issue/role copies and another branch's PR", &run, "own-head")
+				own.CompletedAt = time.Time{}
+				must(t, records.PutPhase(ctx, tx, own))
+				listed("legacy completion with unknown zero time", &run, "own-head")
+				own.CompletedAt = at.Add(time.Minute)
+				must(t, records.PutPhase(ctx, tx, own))
+				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				must(t, err)
+				listed("ended run while the task still waits in implementing", &run, "own-head")
+				must(t, records.HoldTask(ctx, tx, task.ID, HoldEscalated))
+				listed("authoritative task hold", nil, "")
+				must(t, records.ReleaseTask(ctx, tx, task.ID))
+				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitAgent, &at))
+				listed("authoritative agent wait", nil, "")
+				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitNone, nil))
+				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 2, at.Add(2*time.Minute))
+				listed("newer attempt has no completion of its own", nil, "")
+				own.HandoffCommit, own.CompletedAt = "second-head", at.Add(3*time.Minute)
+				must(t, records.PutPhase(ctx, tx, own))
+				listed("newer attempt's own completion", &run, "second-head")
+				otherPR := pr
+				pr.Number, pr.Branch, pr.HeadSHA = 87, task.BranchOf(issue.Key), "second-head"
+				must(t, records.PutPullRequest(ctx, tx, pr))
+				listed("own branch's open PR", nil, "")
+				pr.State = PullRequestClosed
+				must(t, records.PutPullRequest(ctx, tx, pr))
+				listed("own branch's closed PR", &run, "second-head")
+				must(t, records.StopTask(ctx, tx, task.ID, "stopped by its owner"))
+				listed("authoritative task stop", nil, "")
+				must(t, records.MoveTask(ctx, tx, task.ID, task.Place, TaskDone))
+				listed("authoritative task completion", nil, "")
+				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				must(t, err)
+				otherPR.State = PullRequestClosed
+				must(t, records.PutPullRequest(ctx, tx, otherPR))
+				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))
+				issue.Generation++
+				task = taskOf(t, tx, issue.Key, issue.Generation, tc.task)
+				_, err = records.AssignTaskBranch(ctx, tx, task.ID)
+				must(t, err)
+				must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
+				issue = seedAt(t, tx, issue, phase.Implementing)
+				listed("new generation before its first stored run", nil, "")
+				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 3, at.Add(10*time.Minute))
+				listed("old generation's dated completion", nil, "")
+				own.HandoffCommit, own.CompletedAt = "current-generation-head", at.Add(11*time.Minute)
+				must(t, records.PutPhase(ctx, tx, own))
+				listed("current generation's own completion", &run, "current-generation-head")
+				must(t, records.MoveTask(ctx, tx, run.Ref.Task(), run.Ref.Place().TaskPlace(), TaskLeft))
+				listed("authoritative task departure", nil, "")
+			})
+		})
+	}
 }
