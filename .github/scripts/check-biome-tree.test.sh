@@ -5,8 +5,8 @@
 #
 # The fixture copies the checker into a miniature git repository and links this repository's
 # node_modules, so it runs the Biome that bun.lock pins. The checker is copied, not symlinked:
-# Biome panics on a file symlink that points outside the project (biomejs/biome#12984,
-# .github/ci-notes/ci.md#why-biome-is-pinned).
+# Biome panics on a file symlink that points outside the project
+# (.github/ci-notes/ci.md#why-biome-is-pinned).
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
 # CI runs it in ci.yaml's test job.
