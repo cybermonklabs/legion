@@ -206,3 +206,91 @@ func (rig *relayRig) requireSessionDeliveryCount(t *testing.T, sessionID string,
 		t.Fatalf("the consumer of %s delivered %d messages, want %d", sessionID, n, want)
 	}
 }
+
+// A resume point of another stream is answered a gap even when its sequence is held here. It
+// still starts the consumer at the first message stored for the session, not after that sequence.
+// A resume point of this stream and one with no stream_id are the controls: neither reads a gap.
+func TestAResumeFromAnotherStreamIDIsAnsweredAsAGap(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	rig.store(t, contracts.LegacyAgentSubject("ses_other_stream_gap_bystander"))
+	streamID := rig.streamID(t)
+
+	for _, tc := range []struct {
+		name, sessionID, streamID string
+		wantGap                   bool
+	}{
+		{"another stream", "ses_gap_another_stream", "another-stream", true},
+		{"this stream", "ses_gap_current_stream", streamID, false},
+		{"no stream id", "ses_gap_no_stream_id", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := contracts.LegacyAgentSubject(tc.sessionID)
+			first := rig.store(t, agent)
+			resume := rig.store(t, agent)
+			rig.store(t, agent)
+
+			streamIDField := ""
+			if tc.streamID != "" {
+				streamIDField = `"stream_id":"` + tc.streamID + `",`
+			}
+			answer := rig.subscribe(t, `{"session_id":"`+tc.sessionID+`","self_subscribed":true,"topics":[],
+				"delivery":{"consumer":true,"epoch":"e","resume":{`+streamIDField+`"seq":`+jsonUint(resume)+`}}}`)
+
+			if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
+				t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
+			}
+			if answer.Delivery.Gap == nil || *answer.Delivery.Gap != tc.wantGap {
+				t.Errorf("answer %s, want gap %t for a resume point with %s", answer.raw, tc.wantGap, tc.name)
+			}
+			wantStart := first
+			if tc.streamID == streamID {
+				wantStart = resume + 1
+			}
+			if answer.Delivery.ConsumerStart != wantStart {
+				t.Errorf("answer %s, want consumer_start %d", answer.raw, wantStart)
+			}
+			if start := rig.startSeq(t, tc.sessionID); start != wantStart {
+				t.Errorf("the consumer of %s starts at %d, want %d", tc.sessionID, start, wantStart)
+			}
+		})
+	}
+}
+
+// A resume point past the stream's end is answered a gap when create clamps its start to the
+// stream's first sequence. A resume point inside the stream starts after it and reads no gap.
+func TestAResumeBeyondTheStreamsEndIsAnsweredAsAGap(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	for range 5 {
+		rig.store(t, contracts.LegacyAgentSubject("ses_beyond_end_gap_bystander"))
+	}
+	first, lastSeq := rig.streamSeqs(t)
+	streamID := rig.streamID(t)
+
+	for _, tc := range []struct {
+		name, sessionID   string
+		resume, wantStart uint64
+		wantGap           bool
+	}{
+		{"past the end", "ses_gap_beyond_end", lastSeq + pastTheEnd, first, true},
+		{"inside the stream", "ses_gap_inside_stream", lastSeq - 2, lastSeq - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := rig.subscribe(t, consumerResumeRegistration(tc.sessionID, "e", streamID, tc.resume))
+
+			if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
+				t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
+			}
+			if answer.Delivery.Gap == nil || *answer.Delivery.Gap != tc.wantGap {
+				t.Errorf("answer %s, want gap %t for a resume point %s", answer.raw, tc.wantGap, tc.name)
+			}
+			if answer.Delivery.ConsumerStart != tc.wantStart {
+				t.Errorf("answer %s, want consumer_start %d", answer.raw, tc.wantStart)
+			}
+			if start := rig.startSeq(t, tc.sessionID); start != tc.wantStart {
+				t.Errorf("the consumer of %s starts at %d, want %d", tc.sessionID, start, tc.wantStart)
+			}
+		})
+	}
+}

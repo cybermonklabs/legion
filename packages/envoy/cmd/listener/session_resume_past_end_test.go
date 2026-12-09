@@ -173,6 +173,9 @@ func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testi
 	if first.Delivery == nil || first.Delivery.ConsumerStart != firstSeq {
 		t.Fatalf("answer %s, want consumer_start %d, the stream's first sequence: this case is a session whose consumer was clamped", first.raw, firstSeq)
 	}
+	if first.Delivery.Gap == nil || !*first.Delivery.Gap {
+		t.Errorf("answer %s, want gap true: the first consumer was clamped to the stream's first sequence", first.raw)
+	}
 
 	var taken []contracts.Envelope
 	var floor uint64
@@ -197,6 +200,9 @@ func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testi
 
 	if again.Delivery == nil || again.Delivery.ConsumerStart != floor+1 {
 		t.Errorf("answer %s, want consumer_start %d, the floor %d its resume record holds plus one, not the stream's first sequence", again.raw, floor+1, floor)
+	}
+	if again.Delivery == nil || again.Delivery.Gap == nil || *again.Delivery.Gap {
+		t.Errorf("answer %s, want gap false: the resume record lowered the start inside the stream, so the session lost nothing", again.raw)
 	}
 	rig.requireOneLogLine(t, "INFO", loweredStartLine, sessionID, map[string]any{
 		"asked_start":  lastSeq + pastTheEnd + 1,

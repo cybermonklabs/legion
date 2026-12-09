@@ -865,14 +865,21 @@ func versionPart(version string, i int) (int, bool) {
 // resume point above what the session's last delete recorded creates the consumer at that record,
 // which hands the session everything stored since, and one past the stream's end, with no record
 // to lower it, creates it at the stream's first sequence, which hands it every message the stream
-// holds on its filters (bus.SessionConsumers.Ensure). The answer's consumer_start and the session
-// entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq),
-// the lowered or clamped one included. A registration with no resume point, or one with no seq or
-// naming another identity, starts at the resume record's floor plus one when the record matches
-// this stream. Without that record, a session whose stored row was stopped starts at the stream's
-// first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
-// the stream holds on the session's own agent subject, or at the stream's end if it holds none
+// holds on its filters (bus.SessionConsumers.Ensure), and the answer reads gap: true
+// (bus.SessionConsumerStart.Clamped): the stream's sequences went back under that point, so
+// messages stored after it may be gone. The answer's consumer_start and the session entry's start
+// are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the lowered or
+// clamped one included. A registration with no resume point, or one with no seq or naming another
+// identity, starts at the resume record's floor plus one when the record matches this stream.
+// Without that record, a session whose stored row was stopped starts at the stream's first
+// sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message the
+// stream holds on the session's own agent subject, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
+// A resume point with a non-empty stream_id other than the stream's is answered gap: true wherever
+// its consumer starts: its seq counts another stream's messages. A consumer created below the
+// stream's first sequence is answered gap: true too (bus.SessionConsumerStart.Gap): what it would
+// have delivered from that start has aged out of the stream or been discarded. A consumer the call
+// found keeps its own position, and its answer reads a gap only for a resume point of another stream.
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -929,7 +936,8 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	}
 	var startSeq uint64
 	epoch := delivery.Epoch
-	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
+	resume := delivery.Resume
+	if resume != nil && resume.Seq != nil && resume.StreamID == streamID {
 		startSeq = *resume.Seq + 1
 	}
 	unlock := m.locks.lock(body.SessionID)
@@ -950,7 +958,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	m.granted()
-	gap := start.Gap
+	gap := start.Gap || start.Clamped || (resume != nil && resume.StreamID != "" && resume.StreamID != streamID)
 	// The lock the caller is handed is released once, on every path out of its pass
 	// (registerPass): a session lock held by nobody would stop every later call for that
 	// session, this listener's relay restarts among them.

@@ -443,11 +443,11 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// The gap a registration reports is the gap any pass of it found, and the pass that finds one is
-// the pass that creates the consumer: a later pass finds that consumer and reports none
-// (bus.SessionConsumers.Ensure). A session returning from a long absence, whose row another
-// writer rewrites while it registers, is told by this answer and by nothing else that messages
-// it would have been delivered are gone, so the flag has to survive the re-plan. The re-plan
+// A gap from the consumer's start must survive every pass of the registration: only the pass that
+// creates it reports that gap, and a later pass finds it already made (bus.SessionConsumers.Ensure).
+// A session returning from a long absence, whose row another writer rewrites while it registers,
+// is told by this answer and by nothing else that messages it would have been delivered are gone,
+// so the flag has to survive the re-plan. The re-plan
 // here is the refused compare-and-swap: the unsubscribe in the window removes a topic the plan
 // merged, so the write at that plan's revision is refused and the route plans, filters and
 // writes again.
