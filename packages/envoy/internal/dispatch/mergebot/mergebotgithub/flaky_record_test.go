@@ -2,8 +2,11 @@ package mergebotgithub_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -200,5 +203,61 @@ func TestFlakyRecordAsOfExcludesLaterPublications(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("no publications admitted")
+	}
+}
+
+func TestFlakyRecordAFailedSelectionUsesNoCachedAnswer(t *testing.T) {
+	t.Parallel()
+	z := stagingZip(t, "main-record.json", recordFixture(t))
+	listFails := false
+	listings := 0
+	_, client := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + repo + "/actions/artifacts":
+			listings++
+			if listFails {
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.Query().Get("name") != "main-record" {
+				t.Errorf("unfiltered publication listing: %s", r.URL)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "main-record", "created_at": "2026-12-09T02:00:00Z", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z)), "workflow_run": map[string]any{"id": 10}}}})
+		case "/repos/" + repo + "/actions/runs/10":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow, "head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
+		case "/repos/" + repo + "/actions/artifacts/1/zip":
+			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.WriteHeader(http.StatusFound)
+		case "/storage/1":
+			_, _ = w.Write(z)
+		default:
+			t.Errorf("unexpected record request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	f := mergebotgithub.FlakyRecordFor("on", client)
+	ok, err := f.Confirmed(t.Context(), repo, "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"))
+	if err != nil || !ok {
+		t.Fatalf("initial admission = %v %v", ok, err)
+	}
+	listFails = true
+	ok, err = f.Confirmed(t.Context(), repo, "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"))
+	if err == nil || ok || listings != 2 {
+		t.Fatalf("cached eligibility survived failed selection: %v %v, listings %d", ok, err, listings)
+	}
+}
+
+func TestFlakyRecordOffReadsNothing(t *testing.T) {
+	t.Parallel()
+	_, client := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("retry record off sent %s", r.URL)
+		http.NotFound(w, r)
+	})
+	for _, mode := range []string{"", "off"} {
+		f := mergebotgithub.FlakyRecordFor(mode, client)
+		ok, err := f.Confirmed(t.Context(), repo, "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"))
+		if ok || !errors.Is(err, mergebotgithub.ErrRetryRecordOff) {
+			t.Fatalf("off = %v %v", ok, err)
+		}
 	}
 }

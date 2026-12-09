@@ -2,36 +2,168 @@ package mergebotgithub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (r Reads) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	return nil, errors.ErrUnsupported
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	runs, err := delivery.ListStagingRuns(ctx, r.clock, r.client, owner, name, sha)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mergebot.StagingRun, 0, len(runs))
+	for _, run := range runs {
+		if run.HeadSHA != sha {
+			continue
+		}
+		if run.RunAttempt == nil || *run.RunAttempt != 1 {
+			run, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, 1)
+			if err != nil {
+				return nil, err
+			}
+		}
+		s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
+		if run.HeadBranch != nil {
+			s.Branch = *run.HeadBranch
+		}
+		if run.Conclusion != nil {
+			s.Conclusion = *run.Conclusion
+		}
+		if run.CompletedAt != nil {
+			s.CompletedAt = *run.CompletedAt
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
-
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
-	return nil, errors.ErrUnsupported
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mergebot.RunJob, len(jobs))
+	for i, job := range jobs {
+		j := mergebot.RunJob{Name: job.Name, Status: job.Status, Steps: len(job.Steps)}
+		if job.Conclusion != nil {
+			j.Conclusion = *job.Conclusion
+		}
+		if job.CompletedAt != nil {
+			j.CompletedAt = *job.CompletedAt
+		}
+		for _, step := range job.Steps {
+			if step.Conclusion != nil && *step.Conclusion == "failure" {
+				j.FailedSteps++
+			}
+		}
+		j.FailedInGroupsStep = explains(job)
+		out[i] = j
+	}
+	return out, nil
 }
-
 func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]mergebot.ExecutedTarget, error) {
-	return nil, errors.ErrUnsupported
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run, 1)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run, "")
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]delivery.FetchedArtifact{}
+	for _, a := range artifacts {
+		byName[a.Name] = a
+	}
+	var out []mergebot.ExecutedTarget
+	for _, job := range jobs {
+		if job.CheckRunID == 0 {
+			continue
+		}
+		a, ok := byName["bazel-executed-"+strconv.FormatInt(job.CheckRunID, 10)]
+		if !ok {
+			continue
+		}
+		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, "executed-targets.json", FailedTargetsLimit)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			Version  int  `json:"version"`
+			Complete bool `json:"complete"`
+			Targets  []struct {
+				Label  string `json:"label"`
+				Status string `json:"status"`
+				Spawns []struct {
+					Key      string `json:"key"`
+					CacheHit *bool  `json:"cache_hit"`
+				} `json:"spawns"`
+			} `json:"targets"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return nil, err
+		}
+		if payload.Version != 1 {
+			return nil, fmt.Errorf("unsupported executed-target file version %d", payload.Version)
+		}
+		if !payload.Complete {
+			return nil, errors.New("executed-target file is incomplete")
+		}
+		for _, target := range payload.Targets {
+			t := mergebot.ExecutedTarget{Label: target.Label, Status: target.Status}
+			for _, spawn := range target.Spawns {
+				if spawn.CacheHit == nil || !lowerHex(spawn.Key, 64) {
+					continue
+				}
+				t.Spawns = append(t.Spawns, mergebot.ExecutedSpawn{Key: spawn.Key, CacheHit: *spawn.CacheHit})
+			}
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
-
+func (r Reads) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
+	fetched, err := delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run, attempt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if fetched.StartedAt.IsZero() {
+		return time.Time{}, errors.New("attempt has no GitHub start")
+	}
+	return fetched.StartedAt, nil
+}
 func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
 	return "", errors.ErrUnsupported
 }
-
-func (r Reads) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {
-	return time.Time{}, errors.ErrUnsupported
-}
-
 func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
 	return nil, errors.ErrUnsupported
 }
-
 func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error) {
 	return nil, errors.ErrUnsupported
 }

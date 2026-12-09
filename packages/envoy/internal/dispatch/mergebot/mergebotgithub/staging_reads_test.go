@@ -1,0 +1,158 @@
+package mergebotgithub_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *githubapp.Client) {
+	t.Helper()
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		permissions := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
+		switch r.URL.Path {
+		case "/repos/" + repo + "/installation", "/app/installations/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
+		case "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_read", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
+		default:
+			handle(w, r)
+		}
+	}})
+	_, pem := githubapptest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mergebotgithub.New(client), client
+}
+func stagingZip(t *testing.T, name string, data []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	z := zip.NewWriter(&out)
+	f, err := z.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+func TestStagingRunsListsPushRunsAtTheSHA(t *testing.T) {
+	t.Parallel()
+	seen := false
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/"+repo+"/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != "push" || r.URL.Query().Get("head_sha") != head {
+			t.Errorf("wrong run read %s", r.URL.String())
+			http.Error(w, "wrong request", 400)
+			return
+		}
+		seen = true
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{"id": 100, "run_attempt": 1, "head_sha": head, "head_branch": "automation/merge-bot/id/1", "status": "completed", "conclusion": "success", "updated_at": "2026-12-09T01:00:00Z"}}})
+	})
+	runs, err := reads.StagingRuns(t.Context(), repo, head)
+	if err != nil || !seen || len(runs) != 1 || runs[0].Branch != "automation/merge-bot/id/1" || runs[0].Attempt != 1 {
+		t.Fatalf("runs = %+v %v", runs, err)
+	}
+}
+func TestRunJobsCountsFailedSteps(t *testing.T) {
+	t.Parallel()
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/"+repo+"/actions/runs/100/attempts/1/jobs" {
+			t.Errorf("read another attempt %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "setup", "status": "completed", "conclusion": "success"}, map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}}}})
+	})
+	jobs, err := reads.RunJobs(t.Context(), repo, 100)
+	if err != nil || len(jobs) != 1 || jobs[0].Steps != 2 || jobs[0].FailedSteps != 1 || !jobs[0].FailedInGroupsStep {
+		t.Fatalf("jobs = %+v %v", jobs, err)
+	}
+}
+func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}]}]}`)
+	z := stagingZip(t, "executed-targets.json", data)
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"}}})
+		case "/repos/" + repo + "/actions/runs/100/artifacts":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}, map[string]any{"id": 2, "name": "bazel-executed-999", "expired": true}}})
+		case "/repos/" + repo + "/actions/artifacts/1/zip":
+			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.WriteHeader(http.StatusFound)
+		case "/storage/1":
+			_, _ = w.Write(z)
+		default:
+			t.Errorf("unexpected artifact request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+	if err != nil || len(targets) != 1 || len(targets[0].Spawns) != 1 || targets[0].Spawns[0].Key != strings.Repeat("a", 64) || targets[0].Spawns[0].CacheHit {
+		t.Fatalf("executed = %+v %v", targets, err)
+	}
+}
+func TestAttemptStartedReadsAttemptOneNotTheLatestRun(t *testing.T) {
+	t.Parallel()
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		at := "2026-12-09T02:00:00Z"
+		attempt := 2
+		if strings.HasSuffix(r.URL.Path, "/attempts/1") {
+			at = "2026-12-09T00:00:00Z"
+			attempt = 1
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 100, "run_attempt": attempt, "run_started_at": at, "created_at": "2026-12-08T23:00:00Z"})
+	})
+	at, err := reads.AttemptStarted(t.Context(), repo, 100, 1)
+	if err != nil || !at.Equal(recordTime("2026-12-09T00:00:00Z")) {
+		t.Fatalf("attempt-one start = %v %v", at, err)
+	}
+}
+
+func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
+	t.Parallel()
+	for _, complete := range []string{"", `"complete":false,`} {
+		t.Run(complete, func(t *testing.T) {
+			z := stagingZip(t, "executed-targets.json", []byte(`{"version":1,`+complete+`"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "success"}}})
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}}})
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(z)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
+			if err == nil && len(targets) > 0 {
+				t.Fatalf("incomplete file authorizes a retry: %+v", targets)
+			}
+		})
+	}
+}
