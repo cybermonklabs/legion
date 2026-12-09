@@ -318,6 +318,52 @@ func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	}
 }
 
+// While DISPATCH_MODEL_DEPLOYMENT_QUOTAS or DISPATCH_REVIEWER_RULES is refused, config check and
+// migrate still weigh the answerer's own quota, which neither list changes: an Azure answerer
+// whose DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is not more than the least its calls are charged is
+// named in the same run as the refused list, so a fixed list does not leave a boot refused for a
+// setting the check never named. Each command names the two settings by their names alone, in the
+// printer's sorted order, and connects to nothing.
+func TestConfigCheckNamesTheAnswerersQuotaBesideRefusedQuotasOrRules(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, true)
+	host := strings.TrimPrefix(peer.URL, "https://")
+	for _, row := range []struct {
+		name, value string
+		want        []string // the names config check prints, in its order
+	}{
+		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", []string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"}},
+		{"DISPATCH_REVIEWER_RULES", "not-a-rule", []string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "DISPATCH_REVIEWER_RULES"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := withOverrides(azureFederated, map[string]string{
+				"DATABASE_URL":                          "postgres://" + host + "/dispatch",
+				"DISPATCH_ANSWERER":                     "azure",
+				"DISPATCH_AZURE_CHAT_ENDPOINT":          peer.URL,
+				"DISPATCH_AZURE_CHAT_DEPLOYMENT":        "chat",
+				"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "100",
+				row.name:                                row.value,
+			})
+			want := ""
+			for _, name := range row.want {
+				want += name + ": invalid\n"
+			}
+			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
+				t.Run(strings.Join(args, " "), func(t *testing.T) {
+					code, out, errOut := runReleaseCommand(t, env, args...)
+					if code != 1 || out != "" || errOut != want {
+						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+					}
+				})
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with a refused list and an answerer's quota no call fits in made %d connections, want none", n)
+	}
+}
+
 func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64

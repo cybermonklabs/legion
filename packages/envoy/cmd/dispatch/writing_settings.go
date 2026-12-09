@@ -249,7 +249,11 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 // (refuseQuotaNoCallFits), and DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS without the test
 // hooks. DISPATCH_REVIEWER_RULES left unset is the default the reviewer package exports, the one
 // place that default is written. answerer is the answerer the boot resolved (resolveAnswerer),
-// whose quota paces a group on its deployment.
+// whose quota paces a group on its deployment. The quotas are weighed beside a refused
+// DISPATCH_REVIEWER_RULES or DISPATCH_MODEL_DEPLOYMENT_QUOTAS too, each against what is still
+// known (refuseQuotaNoCallFits), so config check names a quota no call fits in, the answerer's
+// among them, in the same run as the list it refused. The boot, which stops at its first refusal,
+// weighs them only once both lists are read.
 func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer answererConfig, problems *settingProblems) writingSettings {
 	var cfg writingSettings
 	problems.invalid("DISPATCH_TEST_MODEL_URL", testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL))
@@ -273,7 +277,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	}
 	cfg.DeploymentQuotas, err = deploymentQuotas(env)
 	problems.invalid(deploymentQuotasSetting, err)
-	if !problems.stop() && !problems.has("DISPATCH_REVIEWER_RULES", deploymentQuotasSetting) {
+	if !problems.stop() {
 		refuseQuotaNoCallFits(cfg, answerer, problems)
 	}
 	return cfg
@@ -306,8 +310,21 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 // deployment. A test model serves Rewrite and Define's rewrites and definitions, so it is held to
 // the shortest of them. A quota for a deployment that no group, no test model and not the
 // answerer names is not weighed.
+//
+// The boot stops at its first refusal, so it weighs no quota beside a refused
+// DISPATCH_REVIEWER_RULES or DISPATCH_MODEL_DEPLOYMENT_QUOTAS. Config check and migrate collect
+// every refusal, and weigh beside either what it leaves known. While the rules are refused, no
+// group and no test model is weighed, since the least their calls are charged is the shortest
+// system prompt under those rules. While the quotas are refused, a group's own ceiling is still
+// weighed, but not the answerer's quota in their place: the list could not be read, so whether it
+// names the group's deployment is unknown. The answerer's own quota is weighed beside either,
+// since no rule set changes the least its calls are charged, and a refused list holds no quota to
+// weigh beside it (deploymentQuotas).
 func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig, problems *settingProblems) {
 	const why = "each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
+	// Read before anything is weighed: a refusal of either list below comes from a list that was
+	// read, and leaves the next group weighed against it.
+	rulesRefused, quotasRefused := problems.has("DISPATCH_REVIEWER_RULES"), problems.has(deploymentQuotasSetting)
 	// A refused answerer contributes no usable quota to the independent model groups.
 	if problems.has("DISPATCH_ANSWERER", "DISPATCH_AZURE_CHAT_ENDPOINT", "DISPATCH_CHAT_ENDPOINT") {
 		answerer = answererConfig{}
@@ -333,9 +350,10 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig, problem
 	}
 	// refuse weighs a set group's ceiling, then the quota that paces its deployment, against the
 	// least its calls are charged. ceiling and deployment are the settings that name the group's
-	// two.
+	// two. Beside refused rules it weighs nothing, and beside refused quotas it weighs no answerer's
+	// quota in their place.
 	refuse := func(spec modelGroupSpec, group modelGroup, ceiling, deployment string) {
-		if group.Kind == "" || problems.stop() {
+		if group.Kind == "" || rulesRefused || problems.stop() {
 			return
 		}
 		asked, err := group.share()
@@ -349,7 +367,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig, problem
 			return
 		}
 		charged := fmt.Sprintf("%d, the least %s %s are charged (a reply bound of %d tokens and the shortest system prompt of those calls)", least, spec.whose, spec.calls, spec.replyBound)
-		if named := weigh(asked, least, charged, ceiling, deployment); named || problems.stop() {
+		if named := weigh(asked, least, charged, ceiling, deployment); named || quotasRefused || problems.stop() {
 			return
 		}
 		if stated.StatesQuota && stated.Deployment == asked.Deployment && 0 < stated.TokensPerMinute && stated.TokensPerMinute <= least {
