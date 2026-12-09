@@ -30,9 +30,10 @@ func (*PublicVersionError) Error() string { return "audit: unsupported public ev
 
 // PublicPosition describes the last output-producing structural site. Ordinal
 // counts native descriptors and pieces. ScalarOffset is decoded source progress
-// for ordinary scalars, projected argument progress for the command branch, and
-// zero for static syntax. OutputOffset counts encoded event bytes, including
-// partial escapes and redaction markers. None of these fields is parser state.
+// for ordinary scalars, the offset in the argument's encoded output for a
+// command argument (projectionScalar.argument), and zero for static syntax.
+// OutputOffset counts encoded event bytes, including partial escapes and
+// redaction markers. None of these fields is parser state.
 type PublicPosition struct {
 	Segment      ProjectionSegment
 	Ordinal      int64

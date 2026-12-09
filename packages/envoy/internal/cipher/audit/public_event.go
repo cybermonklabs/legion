@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"time"
 	"unicode/utf8"
-
-	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // PublicEventVersion1 is the public event codec's version: one audit row as the grant-log route
@@ -179,22 +177,6 @@ type publicFacts struct {
 	secret                 [len(publicSecretNames)]publicValue
 }
 
-// publicCommand is a command's progress: positions and offsets, never the argument's bytes, which
-// each Window call recomputes from the source.
-type publicCommand struct {
-	active bool
-	// open is whether the current argument's opening quote is written.
-	open bool
-	// count is the array's elements, and index the arguments written.
-	count, index int64
-	// at is the current element's descriptor, and end the span just past the array's close.
-	at, sequence     int64
-	end, endSequence int64
-	// offset is how much of the current argument's projection is written, and emitOffset how
-	// much of the escape it stands in.
-	offset, emitOffset int
-}
-
 // publicState is the public event codec's part of a continuation.
 type publicState struct {
 	// generation and frozen are the static `,"source_generation":"…"` and
@@ -202,7 +184,6 @@ type publicState struct {
 	generation, frozen string
 	factsActive        bool
 	facts              publicFacts
-	command            publicCommand
 	// position records the last output-producing site, not speculative parser progress.
 	position PublicPosition
 }
@@ -292,8 +273,6 @@ func (p *Projection) publicWindow(ctx context.Context, dst []byte) (int, bool, e
 				s.public.position = PublicPosition{Segment: s.segment, Ordinal: s.ordinal}
 				if s.scalar.active {
 					s.public.position.Ordinal = s.scalar.descriptor.ordinal
-				} else if s.public.command.active {
-					s.public.position.Ordinal = s.public.command.at
 				}
 			}
 			if s.literalOffset < len(s.literal) {
@@ -321,8 +300,6 @@ func (p *Projection) publicWindow(ctx context.Context, dst []byte) (int, bool, e
 			if err == nil && replay {
 				return n, false, nil
 			}
-		case s.public.command.active:
-			n, err = p.writeCommand(ctx, dst, n)
 		case s.public.factsActive:
 			err = p.publicFactsStep(ctx)
 		default:
@@ -947,99 +924,4 @@ func (p *Projection) publicSecret(ctx context.Context, w *publicWalk, element Pr
 		return p.publicObject(ctx, w, publicSecretNames[:], publicSecretProbe, p.state.public.facts.secret[:])
 	}
 	return p.fail("facts")
-}
-
-// startCommand takes over a grant.used command, the array open opens at ordinal, when the whole
-// array decodes as projectCommand's []string: every element, not only the first
-// record.MaxCommandArguments, a string or null. It answers false, having written nothing, for any
-// other array, which takes the text rule as projectCommand's fallback to projectLeaves does. Its
-// prepass is a descriptor walk that buffers nothing.
-func (p *Projection) startCommand(ctx context.Context, open ProjectionSpan, ordinal int64, comma bool) (bool, error) {
-	var w publicWalk
-	w.reset(ctx, p, open.Segment, ordinal+1, open.Sequence+1)
-	var count int64
-	for {
-		span, _, err := w.next()
-		if err != nil {
-			return false, err
-		}
-		switch span.Kind {
-		case SpanString, SpanNull:
-			count++
-			continue
-		case SpanArrayClose:
-			p.state.public.command = publicCommand{
-				active: true, count: count, at: ordinal + 1, sequence: open.Sequence + 1,
-				end: w.at, endSequence: w.sequence,
-			}
-			p.state.literal = separated(",[", comma)
-			return true, nil
-		}
-		return false, nil
-	}
-}
-
-// writeCommand writes the next step of a command: an argument's opening quote, as much of its
-// projection as dst holds, or the array's close. Each argument is projected as Redactor.Command
-// records it, from at most its first record.MaxCommandArgumentBytes+1 bytes, which is all
-// record.ClipArgument reads; a null one is "". The projection is recomputed from the source in
-// each Window call that writes it, so no caller byte outlives the call.
-func (p *Projection) writeCommand(ctx context.Context, dst []byte, n int) (int, error) {
-	before := n
-	s := &p.state
-	c := &s.public.command
-	if !c.open {
-		if c.index == min(c.count, record.MaxCommandArguments) {
-			s.literal = "]"
-			s.ordinal, s.sequence = c.end, c.endSequence
-			*c = publicCommand{}
-			return n, nil
-		}
-		s.literal = separated(`,"`, c.index > 0)
-		c.open = true
-		return n, nil
-	}
-	var w publicWalk
-	w.reset(ctx, p, s.segment, c.at, c.sequence)
-	span, descriptor, err := w.next()
-	if err != nil {
-		return 0, err
-	}
-	var text string
-	switch span.Kind {
-	case SpanString:
-		var arg [record.MaxCommandArgumentBytes + 1]byte
-		prefix := arg[:min(descriptor.length, int64(len(arg)))]
-		if err := p.smallScalar(ctx, descriptor, prefix); err != nil {
-			return 0, err
-		}
-		text = redactCommandArgument(string(prefix), nil, redactArgument)
-	case SpanNull:
-	default:
-		return 0, p.fail("structure")
-	}
-	for c.offset < len(text) && n < len(dst) {
-		r, width := utf8.DecodeRuneInString(text[c.offset:])
-		if r == utf8.RuneError && width == 1 {
-			return 0, p.fail("utf8")
-		}
-		var escaped [6]byte
-		atom := escapeProjectionRune(escaped[:0], r)
-		wrote := copy(dst[n:], atom[c.emitOffset:])
-		n += wrote
-		c.emitOffset += wrote
-		if c.emitOffset == len(atom) {
-			c.emitOffset = 0
-			c.offset += width
-		}
-	}
-	if n > before {
-		s.public.position = PublicPosition{Segment: s.segment, Ordinal: c.at, ScalarOffset: int64(c.offset)}
-	}
-	if c.offset == len(text) {
-		s.literal = `"`
-		c.open, c.index, c.offset = false, c.index+1, 0
-		c.at, c.sequence = w.at, w.sequence
-	}
-	return n, nil
 }

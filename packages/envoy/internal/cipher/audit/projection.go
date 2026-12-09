@@ -49,8 +49,7 @@ const (
 	projectionFacts
 	// projectionCommand is a command ProjectDetail answers with Redactor.Command: an array of
 	// strings and nulls. Its first record.MaxCommandArguments items are each a
-	// projectionArgument; every later item is projectionDropped and writes nothing. Under the
-	// public event recipe startCommand writes it instead.
+	// projectionArgument; every later item is projectionDropped and writes nothing.
 	projectionCommand
 	projectionArgument
 	projectionDropped
@@ -401,15 +400,6 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 	}
 	switch span.Kind {
 	case SpanObjectOpen, SpanArrayOpen:
-		if policy == projectionCommand && s.recipe == recipePublicEvent1 {
-			if span.Kind == SpanArrayOpen {
-				taken, err := p.startCommand(ctx, span, ordinal, comma)
-				if err != nil || taken {
-					return err
-				}
-			}
-			policy = projectionText
-		}
 		if policy == projectionDetail && span.Kind != SpanObjectOpen || policy == projectionCall && span.Kind != SpanObjectOpen || policy == projectionFacts && span.Kind != SpanObjectOpen {
 			policy = projectionText
 		}
