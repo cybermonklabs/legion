@@ -172,14 +172,13 @@ func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.
 	}
 }
 
-// One pass in which every code the record has leaves out a pull request: the group's LeftOut is
-// exactly one row for each, in the order the bot judged them, each with its rank, its code and
-// only the field its code names. A code no case produces would fail here, so a new code is a new
-// row of this test.
+// TestMergeBotReadyRecordsEveryCodeOnce checks a fixed, test-owned set of exact omitted rows,
+// including each row's reason, check, fact, dependency and delivery rank. Changing the reason
+// enum does not add a test case to this fixture.
 func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 	t.Parallel()
-	// Ten ready pull requests fill a group of 10 (fewer than 100 ended heads), so the eleventh
-	// is beyond its size. The others each fail one fact.
+	// The fixture sets N=10. Ten ready pull requests fill the group, and #11 is beyond that size.
+	// Each other head fails one fact.
 	var prs []mergewindow.PullRequest
 	for number := 1; number <= 11; number++ {
 		prs = append(prs, readyPull(number, 1))
