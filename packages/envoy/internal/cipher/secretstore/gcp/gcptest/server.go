@@ -294,7 +294,20 @@ func (f *FakeSecretManager) AddSecretVersion(_ context.Context, req *secretmanag
 	}
 	number := len(entry.Versions) + 1
 	name := req.GetParent() + "/versions/" + strconv.Itoa(number)
-	version := &secretmanagerpb.SecretVersion{Name: name, State: secretmanagerpb.SecretVersion_ENABLED}
+	// The version's replication status, as the real API reports it: a secret whose replication
+	// names a customer-managed key reports that key's version on every version it holds, and one
+	// on Google's default key reports no customer-managed key at all. The GCP store reads this
+	// field to decide whether a secret is on the deployment's key (Store.onKey, store.go:304), so
+	// a fake that left it empty would make every version a writer adds here read as Google's
+	// default key.
+	status := &secretmanagerpb.ReplicationStatus_AutomaticStatus{}
+	if key := entry.Secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName(); key != "" {
+		status.CustomerManagedEncryption = &secretmanagerpb.CustomerManagedEncryptionStatus{KmsKeyVersionName: key + "/cryptoKeyVersions/3"}
+	}
+	version := &secretmanagerpb.SecretVersion{
+		Name: name, State: secretmanagerpb.SecretVersion_ENABLED,
+		ReplicationStatus: &secretmanagerpb.ReplicationStatus{ReplicationStatus: &secretmanagerpb.ReplicationStatus_Automatic{Automatic: status}},
+	}
 	entry.Versions = append(entry.Versions, version)
 	entry.Payloads = append(entry.Payloads, req.GetPayload().GetData())
 	return version, nil
