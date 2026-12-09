@@ -18,7 +18,7 @@
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
 # starts when the case does. The last case reads the real one, on a GitHub runner only. The first
-# cases are the composed form's answer no retry changes (dispatch://INFRA-1545, R1): a 404, a 401
+# cases are the composed form's answer no retry changes: a 404, a 401
 # and a 403 that names no rate limit are one request, a 403 that names GitHub's secondary rate
 # limit and a 503 keep the ladder; none of them waits within a limit, so they run with no
 # stand-in Runner.Worker.
@@ -201,7 +201,7 @@ chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
 drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
 
 # The form every retried call of this repository's CI writes, `gh_wait_reset retry_fetch "<what>"
-# <bound> -- gh …` (dispatch://INFRA-1545, round 55): gh_wait_reset runs the ladder once, and runs
+# <bound> -- gh …`: gh_wait_reset runs the ladder once, and runs
 # it again after a wait only when the wait, the ladder's whole arithmetic, 5 x (<bound> + 5) + 150 s,
 # and GH_WAIT_MARGIN end before the nearer of the job's and the step's limit. LADDER sources
 # ci-retry.sh beside the code and stands a function in for `sleep` that records each call, as
@@ -227,7 +227,7 @@ bare_errors() {
     END { print n + 0 }' <<<"$err"
 }
 
-# AN ANSWER NO RETRY CHANGES, composed (dispatch://INFRA-1545, R1; gh-read.sh's header): a 401, a
+# AN ANSWER NO RETRY CHANGES, composed (gh-read.sh's header): a 401, a
 # 404, a 410, or a 403 that is no rate limit by its headers or its message ends the ladder at the
 # attempt that got it, one request, and the failure names the status; a 403 whose message names a
 # secondary rate limit, a 503 that clears and a 503 that lasts keep the ladder. These cases come
@@ -1052,7 +1052,7 @@ echo "case: composed, an answer the caller's stdout cannot take fails the call"
 # /dev/full: every write to it fails. A caller that writes the answer to a file inside an `if`
 # (ci-ok-reconcile.sh's runs, ci-ok-report.sh's jobs, post-check-run.sh's posted) must see that,
 # as a bare retry_fetch shows it (ci-retry.sh writes `cat … || status=$?`). With the helper's
-# final `cat` bare it returned 0 (review round 37 of dispatch://INFRA-1545).
+# final `cat` bare it would return 0.
 github never
 drive JOB_TIMEOUT_MINUTES=5 -- "$LADDER"'gh_wait_reset retry_fetch "the pull request" 5 -- gh api repos/o/r/pulls/1 > /dev/full'
 check "exits with the failed write's status" "$(is "$status" 1)"

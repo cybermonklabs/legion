@@ -109,14 +109,14 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # The modules this job's Go commands read, downloaded once and retried before the first of
-      # them (dispatch://INFRA-1545, R1 and its D1: the retried unit is the download, never the
+      # them (the retried unit is the download, never the
       # build — a retried `go test` would run a failing test five times and call it a download).
       # Five bounded attempts through .github/scripts/ci-retry.sh, the last starting 150 s after
       # the first.
       #
       # Before "Determine next version", and the order is the point: that step's `go list -deps`
-      # reads the whole module graph, so with the download after it a cold run fetched every
-      # module there unretried and the retry protected nothing. The step carries no `if:` for
+      # reads the whole module graph, so with the download after it a cold run would fetch every
+      # module there unretried and the retry would protect nothing. The step carries no `if:` for
       # the same reason — the output such a condition would read is written by the step below it
       # — and it needs none: the version step compiles the module graph whether or not a version
       # is cut.

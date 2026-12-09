@@ -56,14 +56,12 @@ cd "$module"
 # argument it fetches every module packages/envoy/go.mod requires, where each command loads a
 # few. Measured on an empty cache: for ./cmd/architecture-check the list fetched two modules
 # (gopkg.in/yaml.v3 and github.com/pmezard/go-difflib), 684 KB in 6 s, and the build after it
-# succeeded with GOPROXY=off (dispatch://INFRA-1545, review round 28); for ./cmd/spec-check it
+# succeeded with GOPROXY=off; for ./cmd/spec-check it
 # fetched six (those two, github.com/google/uuid, github.com/yuin/goldmark, golang.org/x/text and
 # github.com/sjawhar/ygo, which replaces github.com/reearth/ygo), 12,590 KB in 9 s, and the build
-# after it, with an empty build cache too, succeeded with GOPROXY=off in 38 s, both in a 2-CPU pod
-# (dispatch://INFRA-1545, the merge of main at ea2f5f93). Main's #3994 added this build and #4172
-# moved it here; dispatch://INFRA-1545 retried its fetch; dispatch://INFRA-2648 owns teaching
-# check-download-retry.sh to read a private module cache. The script runs as a process of its
-# own, so the settings are exported for the two commands and reach no caller.
+# after it, with an empty build cache too, succeeded with GOPROXY=off in 38 s, both in a 2-CPU pod.
+# The script runs as a process of its own, so the settings are exported for the two commands and
+# reach no caller.
 unset GOOS GOARCH
 export GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off
 export GOMODCACHE="$module_cache" GOCACHE="$build_cache"

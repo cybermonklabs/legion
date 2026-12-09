@@ -198,7 +198,7 @@ query ThreadComments($thread: ID!, $after: String) {
 GRAPHQL
 # Every read of the API below retries: .github/scripts/ci-retry.sh makes five bounded attempts,
 # the last starting 150 s after the first, so a refusal costs this lane a wait rather than the
-# required pr-title check (dispatch://INFRA-1545, R1). Each read's redirection is this shell's
+# required pr-title check. Each read's redirection is this shell's
 # own and is applied once: the helper buffers every attempt's output and prints the successful
 # attempt's alone, so no refused attempt's body reaches the file. gh_wait_reset, in front of
 # each, runs that ladder once more after a rate limit's wait, and only when the two fit. The
@@ -590,8 +590,8 @@ else
       # response's own status line, the first line `gh api -i` writes on standard output
       # (`HTTP/2.0 404 Not Found`), which no body can write; gh's standard error is not read for
       # it, since gh puts the API's message in front of its `(HTTP <code>)` there, and a message
-      # holding a newline after `(HTTP 404)` ends a line with it (dispatch://INFRA-1545, round
-      # 52). The body follows the headers' blank line. `[ -z "$response" ] ||` keeps retry_fetch's
+      # holding a newline after `(HTTP 404)` ends a line with it. The body follows the headers'
+      # blank line. `[ -z "$response" ] ||` keeps retry_fetch's
       # notice about an attempt's empty output out of the log: a read that got no response exits
       # non-zero, and retry_fetch never puts a failed attempt's output on standard output, so the
       # empty line printf would write for it reaches nothing but that notice. `|| true` on the

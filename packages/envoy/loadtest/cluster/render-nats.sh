@@ -32,7 +32,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
 # The one fetch below, the install of helm where the PATH holds no helm of HELM's version, retries
-# at this repository's floor through the one helper (dispatch://INFRA-1545): it builds from helm's
+# at this repository's floor through the one helper: it builds from helm's
 # own go.mod and reads no go.work, so no workspace download covers it. The chart is the vendored
 # archive, so nothing downloads it.
 # shellcheck source=.github/scripts/ci-retry.sh

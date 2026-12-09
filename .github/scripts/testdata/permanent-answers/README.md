@@ -1,6 +1,6 @@
 # What each tool prints for an answer no retry changes, and for one a retry can
 
-Each top-level `.stderr` file is the verbatim standard error of one failed run of the tool its name begins with, so the retry paths of dispatch://INFRA-1545 (R1) are driven with what the tools print rather than with a guess at it.
+Each top-level `.stderr` file is the verbatim standard error of one failed run of the tool its name begins with, so the retry paths are driven with what the tools print rather than with a guess at it.
 A `.permanent.stderr` file is an answer no retry changes: retry_fetch's default pattern (`.github/scripts/ci-retry.sh`) and the `permanent` pattern of each inline `retry()` of the Dockerfiles that runs the tool must end the ladder at it.
 A `.transient.stderr` file is a fault a retry can outlast, or an error the tool does not distinguish from such a fault: neither may end the ladder at it.
 `.github/scripts/ci-retry.test.sh` drives each top-level `.stderr` file through both.

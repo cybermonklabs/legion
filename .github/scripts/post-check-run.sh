@@ -89,9 +89,8 @@ jq -n --arg name "$CHECK_NAME" --arg sha "$HEAD_SHA" --arg conclusion "$CONCLUSI
     external_id: $external_id,
     output: {title: $title, summary: ($summary | .[0:65000])}}' >"$body"
 # The post retries: .github/scripts/ci-retry.sh makes five bounded attempts, the last starting
-# 150 s after the first, and an exhausted post fails the step. The loop that stood here, and the
-# second ladder the ci-ok scripts kept beside it, were each a copy of that helper, which is what
-# dispatch://INFRA-1545's R2 refuses. The ladder runs through gh-read.sh's gh_wait_reset, which
+# 150 s after the first, and an exhausted post fails the step. The ladder runs through
+# gh-read.sh's gh_wait_reset, which
 # waits out a spent API budget or a secondary rate limit only when the wait and one more ladder
 # fit within the step's limit and the job's, and fails by name otherwise. The redirection that
 # takes the posted check's URL is this shell's own and is applied once: the helper buffers each

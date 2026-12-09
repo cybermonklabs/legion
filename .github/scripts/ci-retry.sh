@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The retry a download of this repository's CI goes through when it fetches with a command of its
-# own: a workflow step, a composite action, or a script. No such site holds a copy of this loop
-# (dispatch://INFRA-1545, R2) — it sources this file and calls the function it defines.
-# TWO OTHER MECHANISMS RETRY THE REST, and this file is not the whole of R2:
+# own: a workflow step, a composite action, or a script. No such site holds a copy of this loop:
+# it sources this file and calls the function it defines.
+# TWO OTHER MECHANISMS RETRY THE REST, so this file is not the tree's only retry:
 # .github/scripts/ci-tools.sh's own `ci_tools_curl` family carries the ladder for every asset of
 # .github/ci-tools.yaml, with the per-ladder arithmetic its own block on `--retry-max-time`
 # derives; and a Dockerfile carries an inline copy, because it can add no new file above a layer
@@ -22,9 +22,8 @@
 # successful one's where the caller sends it to standard error. No caller does today: the `gh`
 # ones pass their token in the environment, the leak engine and render-nats write with
 # `--output` and `-o`, crane prints digests and configuration, and the registry pull token goes
-# through `ci_tools_curl` (review rounds 21 and 22 of dispatch://INFRA-1545 read every one of
-# them). A fetch of a minted token is the shape to keep out: a body that times out part way is
-# printed here, and no mask covers bytes the runner has never seen.
+# through `ci_tools_curl`. A fetch of a minted token is the shape to keep out: a body that times
+# out part way is printed here, and no mask covers bytes the runner has never seen.
 #
 # From a composite action, whose `run:` also starts at the caller's workspace rather than at the
 # action's own directory, so the path to this file goes through $GITHUB_ACTION_PATH:
@@ -39,9 +38,9 @@
 # under one that has neither. The shebang is here for shellcheck and for the reader; nothing
 # execs this file.
 
-# The stop-commands block each attempt runs inside is ci-log-guard.sh's, which INFRA-5224's lane
-# sources too, so the tree holds one copy of that block (dispatch://INFRA-1545, round 54). It is
-# read from this file's own directory, which bash gives a sourced file in BASH_SOURCE whatever
+# The stop-commands block each attempt runs inside is ci-log-guard.sh's, which gh-read.sh sources
+# too, so the tree holds one copy of that block. It is read from this file's own directory, which
+# bash gives a sourced file in BASH_SOURCE whatever
 # path the caller wrote. dash gives none: it sets no BASH_SOURCE, and a sourced file has no other
 # way to find its own path. So a caller that runs under dash sources ci-log-guard.sh itself, just
 # before this file, and this file then finds ci_log_block_open defined and reads nothing:
@@ -65,8 +64,9 @@ fi
 #
 # Runs <command...> under `timeout -k 5 <bound>` until it succeeds, at most five times, sleeping
 # 10, 20, 40 and 80 seconds between the attempts. The fifth attempt therefore starts 150 seconds after
-# the first on the sleeps alone, which meets R1's floor — at least five attempts, the last starting
-# at least 120 seconds after the first — whatever each attempt itself costs. A transient fault is
+# the first on the sleeps alone, which meets the floor every retry of this repository's CI keeps —
+# at least five attempts, the last starting at least 120 seconds after the first — whatever each
+# attempt itself costs. A transient fault is
 # retried at that floor and a persistent one fails the call after the fifth attempt; an answer no
 # retry changes, a 404 say, ends the call at the attempt that got it (the paragraph on it below).
 # A successful attempt returns at once and sleeps nothing. The wrapper probes timeout's help once
@@ -130,12 +130,12 @@ fi
 # ends a line at a lone carriage return as at a newline, reads as a command a line that starts
 # with `::` once its leading spaces and tabs are gone, and reads `##[<command>]` anywhere in a line
 # (ci-log-guard.sh's header cites the runner's code). go, npm, gh, git and crane write a server's
-# error body there (dispatch://INFRA-5224/artifact/server-text-audit-md). SO EACH ATTEMPT RUNS
+# error body there. SO EACH ATTEMPT RUNS
 # INSIDE A STOP-COMMANDS BLOCK OF ITS OWN, ci-log-guard.sh's: `ci_log_block_open` writes
 # `::stop-commands::<token>` on standard error before the command starts, with a token
 # `ci_log_token` reads fresh for that attempt from /dev/urandom, which no host sees before the
 # block opens, and `ci_log_block_close` writes a newline and `::<token>::` once the command has
-# ended (dispatch://INFRA-1545, round 54). Between the two the runner acts on no workflow command.
+# ended. Between the two the runner acts on no workflow command.
 # Both markers go on standard error, the stream the command's text is on: the runner keeps one
 # stop state for the whole step, reads the two streams on two threads and handles each batch's
 # standard error lines first, so a block on standard output around text on standard error does
@@ -171,8 +171,8 @@ fi
 # to bound its own child, as gh-read.sh does for its traced gh child, so that the child keeps the
 # same bound and grace if its wrapper dies.
 #
-# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). A transient fault — a dropped
-# connection, a timeout, a 5xx, a 408 or a 429 — is retried as above; a persistent one still fails
+# AN ANSWER NO RETRY CHANGES. A transient fault — a dropped connection, a timeout, a 5xx, a 408 or
+# a 429 — is retried as above; a persistent one still fails
 # the call after its fifth attempt. An answer no retry can change — a 404, a 401, a 403 that is no
 # rate limit, a file of another sha256, a registry's manifest unknown — ends the ladder at the
 # attempt that got it: no attempt follows, the attempt's standard output is printed as a last
@@ -191,7 +191,7 @@ fi
 #
 # THE DEFAULT PATTERN matches only a tool's own line for such an answer, anchored on that tool's
 # own prefix, so that no text a 5xx's body or a gateway's page carries by accident ends a ladder.
-# Each alternative, and the stderr it rests on (captured on this issue's pod on 2026-12-05, or on
+# Each alternative, and the stderr it rests on (captured on a Legion pod on 2026-12-05, or on
 # 2026-12-06 or 2026-12-07 where its row says so, unless it names another source, each command in
 # .github/scripts/testdata/permanent-answers/README.md; .github/scripts/ci-retry.test.sh drives
 # every one):
@@ -278,12 +278,12 @@ fi
 # THREE STATED LIMITS. First, a successful attempt's standard output that the caller neither
 # captures nor sends to standard error reaches the log outside any block, as the command printed
 # it, so a caller whose command prints on success sends it with `>&2`. No call of the tree is left
-# so: each one captures its value, sends it to a file, /dev/null or a pipe, ends in `>&2` (the
-# calls review round 54 of dispatch://INFRA-1545 changed), or runs a command that prints nothing
-# on standard output when it succeeds (`go mod download`, `go install`, `gh api --silent`,
+# so: each one captures its value, sends it to a file, /dev/null or a pipe, ends in `>&2`, or runs
+# a command that prints nothing on standard output when it succeeds (`go mod download`, `go
+# install`, `gh api --silent`,
 # `gh cache delete`, `crane copy`, `curl --silent --output`). Second, a caller that captures an
 # answer and prints a value out of it prints it outside any block: check-pr-text.sh's lines that
-# print the base branch's name, `$base_ref` (GitHub's GraphQL baseRefName since main's #4956):
+# print the base branch's name, `$base_ref` (GitHub's GraphQL baseRefName):
 # the refusal `answered no page $broken of the commits from $base_ref`, the notice `GraphQL
 # comparison of $base_ref with $head`, `whole history "commits on $base_ref …"` (in the two
 # refusals of `whole`), the notice `no commit on $base_ref adds $cutoff_file` and the two
@@ -293,10 +293,10 @@ fi
 # was opened at $opened` (the pull request's createdAt); ci-ok-reconcile.sh's lines in its
 # `while read -r id status was marker` loop that print `$status`, `$was` or `$marker` (a ci-ok
 # check run's status, conclusion and external_id); ci-ok-report.sh's notice `its base $BASE_SHA
-# is not $tip` (the tip of the queue's branch, main's #4983); ci-ok-hold.sh's notices `This run
+# is not $tip` (the tip of the queue's branch); ci-ok-hold.sh's notices `This run
 # was created at $created` (this run's creation time), `$HEAD_REF is ${group:-gone}` (the group
-# branch's commit) and `its base $BASE_SHA is not $tip` (the tip of the queue's branch, main's
-# #5186); cancel-started-act.sh's removal act's refusals that name a run's head and the base's tip
+# branch's commit) and `its base $BASE_SHA is not $tip` (the tip of the queue's branch);
+# cancel-started-act.sh's removal act's refusals that name a run's head and the base's tip
 # (`$head` and `$tip`, from the run list and the second ref read) and its `::error::` for a refused
 # force-cancel, which quotes the first line gh wrote in the ladder's last attempt;
 # large-pr-lanes.sh's lines that print a pull request's size (`$size`, read from GitHub where the
@@ -308,18 +308,16 @@ fi
 # ci-image-build.yaml's line `publish=$publish: $why` in `Decide whether to publish` (the recipe
 # label an image's config carries); dispatch-browser-fetch-artifact.sh's notice `artifact $name,
 # id $id, … $size bytes, digest …`, its refusals that the artifact `id $id` has expired or
-# carries no sha256 digest and its last refusal's `of $size bytes` (the run's artifact list,
-# main's #5144 and #6616); and
+# carries no sha256 digest and its last refusal's `of $size bytes` (the run's artifact list); and
 # main-bypass-check.yaml's command `cat "$RUNNER_TEMP/reasoning" >&2` (main-bypass-check.sh's
 # lines, which name the conclusions of the runs and check runs it read, escaped by jq's @tsv).
-# Those lines are the callers' own, outside this function: the boundary of the INFRA-3862 lane
-# (dispatch://INFRA-5224). Third, the callers' rule: the runner keeps one stop state for the
-# whole step and reads standard output and standard error on two threads, so a workflow command
-# a caller writes on STANDARD OUTPUT beside a call of this function, just before it or just
-# after it, can be read while one of the call's blocks is open, and dropped: 32 of 50 just after
-# a call, measured by the INFRA-3862 flakes peer with the runner's own ProcessInvoker and
-# ActionCommandManager, and 15 of 30 just before one, on GitHub's own runner (the tester's run
-# 45074154101 of dispatch://INFRA-1545). So every workflow command a caller prints in the same
+# Those lines are the callers' own, outside this function, and no block of this function covers
+# them. Third, the callers' rule: the runner keeps one stop state for the whole step and reads
+# standard output and standard error on two threads, so a workflow command a caller writes on
+# STANDARD OUTPUT beside a call of this function, just before it or just after it, can be read
+# while one of the call's blocks is open, and dropped: 32 of 50 just after a call, measured with
+# the runner's own ProcessInvoker and ActionCommandManager, and 15 of 30 just before one, on
+# GitHub's own runner (run 45074154101). So every workflow command a caller prints in the same
 # step as a call of this function, before it or after it, goes to standard error, where it stays
 # in order with the blocks, as this function's own lines do.
 #
@@ -440,8 +438,7 @@ retry_fetch() {
     #
     # No `trap … EXIT` removes these files. This function is sourced, so such a trap would be the
     # caller's own: it would fire at the end of the caller's shell and replace whatever trap the
-    # caller had already set, which is how a second `trap … EXIT` once discarded the removal of
-    # ci-ok-report.sh's work directory. Each file is removed by name instead, on every path out
+    # caller had already set. Each file is removed by name instead, on every path out
     # of this loop. An interrupt between the `mktemp` and the `rm` leaves one buffer in
     # ${TMPDIR:-/tmp}, which on a hosted runner is /tmp: nothing there sets TMPDIR, and the job's
     # own temporary directory is $RUNNER_TEMP, which this does not use. The runner's machine is
@@ -482,10 +479,9 @@ retry_fetch() {
     # command's standard error says why), with a token ci_log_token reads fresh for it. A token
     # that cannot be made is refused as a buffer that cannot be made is, before the command runs,
     # and ci_log_token's own line above the `::error::` says what failed. `|| token=` keeps that
-    # failure from ending a caller that has errexit and pipefail on: review round 22 of
-    # dispatch://INFRA-1545 caught a `/dev/urandom` read whose pipeline status WAS the
-    # assignment's status under such a caller, which died there, losing the `::error::` line and
-    # the command's own exit status.
+    # failure from ending a caller that has errexit and pipefail on: under such a caller the
+    # `/dev/urandom` read's pipeline status is the assignment's status, and a read that failed
+    # would end the caller there, losing the `::error::` line and the command's own exit status.
     token=$(ci_log_token) || token=
     if [ -z "$token" ]; then
       rm -f "$buffer" ${errors:+"$errors"} ${timer:+"$timer"}
@@ -579,15 +575,11 @@ retry_fetch() {
     # The last attempt's bytes are the diagnosis, and nothing retries after it, so they are
     # printed — on standard error, never on standard output, because a caller may be capturing
     # this call's value and a failed attempt's body must never reach it (the paragraph on the
-    # buffer above). An outage of apt's mirrors reported `677 bytes, none printed` on every one of
-    # fifteen attempts across three jobs of this repository's own CI on 2026-11-11, five to a job
-    # (jobs 130594958298, 130594957391 and 130660138851),
-    # and a reader diagnosing it could not see which host or which error apt had named
-    # (dispatch://INFRA-1545). At most `final_output_bytes` of them: a failed download can write a
-    # body of any size, and a log is read by a person. They are bytes a host chose, so they are
-    # printed before this attempt's block closes, where the runner treats every line as text, a
-    # body's own `::add-mask::` or `::stop-commands::` included (review round 21 of
-    # dispatch://INFRA-1545, which found no exploit path and asked for the door shut anyway). The
+    # buffer above). Without them a reader of a failed call sees a count of bytes and not which
+    # host or which error the command named. At most `final_output_bytes` of them: a failed
+    # download can write a body of any size, and a log is read by a person. They are bytes a host
+    # chose, so they are printed before this attempt's block closes, where the runner treats every
+    # line as text, a body's own `::add-mask::` or `::stop-commands::` included. The
     # line that introduces them opens with a newline, as the close does, so it starts a line of
     # its own after a command whose standard error ended without one.
     if { [ "$attempt" -ge "$attempts" ] || [ "$permanent" = true ]; } && [ "$withheld" -gt 0 ]; then

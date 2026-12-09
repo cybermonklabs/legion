@@ -218,9 +218,9 @@ GREP
 # whose body message carries `(HTTP 404)`, as gh 2.98.0 prints one: the body's message, then the
 # status; and a file holding `HTTP 504 with a 404 line` or `HTTP 504 with a fake 404 line` a 504
 # whose message holds a newline, so that a whole line of gh's error reads as a 404's, as gh 2.98.0
-# printed them against a local server in round 53 of dispatch://INFRA-1545; and a file holding
+# printed them against a local server; and a file holding
 # `HTTP 204 No Content` a 2xx that is no 200, which gh 2.98.0 exited 0 on for a local server,
-# printing its status line first, in that round), one commit's files (`$work/commit.<sha>`, else a
+# printing its status line first), one commit's files (`$work/commit.<sha>`, else a
 # refusal) and the pull request's files (`$work/pr-files`, one JSON list a page as `gh api
 # --paginate` prints them, else a refusal; read without --paginate, also a refusal). Any other call
 # is refused. A case rewrites those files, then calls run_pr_text, which runs the script and sets

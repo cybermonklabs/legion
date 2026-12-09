@@ -32,8 +32,6 @@ runs:
         pin=$(<.omp-pin)
         # Each part of the pin — owner, repository, version — is one or more of [A-Za-z0-9._-] and
         # holds no `..`, so no part can be a path of its own or climb out of the one it stands in.
-        # The pattern is a variable's: written inside `[[ … ]]`, each `($part)` reads to
-        # .github/scripts/check-download-retry.sh as a subshell running `$part`.
         part='[A-Za-z0-9._-]+'
         pin_shape="^github:($part)/($part)@($part)\$"
         if ! [[ $pin =~ $pin_shape ]] || [[ $pin == *..* ]]; then
@@ -76,8 +74,6 @@ runs:
         tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
         rm -f "$archive"
         omp="$dir/bin/omp"
-        # By its path, not as "$omp": check-download-retry.sh names the program a command word
-        # runs only where the word's last path element is written.
         "$dir/bin/omp" --version
         echo "installed $pin (sha256 $got) in $(( $(date +%s) - started ))s"
         echo "LEGION_TEST_OMP=$omp" >> "$GITHUB_ENV"

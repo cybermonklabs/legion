@@ -86,7 +86,7 @@ while read -r -u 3 _ pull; do
     variables: {owner: $owner, repo: $repo, number: $number}}' > "$request"
   # The read retries: .github/scripts/ci-retry.sh makes five bounded attempts, the last starting
   # 150 s after the first, so a refusal costs this lane a wait rather than the required pr-title
-  # check (dispatch://INFRA-1545, R1). 30 s per attempt, the bound .github/ci-budgets.md's Retries
+  # check. 30 s per attempt, the bound .github/ci-budgets.md's Retries
   # note gives a `gh api` read: ten times the about 3 s one takes. The ladder asks again after an
   # attempt that exits non-zero, and gh fails on a GraphQL answer that carries an error, HTTP 200
   # or not; an answer gh exits 0 on is the jq check's below. The redirection is this shell's own

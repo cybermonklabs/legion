@@ -97,9 +97,8 @@ CONNECT_TIMEOUT = 30.0
 # address as well. It is apt's own wait: Acquire::http::ConnectionAttemptDelayMsec, 250 ms by
 # default, in apt's methods/connect.cc. On apt's own path an address that drops the SYN costs a
 # request 250 ms. socket.create_connection instead gives each address the whole timeout in turn,
-# so there the same address costs each request 30 s: in job 139835657575 of run 45797742953, a
-# proxy that connected that way made apt-get update run past its 120 s bound on
-# security.ubuntu.com, whose name has nine addresses, after the outage had ended.
+# so there the same address costs each request 30 s, which holds apt-get update past its 120 s
+# bound on a name of several addresses, such as security.ubuntu.com and its nine.
 CONNECT_STAGGER = 0.25
 
 

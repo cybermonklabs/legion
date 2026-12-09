@@ -44,7 +44,7 @@
 #                    where it raises one, and exits 0, building and testing nothing. A CI step runs
 #                    it under .github/scripts/ci-retry.sh's retry_fetch before the step that tests,
 #                    so the network reads of both downloads retry, and the test step reads the
-#                    module cache alone (dispatch://INFRA-1545, round 57). The read of the tree runs
+#                    module cache alone. The read of the tree runs
 #                    from a directory with no go.mod, where go asks the checksum database for the
 #                    module even when its zip is cached, and the build's download asks it for each
 #                    module whose checksum the copy's go.sum files lack, such as a raised release,

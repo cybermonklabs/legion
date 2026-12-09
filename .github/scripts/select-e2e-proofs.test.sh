@@ -5,7 +5,7 @@
 # traceback: every refusal names the file, the row and the remedy, so the case that proves a
 # hosted row with `jj` deleted is refused by name also asserts that the output holds no
 # `Traceback`. A row checks where a refusal is written and the rows, keys, values and figures it
-# names (names_at), not the words of the refusal or its remedy (dispatch://INFRA-1545, round 70).
+# names (names_at), not the words of the refusal or its remedy.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file e2e.yaml runs. The fixtures' scripts and

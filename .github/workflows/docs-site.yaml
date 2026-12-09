@@ -147,8 +147,8 @@ jobs:
       # The modules this job's Go builds compile — docs/site/scripts/build-binaries.sh builds
       # legion out of packages/daemon and four commands out of packages/envoy, for the generated
       # reference pages and the screenshot harness — downloaded once and retried, so each build
-      # reads the module cache and never the proxy (dispatch://INFRA-1545, R1 and its D1: the
-      # retried unit is the download, never the build). Five bounded attempts through
+      # reads the module cache and never the proxy (the retried unit is the download, never the
+      # build). Five bounded attempts through
       # .github/scripts/ci-retry.sh, the last starting 150 s after the first.
       #
       # 180 s per attempt: cold `go mod download` runs of these two modules — an empty module
@@ -195,7 +195,7 @@ jobs:
         # chrome-stable apt source, which it carried only because that source's index
         # intermittently failed `apt-get update` and took `--with-deps` down with it. No separate
         # apt step stands beside the download either: the download below is the whole of this
-        # install, and it is the one call here R1 reaches.
+        # install, and it is the one call here that downloads.
         #
         # Its own retry arithmetic, and nothing unretried is left beside it:
         # 5 x (300 + 5) + 150 = 1675 s -> 28 min.

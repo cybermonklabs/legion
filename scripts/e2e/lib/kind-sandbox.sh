@@ -53,7 +53,7 @@
 # Agent Sandbox's manifest from github.com, gVisor's tarball from storage.googleapis.com. e2e.yaml
 # runs shared-clone-kind.sh, which calls all three, on a GitHub-hosted runner. So each download
 # runs under retry_fetch of .github/scripts/ci-retry.sh, as every download of this repository's CI
-# does (dispatch://INFRA-1545, round 68). retry_fetch makes five attempts, with 10, 20, 40 and
+# does. retry_fetch makes five attempts, with 10, 20, 40 and
 # 80 s between them. Each attempt is bounded at 60 s, the bound the Retries note of
 # .github/ci-budgets.md gives a release asset or release archive. From an issue pod on 2026-11-25
 # the three took 0.46 s, 0.26 s and 0.66 s, for 10.5 MB, 206 kB and 76.4 MB. The checksum check

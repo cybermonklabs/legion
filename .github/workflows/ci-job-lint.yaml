@@ -104,7 +104,7 @@ jobs:
         timeout-minutes: 5
 
       # Retried like every install in this workflow (ci-budgets.md's Retries note); 180 s per
-      # attempt (dispatch://INFRA-1545): this install measured 20.70 s cold on a pod, against at most
+      # attempt: this install measured 20.70 s cold on a pod, against at most
       # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.

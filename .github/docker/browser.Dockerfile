@@ -144,7 +144,7 @@ ARG RUNNER_UID=1001
 # warning past it. Its `permanent` pattern holds curl's and apt-get's answers no retry changes, so
 # a 404 of the key or of a package ends the RUN at that attempt. The key's URL and the
 # repository's are each set once and both fetched and named from that one variable, so a fetch
-# that exhausts its attempts names what it failed on (dispatch://INFRA-1545, round 37).
+# that exhausts its attempts names what it failed on.
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \

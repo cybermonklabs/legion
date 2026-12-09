@@ -37,8 +37,8 @@
 #
 # It sends the dispatch once, through gh-read.sh's gh_wait_reset, and never through a ladder. It
 # reads the list of runs, the run and the run's jobs through .github/scripts/ci-retry.sh's
-# retry_fetch, the one retry every API call of this repository's CI makes
-# (dispatch://INFRA-1545, R1 and R2): five attempts, each bounded at 30 s, the last starting 150 s
+# retry_fetch, the one retry every API call of this repository's CI makes: five attempts, each
+# bounded at 30 s, the last starting 150 s
 # after the first. Each runs that ladder through gh_wait_reset as well, which waits out a spent
 # API budget only when the wait and one more ladder fit within the step's limit and the job's,
 # and fails by name otherwise. Every workflow command this script prints goes to stderr, where it

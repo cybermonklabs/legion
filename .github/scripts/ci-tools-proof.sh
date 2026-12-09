@@ -336,11 +336,10 @@ DEAD_ADDRESS="127.0.0.1:1"
 # sleeps its last 64 s and starts an attempt that spends its whole bound after the limit.
 # That 427 s is the helper's own figure and is not re-derived here: its block derives it as
 # 300 + 64 + 60 = 424, written as 427 for the seconds a second's rounding in each of those three
-# terms can add. What that block DROVE at the 30 s per-attempt bound was made at the 120 s
-# ladder bound this change replaced, where it read 213 s - the eighth attempt starting 64 s
+# terms can add. What that block DROVE at the 30 s per-attempt bound was made at an earlier 120 s
+# ladder bound, where it read 213 s - the eighth attempt starting 64 s
 # later at 183 s and ending at exit 28 - so both of this file's figures are derived from that
-# block rather than driven here. The gate prices a ladder at 427 s as well,
-# so a figure here that disagreed with it would be this tree disagreeing with itself.
+# block rather than driven here.
 # The ceiling is those 427 s with 23 s on top and the floor those 127 s less 18 s, the floor
 # being unmoved because a source that refuses at once spends nothing on its attempts and its
 # ladder is the back-off alone, which `--retry-max-time` does not change, and what each
@@ -349,11 +348,8 @@ DEAD_ADDRESS="127.0.0.1:1"
 # floor is one that stopped driving the real ladder, and the ceiling's 23 s covers a runner slow
 # between the attempts rather than a further attempt, which would add a whole 60 s bound and is
 # meant to be refused.
-# The bound was 60 s before dispatch://INFRA-1545 raised it to meet R1's floor, where the
-# back-off was 63 s and the worst, by that same derivation, 60 + 32 + 60 = 152 s rather than
-# the 120 s an earlier version of this comment gave; the figures below are of the 120 s ladder
-# this repository fetched under before round 26 of that issue raised it to 300 s, and are kept
-# as the readings they are rather than restated as this bound's.
+# The figures below were read at earlier ladder bounds, 60 s and then 120 s, and are kept as the
+# readings they are rather than restated as this bound's.
 # Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
 # nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
 # that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
@@ -924,8 +920,6 @@ stage() {
     done <<<"$names"
     rm -f "$file"
   done
-  # The script is named without its path: check-download-retry.sh reads a path a body writes as a
-  # call of that script, even inside a message (dispatch://INFRA-1545, round 36).
   [ -z "$failures" ] ||
     die "no correct bytes for$failures, so the origin cannot stand in for their source; the copy of every ghcr-mirror row is filled by mirror-ci-tools.sh in the ci-images job this job needs"
   note "the payload the origin serves is $payload"
@@ -1161,9 +1155,8 @@ shorten_ladder() {
 # It goes through $GITHUB_ENV rather than a step `env:` map because GitHub refuses a map that
 # holds two spellings of one name, and the workflow would then not start at all.
 # Off a runner there is no $GITHUB_ENV, and the lines are printed and written nowhere.
-# Each line is written with its name spelled out, so .github/scripts/check-download-retry.sh reads
-# every variable this hands the later steps: it refuses a write into $GITHUB_ENV whose lines it
-# cannot read as literal text (dispatch://INFRA-1545, round 42).
+# Each line is written with its name spelled out, so every variable this hands the later steps
+# reads off this function as literal text.
 fault_env() {
   local proxy=$1
   if [ -n "${GITHUB_ENV:-}" ]; then

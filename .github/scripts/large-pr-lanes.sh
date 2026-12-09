@@ -77,8 +77,8 @@
 #          job's env and the step's: the limits gh-read.sh's wait for each call stays within.
 #
 # Every gh call here, read or write, is retry_fetch's ladder (.github/scripts/ci-retry.sh, the one
-# retry every download and every API call of this repository's CI makes: dispatch://INFRA-1545, R1
-# and R2) run through gh-read.sh's gh_wait_reset: five attempts, each bounded at 30 s, the bound
+# retry every download and every API call of this repository's CI makes) run through
+# gh-read.sh's gh_wait_reset: five attempts, each bounded at 30 s, the bound
 # the Retries note of .github/ci-budgets.md gives a `gh` read of the API, with sleeps of 10, 20,
 # 40 and 80 s between them, 5 x (30 + 5) + 150 = 325 s a call at most. gh_wait_reset waits out a spent
 # API budget only when the wait and one more ladder fit within those two limits, and fails by

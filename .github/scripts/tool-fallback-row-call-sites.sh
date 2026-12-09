@@ -17,10 +17,8 @@ set -euo pipefail
 
 # This script downloads nothing itself: `ci_tools_rows`, `ci_tools_digest` and `ci_tools_field`
 # read .github/ci-tools.yaml off this checkout, and the two greps read this tree. The grep of the
-# rig's path is written outside the row loop, which is also one walk of those trees instead of one
-# per row: written inside it, .github/scripts/check-download-retry.sh read it as a run of that
-# script once per pass of a loop whose passes it cannot count, and could put no figure on the step
-# at all.
+# rig's path is written outside the row loop, which is one walk of those trees instead of one
+# per row.
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
 rows=$(ci_tools_rows)

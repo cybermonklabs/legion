@@ -225,7 +225,7 @@ fi
 # copy").
 # The request rides the one ladder .github/scripts/ci-tools.sh holds, at 30 s an attempt, so a
 # flap of the package costs a retry here as it costs one in an install, and this file writes no
-# second copy of that ladder (dispatch://INFRA-1545, R2). That helper reads the status rather
+# second copy of that ladder. That helper reads the status rather
 # than failing on it, which is what this function is for: the 404 that says the package holds
 # no such blob is this run's answer and not its error. A row's own `max_time` bounds the
 # transfers of its bytes below, which is what that field is about.

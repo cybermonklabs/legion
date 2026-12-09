@@ -737,8 +737,8 @@ check "while gh's own words reach the log" \
   "$(contains "$out" '^could not resolve host: api.github.com$')"
 
 echo "case: an earlier attempt answered a status and the last attempt did not"
-# The ladder's five attempts need not fail for one reason: during the 2026-11-08 incident the
-# jobs API answered 502 and GitHub's hosts were also refusing connections, and a refused
+# The ladder's five attempts need not fail for one reason: the jobs API can answer 502 while
+# GitHub's hosts also refuse connections, and a refused
 # connection prints no status at all. The line reports the attempt that decided the failure,
 # which is the last one, so it must not hand that attempt a status an earlier attempt
 # answered: a reader sent to GitHub's API health by a 502 that did not decide the failure is
@@ -843,9 +843,7 @@ check "while the four that did stop at it are named, each with its own attempt n
 echo "case: the first four attempts answered a status and the bound ended the fifth"
 # The reverse, and a shape the bound exists for rather than one this lane has measured: the
 # jobs API answering 502 while a later attempt is left hanging until the bound ends it. The
-# 2026-11-08 incident was not that shape - the three attempts of the ladder this read had that
-# day failed on 502s in 17, 19 and 18 seconds, which the script's own comment reads as answered
-# rather than left hanging. The attempt the bound ended is the one that decided the failure, so
+# attempt the bound ended is the one that decided the failure, so
 # the line must not hand it the status the earlier four were answered, and must still say what
 # those four did, since they did something else.
 fixture 5 "HTTP 502"

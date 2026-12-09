@@ -34,7 +34,7 @@
 # the next attempt at the byte the last one reached (curl's --range), on a new connection.
 #
 # Both of its reads go through retry_fetch, .github/scripts/ci-retry.sh, the one retry every
-# download of this repository's CI goes through (dispatch://INFRA-1545, R2): the read of the
+# download of this repository's CI goes through: the read of the
 # run's artifact list, and the attempts at the zip. So the zip is read in at most five attempts,
 # with the helper's waits of 10, 20, 40 and 80 s between them. Each attempt is one run of the
 # `bash -c` text below, which holds one curl and no loop.
@@ -52,7 +52,7 @@
 # 33, or more bytes on disk than the artifact's size) and an attempt whose resumed zip fails the
 # digest delete the zip, so the next attempt starts again from byte 0.
 #
-# AN ANSWER NO RETRY CHANGES ends a read at the attempt that got it (dispatch://INFRA-1545, R1):
+# AN ANSWER NO RETRY CHANGES ends a read at the attempt that got it:
 # each read sets its own CI_RETRY_PERMANENT_ERROR, in place of retry_fetch's default. The list's
 # is curl -f's 401, 404 or 410. Its 403, which GitHub's REST API also answers a rate limit with,
 # is read by the list's own attempt, which writes the file CI_RETRY_PERMANENT_ANSWER names.

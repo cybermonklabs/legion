@@ -232,7 +232,7 @@ if [ -z "$nats_bin" ]; then
     # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
     # go refuses.
     # `go install module@version` reads no go.work, so no workspace download covers this: it is
-    # its own download site and retries like one (dispatch://INFRA-1545).
+    # its own download site and retries like one.
     # shellcheck source=.github/scripts/ci-retry.sh
     . "$root/.github/scripts/ci-retry.sh"
     nats_goroot=$(go env GOROOT) &&

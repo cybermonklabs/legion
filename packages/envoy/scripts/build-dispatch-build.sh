@@ -141,8 +141,7 @@ readonly src=$out/src
 # the Retries note of .github/ci-budgets.md): the install, and the Go modules and toolchain the
 # server's build loads, each at its kind's bound. The commit's own tree may predate the helper, so
 # it is sourced from this tree, which runs the script. The build after them fetches nothing.
-# check-download-retry.sh reads no script outside .github/scripts, so these two are priced by
-# hand on the step that runs this script (ci.yaml's dispatch-two-builds, dispatch://INFRA-1545).
+# These two are priced on the step that runs this script (ci.yaml's dispatch-two-builds).
 # shellcheck source=../../../.github/scripts/ci-retry.sh
 . "$root/.github/scripts/ci-retry.sh"
 

@@ -197,8 +197,8 @@ check "a server error on a release exits 2" "$(is "$status" 2)"
 check "names the release it could not read" \
   "$(contains "$out" '^::error::UNKNOWN: GitHub did not answer for the release of legion-v9.0.0 (gh: Server Error (HTTP 500))')"
 # A gateway's 504 whose body message says `(HTTP 404)`: gh 2.98.0 prints the body's message and
-# then the status, `gh: upstream said (HTTP 404) (HTTP 504)` (driven against a local server in an
-# issue pod, dispatch://INFRA-1545, round 52). That is a read that got no answer, not GitHub's
+# then the status, `gh: upstream said (HTTP 404) (HTTP 504)` (driven against a local server).
+# That is a read that got no answer, not GitHub's
 # answer that the release does not exist: it is retried and then UNKNOWN, and never read as a
 # 404 that skips legion-v9.0.0 and takes the next release, legion-v9.1.0, as the cutoff.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -216,7 +216,7 @@ check "a 504 whose message says (HTTP 404) takes no later release as the cutoff"
 # A 504 whose message holds a newline, so that a whole line of gh's error is a 404's: gh 2.98.0
 # printed `gh: upstream said (HTTP 404)` then `retry later (HTTP 504)` for one, and `gh: upstream`,
 # `gh: Not Found (HTTP 404)`, `retry later (HTTP 504)` for one whose message carries a whole fake
-# 404 line (driven against a local server, dispatch://INFRA-1545, round 53). No text a server can
+# 404 line (driven against a local server). No text a server can
 # echo decides the outcome: each is retried and then UNKNOWN.
 for answer in 'HTTP 504 with a 404 line' 'HTTP 504 with a fake 404 line'; do
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -235,7 +235,7 @@ for answer in 'HTTP 504 with a 404 line' 'HTTP 504 with a fake 404 line'; do
   check "$answer: takes no later release as the cutoff" "$(is "$(contains "$out" 'active since legion-v9\.1\.0')" false)"
 done
 # A read gh answers with exit 0 and a status that is no 200: gh 2.98.0 exited 0 for a local
-# server's 204, printing `HTTP/1.1 204 No Content` first (dispatch://INFRA-1545, round 53). That
+# server's 204, printing `HTTP/1.1 204 No Content` first. That
 # is no release body to read and no 404 to skip, so it is UNKNOWN, naming the status line it got.
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 marker_on_main

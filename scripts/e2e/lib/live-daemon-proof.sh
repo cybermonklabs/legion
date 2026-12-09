@@ -207,8 +207,7 @@ require_nats_server() {
     # go refuses.
     local goroot
     # `go install module@version` reads no go.work, so the job's workspace `go mod download`
-    # covers nothing of this: it is its own download site and retries like one
-    # (dispatch://INFRA-1545, review round 18).
+    # covers nothing of this: it is its own download site and retries like one.
     # shellcheck source=.github/scripts/ci-retry.sh
     . "$root/.github/scripts/ci-retry.sh"
     goroot=$(go env GOROOT) || fail "go env GOROOT failed"

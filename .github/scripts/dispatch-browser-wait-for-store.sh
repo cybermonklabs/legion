@@ -23,10 +23,8 @@
 set -eu
 
 # Every address here is written out at its call rather than held in a variable. This is a
-# readiness poll of a process the step before this one started and no download, which is what
-# .github/scripts/check-download-retry.sh's first scoping says; that check tells the two apart by
-# the loopback address in the word it reads, so a `"$store/readiness"` hides the host and the poll
-# reads as an unretried fetch and as a loop around one.
+# readiness poll of a process the step before this one started and no download, and the loopback
+# address at each call shows it.
 # s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
 s3() {
   seconds=$1 what=$2

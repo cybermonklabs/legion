@@ -29,13 +29,12 @@
 # a body's text can start a line of its own. GitHub's runner reads a step's output a line at a
 # time, ends a line at a lone carriage return as at a newline, and reads a line that starts with
 # `::` as a workflow command: npm's line for a 504 whose body's `error` field is "upstream timed
-# out\r::warning::x" would give the log a `::warning::x` line, a warning the registry wrote
-# (dispatch://INFRA-1545, round 54).
+# out\r::warning::x" would give the log a `::warning::x` line, a warning the registry wrote.
 #
 # The code is read from the JSON error object npm prints on standard output with --json, its
 # `error.code`, and it counts only when npm fails. npm sets it from the registry's HTTP status
 # (E404 for a 404, E504 for a 504) or from its own failure (FETCH_ERROR for a timeout): measured
-# with npm 11.19.1 against a local registry and the real one (dispatch://INFRA-1545, round 52).
+# with npm 11.19.1 against a local registry and the real one.
 # So no text in a registry's error body decides the code. npm appends a body's `error` field to
 # its message, copies that message into the JSON `summary`, and writes each line of it on
 # standard error as an `npm error ` line of its own: a 504 whose body holds a newline and then

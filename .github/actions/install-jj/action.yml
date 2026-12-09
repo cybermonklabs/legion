@@ -75,8 +75,7 @@ runs:
         esac
         # mise fetches the jj release asset here, so this is a download and retries like one:
         # .github/scripts/ci-retry.sh makes five attempts, the last starting 150 s after the
-        # first, each under `timeout` (dispatch://INFRA-1545, R1 and R2 — one retry rule, and
-        # this action writes no loop of its own).
+        # first, each under `timeout`; this action writes no loop of its own.
         #
         # The ladder stands in front of the second source rather than being replaced by it,
         # because the two answer different faults. The second source answers an outage of the
@@ -95,7 +94,7 @@ runs:
         # What the retry holds is `mise install`, not the `mise x` below: `mise x` only warns
         # when it cannot resolve the tool and then runs whatever binary of that name is already
         # on PATH, so a retry around it waits for a failure that never comes, and `mise install`
-        # is the half that fails (exit 1, dispatch://INFRA-1545). The `mise x` below reads the
+        # is the half that fails (exit 1). The `mise x` below reads the
         # path of what the install put on disk — a local lookup, not a fetch, which is why it is
         # bare — and it stays a lookup rather than a `mise where` because whether the binary
         # sits at the install's root or under its `bin/` differs by backend.
@@ -123,7 +122,5 @@ runs:
         fi
         echo "$jj_tool: $HOME/.local/bin/jj"
         # `jj` is ~/.local/bin/jj: the 'Install mise' step above appends $HOME/.local/bin to
-        # $GITHUB_PATH, which GitHub prepends to PATH for every later step, this one included. A
-        # bare name keeps check-download-retry.sh from reading this run as one of a file whose
-        # source a command printed (dispatch://INFRA-1545, round 37).
+        # $GITHUB_PATH, which GitHub prepends to PATH for every later step, this one included.
         jj --version

@@ -71,8 +71,8 @@ const (
 // `go install module@version` builds from that module's own go.mod and reads no go.work, so no
 // workspace download covers it and each install is a download site of its own. A CI job fills
 // this directory in a step that fetches through the one retry helper, which keeps that retry in
-// one place rather than putting a second copy of the floor in Go (dispatch://INFRA-1545, review
-// round 18). Unset, as on a developer's machine, each tool installs here as before.
+// one place rather than putting a second copy of the floor in Go. Unset, as on a developer's
+// machine, each tool installs here as before.
 const liveToolDirEnv = "LEGION_LIVE_TOOL_DIR"
 
 // installTool returns the path of binary, from the directory liveToolDirEnv names where that

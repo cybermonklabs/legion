@@ -143,9 +143,10 @@
 #                                         no credential: <url> into <file>, under the retry
 #                                         ladder and the bounds every source is read with, and
 #                                         following redirects: a transient fault retried at
-#                                         R1's floor, an answer no retry changes (a 404, a 403)
-#                                         one request, and a persistent 5xx a failure, each
-#                                         failure exit 22 with <file> removed (the block above
+#                                         the five-attempt floor, an answer no retry changes
+#                                         (a 404, a 403) one request, and a persistent 5xx a
+#                                         failure, each failure exit 22 with <file> removed
+#                                         (the block above
 #                                         the function). .github/scripts/mirror-ci-tools.sh
 #                                         fetches the asset it pushes with it, so the copy is
 #                                         filled with the same ladder an install reads it under.
@@ -776,8 +777,8 @@ ci_tools__tempfile() {
 # the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
 # reads them under. A request that carries one goes through ci_tools__curl_held below, this same
 # ladder less `-L`.
-# THE RULE (dispatch://INFRA-1545, R1; cybermonklabs/legion#7157's shape, dispatch://INFRA-7846):
-# a transient fault is retried at R1's floor, an answer no retry changes is one request, and a
+# THE RULE: a transient fault is retried at the floor of at least five attempts, the last starting
+# at least 120 s after the first; an answer no retry changes is one request; and a
 # persistent 5xx still fails the fetch. No `--fail`: under `--fail --retry-all-errors` curl
 # repeats a 404 or a 403 as it repeats a drop, eight requests for an answer that cannot change.
 # Without it, `--retry 7 --retry-all-errors` makes curl try again after a drop, a timeout, a 408,
@@ -817,13 +818,13 @@ ci_tools__tempfile() {
 # fails fast: it is the mixture of the two. A pure staller spends the whole bound on each
 # attempt, so the timer passes this limit inside the fifth attempt and curl starts none
 # after it — measured against a host that accepts and never
-# answers, at the `max_time: 60` every row carries: at the 120 s this file bounded the ladder
-# with before dispatch://INFRA-1545 raised it, two attempts at 0 s and 61 s, exit 28 at about
-# 121 s, so the last attempt began at 61 s; AT THE 300 s IT WRITES NOW, FIVE ATTEMPTS AT 0 s,
-# 62 s, 124 s, 188 s AND 256 s, EXIT 28 AT ABOUT 315 s. That is what R1's floor asks of a
-# staller - at least five attempts, the last beginning at least 120 s after the first - and the
-# 120 s bound met neither half of it. The gaps widen from 62 s to 64 s and then 68 s because the
-# ladder's own waits ride on top of each stalled attempt once more than two are made. A host that fails at once spends nothing on
+# answers, at the `max_time: 60` every row carries: at a 120 s ladder bound, two attempts at 0 s
+# and 61 s, exit 28 at about 121 s, so the last attempt began at 61 s; AT THE 300 s IT WRITES,
+# FIVE ATTEMPTS AT 0 s, 62 s, 124 s, 188 s AND 256 s, EXIT 28 AT ABOUT 315 s. That is the floor a
+# staller is held to - at least five attempts, the last beginning at least 120 s after the first -
+# and a 120 s bound meets neither half of it. The gaps widen from 62 s to 64 s and then 68 s
+# because the ladder's own waits ride on top of each stalled attempt once more than two are
+# made. A host that fails at once spends nothing on
 # its attempts, so all eight are made and the ladder is its waits alone,
 # 1 + 2 + 4 + 8 + 16 + 32 + 64 = 127 s. The expensive shape is a host that does both: the quick
 # failures carry the timer to just under five minutes, the last wait of 64 s is taken, and the
@@ -837,53 +838,45 @@ ci_tools__tempfile() {
 # request of ci_tools_registry_head, and the uploads .github/scripts/mirror-ci-tools.sh opens
 # and the documents it puts with ci_tools_curl_status — it is 394 s, written as 397 s. Both
 # halves of the 30 s
-# shape were driven on this issue's pod against curl 8.14.1 and a loopback server: answering
+# shape were driven on a Legion pod against curl 8.14.1 and a loopback server: answering
 # seven delayed 503s and then accepting a connection it never answers gives eight requests,
 # the seventh failing at 119 s, the eighth starting 64 s later at 183 s and spending its whole
 # bound, exit 28 at 213 s; refusing every connection instead gives the waits alone, eight
-# requests and exit 7 at 127 s. THAT 30 s DRIVE WAS MADE AT THE 120 s BOUND, so its 213 s is the
-# ceiling that bound gave and is kept here as the shape rather than as this file's figure: the
+# requests and exit 7 at 127 s. THAT 30 s DRIVE WAS MADE AT A 120 s BOUND, so its 213 s is the
+# ceiling that bound gives and is kept here as the shape rather than as this file's figure: the
 # retry after the seventh was made because the timer stood at 119 s when that attempt ended and
 # the next retry was decided, which is what "just under the limit" means at whatever the limit
 # is. At the 300 s this file writes, the same shape ends at 394 s, written as 397 s above.
 #
-# Main's #3470 measured this ladder at the `--retry-max-time 60` this file carried before
-# dispatch://INFRA-1545 raised it: 7 attempts and 63 s against a source that refuses at once,
-# where at 120 the eighth attempt is made and the ladder is 127 s. Its figures are of that
-# bound and are kept here as history rather than as the ladder this file now writes.
-#
 # A failing fetch of a ghcr-mirror row runs four of these — the asset, the pull token, the
 # blob request to the package and the read of the store that request's redirect points at,
-# since the blob request carries the pull token and follows no redirect (ci_tools__fetch_ghcr)
-# — which .github/scripts/check-download-retry.sh's DECLARED_LOOPS entry for this file
-# sums into the one figure rule 8 prices, reading this block for the per-ladder term rather
-# than deriving it again. Every budget comment that holds that sum names it as a
+# since the blob request carries the pull token and follows no redirect (ci_tools__fetch_ghcr).
+# Every budget comment that holds their sum names it as a
 # `ci_tools_fetch` rather than as a ladder, since four ladders are what it buys.
-# Against a source that answers 504 at once, the shape of the 2026-11-08 outage, it costs
+# Against a source that answers 504 at once it costs
 # nothing at all: the timer stands at 63 s when the last retry is decided, which is inside this
-# limit, so the ladder is the eight attempts it would make with no such bound, where at 60 it
-# was seven.
+# limit, so the ladder is the eight attempts it would make with no such bound, where a bound of
+# 60 makes seven.
 #
 # THE FIGURE IS 300, AND WHAT DECIDES IT IS THE STALLING HOST RATHER THAN THE REFUSING ONE,
-# because R1's floor is the ladder itself (dispatch://INFRA-1545): at least five attempts, the
+# because the floor is the ladder itself: at least five attempts, the
 # last starting at least 120 s after the first. curl's rule is that a retry is made only while
 # the timer reset at the first attempt has not reached this limit (curl 8.14.1), and against a
 # host that spends every attempt's whole bound the timer is the attempts themselves.
 # At 60 the ladder ends with one attempt. At 120 it makes two, at 0 s and 61 s, so it meets
 # NEITHER half of the floor. At 180 it makes three, the last at 123 s, which clears the time
 # half and not the count. At 300 it makes five, at 0, 62, 124, 188 and 256 s, which is both
-# halves, and that is why this file writes 300 and .github/scripts/check-download-retry.sh
-# refuses a smaller one with that figure.
+# halves, and that is why this file writes 300.
 # Against a host that REFUSES at once the ladder is its waits alone and every bound above 63 s
 # gives the same eight attempts in about 127 s — measured against a refused port on curl 8.14.1
 # at 128.1 s — which is why that shape decides nothing here.
 #
-# Two figures above are this issue's tester's, and both were measured at `--retry-max-time 60`:
+# Two figures above were measured at `--retry-max-time 60`:
 # a source that answers 504 at once cost 7 attempts in 126 s with the bound and 8 attempts in
 # 127 s without it, and a host that hangs cost 124 s with the bound where the ladder without it
 # costs about ten minutes. Neither is restated here as a measurement of this value; what 300
 # makes of each shape is the derivation above, and the five attempts at 0, 62, 124, 188 and
-# 256 s are this issue's own measurement of it, made twice on curl 8.14.1 and read again in
+# 256 s were measured twice on curl 8.14.1 and read again in
 # run 43202546798's job 131129681795, where each `ci_tools_curl` ladder made five.
 #
 # THE ATTEMPT LOG. Where CI_RETRY_ATTEMPT_LOG names a file, each attempt this curl makes appends
@@ -1005,7 +998,7 @@ ci_tools_curl() {
 # the package's, and is only as safe as the curl a runner has.
 # The ladder is ci_tools_curl's to the word, `--retry-max-time 300` included, so a request that
 # carries a credential rides out the flap a request that carries none rides out, and the block
-# above that function is what one of these ladders costs too (dispatch://INFRA-1545, R1 and R2).
+# above that function is what one of these ladders costs too.
 # It writes `<status> <redirect address>` on standard output, the address empty where the answer
 # is no redirect. Any other status than a 2xx or a 3xx removes <file> and returns 22, as
 # ci_tools_curl's rule says, so exit 0 is a 2xx or a 3xx, and a 3xx is one answer, which no
@@ -1032,7 +1025,7 @@ ci_tools__curl_held() {
 # redirect followed.
 # It is ci_tools__curl_held above with `/dev/null` for its file and `_ci_tools_judge` set, so the
 # attempts, the waits and the per-attempt bound are the one ladder ci_tools_curl writes and this
-# file holds no second copy of them (dispatch://INFRA-1545, R2). `/dev/null` is the file because
+# file holds no second copy of them. `/dev/null` is the file because
 # what a caller of this reads is the status and not the bytes; the status is the first word of
 # the line that function writes, and this prints it alone.
 #
@@ -1323,7 +1316,7 @@ ci_tools_blob_url() {
 # own status, which no caller reads as a copy, beside a refusal that names it. A request the
 # service did not answer at all reads 000.
 # The first request puts `-q` first, for the reason ci_tools__curl_held gives.
-# Each request rides the one ladder (dispatch://INFRA-1545, R2) in the judge's form
+# Each request rides the one ladder in the judge's form
 # ci_tools_curl_status uses, so the 404 of a blob the package lacks is an answer and not a
 # failure: the first is ci_tools__curl_held's and the store's read is ci_tools_curl's. The `-D`
 # file holds the headers of every attempt

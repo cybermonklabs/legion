@@ -226,8 +226,8 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # own: 120 s for the index read, a few megabytes from the Debian mirror, and 300 s for the package
 # set, the bounds this RUN sets for a set this small. The index read carries
 # `-o APT::Update::Error-Mode=any`, which makes a failed index read fail the command instead of
-# warning and exiting 0: without it the retry has nothing to retry
-# (.github/scripts/check-download-retry.sh's rule 5). groupadd, useradd, mkdir and chown fetch
+# warning and exiting 0: without it the retry has nothing to retry. groupadd, useradd, mkdir and
+# chown fetch
 # nothing and stay bare.
 RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \

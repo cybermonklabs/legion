@@ -57,7 +57,7 @@ tool="$tool_dir/go-licenses"
 if [ ! -x "$tool" ]; then
   # `go install module@version` builds from that module's own go.mod and reads no go.work, so no
   # workspace `go mod download` of the calling job covers this fetch: it is its own download site
-  # and retries like one (dispatch://INFRA-1545, review round 18).
+  # and retries like one.
   #
   # Two callers, and only one of them has the helper beside it. From a checkout it is at
   # .github/scripts/ci-retry.sh and this install goes through it. In the images this script is
@@ -66,11 +66,10 @@ if [ ! -x "$tool" ]; then
   # wraps this call in the Dockerfile's own inline retry, which is the one place a copy of that
   # loop is allowed. So the helper is sourced where it exists and the call is bare where the
   # caller retries it. This file is `#!/bin/sh`: no bashism here, since the image's shell is not
-  # bash and a `${BASH_SOURCE[0]}` here died as `bad substitution` inside the image build.
+  # bash and fails a `${BASH_SOURCE[0]}` as `bad substitution`.
   # `env` and not a shell function: ci-retry.sh runs what it is given under `timeout`, which
   # executes a program directly and cannot see a function of this shell - a call that gives it
-  # one exits 127 five times over, which is what the first shape of this fix did in
-  # envoy-go-checks (run 42949700792).
+  # one exits 127 five times over.
   retry_helper=$(dirname -- "$0")/../.github/scripts/ci-retry.sh
   go_licenses_module="github.com/google/go-licenses/v2@$GO_LICENSES_VERSION"
   if [ -r "$retry_helper" ]; then

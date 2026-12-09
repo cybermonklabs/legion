@@ -233,10 +233,9 @@ jobs:
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
       # A save here would land in the run's own ref: a merge group's ref is read by no later run,
-      # and a pull request's only by that pull request, so such entries filled the repository's
-      # cache (25 entries, 12.2 GB on 2026-11-23) and evicted entries other jobs read
-      # (dispatch://INFRA-1545, R4). A run whose release main has not built yet (a release tagged
-      # since the last push to main) builds it below and keeps nothing.
+      # and a pull request's only by that pull request, so such entries would fill the repository's
+      # cache and evict entries other jobs read. A run whose release main has not built yet (a
+      # release tagged since the last push to main) builds it below and keeps nothing.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

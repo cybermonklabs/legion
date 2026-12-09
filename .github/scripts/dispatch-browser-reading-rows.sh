@@ -312,8 +312,7 @@ fi
 # fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
 # before the counts so both readings print, and the step fails on either: each way out below
 # carries its status. Its lines go to standard error, as every workflow command of this script
-# does: the jobs read above runs retry_fetch's stop-commands blocks in this step
-# (dispatch://INFRA-1545, round 54).
+# does: the jobs read above runs retry_fetch's stop-commands blocks in this step.
 mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
 lists=0
 if [ "${#shard_legs[@]}" -gt 0 ]; then

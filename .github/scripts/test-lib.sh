@@ -41,7 +41,7 @@ contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
 # the tokens are literal strings, never patterns, and the tokens may stand anywhere past the prefix
 # in any order. So a row checks where a line is written, such as a refusal's
 # `::error file=<file>,line=<n>::`, and the names that line holds, and never the words around
-# them (dispatch://INFRA-1545, round 70).
+# them.
 names_at() {
   local text=$1 prefix=$2 line rest token
   local -a want=() refuse=()

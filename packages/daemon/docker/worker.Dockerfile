@@ -392,12 +392,13 @@ WORKDIR /repo
 # whose own RUN says why it gets 600 s. `rm -rf` fetches nothing and stays bare.
 # Each `apt-get update` in this file also carries `-o APT::Update::Error-Mode=any`, which makes a
 # failed index read fail the command instead of warning and exiting 0: without it the retry has
-# nothing to retry. .github/scripts/check-download-retry.sh's rule 5 is the whole reason.
+# nothing to retry.
 # THE INLINE retry(), the same text in every network RUN of this file and of
 # packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
 # .github/docker/browser.Dockerfile (.github/scripts/ci-retry.test.sh extracts each copy and
 # drives it): five attempts of the command under `timeout -k 5 <bound>`, the fifth starting 150 s
-# after the first, so a transient fault is retried at R1's floor (dispatch://INFRA-1545) and a
+# after the first, so a transient fault is retried at the floor of at least five attempts, the last
+# at least 120 s after the first, and a
 # persistent one fails the RUN after the fifth. Each attempt gets TERM at its bound, measured from
 # its own start, and KILL five seconds later if TERM did not end the command, the grace
 # .github/scripts/ci-retry.sh's retry_fetch gives, so a command that ignores TERM still ends its
@@ -661,15 +662,14 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
 # attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them, each bounded by `timeout`
 # at 130 s, curl's own 120-second --max-time, for a release archive of a few tens of megabytes,
 # and 10 s more: TERM there, and KILL five seconds later if TERM did not end curl. A 401, 403,
-# 404 or 410 ends the attempts at once, an answer no retry changes
-# (root R1, dispatch://INFRA-1310/spec#b-6bdd4a97-9689-4377-a29a-a0e889a60c1b); every other
+# 404 or 410 ends the attempts at once, an answer no retry changes; every other
 # failure, a 5xx, a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body,
 # so none reaches the file the checksum then reads. The checksum, the
 # unpack and the install are local and stay bare. `mise --version` asks https://mise.jdx.dev/VERSION
 # for a newer release unless its environment names CI: mise's show_latest (src/cli/version.rs at
 # v2026.8.12) returns before that read when ci_info's is_ci() is true, and ci_info 0.14.15 reads any
 # CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable as CI. So CI=true keeps the version
-# print local and the RUN fetches nothing past the curl (dispatch://INFRA-1545, round 68).
+# print local and the RUN fetches nothing past the curl.
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -711,9 +711,8 @@ COPY .omp-pin /omp-pin
 # above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh lays out an
 # extension it installs, a directory gh-stack holding the executable gh-stack, and must print the
 # version its pin names.
-# Each download retries, as every fetch of this file does (go-base's `apk add` among them, and
-# .github/scripts/check-download-retry.sh refuses a fetch by any of its verbs here that does not):
-# five attempts of 300 s each (dispatch://INFRA-1545).
+# Each download retries, as every fetch of this file does (go-base's `apk add` among them): five
+# attempts of 300 s each.
 # gh-stack's binary goes through the same `fetch` and the same bound.
 ARG OMP_SHA256
 ARG JJ_SHA256
@@ -1072,7 +1071,7 @@ COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker
 # checksum check, the unpacking, the links, the go.env edits and the AWS installer — is local and
 # stays bare. Each download's URL is set once and both fetched and named from that one variable, so
 # a fetch that exhausts its attempts names the URL it failed on, and the name cannot drift from
-# what the line fetches (dispatch://INFRA-1865, folded into dispatch://INFRA-1545).
+# what the line fetches.
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -2405,7 +2404,7 @@ WORKDIR /home/legion
 # OMP_SESSION_EXCLUSIVE relies on, which come with 18.18.6-sami.20261118-101239.
 # Its `mise --version` runs on empty cache and data directories, and CI=true keeps it local, for
 # the reason the tools stage's own `mise --version` gives: without it, mise asks mise.jdx.dev for a
-# newer release (dispatch://INFRA-1545, round 68).
+# newer release.
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; gh --version; git --version; codegraph --version; \
     scratch="$(mktemp -d)"; \
@@ -2539,8 +2538,8 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # versions, and stays bare all the same: azure-cli bounds that read at 10 s itself, catches every
 # error of it and exits 0 without it (get_latest_version_from_ame_storage in azure-cli 2.93.0's
 # azure/cli/core/util.py; through that proxy it exited 0 in 2.4 s), so a retry around it would wait
-# for a failure that never comes, which is why .github/scripts/check-download-retry.sh's rule 7
-# refuses one around `mise x`. Every other command here reads the image.
+# for a failure that never comes, as one around `mise x` would. Every other command here reads the
+# image.
 RUN permanent='^Error: Server answered with HTTP (401|403|404|410) when performing the request to '; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \

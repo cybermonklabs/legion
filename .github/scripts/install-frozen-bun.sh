@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run from the repository root. Pass the time limit in seconds for each attempt.
 # The attempts run through retry_fetch (.github/scripts/ci-retry.sh): a transient fault (a 503, a
-# dropped connection, an attempt past its limit) is retried at R1's floor, five attempts, the last
-# starting 150 s after the first, and one that lasts fails after the fifth (dispatch://INFRA-1545,
-# R1). retry_fetch gives each attempt a 5 s kill grace after its limit, so the worst case is
+# dropped connection, an attempt past its limit) is retried, five attempts, the last
+# starting 150 s after the first, and one that lasts fails after the fifth. retry_fetch gives
+# each attempt a 5 s kill grace after its limit, so the worst case is
 # 5 x (<seconds> + 5) + 150 s. An answer no retry changes fails at the
 # attempt that got it: a frozen lockfile that is out of date, a 404, 401 or 403 from the
 # registry, or a tarball that fails its integrity check, each Bun's own line in retry_fetch's

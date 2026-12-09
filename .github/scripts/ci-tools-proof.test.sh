@@ -19,7 +19,7 @@ repeat() {
 # 130374882879 (`tool-fallback`, success, head 9300f28b1c) read 65 records on a runner, and the
 # three that carry the name are the one case that keeps the pinned ladder, at 63 s, 0 s and 1 s
 # (records 18 to 20 of its listing). THOSE 63 s ARE A READING OF THE 60 s LADDER that job ran
-# under. Since dispatch://INFRA-1545 raised `--retry-max-time` to 300 s the same case reads
+# under. At the `--retry-max-time` of 300 s the pinned ladder carries now the same case reads
 # 127 s, and the window it is held to moved with it, so the records below are re-derived from
 # this tree's own listing rather than carried: job 130686006739 (`tool-fallback`, success, head
 # 974a67db6338) reads `github.com: full, curl exit 22, 127s` beside honest ghcr.io fetches of
@@ -134,8 +134,8 @@ check "no refusal speaks beside those two" "$(is "$(error_count "$out")" 2)"
 
 echo "case: a shortened fetch that exited 0 on an answer of 400 or above refuses nothing"
 # The fetch helper hands curl no `--fail`, so curl exits 0 on the 504 the fault proxy answers
-# for a host this job faults, and such a fetch served nothing. These four are the fetches of the
-# faulted local registry that run 47511975272's tool-fallback job read as served the bytes; the
+# for a host this job faults, and such a fetch served nothing. These four are fetches of a
+# faulted local registry, which must not read as served bytes; the
 # 400 beside them holds the rule at 400 itself.
 run_report "$log"$'\n'"$(repeat 4 "seconds=0 decision=shortened host=127.0.0.1 exit=0 answer=504 full-ladder=none")"$'\n'"seconds=0 decision=shortened host=github.com exit=0 answer=400 full-ladder=none"
 check "exits 0" "$(is "$status" 0)"

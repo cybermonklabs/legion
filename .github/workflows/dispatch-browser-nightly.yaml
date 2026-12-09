@@ -179,8 +179,7 @@ jobs:
       # The browser suite's step of this name, at the same bound: the build below, and
       # run-server.sh's own build inside the harness, fetch this module's dependencies
       # themselves on a cache miss, where a go command reaches proxy.golang.org with no retry.
-      # Rule 11 of .github/scripts/check-download-retry.sh requires this step of any job that
-      # compiles Go, and refused this one by name while it was missing.
+      # Every job that compiles Go carries this step before its first build.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Cut to fit: other work 1234 s (run 47430469445) leaves 9 min (floor rule:

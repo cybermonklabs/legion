@@ -90,10 +90,10 @@ jobs:
       # reads its own module cache before it reaches any proxy, so a faulted `go mod download`
       # over a warm cache would download nothing and prove nothing.
 
-      # --- the recovering fault: 504 for 60 s, then the request passes (check #0946ed09) -------
+      # --- the recovering fault: 504 for 60 s, then the request passes -------------------------
 
-      # What a recover site's budget is, what this arm checks, and the rule it was written to
-      # until round 30: .github/ci-budgets.md, "The download-retry job's rig". install-changie,
+      # What a recover site's budget is and what this arm checks: .github/ci-budgets.md, "The
+      # download-retry job's rig". install-changie,
       # install-omp and the Go download each run once per outage of their call's chain, each run
       # faulting its outage's host so that only the retry passes, and checking that the site met
       # it and passed on a retry with an attempt to spare:
@@ -111,9 +111,8 @@ jobs:
           .github/scripts/download-retry-proof.sh probe recover-changie-github
       - id: recover-changie-github
         continue-on-error: true
-        # install-changie's own retry arithmetic, which rule 8 reads from the declaration for
-        # .github/scripts/ci-tools.sh: one `ci_tools_fetch`, four ladders, 1708 s (ci-budgets.md's
-        # Budgets note) -> 29 min. The report below holds the step to far less.
+        # install-changie's own retry arithmetic: one `ci_tools_fetch`, four ladders, 1708 s
+        # (ci-budgets.md's Budgets note) -> 29 min. The report below holds the step to far less.
         # Fits: other work 7251 s (run 47242151038) leaves 159 min.
         timeout-minutes: 29
         uses: ./.github/actions/install-changie
@@ -266,8 +265,8 @@ jobs:
           --outcome ${{ steps.recover-install.outcome }} --attempts 5 --floor 0 --budget 1155
 
       # go mod download, once per outage of its chain, each run faulting it so that only the retry
-      # passes, since `|direct` in GOPROXY falls through to a module's own source after any error
-      # (check #0946ed09): the proxy.golang.org run faults every host in one window from the
+      # passes, since `|direct` in GOPROXY falls through to a module's own source after any error:
+      # the proxy.golang.org run faults every host in one window from the
       # proxy's start, sum.golang.org among them; and the storage.googleapis.com run the zips and
       # packages/envoy's direct sources, a module's direct host first asked a second or so after
       # its zip's 504, so their windows overlap into one outage, and a module whose direct host is
@@ -401,7 +400,7 @@ jobs:
           --what "the run's artifact list (gh api, 5 attempts of 30 s)"
           --outcome ${{ steps.recover-gh.outcome }} --attempts 5 --floor 0 --budget 405
 
-      # --- the stalling fault: the connection is accepted and nothing is sent (check #55bc6685) -
+      # --- the stalling fault: the connection is accepted and nothing is sent -----------------
 
       # Everything the recover half left behind, so the stall half's downloads reach the network
       # again: `go mod download` over a warm module cache, `bun install` over a warm
@@ -604,11 +603,11 @@ jobs:
           --what "the run's artifact list (gh api, 5 attempts of 30 s)"
           --outcome ${{ steps.stall-gh.outcome }} --attempts 5 --floor 150 --budget 405
 
-      # --- the dependency the tree carries, which no fault can reach (check #662bc39b) --------
+      # --- the dependency the tree carries, which no fault can reach --------------------------
 
       # proof-sdk is a tarball beside packages/proof-editor/package.json, so an install fetches it
-      # from no host. Fetched from api.github.com, it was 79 of the 222 failures over the 884
-      # merge-group runs from 2026-11-03 to 2026-11-06. The four GitHub hosts of that route answer
+      # from no host, and from none of the four GitHub hosts of the api.github.com route it would
+      # otherwise come from. Those hosts answer
       # 504 for the whole of this step, and the install does not notice. The caches are emptied
       # first, because an install that reads a warm one proves nothing about what it would fetch.
       - name: Empty Bun's install cache and every node_modules
@@ -740,9 +739,9 @@ jobs:
         id: report-envoy
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 203 + 3175 + 20 + 6 x 150 + 144 = 4442 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its six retried calls' sleeps and failed attempts.
+        # 203 + 3175 + 20 + 6 x 150 + 144 = 4442 s: the build's own 203 s, measured in job 133743044741, its longest ladder's 3175 s, the probe's 20 s, and its six retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 4442 s = 203 + 3175 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 6 x 150 + 144 s (six retried calls' sleeps and failed attempts)"
+          echo "download-retry: budget 4442 s = 203 s (the build, measured in job 133743044741) + 3175 s (its longest ladder) + 20 s (probe) + 6 x 150 + 144 s (six retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report envoy \
             --what "the Envoy image (packages/envoy/docker/Dockerfile)" \
             --outcome ${{ steps.envoy-build.outcome }} --attempts 5 --floor 0 --budget 4442
@@ -770,9 +769,9 @@ jobs:
         id: report-heldport
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 11 + 3175 + 20 + 2 x 150 + 33 = 3539 s: ci-job-envoy-smoke.yaml's figures, the probe's 20 s, and its two retried calls' sleeps and failed attempts.
+        # 11 + 3175 + 20 + 2 x 150 + 33 = 3539 s: the build's own 11 s, measured in job 133743044741, its longest ladder's 3175 s, the probe's 20 s, and its two retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 3539 s = 11 + 3175 s (ci-job-envoy-smoke.yaml) + 20 s (probe) + 2 x 150 + 33 s (two retried calls' sleeps and failed attempts)"
+          echo "download-retry: budget 3539 s = 11 s (the build, measured in job 133743044741) + 3175 s (its longest ladder) + 20 s (probe) + 2 x 150 + 33 s (two retried calls' sleeps and failed attempts)"
           .github/scripts/download-retry-proof.sh report heldport \
             --what "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile)" \
             --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3539

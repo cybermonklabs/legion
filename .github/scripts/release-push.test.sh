@@ -398,8 +398,7 @@ echo "Case 10b: version releases the tag an earlier attempt pushed, else the bum
 # (measured: `npm error code E404` for a package the registry does not have,
 # `npm error code E504` when the registry's host answers 504), on every call, or
 # on the first $NPM_TEST_FAIL_CALLS calls only when that is set. Given --json,
-# it answers as npm 11.19.1 does there (measured in round 53 of
-# dispatch://INFRA-1545): a JSON string on success, and on a failure the
+# it answers as npm 11.19.1 does there (measured): a JSON string on success, and on a failure the
 # object {"error": {"code", "summary", "detail"}} on stdout beside the same
 # human lines on stderr. $NPM_TEST_MODE, when set, picks a registry answer the
 # rows below read on every call instead, each as npm 11.19.1 printed it against
@@ -547,7 +546,7 @@ check "no tag, npm has no such package: one line says so, and npm's own error te
   "$(is "$(contains "$err" '^npm-published-version\.sh: npm has no package @example/pkg (E404), so its published version is 0\.0\.0$')|$(contains "$err" '^npm error')" 'true|false')"
 # A registry that fails for a moment is no answer that the package is missing: a
 # 504 taken as 0.0.0 would stamp a first release 0.0.1 over a package npm carries
-# at a later version (dispatch://INFRA-1545, round 49). The call is retried, and
+# at a later version. The call is retried, and
 # a failure other than E404 that outlasts the retries fails the job by name.
 NPM_TEST_FAIL=E504 NPM_TEST_FAIL_CALLS=1 NPM_TEST_VERSION=2.3.4 version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
 check "no tag, npm 504 once: retries and bumps npm's version" "$(is "$rc $out" "0 $(outputs 2.3.5 pkg-v2.3.5 false)")"
@@ -564,8 +563,8 @@ check "no tag, npm 504 on every attempt: release-push.sh's error names the packa
 check "no tag, npm 504 on every attempt: npm's own error reaches the log" "$(contains "$err" '^npm error code E504$')"
 # A 504 whose message carries the text of an E404. npm appends a registry body's `error` field
 # to its own message, so npm 11.19.1 printed a gateway's 504 with `npm error code E404` at the end
-# of its message line (dispatch://INFRA-1545, round 50), and given --json it writes that message
-# as the `summary` of the error object it prints on stdout (measured in round 53). The helper
+# of its message line, and given --json it writes that message
+# as the `summary` of the error object it prints on stdout (measured). The helper
 # reads that object's `error.code`, which npm sets from the status, and it says E504: a failure
 # that is retried and fails the job, never a 0.0.0. The stub npm's body mode prints that object
 # and npm's two lines, and the stub sleep in $no_sleep returns at once.
@@ -577,8 +576,8 @@ check "no tag, npm 504 whose message says code E404: starts from no 0.0.0" "$(is
 # registry body's `error` field with `npm error `, so npm 11.19.1 printed a gateway's 504 whose
 # body is "upstream timed out\ncode E404" with `npm error code E404` as a whole line after its
 # own `npm error code E504`, and one whose body adds a fake 404 line after it with that whole
-# fake answer (measured in an issue pod against a local registry, dispatch://INFRA-1545, round
-# 53). The registry failed, so neither is a package npm lacks: no text a server can echo decides
+# fake answer (measured against a local registry). The registry failed, so neither is a package
+# npm lacks: no text a server can echo decides
 # the outcome. The stub npm's line and fake modes print what npm printed there, and the stub
 # sleep in $no_sleep returns at once.
 for mode in line fake; do
@@ -592,7 +591,7 @@ done
 # error ` in front of only the lines it ends with a newline: for a body whose `error` field is
 # "upstream timed out\r::warning::injected\nnext line" it wrote `npm error 504 Gateway Timeout -
 # GET <url> - upstream timed out\r::warning::injected` and then `npm error next line` (measured
-# against a local registry, dispatch://INFRA-1545, round 54). GitHub's runner ends a line at a
+# against a local registry). GitHub's runner ends a line at a
 # lone carriage return as at a newline, and reads a line that starts with `::` as a workflow
 # command, so the helper passes npm's standard error on with each carriage return a space, and
 # retry_fetch runs each attempt inside a stop-commands block of its own. Split at CR and LF, no
@@ -613,8 +612,8 @@ check "no tag, npm 504 whose body writes a CR and a workflow command: split at C
 check "no tag, npm 504 whose body writes a CR and a workflow command: npm's line reaches the log, its CR a space" \
   "$(contains "$err" '^npm error 504 Gateway Timeout - GET https://registry\.npmjs\.org/@example%2fpkg - upstream timed out ::warning::injected$')"
 # A 200 that names no version: npm 11.19.1 exits 0 and prints nothing on stdout for a registry
-# 200 whose body is {"error":{"code":"E404"}} (measured in an issue pod against a local
-# registry, dispatch://INFRA-1545, round 53). That is no version, and no failure npm reports: the
+# 200 whose body is {"error":{"code":"E404"}} (measured against a local
+# registry). That is no version, and no failure npm reports: the
 # helper prints nothing on stdout and exits 1, and retry_fetch reads it again, five calls in all,
 # before the job fails by name. The stub npm's empty mode logs each call and prints nothing, and
 # the stub sleep in $no_sleep returns at once.
@@ -1471,17 +1470,16 @@ echo "Case: release.yaml's codex-envoy publish reads npm's E404 from \`npm view 
 # field into the object's `summary` and into its own lines on stderr: npm 11.19.1 against a
 # registry whose 504 carries {"error":"npm error code E404"} writes `npm error code E504` and then
 # `npm error 504 Gateway Timeout - GET <url> - npm error code E404` on stderr, and that message as
-# the summary of an object whose code is E504 (measured in an issue pod, dispatch://INFRA-1545,
-# rounds 52 and 53).
+# the summary of an object whose code is E504 (measured).
 # That is a registry that failed, not a package npm lacks: the step must fail it rather than skip
 # the release with a green step. The step's `run:` is read out of the workflow by name and run
 # under the shell GitHub runs a `run:` with, against a stub npm first on PATH that answers `view
 # <name> name` as $NPM_PUB_TEST says (e404, e504body, or e504line and e504fake, a 504 whose body
 # writes npm's E404 status line, and then a whole fake 404 answer, on lines of their own, as npm
-# 11.19.1 printed them in round 53), on stderr and, given --json, as the object {"error":
+# 11.19.1 printed them), on stderr and, given --json, as the object {"error":
 # {"code", "summary", "detail"}} npm 11.19.1 writes on stdout; with e504cr, a 504 whose body
 # holds a carriage return, a workflow command and a newline, which npm 11.19.1 writes on stderr
-# with the carriage return kept (round 54) and, given --json, in the summary; with nojson, a
+# with the carriage return kept and, given --json, in the summary; with nojson, a
 # failure whose stdout is text that is no JSON at all, as a proxy's page or an npm that died
 # before it wrote its object leaves, and exit 1; with held, a package npm holds, as the JSON
 # string `"@example/codex"` npm prints for it given --json; `view <name>@<version> version` with
@@ -1539,8 +1537,7 @@ run_codex_step e404
 check "npm's E404: the step exits 0 warning that npm has no such package, and publishes nothing" \
   "$(is "$rc|$(contains "$out" '^::warning::npm has no package @example/codex yet')|$(published)" "0|true|0")"
 # A 504 whose message carries an E404's text, or whose body writes npm's E404 status line, or a
-# whole fake 404 answer, on lines of its own: no text a server can echo decides the outcome
-# (dispatch://INFRA-1545, rounds 52 and 53).
+# whole fake 404 answer, on lines of its own: no text a server can echo decides the outcome.
 for mode in e504body e504line e504fake; do
   run_codex_step "$mode"
   check "$mode, a 504 whose body carries an E404's text: the step fails" "$(is "$([ "$rc" -ne 0 ] && echo nonzero)" nonzero)"
@@ -1559,7 +1556,7 @@ check "e504cr, a 504 whose summary holds a CR and a workflow command: one ::erro
     "1|1|::error::reading @example/codex from npm failed: E504: 504 Gateway Timeout - GET https://registry.npmjs.org/@example%2fcodex - upstream timed out ::warning::injected next line")"
 # A failure whose stdout is no JSON: `jq -r '.error.code?'` fails on it, and `|| code=` is what
 # keeps the runner's `bash -e` from ending the step there, so the step reaches its one ::error::
-# line, which names no code, and exits 1 on it (dispatch://INFRA-1545, review round 36).
+# line, which names no code, and exits 1 on it.
 run_codex_step nojson
 check "nojson, npm exits 1 printing no JSON: the step reaches one ::error:: line, naming no code, and exits 1 after it" \
   "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::reading @example/codex from npm failed: no code: ')" "1|1|true")"

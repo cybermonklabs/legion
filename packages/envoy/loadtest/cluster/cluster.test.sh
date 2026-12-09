@@ -3982,7 +3982,7 @@ pass "two starts of one runner job name get directories of their own, a start ne
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   # The tree mirrors the repository's own layout, because render-nats.sh sources the one retry
-  # helper by its path from the repository root (.github/scripts/ci-retry.sh, dispatch://INFRA-1545),
+  # helper by its path from the repository root (.github/scripts/ci-retry.sh),
   # and the helper sources the stop-commands library beside it (.github/scripts/ci-log-guard.sh).
   tree=$tmp/render-tree
   mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The wait the scripts beside this file, and the workflow steps that source it, put in front of a
 # GitHub call made with the run's token: gh_wait_reset. It is no retry ladder. The one ladder of
-# this repository's CI is retry_fetch, in .github/scripts/ci-retry.sh (dispatch://INFRA-1545, R2),
+# this repository's CI is retry_fetch, in .github/scripts/ci-retry.sh,
 # and a call that retries runs that ladder through this wait, in one form:
 #
 #     gh_wait_reset [--stderr <file>] retry_fetch "<what>" <bound> -- gh ...
@@ -45,7 +45,7 @@
 # run it ends on. So a step killed at its key in the middle of a ladder shows none of that
 # ladder's lines.
 #
-# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1): in the composed form, a 401, a 404, a
+# AN ANSWER NO RETRY CHANGES: in the composed form, a 401, a 404, a
 # 410, or a 403 that is no rate limit, by its headers (the two limits below) and by its message,
 # which names no "secondary rate limit" and no "rate limit exceeded", ends the ladder at the
 # attempt that got it and fails naming the status. A refusal on page 1 makes one request; a rate
@@ -153,8 +153,8 @@
 # writes and reads of the earlier approval-time runs, priority-conflicts.sh's label read, fetch
 # and read of the queue's branches, dispatch-worker-image.sh's reads of the runs it waits on, and
 # the steps of ci-caches.yaml and main-bypass-check.yaml, each in the form above; and, with no
-# ladder, dispatch-worker-image.sh's one dispatch, the release calls of release-push.sh, which R2's
-# exception (d) leaves unretried
+# ladder, dispatch-worker-image.sh's one dispatch, the release calls of release-push.sh, which stay
+# unretried
 # in the credentialed publish jobs, and check-daemon-api-contract.sh's reads.
 
 if ! command -v ci_log_block_open > /dev/null 2>&1; then
@@ -471,7 +471,7 @@ _gh_read_gh() {
 # (.github/scripts/ci-retry.sh) reads after a failed attempt and empties before each: one line
 # where GitHub's answer is one no retry changes, and the file emptied otherwise, so the word is
 # the last gh's of the attempt, as the answer is. Such an answer is a 401, a 404 or a 410, or a
-# 403 that is no rate limit (cybermonklabs/legion#7157's rule, dispatch://INFRA-7846): its headers
+# 403 that is no rate limit (cybermonklabs/legion#7157's rule): its headers
 # carry no retry-after and no x-ratelimit-remaining: 0, so _gh_read_refusal would not read it as
 # one, and its answer does not name a rate limit in GitHub's words, "secondary rate limit" or
 # "rate limit exceeded", case aside. GitHub answers a secondary limit with such a 403 and no

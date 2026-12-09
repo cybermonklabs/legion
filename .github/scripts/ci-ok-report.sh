@@ -88,7 +88,7 @@
 # waiting for a read this job cannot make would leave the group with no ci-ok at all until
 # GitHub's 180-minute check timeout took its pull request out of the queue. Every read here, and
 # the post, goes through .github/scripts/ci-retry.sh, the one retry every download and every API
-# call of this repository's CI makes (dispatch://INFRA-1545, R1 and R2): five attempts, each
+# call of this repository's CI makes: five attempts, each
 # bounded at 30 s, the last starting 150 s after the first. Each runs that ladder through
 # gh-read.sh's gh_wait_reset as well, which waits out a spent API budget only when the wait and
 # one more ladder fit within the step's limit and the job's, and fails by name otherwise. A post
@@ -159,10 +159,7 @@ fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
 # group's base, so no group stands in front of it, and when GitHub refuses that read at every
-# attempt, which leaves the post as it was before this read existed. The read is written here
-# rather than in a function of this script: .github/scripts/check-download-retry.sh refuses a
-# script whose own function fetches beside a call of runner-shutdown.sh's runner_shutdown_kills,
-# which it reads as a call through a variable.
+# attempt, which leaves the post as it was before this read existed.
 # selector_failed=true means the selector could not answer which targets the change reaches.
 # Every job started whole, but the run cannot pass.
 selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")
@@ -272,8 +269,7 @@ trap 'rm -rf "$work"' EXIT
 # The run's jobs, read once. The read goes through retry_fetch: five attempts, each bounded at
 # 30 s, the last starting 150 s after the first, run through gh-read.sh's gh_wait_reset as every
 # read here is. No loop or second ladder of the ci-ok scripts' own stands beside it: each would
-# be a copy of that helper, which is what dispatch://INFRA-1545's R2 refuses: one file holds the
-# attempts for all of CI.
+# be a copy of that helper, and one file holds the attempts for all of CI.
 #
 # gh writes into a file rather than into a variable, and the redirection is this shell's own,
 # applied once: the helper buffers each attempt's output and prints the successful attempt's
@@ -283,8 +279,7 @@ trap 'rm -rf "$work"' EXIT
 # 30 s per attempt: this is a JSON read of one REST route, which measured about 3 s over 378
 # observations in the 20 most recent successful ci.yaml push runs on main, so the bound is ten
 # times what the call takes. This read is the dominant adder in the report step's budget, and
-# that is why the bound is the call's own size rather than a round number above it
-# (dispatch://INFRA-1545).
+# that is why the bound is the call's own size rather than a round number above it.
 if gh_wait_reset retry_fetch "the run's job list" 30 -- gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}' > "$work/jobs"; then

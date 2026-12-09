@@ -202,9 +202,7 @@ jobs:
 YAML
   # The fourth shape: the download-retry-images job pulls every base image of the three
   # Dockerfiles by reading the file it wrote from their FROM lines, which is the `image` entry of
-  # IMAGE_FROM for that job's own file, .github/workflows/ci-job-download-retry.yaml
-  # (dispatch://INFRA-1545; main's #2945 moved every job's steps into a file of its own, and the
-  # merge of main's #3675 put this job beside download-retry in that job's file).
+  # IMAGE_FROM for that job's own file, .github/workflows/ci-job-download-retry.yaml.
   cat > "$root/.github/workflows/ci-job-download-retry.yaml" <<YAML
 name: CI job download-retry
 on: [workflow_call]

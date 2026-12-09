@@ -85,7 +85,7 @@ fi
 
 # Every registry read below that has to succeed goes through .github/scripts/ci-retry.sh: five
 # attempts, the last starting 150 s after the first, each under `timeout`. A 5xx from a registry
-# reddens the ci-images job and says nothing about the rows (dispatch://INFRA-1545, R1).
+# reddens the ci-images job and says nothing about the rows.
 # shellcheck source=.github/scripts/ci-retry.sh
 . .github/scripts/ci-retry.sh
 
@@ -224,10 +224,10 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   # (.github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy). Each image copy step is priced at a cold fill of
   # its part's rows (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy").
   # The copy reads the upstream under retry_fetch's default pattern, so its manifest unknown,
-  # denied or unauthorized is one attempt (dispatch://INFRA-1545, R1).
+  # denied or unauthorized is one attempt.
   retry_fetch "the copy of $source" 300 -- crane copy "$source" "$registry:$tag"
-  # The read-back follows this step's own write, so its not found is tried again, as
-  # cybermonklabs/legion#7157's R1 lets such a read (dispatch://INFRA-7846); crane's denied and
+  # The read-back follows this step's own write, so its not found can be that write not yet
+  # visible and is tried again; crane's denied and
   # unauthorized are still one attempt (.github/scripts/testdata/permanent-answers/'s
   # crane-manifest-badlogin.permanent.stderr and crane-config-no-package.permanent.stderr).
   have=$(CI_RETRY_PERMANENT_ERROR='^Error: .*: (DENIED|UNAUTHORIZED): ' \

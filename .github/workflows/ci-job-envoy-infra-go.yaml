@@ -127,9 +127,9 @@ jobs:
       # `go install module@version`, which builds from each module's own go.mod and reads no
       # go.work, so the workspace download above covers none of it: four download sites inside a
       # `go test`. They come down here instead, through the one helper, and the test takes them
-      # from LEGION_LIVE_TOOL_DIR rather than installing its own (dispatch://INFRA-1545).
-      # One call per tool and no loop, because a loop's passes are what this repository's
-      # download check cannot count, and a figure nobody can read is a budget nobody can check.
+      # from LEGION_LIVE_TOOL_DIR rather than installing its own.
+      # One call per tool and no loop, so a reader counts the step's calls off its text: a figure
+      # nobody can read is a budget nobody can check.
       - name: Download the tools envoy-infra's live tests run
         # Its own retry arithmetic: four installs, each 5 x (180 + 5) + 150 = 1075 s, so 4300 s
         # -> 72 min.

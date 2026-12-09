@@ -4,7 +4,7 @@
 # and `browser-apt` runs in the second, Envoy's and held-port's alpinelinux.org runs as one matrix
 # in the third, and the worker image's runs as one matrix in the fourth): it starts
 # .github/scripts/ci-fault-proxy.py in front of one step, reads the proxy's log after that step,
-# and prints and checks what the retry did (dispatch://INFRA-1545, T7). Five verbs:
+# and prints and checks what the retry did. Five verbs:
 #
 #   start <name> --mode <recover|stall> [--hosts <csv>] [--recover-after <s>] [--per-host-window]
 #         [--coalesce-outage-gap <s>] [--bind <address>] [--attempt-log]
@@ -50,8 +50,7 @@
 #       with <name>'s proxy passed in as the build's http_proxy and https_proxy build arguments,
 #       and `none` for a build that gets no proxy. Each inline retry() of the four Dockerfiles
 #       prints `retry: <what>: attempt <k> of 5 failed` on stderr for each attempt that fails
-#       (.github/scripts/check-download-retry.sh's CANONICAL, the one text the gate's rule 3 holds
-#       every definition to), and those lines are what `report` reads. BuildKit's plain progress
+#       and those lines are what `report` reads. BuildKit's plain progress
 #       goes to the job log and to $state_dir/<name>.build.log both, and the verb ends with
 #       docker's own exit status.
 #       The build is here, in a script, rather than in the job's `run:` because
@@ -221,9 +220,8 @@ state_file() {
 # name=value lines and `probe` appends two, its probe_pair in single quotes, which are taken off
 # here, so each variable holds what running the file as shell text gave it; a later line of a key
 # wins, as it did then. A key the caller does not name, and a line of any other key, is passed
-# over. The file is read rather than sourced because .github/scripts/check-download-retry.sh
-# refuses a `.` or a `source` of any file but one of the tree, which a file written as the job
-# runs is not (dispatch://INFRA-1545, round 42).
+# over. The file is read rather than sourced: it is written as the job runs and is no file of the
+# tree, and a read as data runs none of its text.
 state_read() {
   local file=$1 key value
   shift
@@ -364,8 +362,7 @@ start() {
 # the site's `env:` carries and nothing else, so whatever would carry the site past the fault
 # carries this request past it too. Printed as `<status> <seconds>`, with a status of 000 where
 # nothing answered at all. Its failure is the reading rather than a fault, so its error is
-# silenced and its status consumed: the shape check-download-retry.sh reads as a probe, which is
-# what keeps a reading of the fault out of every budget that runs this script.
+# silenced and its status consumed.
 through_proxy() {
   local proxy=$1 url=$2 reading
   reading=$(http_proxy="$proxy" https_proxy="$proxy" curl -sS --max-time "$PROBE_BOUND" \
@@ -528,7 +525,7 @@ report() {
   local mode log pid started probe_pair probe_lines attempt_log="" coalesce_gap=""
   state_read "$file" mode log pid started probe_pair probe_lines attempt_log coalesce_gap
   [ -n "${probe_pair:-}" ] ||
-    die "report: no probe ran before $name's site, so this result would carry no reading of its own. Every fault drive records the pair a probe read through the proxy before the site (dispatch://INFRA-1545, the Verification document's proxy clauses): run \`download-retry-proof.sh probe $name\` in the step that starts the proxy."
+    die "report: no probe ran before $name's site, so this result would carry no reading of its own. Every fault drive records the pair a probe read through the proxy before the site: run \`download-retry-proof.sh probe $name\` in the step that starts the proxy."
   # The build's log, which `build` writes for this name; a site's step builds nothing, so it has
   # none and the attempt lines are not read at all.
   if [ -z "$build_log" ] && [ -f "$state_dir/$name.build.log" ]; then
@@ -948,9 +945,9 @@ build() {
     #
     # no_proxy carries the hosts of the worker image's TLS trust probe, which is no download:
     # `legion probe-image` offers each client a revoked chain and a control and reads which it
-    # refuses. Through the proxy, Chromium answered ERR_PROXY_CONNECTION_FAILED for all three,
-    # the control among them, so the probe could tell nothing and the build failed at a step
-    # this fault has no business reaching (run 42380686327, job 128427571683). Those hosts go
+    # refuses. Through the proxy, Chromium answers ERR_PROXY_CONNECTION_FAILED for all three,
+    # the control among them, so the probe can tell nothing and the build fails at a step this
+    # fault has no business reaching. Those hosts go
     # direct, which leaves the fault over the downloads alone, which is what it is for.
     args+=(--build-arg "http_proxy=$proxy" --build-arg "https_proxy=$proxy" \
       --build-arg "no_proxy=$TRUST_PROBE_HOSTS" --build-arg "NO_PROXY=$TRUST_PROBE_HOSTS")
@@ -965,8 +962,8 @@ build() {
   # docker's own exit status as this build's.
   # The output: nothing reads a faulted build's image. `report` reads its log, and docker's exit
   # status says whether it reached its last stage, so it exports nothing (type=cacheonly). That
-  # leaves out the export into the runner's daemon, the step in which the worker arms lost their
-  # runners (dispatch://INFRA-1545/comment/48c9297b-6f80-4aa9-b31c-3c7b1009cb91). The `none`
+  # leaves out the export into the runner's daemon, a step in which a worker arm's runner can be
+  # lost. The `none`
   # build is the smoke image that the held-port builds take as their BASE, which BuildKit reads
   # from the runner's daemon, so it alone is loaded there and tagged. Nothing is pushed and no
   # registry is logged in to.

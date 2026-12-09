@@ -52,9 +52,8 @@ trap cleanup EXIT
 
 # The origin: one file, served on a loopback port the kernel picks. The port is written to a
 # file rather than read out of what the server logs, as the proxy's own --port-file is: the
-# banner `python3 -m http.server` prints reached its log only when the server exited on the
-# runner, so this harness waited ten seconds and then said the origin reported no port (run
-# 42353947192 of this repository, the `test` job, whose origin log was empty). A port written
+# banner `python3 -m http.server` prints is buffered, and can reach its log only when the server
+# exits, which leaves this harness with no port to read. A port written
 # by the process that bound it cannot be buffered away and cannot be taken by a second process
 # between the choice and the bind.
 mkdir "$work/origin"
@@ -551,7 +550,7 @@ echo "case: the proxy itself answers a name whose first address takes no connect
 # keep the port the kernel gave them.
 # curl's --max-time 5 is the bound: the
 # proxy's own connect answers in about the 0.25 s stagger, and one that waits for the dead address
-# fails here at 5 s rather than at 30 (dispatch://INFRA-1545, round 72).
+# fails here at 5 s rather than at 30.
 cat > "$work/two-addresses.py" <<'TWO'
 import importlib.util, socket, sys
 

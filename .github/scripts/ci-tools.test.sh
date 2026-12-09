@@ -20,8 +20,8 @@
 # before its `primary_member` is taken out, and
 # ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
 # runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
-# parse fails here rather than in a job. Its last cases count requests (dispatch://INFRA-1545,
-# R1): a 404 or a 403 is one request, a file of another sha256 one download, a 503 or a reset is
+# parse fails here rather than in a job. Its last cases count requests:
+# a 404 or a 403 is one request, a file of another sha256 one download, a 503 or a reset is
 # retried and a 503 that lasts still fails, a 501 is asked again after retry_fetch's waits, and
 # .github/actions/install-zsh's run text holds its packages to the same rule.
 #
@@ -47,8 +47,8 @@
 #
 # THE CURL ON THESE CASES' PATH: the helper pins `--retry 7 --retry-all-errors` with
 # `--retry-max-time 300`, so each case where a source refuses would sleep the whole of curl's
-# ladder - 127 s of waits, which is what reaching this repository's 120 s floor costs
-# (dispatch://INFRA-1545, R1) - before curl gave up. The cases put a curl of their own first on PATH, a two-line script that runs the
+# ladder - 127 s of waits, which is what reaching this repository's 120 s floor costs - before
+# curl gave up. The cases put a curl of their own first on PATH, a two-line script that runs the
 # real curl with `--retry-max-time 1` appended after the helper's own arguments, which curl reads
 # as the last word on that option. It bounds the sleep and changes nothing else. A .curlrc cannot
 # do it, because curl reads its configuration file before the command line and the helper's own
@@ -701,10 +701,10 @@ recorded_ladder() {
 # pinned_ladder <max_time>: the eleven words ci_tools_curl pins before the file it writes, with
 # that row's own bound in place.
 pinned_ladder() {
-  # `--retry-max-time 300`, and the figure is measured rather than chosen: R1's floor of
-  # dispatch://INFRA-1545 is the ladder itself - at least five attempts with the last starting at
+  # `--retry-max-time 300`, and the figure is measured rather than chosen: the floor is the
+  # ladder itself - at least five attempts with the last starting at
   # least 120 s after the first - and against a host that ACCEPTS AND NEVER ANSWERS the bound is
-  # what decides how many attempts are made at all. Driven on this issue's pod against curl
+  # what decides how many attempts are made at all. Driven on a Legion pod against curl
   # 8.14.1 and a loopback server, at the `max_time: 60` every row carries: at 120 s two attempts,
   # at 0 s and 61 s, exit 28 at about 121 s, so NEITHER half of the floor was met; at 180 s three,
   # the last at 123 s, which meets the time half alone; at 300 s FIVE, at 0 s, 62 s, 124 s, 188 s
@@ -1772,11 +1772,11 @@ for arch in x86_64 aarch64; do
     "$(is "$(printf '%s\n' "${parts[@]}")" "$whole_arch")"
 done
 
-# AN ANSWER NO RETRY CHANGES, AND A FAULT THAT IS RETRIED (dispatch://INFRA-1545, R1, check
-# c-permanent-one-attempt). Each case counts the requests its origin logged for the path: a 404
+# AN ANSWER NO RETRY CHANGES, AND A FAULT THAT IS RETRIED. Each case counts the requests its
+# origin logged for the path: a 404
 # or a 403 is one request, a file of another sha256 one download with no second source read, and
 # a 503 or a dropped connection is retried, a 503 that lasts still failing once curl's retries
-# are spent. The cases marked "ported" are cybermonklabs/legion#7157's (dispatch://INFRA-7846)
+# are spent. The cases marked "ported" are cybermonklabs/legion#7157's
 # ci-tools.test.sh cases of the same name, run here against this tree's ladder: its 501 waits
 # are retry_fetch's 10, 20, 40 and 80 s rather than #7157's, and its window is the 300 s above
 # ci_tools_curl. The stand-in curl's `--retry-max-time 1` cuts curl's own ladder to a second, so
@@ -1875,7 +1875,8 @@ check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: a 501 is asked again after retry_fetch's waits (ported)"
 # curl does not repeat a 501 once it holds the whole answer, so ci_tools_curl asks again after
-# 10, 20, 40 and 80 s, five requests at most, the fifth 150 s after the first: R1's floor. `sleep`
+# 10, 20, 40 and 80 s, five requests at most, the fifth 150 s after the first, which meets the
+# floor. `sleep`
 # is a stand-in that writes down what it was asked to sleep and returns at once.
 origin r1-501
 mkdir -p "$work/sleep501"

@@ -195,20 +195,18 @@ jobs:
           # starting 150 s after the first. What bounds an attempt is the inner `sudo timeout`,
           # not `timeout sudo`, so the signal reaches apt-get itself rather than a sudo holding
           # it; retry_fetch's own bound sits five seconds above it and backstops the sudo
-          # alone. The script that stated that rule, .github/scripts/playwright-install.sh, went
-          # with #2938's move of the browser jobs into an image, so the rule is written here.
+          # alone.
           #
           # 90 s for the index read, derived for this same runner image and these same
-          # indexes and now held here rather than in the deleted script: the slowest green
+          # indexes: the slowest green
           # `apt-get update` of the window it was measured over, job 127357441704, fetched
           # 10.5 MB at 233 kB/s, so 12.9 MB of indexes need 55.4 s there.
           # 120 s for the package download: a proof installs one package of
-          # .github/e2e-scripts.json (postgresql-client or tmux), a few MB against the 51.4 MB
-          # the deleted script's own set came to, and at the slowest green package rate of the
-          # same window, 186 kB/s, measured in job 127238648049, even 10 MB needs 54 s. The index read carries `-o APT::Update::Error-Mode=any`, which
+          # .github/e2e-scripts.json (postgresql-client or tmux), a few MB, and at the slowest
+          # green package rate of the same window, 186 kB/s, measured in job 127238648049, even
+          # 10 MB needs 54 s. The index read carries `-o APT::Update::Error-Mode=any`, which
           # makes a failed index read fail the command instead of warning and exiting 0: without
-          # it retry_fetch has nothing to retry
-          # (.github/scripts/check-download-retry.sh's rule 5 is the whole reason).
+          # it retry_fetch has nothing to retry.
           retry_fetch "apt's package lists" 95 -- \
             sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
           # Each word is one package name of .github/e2e-scripts.json.
@@ -232,7 +230,7 @@ jobs:
         uses: ./.github/actions/setup-bun
       # The install retries, as every dependency install in this repository's CI does
       # (.github/scripts/ci-retry.sh): five bounded attempts, the last starting 150 s after the
-      # first. 180 s per attempt (dispatch://INFRA-1545): this install measured 20.70 s cold on a
+      # first. 180 s per attempt: this install measured 20.70 s cold on a
       # pod, against at most 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
       - if: matrix.bun
         name: Install the workspace's dependencies
@@ -278,11 +276,10 @@ jobs:
           # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
           cache: false
 
-      # Rule 11 of .github/scripts/check-download-retry.sh cannot see this job's Go builds:
-      # they are inside the proof scripts the step below calls - lib/live-daemon-proof.sh's
-      # build_daemon_driver builds packages/daemon's e2e driver, and dispatch-claimant-delivery.sh and
-      # verification-results.sh build packages/envoy's dispatch and natsd - which is the
-      # called-script limit that rule's reach paragraph names. setup-go above restores no cache
+      # This job's Go builds are inside the proof scripts the step below calls -
+      # lib/live-daemon-proof.sh's build_daemon_driver builds packages/daemon's e2e driver, and
+      # dispatch-claimant-delivery.sh and verification-results.sh build packages/envoy's dispatch
+      # and natsd. setup-go above restores no cache
       # (`cache: false`), so every run of every row fetches the module graph from
       # proxy.golang.org, with no cache to hide it; this step is where that fetch retries.
       # Two calls cover every row whichever workspace its script builds in: the root go.work

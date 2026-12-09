@@ -112,9 +112,9 @@ images jobs as the third term above says:
   These are allowances, not measurements of the new stage.
   Their charge is `4 x 4 x 46 + 2 x 4 x 1 = 744 s`, making the failed-attempt term 1098 s.
   1800 + 4675 + 20 + 74 x 150 + 1098 = 18693 s.
-- The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
-  names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
-  download` that packages/envoy/docker/Dockerfile runs, at 5 x (600 + 5) + 150 = 3175 s each. Its six
+- The Envoy image: this build's own 203 s, measured in job 133743044741, plus the `bun install`
+  and the `go mod download` that packages/envoy/docker/Dockerfile runs, at
+  5 x (600 + 5) + 150 = 3175 s each. Its six
   retried calls are in five RUN lines (`apk add --no-cache git`, `apt-get update` and `apt-get
   install`, `bun install`, the go-licenses install and `go mod download`). The failed attempts of
   five of them took 139.7 s in job 138409597173, 140 s rounded up: the `bun install`'s one, 108.5
@@ -123,7 +123,7 @@ images jobs as the third term above says:
   `apk add` is charged four failed attempts of 1 s each (as the worker tar stage's `apk add`
   above), adding 4 s for 144 s in all.
   203 + 3175 + 20 + 6 x 150 + 144 = 4442 s.
-- The held-port image: the same key, whose comment names this build's 11 s in the same job, plus
+- The held-port image: this build's own 11 s, measured in the same job 133743044741, plus
   the `go mod download` that packages/envoy/infra/host/heldportwrapper/Dockerfile runs in its
   wrapper stage, 5 x (600 + 5) + 150 = 3175 s. Its two retried calls are in two RUN lines (`apk add
   --no-cache git` and `go mod download`): `go mod download`'s four failed attempts took 28.7 s, 29
@@ -152,9 +152,9 @@ limits (`.github/ci-budgets.md#the-budgets-note`): `download-retry-images` carri
 `envoy-apk` and `heldport-apk` matrix legs), and `download-retry-images-worker` carries 356
 minutes (one matrix leg per runner).
 
-The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
-rather than the 1200 s that key carries for its whole job: that term holds both builds and the
-job's tests together, so charging it to each arm would count it twice.
+The Envoy and held-port arms take each build's own time as job 133743044741 measured it,
+rather than the 1200 s envoy-smoke's key carries for its whole job: that term holds both builds
+and the job's tests together, so charging it to each arm would count it twice.
 
 ## The worker image's job of its own
 

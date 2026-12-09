@@ -188,7 +188,7 @@
 # refusal naming what failed, never a pass.
 # Each of those reads, the token request, a HEAD and rule 10's `crane config`, makes five
 # bounded attempts, the waits between them 10, 20, 40 and 80 seconds, so the fifth starts 150 s
-# after the first (dispatch://INFRA-1545, R1): one loop, read_ghcr, makes them for all three, in
+# after the first: one loop, read_ghcr, makes them for all three, in
 # this check's own idiom rather than through .github/scripts/ci-retry.sh, which is shell this
 # Python cannot source, and it waits through the `sleep` command as that helper does. A try
 # that ends in a transport error — a timeout, a refused or reset connection, a body cut off

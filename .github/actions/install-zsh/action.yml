@@ -34,9 +34,10 @@ runs:
           # transient fault takes eight attempts of at most 10 s each, with curl's waits of 1, 2,
           # 4, 8, 16, 32 and 64 s (127 s) between them, so 8 x 10 + 127 = 207 s a package and
           # 414 s for the two. Its `--retry-max-time 300` never binds at this bound, and the
-          # eighth attempt starts at least 127 s after the first, which meets R1's floor
-          # (dispatch://INFRA-1545). A 501 or 505 is asked again after 10, 20, 40 and 80 s, five
-          # requests, 5 x 10 + 150 = 200 s, under the 207 s. A 404 or a 403 of a package is one
+          # eighth attempt starts at least 127 s after the first, which meets the floor of at least
+          # five attempts, the last starting at least 120 s after the first. A 501 or 505 is asked
+          # again after 10, 20, 40 and 80 s, five requests, 5 x 10 + 150 = 200 s, under the 207 s.
+          # A 404 or a 403 of a package is one
           # request, a 5xx that lasts fails, and the digest below is read once, so a package of
           # another sha256 is one download.
           ci_tools_curl "$file" 10 "$pool/$name" --proto '=https' --proto-redir '=https' || {

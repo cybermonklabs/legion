@@ -25,10 +25,7 @@ set -euo pipefail
 # pair-version <tag prefix> turns that into the version npm carries for the plugin:
 # the version it is given, or, given nothing, the version of the plugin's newest tag,
 # which is what npm carries. A newest tag whose name is not <tag prefix>X.Y.Z, and no
-# such tag at all, print nothing, which the guards below refuse. Each pair-version
-# call is written where its version is resolved rather than inside a function, so
-# .github/scripts/check-download-retry.sh reads both as runs this step waits for
-# (dispatch://INFRA-1545, round 37).
+# such tag at all, print nothing, which the guards below refuse.
 released_of() {
   if [ "$(sed -n 's/^skip=//p' <<<"$1")" != true ]; then
     sed -n 's/^version=//p' <<<"$1"

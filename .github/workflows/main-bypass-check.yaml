@@ -153,10 +153,9 @@ jobs:
             # it and costs a second run of the same tree; if it did not land, which is the
             # failure this backstop exists for, the retry is the only run there is. It either
             # costs a run or supplies the one that was missing. This is why a write is retried
-            # here where dispatch://INFRA-1544
-            # excepts a mutation from its own ring: that non-goal is about a call whose repeat
-            # is not safe, and this call's repeat is benign while its failure mode is the
-            # absence the backstop exists to prevent. The loop is over the acts the decision
+            # here, though a call whose repeat is not safe is left unretried: this call's repeat
+            # is benign, while its failure mode is the absence the backstop exists to prevent.
+            # The loop is over the acts the decision
             # wrote, not over the attempts: the attempts are the helper's.
             gh_wait_reset retry_fetch "the ci.yaml dispatch" 30 -- \
               gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA" >&2

@@ -416,10 +416,10 @@ check "names the row and both digests" \
 check "names the reference it copied" "$(contains "$out" "This copy read docker.io/oven/bun:1.3.14@$BUN")"
 check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
 
-# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1). The copy reads its upstream under
+# AN ANSWER NO RETRY CHANGES. The copy reads its upstream under
 # retry_fetch's default pattern, so crane's MANIFEST_UNKNOWN there is one attempt, and a 502 that
 # lasts is five and fails. The read-back after the copy follows the run's own write, so it tries
-# not found again (cybermonklabs/legion#7157's R1) and stops at once on crane's DENIED. The
+# not found again and stops at once on crane's DENIED. The
 # answers are crane's own, captured in .github/scripts/testdata/permanent-answers/; `sleep` is a
 # stand-in that returns at once, so the ladder's waits cost nothing.
 answers="$script_dir/testdata/permanent-answers"

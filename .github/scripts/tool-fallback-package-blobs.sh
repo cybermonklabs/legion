@@ -46,8 +46,8 @@ for row in $rows; do
   # standard input, in no process's command line, and with the first request alone; with
   # `--follow` a redirect to the store that holds the blob is read with no token, since
   # an install reads the blob there too. Each of its requests rides the ladder an install's
-  # read of the same blob rides, so this script holds no attempts of its own
-  # (dispatch://INFRA-1545, R2). It reads the status itself, which is the question here: a 404
+  # read of the same blob rides, so this script holds no attempts of its own. It reads the
+  # status itself, which is the question here: a 404
   # is this step's answer about a cold row, not a fetch that failed.
   status=$(ci_tools_registry_head --follow "$token" /dev/null "$url")
   echo "$row: $registry answers $status for $url"

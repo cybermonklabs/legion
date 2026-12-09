@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for `ci-retry.sh`: what the helper does, measured by running it, never read off its
 # source. The attempt count is counted from a file each fake command appends to, the sleeps and
-# the per-attempt bound are read from the times in that file, and the floor R1 sets — five
+# the per-attempt bound are read from the times in that file, and the floor every retry keeps — five
 # attempts, the fifth starting at least 120 s after the first — is the measured span between the
 # first and the fifth line of it. Every number the cases assert is printed beside the assertion,
 # so a reader of the log sees the measurement rather than the expectation.
@@ -19,7 +19,7 @@
 # one case's waits. The measured run and wait arithmetic are in
 # .github/ci-notes/ci-job-test.md#the-download-retry-helpers-test.
 #
-# Its later cases are the answer no retry changes (dispatch://INFRA-1545, R1), with `sleep`
+# Its later cases are the answer no retry changes, with `sleep`
 # stubbed: every top-level captured answer of .github/scripts/testdata/permanent-answers/ through the
 # default pattern, curl against a stand-in that counts its requests, install-frozen-bun.sh,
 # the run text of .github/actions/install-omp, pull-test-images and install-tmux, each copy of
@@ -238,10 +238,7 @@ check "standard output is empty" "$(is "$refusing_out" '')"
 check "the four attempts a retry follows said what they withheld and printed none of it" \
   "$(is "$(grep -c "wrote $refusing_bytes bytes to standard output; none of it is printed" <<<"$refusing_err" || true)" 4)"
 # The last attempt is the diagnosis: nothing retries after it, so its body is printed - on
-# standard error, where it cannot reach a caller capturing this call's value. An apt outage read
-# `677 bytes, none printed` on every one of fifteen attempts across three jobs of this
-# repository's own CI and said nothing about which
-# host or error (dispatch://INFRA-1545).
+# standard error, where it cannot reach a caller capturing this call's value.
 check "the last attempt's bytes are printed, on standard error" \
   "$(is "$(contains "$refusing_err" 'LEAKED-MARKER')" true)"
 check "and it says it is printing them, naming the whole size and the part it prints" \
@@ -353,7 +350,7 @@ for caller_shell in "bash --noprofile --norc -eo pipefail" "dash -eu"; do
 done
 
 # A stand-in client that writes, on standard output and on standard error, the three forms of a
-# server's text the runner acts on (dispatch://INFRA-5224/artifact/server-text-audit-md): a
+# server's text the runner acts on: a
 # command after a lone carriage return, one after a tab, which the runner removes with leading
 # spaces, and the older `##[<command>]` form in the middle of a line. No final newline on either
 # stream, so a close that did not start a line of its own would be seen. Its one argument is its
@@ -834,10 +831,11 @@ check "BusyBox: the caller receives only the successful value" \
 # END KILL-GRACE REGRESSIONS
 
 # ------------------------------------------------------------------------------------------------
-# AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1; check c-permanent-one-attempt). A 404, a
+# AN ANSWER NO RETRY CHANGES. A 404, a
 # 401, a 403 that is no rate limit, a file of another sha256 or a registry's manifest unknown ends
 # a ladder at the attempt that got it: one request, or one download where a digest is checked,
-# and a failure that names the answer. A transient fault is still retried at R1's floor, and one
+# and a failure that names the answer. A transient fault is still retried at the five-attempt
+# floor, and one
 # that lasts still fails after the fifth attempt. Every case counts what it ran: the requests a
 # local stand-in logged, or the runs of a stand-in command, and `sleep` is the stub above, so the
 # ladders' waits cost nothing.
@@ -1596,7 +1594,7 @@ check "rig HTTP 501 then 200: the binary's sha256 after two requests" \
 echo "case: a malformed call is refused, naming the mistake"
 # Two words after the bound: a helper that read the first word as its `--` would run the second
 # and exit 0, where with one word it would reach the refusal of nothing to run after `--`, which
-# exits 2 as this one does (dispatch://INFRA-1545, round 70).
+# exits 2 as this one does.
 run_retry "a tool" 5 true true
 check "a call with no -- separator is refused" "$(is "$status" 2)"
 check "and names the missing --" "$(contains "$out" '^::error::.*--')"
@@ -1620,9 +1618,9 @@ check "and names the --" "$(contains "$out" '^::error::.*--')"
 
 # The RUNs whose retried commands run apk, uv, Playwright or corepack. Each of those tools names an
 # answer no retry changes in its own words (testdata/permanent-answers/: apk's `HTTP 404`, uv's
-# `404 Not Found`, Playwright's `server returned code 404`, corepack's `HTTP 404`), so check
-# c-permanent-one-attempt of dispatch://INFRA-1545 asks their copy of retry() to end the ladder at
-# that answer, as the curl, apt, Bun and Go copies above end theirs, and to go on through the
+# `404 Not Found`, Playwright's `server returned code 404`, corepack's `HTTP 404`), so their copy
+# of retry() must end the ladder at that answer, as the curl, apt, Bun and Go copies above end
+# theirs, and go on through the
 # tool's 504. Each such RUN is found by the tool its retried commands run, and the case counts them,
 # so a RUN that stops running the tool, or one more that runs it, changes the count it reads.
 echo "case: each RUN that retries apk, uv, Playwright or corepack ends its ladder at that tool's 404, and goes on through its 504"
