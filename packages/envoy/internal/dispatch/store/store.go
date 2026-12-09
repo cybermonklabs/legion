@@ -302,8 +302,9 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
 
-// Migrations is the embedded directory Migrate applies, its files under migrations/, for a test
-// that builds such a set from it (MigrateSet).
+// Migrations is the embedded directory Migrate applies (its files under migrations/), the set the
+// migration census and the version check read through migrationcensus.Schema, and the set a test
+// builds its own from (MigrateSet).
 func Migrations() fs.FS {
 	return migrationFiles
 }

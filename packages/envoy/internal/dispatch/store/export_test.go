@@ -14,13 +14,13 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
-func OpenMigratedTestStore(t *testing.T, version int) *Store {
-	return openMigratedTestStore(t, version)
+func MigrationsThrough(t *testing.T, version int) fstest.MapFS {
+	t.Helper()
+	return migrationsThrough(t, version)
 }
 
-func MigrationsThrough(t *testing.T, version int) fstest.MapFS { return migrationsThrough(t, version) }
-
 func CensusCount(t *testing.T, store *Store, version int) int64 {
+	t.Helper()
 	return censusCount(t, store, version)
 }
 

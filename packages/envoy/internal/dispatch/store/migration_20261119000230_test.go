@@ -61,7 +61,7 @@ const headIssueRepoRead = issueRepoTerms + `
 func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := store.OpenMigratedTestStore(t, projectsDefaultRepoVersion-1)
+	database := store.OpenMigratedTestStoreForTest(t, projectsDefaultRepoVersion-1)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values
 			('INFRA', 'Infra', 'alice'), ('BETA', 'Beta', 'alice'), ('GAMMA', 'Gamma', 'alice');
