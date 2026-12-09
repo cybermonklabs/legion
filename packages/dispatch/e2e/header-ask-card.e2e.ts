@@ -14,14 +14,18 @@
  * reads back through the API what the header's controls and the ask card write: the issue's
  * status, priority, title and blockers, and the answer each question records
  */
+import type { MyRepliesResponse } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
   ASK_KIND_WORDS,
   ASK_LINE_WORDS,
   ASK_LINK_WORDS,
+  ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
   ASK_SNOOZE_WORDS,
@@ -40,9 +44,12 @@ import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { pageIds } from "./dismissed-seed";
 import { documentEditor, marginCard } from "./editor";
 import { listOf, listTrigger } from "./filters";
+import { frameAndTask } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { handTo } from "./hand-on";
 import {
   AGENT_TITLES,
   ANCHOR_QUOTE,
@@ -73,6 +80,7 @@ import {
   seedAnswerActs,
   seedAnsweredOptions,
   seedAnsweredQuestion,
+  seedAnsweredThread,
   seedApprovalOfTwo,
   seedApprovalOnALongDashboard,
   seedApprovalWithReplies,
@@ -92,6 +100,7 @@ import {
   seedGatedChild,
   seedGatedRequestOfTwo,
   seedGatedTree,
+  seedHandOnInFlight,
   seedHeaderState,
   seedHoverRefs,
   seedInheritedRepository,
@@ -121,6 +130,7 @@ import {
   seedSwipeItems,
   seedThreadRows,
   seedThreeOpenQuestions,
+  seedTurnLines,
   seedWideKeyParent,
   seedWideStripApproval,
   TALL_DOCUMENT_STEPS,
@@ -216,6 +226,39 @@ async function expectInboxRead(page: Page, message: string): Promise<void> {
   await expect(page.getByRole("status", { name: INBOX_LOADING }), message).toHaveCount(0, {
     timeout: INBOX_READ_WAIT,
   });
+}
+
+/** The page's own completed Inbox read after a write response, as
+ *  `inbox-answer-dismisses.e2e.ts`'s `inboxReadAfter` observes it. Register before the press;
+ *  only a request started after `after` resolves answers this observer. The response lets the
+ *  caller check that the page's refresh actually carries the removal. */
+function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<Response> {
+  let asking = false;
+  void after.then(() => {
+    asking = true;
+  });
+  const read = Promise.withResolvers<Response>();
+  const inboxRead = (request: Request) => {
+    const url = new URL(request.url());
+    if (
+      asking &&
+      request.method() === "GET" &&
+      url.pathname === "/api/v1/me/replies" &&
+      url.searchParams.get("state") === "inbox"
+    ) {
+      page.off("request", inboxRead);
+      void request.response().then(async (response) => {
+        if (response === null) {
+          read.reject(new Error("the Inbox read has no response"));
+          return;
+        }
+        await response.finished();
+        read.resolve(response);
+      });
+    }
+  };
+  page.on("request", inboxRead);
+  return read.promise;
 }
 
 /** How long the first look for the opened item waits before the opening reads the list again:
@@ -1365,6 +1408,85 @@ async function expectStacked(
     .toEqual([]);
 }
 
+/** What an open card draws for whose turn its question is, as the card the owner accepted at
+ *  `d49eae81` draws it (`ask-body/AskTurnLine.tsx`; INFRA-1196's architect's ruling,
+ *  dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531; Verification v94's row
+ *  12). */
+interface TurnReading {
+  /** The turn's label (`turn-‹ask›`): "Waiting on ‹who›" where the question waits on somebody
+   *  who is not the reader, "Handing on…" while a hand-on is out whoever's turn it is, and null on
+   *  the reader's own turn, which draws no label. */
+  readonly label: string | null;
+  /** Who last handed the question on, which the line names with when ("handed on by ‹who›
+   *  ‹t›") whoever's turn it is, alone on the reader's own turn; null where no hand-on is stored,
+   *  or one is out. */
+  readonly handedOnBy: string | null;
+}
+
+/** The reader's own turn, with no hand-on stored: the card draws no turn line at all. */
+const OWN_TURN: TurnReading = { handedOnBy: null, label: null };
+
+/** The turn line of the card `card` of `askId` that `reading` names, as a part `expectStacked`
+ *  reads: its label, or where it draws none, who handed the question on. Null where the card
+ *  draws no line. */
+function turnLineOf(card: Locator, askId: string, reading: TurnReading): Locator | null {
+  if (reading.label === null && reading.handedOnBy === null) return null;
+  return card.locator(`[data-testid="turn-${askId}"], [data-ask-handed-on]`).first();
+}
+
+/** Checks that the menu the card's split button opens ("More actions", `useAskCardMenu`) holds
+ *  Hand this question to…: the card hands its question on from there, and draws no control for it
+ *  in a turn line (the card accepted at `d49eae81`). It opens the menu and closes it again. */
+async function expectHandOnInMenu(
+  page: Page,
+  card: Locator,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const more = card.locator("[data-ask-menu-button]").first();
+  await check(more, `${named}: the card's More actions`).toBeVisible();
+  // A soft read above waited for the control; this says whether that wait held.
+  if (!(await more.isVisible())) return;
+  await more.click();
+  const menu = page.locator("[data-ask-menu]");
+  await check(
+    menu.locator('[data-ask-menu-item="hand-on"]'),
+    `${named}: Hand this question to… in the card's menu`
+  ).toContainText(ASK_MENU_WORDS.hand_on);
+  await page.keyboard.press("Escape");
+  await check(menu, `${named}: the card's menu closes`).toHaveCount(0);
+}
+
+/** Checks what the open card `card` of `askId` draws for whose turn it is against `reading`: the
+ *  label or none, who handed it on and when or nobody, never "Asked of" (the card accepted at
+ *  `d49eae81` draws no such label), and Hand on in the card's menu. */
+async function expectTurnLine(
+  page: Page,
+  card: Locator,
+  askId: string,
+  reading: TurnReading,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const label = card.getByTestId(`turn-${askId}`);
+  if (reading.label === null) {
+    await check(label, `${named}: no turn label on the reader's own turn`).toHaveCount(0);
+  } else {
+    await check(label, `${named}: whose turn it is`).toContainText(reading.label);
+  }
+  const handedOn = card.locator("[data-ask-handed-on]");
+  if (reading.handedOnBy === null) {
+    await check(handedOn, `${named}: no hand-on named`).toHaveCount(0);
+  } else {
+    await check(handedOn, `${named}: who handed it on`).toContainText(
+      `${ASK_HAND_ON_WORDS.handed_on_by} ${reading.handedOnBy}`
+    );
+    await check(handedOn.locator("time"), `${named}: when it was handed on`).toBeVisible();
+  }
+  await check(card.getByText(/^Asked of\b/), `${named}: no "Asked of"`).toHaveCount(0);
+  await expectHandOnInMenu(page, card, named, check);
+}
+
 /** The card the Inbox's reading column draws for `askId`. */
 function inboxCard(page: Page, askId: string): Locator {
   return page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
@@ -1493,19 +1615,181 @@ async function expectBoxBesideNewest(
   return boxBox;
 }
 
+/** What the card draws between each part of `parts` and the next, other than the parts
+ *  themselves and the boxes that hold them, read in one layout: whatever has a box in the band
+ *  from a part's foot to the next part's top, or from its top where it holds the next part (the
+ *  Replies section and its head). */
+async function drawnBetween(
+  card: Locator,
+  parts: readonly (readonly [string, Locator])[]
+): Promise<string[]> {
+  const nodes = await Promise.all(parts.map(([, part]) => part.elementHandle()));
+  const drawn = await card.evaluate((root, elements) => {
+    const found: { at: number; what: string }[] = [];
+    for (let at = 1; at < elements.length; at += 1) {
+      const above = elements[at - 1];
+      const below = elements[at];
+      if (above === undefined || below === undefined) continue;
+      const holds = above.contains(below);
+      const edges = above.getBoundingClientRect();
+      const top = holds ? edges.top : edges.bottom;
+      const foot = below.getBoundingClientRect().top;
+      const band = [...root.querySelectorAll("*")]
+        .filter(
+          (element) =>
+            !element.contains(above) &&
+            !element.contains(below) &&
+            !below.contains(element) &&
+            (holds || !above.contains(element))
+        )
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          return (
+            box.width > 0 &&
+            box.height > 0 &&
+            Math.min(box.bottom, foot) - Math.max(box.top, top) > 0.5
+          );
+        })
+        .map(
+          (element) =>
+            `${element.tagName.toLowerCase()} "${(element.textContent ?? "").trim().slice(0, 30)}"`
+        );
+      found.push(...band.map((what) => ({ at, what })));
+    }
+    return found;
+  }, nodes);
+  return drawn.map(
+    ({ at, what }) => `${what} stands between ${parts[at - 1]?.[0]} and ${parts[at]?.[0]}`
+  );
+}
+
+/** Checks a reply box drawn behind its own Write a reply (`inbox/AskThreadDisclosure.tsx`, where
+ *  the issue page's Conversation draws a settled question's thread collapsed): the box is that
+ *  control and the composer it opens, which stands directly under it with nothing between them.
+ *  Under Oldest first the Replies section's head and its replies come first, and the newest
+ *  reply, whose words are `words`, is followed directly by the pair: the control's top within
+ *  `BESIDE` under the reply's foot. Under Newest first the pair is followed directly by the
+ *  Replies section (`inbox/AskThread.tsx`'s `AskThread`), which keeps its rule, padding and head
+ *  (`threads/ThreadHead.tsx`) over the newest reply: the section's top border within `BESIDE`
+ *  under the composer's foot (Verification v101's row 12). */
+async function expectDisclosureBesideNewest(
+  card: Locator,
+  words: string,
+  order: "oldest" | "newest",
+  named: string
+): Promise<void> {
+  const disclosure = card.getByRole("button", { exact: true, name: "Write a reply" });
+  await expect(disclosure, `${named}: Write a reply, open`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  const composerId = await disclosure.getAttribute("aria-controls");
+  if (composerId === null) throw new Error(`${named}: Write a reply names no composer it opens`);
+  const composer = card.locator(`[id="${composerId}"]`);
+  await expect(composer, `${named}: the composer Write a reply opens`).toBeVisible();
+  const region = card.getByRole("region", { exact: true, name: "Replies" });
+  const thread = region.and(card.locator("[data-ask-thread]"));
+  await expect(thread, `${named}: the Replies section`).toHaveCount(1);
+  const head = thread.locator("[data-thread-head]");
+  await expect(head, `${named}: the Replies section's head`).toHaveCount(1);
+  const reply = replyBoxOf(thread, words);
+  const listed: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+        ]
+      : [
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+        ];
+  await expectStacked(listed, named);
+  const disclosureBox = await boxOf(disclosure, `${named}: Write a reply`);
+  const composerBox = await boxOf(composer, `${named}: the composer`);
+  const replyBox = await boxOf(reply, `${named}: the newest reply`);
+  expect(composerBox.y, `${named}: the composer stands under Write a reply`).toBeGreaterThanOrEqual(
+    disclosureBox.y + disclosureBox.height - 1
+  );
+  // Nothing else stands between the listed parts: under Oldest first the older replies stand
+  // between the head and the newest reply, as the thread's own, so the band read starts at the
+  // newest reply; under Newest first the Replies section's top border is read between the
+  // composer and the section's head.
+  const bands: readonly (readonly [string, Locator])[] =
+    order === "oldest"
+      ? [
+          ["the newest reply", reply],
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+        ]
+      : [
+          ["Write a reply", disclosure],
+          ["its composer", composer],
+          ["the Replies section", thread],
+          ["the Replies section's head", head],
+          ["the newest reply", reply],
+        ];
+  expect(
+    await drawnBetween(card, bands),
+    `${named}: what stands between the reply box's parts and the thread`
+  ).toEqual([]);
+  if (order === "oldest") {
+    const gap = disclosureBox.y - (replyBox.y + replyBox.height);
+    expect(
+      gap,
+      `${named}: the reply box, Write a reply and its composer, stands ${Math.round(gap)} px from the newest reply`
+    ).toBeLessThanOrEqual(BESIDE);
+    return;
+  }
+  // The Replies section stands under the composer, its top border within `BESIDE` of it.
+  await expectStacked(
+    [
+      ["its composer", composer],
+      ["the Replies section", thread],
+    ],
+    named
+  );
+  const threadBox = await boxOf(thread, `${named}: the Replies section`);
+  const gap = threadBox.y - (composerBox.y + composerBox.height);
+  expect(
+    gap,
+    `${named}: the Replies section's top border stands ${Math.round(gap)} px under the composer`
+  ).toBeLessThanOrEqual(BESIDE);
+}
+
 test("row 12: the card draws the question, its options, the thread and then the box @phone", async ({
   page,
 }) => {
-  // Two questions on five surfaces, each read in both thread orders.
+  // Open questions on the five places, each in both orders - the one handed to bob on four,
+  // and absent from her Dashboard - plus a hand-on held in each place. Each Inbox layout also
+  // reads and replies to its own settled question, then reads that reply in Threads; each issue
+  // page place reads a settled question of its own; and the approval request is read everywhere.
   test.slow();
   const open = await seedOpenAsk({ replies: 3 });
-  const settled = await seedAnsweredQuestion(3);
+  const turns = await seedTurnLines();
   const newestReply = "Reply 3: the floor was measured again this week.";
-  /** Reads one card whole, in both thread orders: the open question's parts, or the settled
-   *  question's record and its reply box. */
-  const readCard = async (askId: string, where: string): Promise<void> => {
+  /** The other open questions, each with the turn line it draws (Verification v94's row 12): the
+   *  reader's own turn after bob handed it back, which names who handed it on and when alone,
+   *  and her question handed to bob, which names him and who handed it on. */
+  const otherTurns: readonly (readonly [OpenAskSeed, TurnReading])[] = [
+    [turns.handedBack, { handedOnBy: "bob", label: null }],
+    [turns.othersTurn, { handedOnBy: "alice", label: `${ASK_LINE_WORDS.waiting_on} bob` }],
+  ];
+  /** Reads one card whole, in both thread orders: the open question's parts, with the turn line
+   *  `turn` names, or the settled question's record and its reply box. `disclosure` is a place
+   *  that draws a settled question's reply box behind its own Write a reply, opened already,
+   *  whose box is that control and its composer (`expectDisclosureBesideNewest`). */
+  const readCard = async (
+    askId: string,
+    where: string,
+    turn: TurnReading = OWN_TURN,
+    settledHere = false,
+    disclosure = false
+  ): Promise<void> => {
     const card = inboxCard(page, askId);
-    const settledHere = askId === settled.askId;
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, ${settledHere ? "the settled question" : "the open question"}, ${order} first`;
       await readInOrder(card, order, named);
@@ -1524,22 +1808,26 @@ test("row 12: the card draws the question, its options, the thread and then the 
         "its options",
         card.locator("[data-ask-options]").first(),
       ];
-      // Whose turn it is, and the control that hands the question on ("Waiting on you", "Asked
-      // of ‹who›"), stand after the options and over the thread, in both orders (the design's
-      // Part 2, 9.2 row 9; Verification v64): nothing of the card's own stands between the box
-      // and the reply beside it, so the turn is above the whole thread and not between them.
-      const turn: readonly [string, Locator] = [
-        "whose turn it is",
-        card.locator("[data-ask-turn]").first(),
-      ];
+      // Whose turn it is stands after the options and over the thread, in both orders, where
+      // the card draws a line for it (`AskTurnLine`, as the card accepted at `d49eae81` draws
+      // it; Verification v94's row 12): nothing of the card's own stands between the box and the
+      // reply beside it, so the turn is above the whole thread and not between them. The
+      // reader's own turn with no hand-on stored draws no line.
+      const line = turnLineOf(card, askId, turn);
+      const turnParts: (readonly [string, Locator])[] =
+        line === null ? [] : [["whose turn it is", line]];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
       await expectStacked(
-        settledHere ? [first, ...thread] : [first, options, turn, ...thread],
+        settledHere ? [first, ...thread] : [first, options, ...turnParts, ...thread],
         named
       );
       // The box stands next to the newest reply, with nothing of the card's between them: the
       // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
       // padding belong to the reply.
+      if (settledHere && disclosure) {
+        await expectDisclosureBesideNewest(card, newestReply, order, named);
+        continue;
+      }
       const boxBox = await expectBoxBesideNewest(box, replyBoxOf(card, newestReply), order, named);
       if (settledHere) continue;
       // Answer, Ask back and Decline stand under the box, in the thread's slot with it.
@@ -1561,6 +1849,114 @@ test("row 12: the card draws the question, its options, the thread and then the 
         const own = await boxOf(control.first(), `${named}: ${what}`);
         expect(own.y, `${named}: ${what} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
       }
+      // Decline stands in the answer line with Ask back and Answer, as the card accepted at
+      // `d49eae81` draws it (`AskBody`'s `answerControls`, `[data-ask-box-controls]`). At 390 px
+      // the line may wrap, with Ask back and Answer keeping its right end (Verification v85's
+      // row 23; critic v7's fault 2), so the row reads which line each stands in, not one row of
+      // pixels.
+      const answerLine = boxControlsOf(card);
+      for (const what of [
+        ASK_DECLINE_WORDS.decline,
+        ASK_FORM_WORDS.ask_back,
+        ASK_FORM_WORDS.answer,
+      ]) {
+        await expect(
+          answerLine.getByRole("button", { exact: true, name: what }),
+          `${named}: ${what} in the answer line`
+        ).toHaveCount(1);
+      }
+    }
+    // The turn line's words, and Hand on in the card's menu, once for the card: neither moves
+    // with the thread's order.
+    if (!settledHere) await expectTurnLine(page, card, askId, turn, `${where}, the open question`);
+  };
+  /** Reads an open question whose hand-on is out, in the place `openAt` opens it: its label reads
+   *  "Handing on…" whoever's turn it is, where the turn line stands (Verification v94's row 12).
+   *  The hand-on is pressed in the card, as a reader makes it, and held until the card is read;
+   *  each place reads a question of its own, since a hand-on let go lands. */
+  const readHandingOn = async (
+    where: string,
+    openAt: (seed: OpenAskSeed) => Promise<void>
+  ): Promise<void> => {
+    const flying = await seedHandOnInFlight(`The mirror's window, handed on in ${where}`);
+    await openAt(flying);
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/asks/${flying.askId}/asked-of`, async (route) => {
+      await held.promise;
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await handTo(inboxCard(page, flying.askId), "bob");
+      await readCard(flying.askId, where, {
+        handedOnBy: null,
+        label: ASK_HAND_ON_WORDS.handing_on,
+      });
+    } finally {
+      held.resolve();
+    }
+  };
+  /** Reads the settled record, thread and box in both orders in this Inbox layout, then sends
+   *  from that box. The reader's write removes its Reply row: register the page's Inbox-read
+   *  observer before the press, await the successful write and its completed Inbox read, and a
+   *  render turn, before checking removal or opening Threads (`inbox-answer-dismisses.e2e.ts`).
+   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96
+   *  row 12; the architect's ruling,
+   *  dispatch://INFRA-6758/comment/40b3564d-54fa-499a-aef2-3af2f996d842). Each layout takes its
+   *  own question, since the reader's own reply dismisses the thread. */
+  const readSettledInInbox = async (where: string): Promise<void> => {
+    const settled = await seedAnsweredThread();
+    await openCard(page, "inbox", settled, replyRowId(settled.askId));
+    await readCard(settled.askId, where, OWN_TURN, true);
+    const card = inboxCard(page, settled.askId);
+    await readInOrder(card, "oldest", `${where}: the reply sent from the box`);
+    const sent = `The cap moved on Tuesday, so this is settled (${where}).`;
+    await writingBoxOf(card, true).fill(sent);
+    const answered = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
+    );
+    const refreshed = inboxReadAfter(page, answered);
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    const response = await answered;
+    expect(response.ok(), `${where}: the reply is accepted`).toBe(true);
+    await response.finished();
+    const inbox = await refreshed;
+    expect(inbox.ok(), `${where}: the Inbox's post-send read succeeds`).toBe(true);
+    const rows = pageIds((await inbox.json()) as MyRepliesResponse);
+    await frameAndTask(page);
+    expect(rows, `${where}: the completed Inbox read removes the Reply row`).not.toContain(
+      replyRowId(settled.askId)
+    );
+    await expect(
+      inboxRow(page, replyRowId(settled.askId)),
+      `${where}: the Reply row leaves the Inbox`
+    ).toHaveCount(0);
+    const { replies } = await getAsk(settled.askId);
+    if (replies === null) {
+      throw new Error(`${where}: the read of ${settled.askId} after the send carries no replies`);
+    }
+    const stored = replies.filter((reply) => reply.body === sent);
+    expect(stored, `${where}: the sent reply is stored once`).toHaveLength(1);
+    await page.goto(`/issues/${settled.issueKey}/threads/${settled.askId}?issue_page=new`);
+    await page.waitForLoadState("networkidle");
+    const threadCard = inboxCard(page, settled.askId);
+    for (const order of ["oldest", "newest"] as const) {
+      const named = `Threads after the send from ${where}, ${order} first`;
+      await readInOrder(threadCard, order, named);
+      const drawn = replyBoxOf(threadCard, sent);
+      await expect(drawn, `${named}: the Inbox-sent reply is drawn`).toBeVisible();
+      const replies = threadCard.locator("[data-reply]");
+      await expect(
+        order === "oldest" ? replies.last() : replies.first(),
+        `${named}: the Inbox-sent reply is newest`
+      ).toContainText(sent);
+      await expectBoxBesideNewest(
+        ["the reply box", writingBoxOf(threadCard, true)],
+        drawn,
+        order,
+        named
+      );
     }
   };
   // The `iphone` project reads the row at 390 px alone (the file's head): the reading view's
@@ -1570,45 +1966,49 @@ test("row 12: the card draws the question, its options, the thread and then the 
     await at(page, 1440);
     await openInboxItem(page, open.askId);
     await readCard(open.askId, "the Inbox's reading pane at 1440 px");
-    // The settled question in the same pane: its record over the thread and its reply box, and
-    // a reply sent from that box drawn next to it.
-    await openInboxItem(page, settled.askId);
-    await readCard(settled.askId, "the Inbox's reading pane at 1440 px");
-    const settledCard = inboxCard(page, settled.askId);
-    await readInOrder(settledCard, "oldest", "the reply sent from the box");
-    const sent = "The cap moved on Tuesday, so this is settled.";
-    await writingBoxOf(settledCard, true).fill(sent);
-    await settledCard.getByRole("button", { exact: true, name: "Reply" }).click();
-    const drawn = settledCard.getByText(sent, { exact: true }).first();
-    await expect(drawn, "the reply sent from the box is drawn").toBeVisible();
-    const sentBox = await boxOf(drawn, "the reply sent from the box");
-    const boxAfter = await boxOf(writingBoxOf(settledCard, true), "the reply box");
-    expect(
-      boxAfter.y - (sentBox.y + sentBox.height),
-      "the reply sent from the box is drawn next to it"
-    ).toBeLessThanOrEqual(BESIDE);
+    for (const [seed, turn] of otherTurns) {
+      await openInboxItem(page, seed.askId);
+      await readCard(seed.askId, "the Inbox's reading pane at 1440 px", turn);
+    }
+    await readHandingOn("the Inbox's reading pane at 1440 px", (seed) =>
+      openInboxItem(page, seed.askId)
+    );
+    await readSettledInInbox("the Inbox's reading pane at 1440 px");
   }
   // The reading view at 390 px and the issue page's Conversation draw the same order; Threads
   // and Dashboard draw it once builds (b) and (a) make their question the card.
   await at(page, 390);
   await openInboxItem(page, open.askId);
   await readCard(open.askId, "the Inbox's reading view at 390 px");
-  // The approval request, in the same places and orders (Verification v22's row 12): the
-  // request, its document, then under Oldest first the replies with Approve, the request for
-  // changes and the note box under them, and under Newest first those controls over the
-  // replies. At 390 px they stand in the item's own flow, not behind the reading view's More.
+  for (const [seed, turn] of otherTurns) {
+    await openInboxItem(page, seed.askId);
+    await readCard(seed.askId, "the Inbox's reading view at 390 px", turn);
+  }
+  await readHandingOn("the Inbox's reading view at 390 px", (seed) =>
+    openInboxItem(page, seed.askId)
+  );
+  await readSettledInInbox("the Inbox's reading view at 390 px");
+  // The approval request, in the same places and orders: the request, then its document in the
+  // Inbox only, then under Oldest first the replies with Approve, the request for changes and
+  // the note box under them, and under Newest first those controls over the replies. At 390 px
+  // they stand in the item's own flow, not behind the reading view's More.
   const approval = await seedApprovalWithReplies(3);
   // The words `seedApprovalWithReplies` writes under the request, which are not the question
   // thread's: a reply of this seed reads "Reply 3 on the request."
   const approvalReply = "Reply 3 on the request.";
-  const readApproval = async (where: string): Promise<void> => {
+  /** Reads the approval request's card in both orders. `inInbox` is the Inbox's reading column,
+   *  whose card names its question `pane-approval-question`; every other place names it by the
+   *  body's own mark (`AskBody`'s `data-ask-question`, the same element). */
+  const readApproval = async (where: string, inInbox = true): Promise<void> => {
     const card = inboxCard(page, approval.askId);
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, the approval request, ${order} first`;
       await readInOrder(card, order, named);
       const request: readonly [string, Locator] = [
         "the request",
-        card.getByTestId("pane-approval-question"),
+        inInbox
+          ? card.getByTestId("pane-approval-question")
+          : card.locator("[data-ask-question]").first(),
       ];
       const document: readonly [string, Locator] = [
         "its document",
@@ -1623,13 +2023,9 @@ test("row 12: the card draws the question, its options, the thread and then the 
         card.getByText(approvalReply, { exact: true }).first(),
       ];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
-      // Whose turn it is stands after the request's document and over the thread here too
-      // (Verification v64).
-      const turn: readonly [string, Locator] = [
-        "whose turn it is",
-        card.locator("[data-ask-turn]").first(),
-      ];
-      await expectStacked([request, document, turn, ...thread], named);
+      // The request waits on the reader, so the card draws no turn line over the thread here
+      // (`AskTurnLine`, as the card accepted at `d49eae81` draws it; Verification v94's row 12).
+      await expectStacked(inInbox ? [request, document, ...thread] : [request, ...thread], named);
       // One box, not two: the note Approve and Request changes carry is the whole of what the
       // reader writes in, and a second, empty reply box stood beside it (the accepted root
       // R37; step 9's review, fix 6).
@@ -1655,6 +2051,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         ).toHaveCount(0);
       }
     }
+    await expectTurnLine(page, card, approval.askId, OWN_TURN, `${where}, the approval request`);
   };
   if (desk) {
     await at(page, 1440);
@@ -1666,15 +2063,110 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await readApproval("the Inbox's reading view at 390 px");
   if (!desk) return;
   await at(page, 1440);
-  await page.goto(`/issues/${open.issueKey}/conversation`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "the issue page's Conversation at 1440 px");
-  await page.goto(`/issues/${open.issueKey}/threads/${open.askId}?issue_page=new`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "Threads at 1440 px");
-  await page.goto(`/issues/${open.issueKey}/dashboard?issue_page=new`);
-  await page.waitForLoadState("networkidle");
-  await readCard(open.askId, "the new page's Dashboard at 1440 px");
+  /** The issue page's places at 1440 px, each opened on the question `seed` of its own issue.
+   *  Dashboard lists a question only where it waits on the reader (`readersTurn` in
+   *  `dashboard/useWaitingItems.ts`; INFRA-6758's architect,
+   *  dispatch://INFRA-6758/comment/62bedd11-3b0c-48fd-8488-292b67a15c3a), so on the issue of the
+   *  question handed to bob its list holds no item for that question. */
+  const issuePlaces: readonly {
+    readonly address: (seed: OpenAskSeed) => string;
+    readonly listsOthersTurn: boolean;
+    /** Whether a settled question's reply box stands behind the card's own Write a reply: the
+     *  Conversation draws each card's thread collapsed (`ConversationTab.tsx`,
+     *  `thread="collapsed"`; `inbox/AskThreadDisclosure.tsx`). */
+    readonly replyBehindDisclosure: boolean;
+    readonly where: string;
+  }[] = [
+    {
+      address: (seed) => `/issues/${seed.issueKey}/conversation`,
+      listsOthersTurn: true,
+      replyBehindDisclosure: true,
+      where: "the issue page's Conversation at 1440 px",
+    },
+    {
+      address: (seed) => `/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`,
+      listsOthersTurn: true,
+      replyBehindDisclosure: false,
+      where: "Threads at 1440 px",
+    },
+    {
+      address: (seed) => `/issues/${seed.issueKey}/dashboard?issue_page=new`,
+      listsOthersTurn: false,
+      replyBehindDisclosure: false,
+      where: "the new page's Dashboard at 1440 px",
+    },
+  ];
+  for (const { address, listsOthersTurn, replyBehindDisclosure, where } of issuePlaces) {
+    const openAt = async (seed: OpenAskSeed): Promise<void> => {
+      await page.goto(address(seed));
+      await page.waitForLoadState("networkidle");
+    };
+    await openAt(open);
+    await readCard(open.askId, where);
+    for (const [seed, turn] of otherTurns) {
+      await openAt(seed);
+      if (seed === turns.othersTurn && !listsOthersTurn) {
+        // The count stands once every read the list is made of has answered, so the list it
+        // heads is the whole of what waits on the reader.
+        await expect(
+          page.getByTestId("dashboard-waiting-count"),
+          `${where}: the list of what waits on the reader, on the issue of the question handed to bob`
+        ).toBeVisible();
+        await expect(
+          page.getByTestId(`dashboard-item-question-${seed.askId}`),
+          `${where}: the question handed to bob, listed as waiting on the reader`
+        ).toHaveCount(0);
+        continue;
+      }
+      await readCard(seed.askId, where, turn);
+    }
+    await readHandingOn(where, openAt);
+    // The settled question, a fresh one for each place: a read marks its thread read, and
+    // Dashboard lists a settled question only while a reply in it waits unread
+    // (`dashboard/ThreadItem.tsx`'s `AskThreadItem`; `seedAnsweredThread`).
+    const settled = await seedAnsweredThread();
+    await openAt(settled);
+    // Where the reply box stands behind Write a reply, the reader opens it there, as before
+    // writing a reply; the card's order and the box's place are read once it is open.
+    if (replyBehindDisclosure) {
+      await inboxCard(page, settled.askId)
+        .getByRole("button", { exact: true, name: "Write a reply" })
+        .click();
+    }
+    await readCard(settled.askId, where, OWN_TURN, true, replyBehindDisclosure);
+    if (replyBehindDisclosure) {
+      // A reply sent from that box is drawn there: the newest reply, next to Write a reply and
+      // its composer, in both orders. The issue page keeps its card after the reader's own write,
+      // as no Inbox does.
+      const card = inboxCard(page, settled.askId);
+      const sent = `The cap moved on Tuesday, so this is settled (${where}).`;
+      const answered = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
+      );
+      await writingBoxOf(card, true).fill(sent);
+      await card.getByRole("button", { exact: true, name: "Reply" }).click();
+      expect((await answered).ok(), `${where}: the reply from Write a reply is accepted`).toBe(
+        true
+      );
+      for (const order of ["oldest", "newest"] as const) {
+        const named = `${where}, the reply sent from Write a reply, ${order} first`;
+        await readInOrder(card, order, named);
+        const drawn = replyBoxOf(card, sent);
+        await expect(drawn, `${named}: the sent reply is drawn`).toBeVisible();
+        const replies = card.locator("[data-reply]");
+        await expect(
+          order === "oldest" ? replies.last() : replies.first(),
+          `${named}: the sent reply is newest`
+        ).toContainText(sent);
+        await expectDisclosureBesideNewest(card, sent, order, named);
+      }
+    }
+    // The approval request, which waits on the reader, so every place lists it.
+    await openAt(approval);
+    await readApproval(where, false);
+  }
 });
 
 /** The card's first line: the line that holds the ask's time, as the first-line rows of
@@ -1885,9 +2377,11 @@ test("row 14: the question's words start at the card's content edge @phone", asy
         Math.abs(place.wordsLeft - place.contentLeft),
         `${named}: the words start ${Math.round(place.wordsLeft - place.contentLeft)} px right of the card's content edge`
       ).toBeLessThanOrEqual(1);
-      // A ghost control that starts a line - Reaches N, Show N earlier replies, Change answer,
-      // Waiting on you - begins its words on that same edge: its own padding hangs outside it
-      // (step 9's review, fix 18; the design's Part 5, 21.2 rule 1).
+      // A ghost control that starts a line - Reaches N, Show N earlier replies, Change answer -
+      // begins its words on that same edge: its own padding hangs outside it (step 9's review,
+      // fix 18; the design's Part 5, 21.2 rule 1). Whose turn it is is no control: the card
+      // draws no line for the reader's own turn, and its words where the turn is another's
+      // (`ask-body/AskTurnLine.tsx`).
       const inset = (await ghostControlsAtEdge(page, seed.askId, place.contentLeft)).filter(
         ({ off }) => Math.abs(off) > 1
       );
@@ -2901,11 +3395,26 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
         })
         .first();
       const reaches = card.getByRole("button", { name: /^Reaches \d+/ }).first();
-      const line = settledHere ? send.locator("xpath=..") : boxControlsOf(card);
-      const [lineBox, reachesBox, sendBox, fieldBox] = [
+      // A reply's line is the innermost box that holds what the reply reaches and Reply: Reply
+      // stands in a `contents` wrapper of its own, which draws no box (`AskThread`'s `send`).
+      const line = settledHere
+        ? card
+            .locator("div")
+            .filter({ has: page.getByRole("button", { name: /^Reaches \d+/ }) })
+            .filter({ has: page.getByRole("button", { exact: true, name: "Reply" }) })
+            .last()
+        : boxControlsOf(card);
+      // What sends an open question is the card's split button: Answer, a rule and the chevron
+      // of its menu, "More actions" (`components/SplitButton.tsx`), so the control's own box is
+      // what keeps the line's right end, with Answer at its left. A reply sends by Reply alone.
+      const sender = settledHere
+        ? send
+        : send.locator(`xpath=ancestor::*[@data-control="${CONTROL.splitButton}"][1]`);
+      const [lineBox, reachesBox, sendBox, senderBox, fieldBox] = [
         await boxOf(line, `${named}: the box's line of controls`),
         await boxOf(reaches, `${named}: Reaches N`),
         await boxOf(send, `${named}: what sends the box`),
+        await boxOf(sender, `${named}: the control that sends the box`),
         await boxOf(box, `${named}: the box's field`),
       ];
       expect(lineBox.y, `${named}: the line stands under the field`).toBeGreaterThanOrEqual(
@@ -2913,7 +3422,7 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       );
       expect(reachesBox.x, `${named}: Reaches N stands at the line's left`).toBeLessThan(sendBox.x);
       expect(
-        lineBox.x + lineBox.width - (sendBox.x + sendBox.width),
+        lineBox.x + lineBox.width - (senderBox.x + senderBox.width),
         `${named}: what sends the box keeps the line's right end`
       ).toBeLessThanOrEqual(1);
       // No control word twice in the box.
@@ -2953,7 +3462,7 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       ).toBe("");
       expect(
         (Math.abs(reachesBox.y - sendBox.y) <= 1 && Math.abs(declineBox.y - sendBox.y) <= 1) ||
-          lineBox.x + lineBox.width - (sendBox.x + sendBox.width) <= 1,
+          lineBox.x + lineBox.width - (senderBox.x + senderBox.width) <= 1,
         `${named}: the four controls hold one line, or Ask back and Answer keep the right end`
       ).toBe(true);
     }
@@ -4605,25 +5114,13 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    check: async ({ named, scope }) => {
-      await soft(scope, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(
-        // The turn's words and the control that hands the question on are one thing: the
-        // wrapper `[data-ask-hand-on]` holds them (`AskHandOn`'s `framed`), where main drew the
-        // words beside it. The wrapper's own text begins with the list's name, which the shared
-        // control keeps hidden beside its trigger ("Hand this question to"), so the words are
-        // read where they stand rather than at the start of it.
-        scope
-          .locator("[data-ask-hand-on]")
-          .filter({ hasText: /Waiting on/ })
-          .first(),
-        `${named}: "you" is the control that hands it on`
-      ).toBeVisible();
-      await soft(scope.getByText(/^Asked of /), `${named}: the reader is named once`).toHaveCount(
-        0
-      );
-    },
-    name: "whose turn, and who it is asked of",
+    // Each open shape waits on the reader, and nobody handed it on: the card accepted at
+    // `d49eae81` draws no turn line for the reader's own turn and no "Asked of", and hands the
+    // question on from its menu (`AskTurnLine`, `useAskCardMenu`; INFRA-1196's architect's
+    // ruling, dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531).
+    check: ({ named, page, scope, seed }) =>
+      expectTurnLine(page, scope, seed.askId, OWN_TURN, named, soft),
+    name: "no turn line on the reader's own turn, and Hand on in the card's menu",
     shapes: OPEN_SHAPES,
   },
   {
@@ -4771,27 +5268,26 @@ function threadCase(count: number, drawn: number, fold: RegExp | null): StateCas
 
 const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   "waiting on you": {
-    words: async ({ card, named }) => {
-      await soft(card, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(card.getByText(/^Asked of /), `${named}: the reader is named once`).toHaveCount(0);
-    },
+    // The reader's own turn: no turn line, no "Asked of", and Hand on in the card's menu, as the
+    // card accepted at `d49eae81` draws it (INFRA-1196's architect's ruling,
+    // dispatch://INFRA-6758/comment/d40047b3-24d3-481a-b1fe-976b0b618531).
+    words: ({ card, named, page, seed }) =>
+      expectTurnLine(page, card, seed.askId, OWN_TURN, named, soft),
   },
   "waiting on an agent": {
     words: async ({ card, named }) => {
       await soft(card, `${named}: "Waiting on ‹agent›"`).toContainText(/Waiting on (?!you\b)\S/);
-      await soft(card, `${named}: "Asked of you"`).toContainText("Asked of you");
+      await soft(card.getByText(/^Asked of\b/), `${named}: no "Asked of"`).toHaveCount(0);
     },
   },
   "waiting on another person": {
     words: ({ card, named }) => soft(card, named).toContainText("Waiting on bob"),
   },
   "handed on": {
-    words: async ({ card, named }) => {
-      await soft(card, `${named}: "Waiting on you"`).toContainText("Waiting on you");
-      await soft(card, `${named}: "handed on by ‹login› ‹age›"`).toContainText(
-        "handed on by alice"
-      );
-    },
+    // Read by bob, whom alice handed it to: his own turn, so the line names who handed it on and
+    // when alone, with no turn label (`AskTurnLine`, as the card accepted at `d49eae81` draws it).
+    words: ({ card, named, page, seed }) =>
+      expectTurnLine(page, card, seed.askId, { handedOnBy: "alice", label: null }, named, soft),
   },
   "snoozed for a time": {
     // On a phone the head's first line holds the clock alone, so a line of its own says it.
@@ -6847,9 +7343,9 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
   const seed = await seedNamedAgents();
   await at(page, 390);
   /** Reads every chip of `card` that names an agent: the byline's, who asked, and the turn's,
-   *  the agent the question waits on, which the card draws under its thread beside Asked of
-   *  (`ask-body/AskHandOn.tsx`). `turn` is the title that chip names, or undefined where the
-   *  question waits on the reader and the card draws no such chip. */
+   *  the agent the question waits on, which the card's turn line names over its thread, "Waiting
+   *  on ‹agent›" (`ask-body/AskTurnLine.tsx`). `turn` is the title that chip names, or undefined
+   *  where the question waits on the reader and the card draws no turn line. */
   const readChips = async (
     card: Locator,
     askId: string,
@@ -11367,9 +11863,13 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
   // The phone's margin is a sheet at the foot of the screen, opened by its own control.
   const sheet = page.getByTestId("margin-sheet");
   const opener = sheet.getByRole("button", { name: /^Open review panel/ });
-  // The sheet's own control is drawn with the page's width and by no read of this row's: the
-  // heading above has landed, so one answer says whether the phone draws an opener at all.
-  if ((await opener.count()) > 0) await opener.first().click();
+  // The opener comes with the margin itself, which loads after the page (`MarginColumn.tsx`'s
+  // lazy `Margin`), and the margin's stand-in draws none at a phone's width; the card stays in
+  // the page but hidden while the sheet is shut (`margin/MarginSheet.tsx`). So the row waits for
+  // the opener, presses it, and reads the card once the sheet says it is open.
+  await expect(opener.first(), "the sheet's opener").toBeVisible();
+  await opener.first().click();
+  await expect(sheet, "the sheet, opened by its opener").toHaveAttribute("data-expanded", "true");
   const card = page.locator(`[data-margin-item="${seed.askId}"]`).first();
   await expect(card, "the margin's card").toBeVisible();
   // The settled card stands under it, as the picture's margin holds two.
@@ -11668,9 +12168,13 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   const card = page.locator("[data-ask-body]").first();
   await openInboxAt(page, seed.askId, card);
   await expect(card, "the card").toBeVisible({ timeout: INBOX_READ_WAIT });
+  // The strip draws no approval mark: the card the owner accepted at `d49eae81` draws the
+  // approval's reading column with no head (`ReadingPane.tsx`, `head={null}`; INFRA-6758's
+  // architect, (i) of dispatch://INFRA-6758/comment/17c71889-5f7c-48ca-ba04-e9bf0b0fa89b), so
+  // the row waits for the open item's issue in the strip, which it reads.
   await expect(
-    page.locator("[data-request-awaits]").first(),
-    "the request's state in the strip"
+    page.locator("[data-inbox-reading-bar] [data-issue-unit]").first(),
+    "the open item's issue in the strip"
   ).toBeVisible({ timeout: INBOX_READ_WAIT });
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
@@ -11738,17 +12242,27 @@ test("row 69: at 390 px the reading view's strip draws the issue's key whole and
   expect(read.head?.rows.length, `the card's head stands on one row; ${drawn}`).toBe(1);
 });
 
-// The triage's item 10 (CIA 2, BLOCKING; the first round's fix 13, still open): "RevDash481
-// found the cause in the code: `gated-steps.ts:70` returns no steps for an issue that is not
-// its project's root", so INFRA-481's Review held one pill and no step rows at all
-// (`issue-481-today-1440x900.png`). The design's Part 2, 11.2, Review: "On a gated issue, each
-// other gated document by name … 'The tree waits on its approval'". An issue carrying gates of
-// its own is in a gate wherever it stands in the tree; the project's published steps stay the
-// root's (`issue/gated-steps.ts`).
-test("row 70: the Review group names each gated document of an issue that is not its project's root", async ({
+// Row 70, an issue that is not its project's root and carries gates of its own, as INFRA-481
+// does. Root spec v200 R31 draws one entry per gated step only "on a root issue of a project that
+// gates steps", and the one chip "on every other issue"; root Verification v136: "every child
+// carries the one chip" (INFRA-6758's architect, (iii) of
+// dispatch://INFRA-6758/comment/17c71889-5f7c-48ca-ba04-e9bf0b0fa89b). So the child's Review
+// group draws its spec's one chip and no step for its own gates, while the root above it, in the
+// same gated project, reads its steps: the child's one chip is its place in the tree, not a gate
+// its project failed to publish (`issue/gated-steps.ts`).
+test("row 70: the Review group of an issue that is not its project's root draws the one chip and no gated step, whatever gates it carries", async ({
   page,
 }) => {
-  const { issueKey } = await seedGatedChild();
+  const { issueKey, parentKey } = await seedGatedChild();
+  await at(page, 1440);
+  await gotoIssuePage(page, `/issues/${parentKey}?issue_page=new`);
+  const root = await landedReviewGroup(page, "the new page at 1440 px on the root");
+  expect(
+    await root
+      .locator("[data-approval-step]")
+      .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
+    "the new page at 1440 px on the root: the gated steps of the root above the child"
+  ).toEqual(["spec", "criteria"]);
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of outerWidths()) {
     await at(page, width);
@@ -11763,18 +12277,18 @@ test("row 70: the Review group names each gated document of an issue that is not
         await review
           .locator("[data-approval-step]")
           .evaluateAll((steps) => steps.map((step) => step.getAttribute("data-approval-step"))),
-        `${named}: the gated documents the group names, the spec's step first`
-      ).toEqual(["spec", "criteria"]);
+        `${named}: the gated steps the group names`
+      ).toEqual([]);
       await expect(
-        review.locator('[data-approval-step="criteria"]'),
-        `${named}: the Verification step names its document`
-      ).toContainText("Verification");
-      // The tree is held on `criteria` alone, and that document is not approved, so the
-      // sentence stands under it and under no other step.
-      await expect(
-        review.locator('[data-approval-step-waits="criteria"]'),
-        `${named}: what the tree waits on`
-      ).toHaveText(STATE_LINES.tree_waits);
+        review.locator("[data-approval-step-waits]"),
+        `${named}: a step that says the tree waits on it`
+      ).toHaveCount(0);
+      // The one chip, for the child's spec, whose approval request waits.
+      const chip = review.locator('button[aria-haspopup="dialog"]');
+      await expect(chip, `${named}: the one chip`).toHaveCount(1);
+      await expect(chip, `${named}: the chip says the spec's state`).toHaveText(
+        "Awaiting approval"
+      );
     }
   }
 });

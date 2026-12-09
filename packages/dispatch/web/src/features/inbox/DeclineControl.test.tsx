@@ -175,8 +175,8 @@ function backdrop(container: HTMLElement): Element {
   return found;
 }
 
-/** The card's Decline to answer, from its split button's menu, which opens the dialog: the card
- *  draws no button of its own for it. */
+/** The card's Decline to answer, from its split button's menu, which opens the dialog: the menu's
+ *  item and the card's own control in the answer line open the same one. */
 async function chooseDecline(user: UserEvent, container: HTMLElement): Promise<void> {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   await user.click(
@@ -191,10 +191,10 @@ async function menuItems(user: UserEvent, container: HTMLElement): Promise<strin
   return items.map((item) => item.firstElementChild?.textContent ?? "");
 }
 
-/** Whether the card offers Decline to answer anywhere: a button of its own, as `main`'s card
- *  drew, or the item its split button's menu lists, which is where the card offers it now. A
- *  card that draws no split button, as a closed question's does, has no menu to list it. It
- *  opens the menu to read it (`menuItems`), and closes it again. */
+/** Whether the card offers Decline to answer anywhere: a button of its own, which the card draws
+ *  in its answer line, or the item its split button's menu lists. A card that draws no split
+ *  button, as a closed question's does, has no menu to list it. It opens the menu to read it
+ *  (`menuItems`), and closes it again. */
 async function offersDecline(user: UserEvent, container: HTMLElement): Promise<boolean> {
   if (within(container).queryByRole("button", { name: "Decline to answer" }) !== null) return true;
   const more = within(container).queryByRole("button", { name: "More actions" });
@@ -207,7 +207,7 @@ async function offersDecline(user: UserEvent, container: HTMLElement): Promise<b
   return offered;
 }
 
-test("an open question offers Decline to answer in its menu, whoever holds the turn, and no button of its own", async () => {
+test("an open question offers Decline to answer in its menu and as its own control in the answer line, whoever holds the turn", async () => {
   for (const turn of ["human", "agent"]) {
     const user = userEvent.setup();
     const ask = openAsk({ waiting_on: turn });
@@ -215,7 +215,7 @@ test("an open question offers Decline to answer in its menu, whoever holds the t
     const card = within(view.container);
     try {
       expect(await menuItems(user, view.container)).toContain("Decline to answer");
-      expect(card.queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
+      expect(card.getByRole("button", { name: "Decline to answer" })).toBeInTheDocument();
     } finally {
       view.unmount();
     }
