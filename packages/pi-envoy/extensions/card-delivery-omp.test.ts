@@ -1702,7 +1702,7 @@ test.skipIf(skip)(
     await session.restart();
     const sid = session.sid;
     const now = Date.now();
-    // The rows, every one older than the cut the last stage reads at, five minutes ago.
+    // The rows: with a recording, its own; without one, two hours old and older.
     const rolled = [
       messageItem(sid, handledOnly, 130, { targeted: true, now }),
       drivenItem(sid, recorded, "a message on the routed issue sent to the session", () =>
@@ -1724,7 +1724,10 @@ test.skipIf(skip)(
     ];
     const rest = background(sid, now - 3 * 60 * MINUTE, recorded, ids);
     const items = newestFirst([...rolled, ...rest.items]);
-    const cut = now - 5 * MINUTE;
+    // The cut the last stage reads at: after the newest row, so its window holds every row, and
+    // before now, so an item can sit inside its window and outside the present's.
+    const newest = Math.max(...items.map((item) => Date.parse(item.at)));
+    const cut = Math.floor(newest + (now - newest) / 2);
     expect(
       items.filter((item) => Date.parse(item.at) >= cut).map((item) => item.id),
       "rows newer than the cut the last stage reads at"
@@ -1751,8 +1754,12 @@ test.skipIf(skip)(
     first.reply([text("Answered the first prompt.")]);
     await session.settled();
 
-    // An item the cut's window holds, a minute inside it, and the present's window no longer does.
-    const older = commentItem(72 * 60 + 4, { relation: "mentioned_you", now });
+    // An item the cut's window holds and the present's window no longer does, as far inside the
+    // one as it is outside the other.
+    const older = commentItem(72 * 60 + (now - cut) / 2 / MINUTE, {
+      relation: "mentioned_you",
+      now,
+    });
     session.answers(
       routeResponse(sid, [...items, older], { now: cut }),
       new Date(cut).toISOString().replace(/Z$/, "000Z")
@@ -1932,7 +1939,9 @@ test.skipIf(skip)(
 
     await session.send("shell", shell);
     let shellItem = commandItem(sid, shell, 3, "not_known", now);
-    session.answers(routeResponse(sid, [shellItem, ...preserved], { now }));
+    // A recording's rows can be newer than the command, so every response is put in the route's
+    // order (`newestFirst`).
+    session.answers(routeResponse(sid, newestFirst([shellItem, ...preserved]), { now }));
     await session.until("the `!` command to start", async () =>
       (await Bun.file(started).exists()) ? true : undefined
     );
@@ -1972,12 +1981,12 @@ test.skipIf(skip)(
     session.answers(
       routeResponse(
         sid,
-        [
+        newestFirst([
           commandItem(sid, ended, 1, "not_known", now),
           commandItem(sid, refused, 2, "refused", now),
           shellItem,
           ...preserved,
-        ],
+        ]),
         { now }
       )
     );
