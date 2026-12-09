@@ -357,7 +357,8 @@ export class AskRetryRefusals {
       // A surface's alert ends as it goes. So does the row's, as the row's own surface for the
       // subject goes: that display was its one announcement, though no head or card is drawn for
       // the subject after it (a card that draws its ask's settled record is drawn for none).
-      this.#said(subject, surface.inRow ? "row" : surface);
+      this.#said(subject, surface);
+      if (surface.inRow) this.#said(subject, "row");
     };
   };
 
