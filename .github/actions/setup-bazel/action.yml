@@ -1,7 +1,8 @@
 name: Set up Bazel
 description: >-
-  Installs bazelisk as `bazel` on PATH and seeds its cache with the Bazel .bazelversion names.
-  Each binary is the row of .github/ci-tools.yaml for the runner's OS and machine.
+  Installs bazelisk as `bazel` on PATH and seeds its cache with the Bazel .bazelversion names,
+  through setup_bazel_install of bootstrap.sh beside this file, the install bazel/prepush.sh runs
+  too. Each binary is the row of .github/ci-tools.yaml for the runner's OS and machine.
   Linux uses the base or `-aarch64` rows. Darwin uses `-darwin` or `-darwin-aarch64`.
   bazel-diff remains Linux-only. Every download uses .github/scripts/ci-tools.sh and checks
   the row's digest, from the release asset or, where that does not serve the bytes,
@@ -152,78 +153,24 @@ runs:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
       run: |
         set -euo pipefail
+        # ci_tools__sha256, which hashes the runner-tools key below on Linux and Darwin alike.
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        # The rows by name, one assignment each, so a reader of the manifest finds each row read
-        # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
-        system=$(uname -s)
-        machine=$(uname -m)
-        bazel_diff_row=
-        case "$system/$machine" in
-          Linux/x86_64)
-            bazelisk_row=bazelisk
-            bazel_row=bazel
-            bazel_diff_row=bazel-diff
-            bazel_os=linux
-            bazel_machine=x86_64
-            ;;
-          Linux/aarch64 | Linux/arm64)
-            bazelisk_row=bazelisk-aarch64
-            bazel_row=bazel-aarch64
-            bazel_diff_row=bazel-diff-aarch64
-            bazel_os=linux
-            bazel_machine=arm64
-            ;;
-          Darwin/x86_64)
-            bazelisk_row=bazelisk-darwin
-            bazel_row=bazel-darwin
-            bazel_os=darwin
-            bazel_machine=x86_64
-            ;;
-          Darwin/aarch64 | Darwin/arm64)
-            bazelisk_row=bazelisk-darwin-aarch64
-            bazel_row=bazel-darwin-aarch64
-            bazel_os=darwin
-            bazel_machine=arm64
-            ;;
-          *)
-            echo "::error::setup-bazel: no bazelisk or bazel row for $system on $machine" >&2
-            exit 1
-            ;;
-        esac
-        if [ "$WITH_BAZEL_DIFF" = true ] && [ -z "$bazel_diff_row" ]; then
-          echo "::error::setup-bazel: bazel-diff has no row for $system on $machine" >&2
-          exit 1
-        fi
-        # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
-        # the checkout's root. The row must be that version, or bazelisk would pass the binary
-        # below over and download the pinned one with no digest held to it
-        # (.github/scripts/check-ci-tools.sh refuses that tree too).
-        version=$(ci_tools_field "$bazel_row" version)
-        pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
-        if [ "$pinned" != "$version" ]; then
-          echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
-          exit 1
-        fi
+        # shellcheck source=.github/actions/setup-bazel/bootstrap.sh
+        . "$GITHUB_ACTION_PATH/bootstrap.sh"
+        # The one install of bazelisk, of the Bazel .bazelversion names and of bazel-diff where
+        # this job asks for it, which bazel/prepush.sh runs too. It takes the rows of the runner's
+        # OS and machine, refuses a .bazelversion the Bazel row does not match, and lays the Bazel
+        # binary out as bazelisk v1.31.0 reads its own cache, so no Bazel byte comes from anywhere
+        # but the row (bootstrap.sh says how). It exports BAZELISK_HOME, that cache, and
+        # BAZELISK_VERIFY_SHA256, the row's digest, which holds a download bazelisk would make
+        # after all, for a version the cache does not hold, to that digest, so that download fails
+        # rather than runs. The job's later steps read both.
         bin="$RUNNER_TEMP/bazel-bin"
-        mkdir -p "$bin"
-        ci_tools_fetch "$bazelisk_row" "$bin/bazel"
-        chmod +x "$bin/bazel"
-        # bazelisk's own cache, laid out as bazelisk v1.31.0 reads it (core/core.go,
-        # downloadBazelIfNecessary): downloads/metadata/bazelbuild/bazel-<version>-<os>-<machine>
-        # holds the sha256 of that release, and downloads/sha256/<sha256>/bin/bazel is the binary.
-        # bazelisk finds both and runs the binary, so no Bazel byte comes from anywhere but the row.
-        digest=$(ci_tools_digest "$bazel_row")
-        home="$RUNNER_TEMP/bazelisk"
-        mkdir -p "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
-        ci_tools_fetch "$bazel_row" "$home/downloads/sha256/$digest/bin/bazel"
-        chmod +x "$home/downloads/sha256/$digest/bin/bazel"
-        printf '%s' "$digest" > "$home/downloads/metadata/bazelbuild/bazel-$version-$bazel_os-$bazel_machine"
-        # BAZELISK_VERIFY_SHA256 holds a download bazelisk would make after all, for a version
-        # this cache does not hold, to the row's digest, so that download fails rather than runs.
+        setup_bazel_install "$GITHUB_WORKSPACE" "$bin" "$RUNNER_TEMP/bazelisk" "$WITH_BAZEL_DIFF"
         {
-          echo "BAZELISK_HOME=$home"
-          echo "BAZELISK_VERIFY_SHA256=$digest"
+          echo "BAZELISK_HOME=$BAZELISK_HOME"
+          echo "BAZELISK_VERIFY_SHA256=$BAZELISK_VERIFY_SHA256"
         } >> "$GITHUB_ENV"
         # The host go's caches and the Bun install cache, at one path on every runner, so each
         # target that reads them through .bazelrc's ci configuration (--test_env, --action_env)
@@ -234,26 +181,27 @@ runs:
           echo "GOPATH=/tmp/legion-bazel/gopath"
           echo "BUN_INSTALL_CACHE_DIR=/tmp/legion-bazel/bun-cache"
         } >> "$GITHUB_ENV"
-        # The runner image's programs the tests run, which no target holds: the version line of
-        # each, hashed, so the tests' keys follow the image's programs and not its weekly name.
-        # `sh`, `base64` and `sleep` are dash and coreutils, which the last two lines name. A
-        # program the image lacks is a line of its own, `<program>: missing`.
+        # The runner image's programs the tests run, which no target holds: the execution platform
+        # and the version line of each, hashed together, so the tests' keys follow the image's
+        # programs and not its weekly name. `sh`, `base64` and `sleep` are dash and coreutils,
+        # which the last two lines name. A program the image lacks is a line of its own,
+        # `<program>: missing`.
+        system=$(uname -s)
+        machine=$(uname -m)
         runner_tools=$(
-          printf 'execution platform: %s/%s\n' "$system" "$machine"
-          for probe in "git --version" "bash --version" "docker version --format {{.Server.Version}}" \
-            "jq --version" "strace -V" "ls --version" "perl --version" "curl --version" "unzip -v" \
-            "python3 --version" "bwrap --version" "pgrep -V" "dpkg-query -W dash"; do
-            read -r -a command <<<"$probe"
-            printf '%s:\n' "$probe"
-            "${command[@]}" 2>&1 || printf '%s: missing\n' "${command[0]}"
-          done | ci_tools__sha256
+          {
+            printf 'execution platform: %s/%s\n' "$system" "$machine"
+            for probe in "git --version" "bash --version" "docker version --format {{.Server.Version}}" \
+              "jq --version" "strace -V" "ls --version" "perl --version" "curl --version" "unzip -v" \
+              "python3 --version" "bwrap --version" "pgrep -V" "dpkg-query -W dash"; do
+              read -r -a command <<<"$probe"
+              printf '%s:\n' "$probe"
+              "${command[@]}" 2>&1 || printf '%s: missing\n' "${command[0]}"
+            done
+          } | ci_tools__sha256
         )
         echo "LEGION_RUNNER_TOOLS=${runner_tools%% *}" >> "$GITHUB_ENV"
         echo "setup-bazel: LEGION_RUNNER_TOOLS=${runner_tools%% *}"
-        if [ "$WITH_BAZEL_DIFF" = true ]; then
-          ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
-          chmod +x "$bin/bazel-diff"
-        fi
         echo "$bin" >> "$GITHUB_PATH"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
@@ -280,7 +228,7 @@ runs:
           echo "build:ci --nobuild_event_json_file_path_conversion"
           echo "build:ci --execution_log_compact_file=$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst"
         } > "$HOME/.bazelrc"
-        echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository caches under /tmp/legion-bazel, disk cache $RUNNER_TEMP/bazel-new, each --config=ci invocation's build events and execution log in $RUNNER_TEMP/bazel-invocation"
+        echo "setup-bazel: repository caches under /tmp/legion-bazel, disk cache $RUNNER_TEMP/bazel-new, each --config=ci invocation's build events and execution log in $RUNNER_TEMP/bazel-invocation"
 
     # The shared repository cache and repository contents cache for this OS and architecture
     # (.github/workflows/ci-caches.yaml's bazel-repository job saves both under this key). At the
