@@ -153,6 +153,8 @@ filegroup(
     srcs = [
         "testdata/counts-ci.json",
         "testdata/counts-empty.json",
+        "testdata/counts-production.json",
+        "testdata/counts-production-10x.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
