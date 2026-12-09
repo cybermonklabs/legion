@@ -106,10 +106,7 @@ filegroup(
 filegroup(
     name = "native_go_legs",
     srcs = [".github/go-legs.yaml"] + glob([".github/go-legs/**"]),
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
-    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
@@ -952,6 +949,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/model:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
+        "//packages/envoy/internal/dispatch/openapifiles:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",

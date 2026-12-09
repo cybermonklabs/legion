@@ -5,7 +5,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The native event check is still part of this package, whose all_files includes it.
+# The native event check's action file is included in this package's all_files.
 exports_files(
     ["go-test-events-check/action.yml"],
     visibility = ["//.github/ci/jobs:__pkg__"],

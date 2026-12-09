@@ -24,8 +24,7 @@ pushing the head to test. Read the start and finish of `Install tmux` in the dae
 
 The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
 That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
-The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `worker.Dockerfile`'s `PG_TEXTSEARCH_COMMIT`.
-Its five-minute step limit and the job's 45-minute limit stay in force.
+The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
 
 PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
 That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
@@ -41,7 +40,6 @@ Only the development package's unused Clang/LLVM dependency chain is left out.
 `legion-testpg check` reports the server version and the two extension control files; it does not prove that a cluster can load them.
 Runtime proof is the real `newPGDiskRig` setup in `testpg_disk_test.go`, which runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations, before the named tests run.
 Missing programs or extensions fail those tests on GitHub Actions rather than skipping them.
-Read each `TestPGDisk` test's result from the `daemon-go/race` unit's test events, as `docs/testing/which-tests-a-ci-job-ran.md` describes; the host installer and those tests must both finish successfully.
 
 ## Why the race step is a job of its own
 
