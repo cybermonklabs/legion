@@ -76,9 +76,10 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 //
 // The restart case stops the daemon once the set-back is queued, has the person make both moves
 // while no daemon runs, and boots with P's status lane still held. The boot applies the events the
-// stream kept, which retire the set-back and end the wait at the retro, whatever the boot's listing
-// recorded of P first and whatever order the boot's seed and status repair take; the set-back is
-// gone before the lane runs.
+// stream kept, whatever its listing recorded of P first: once the person's retro is applied, the
+// set-back is gone, before P's status lane runs, and R's wait then ends across the restart. R's
+// seed lane is not held here, so this case does not say whether the retro's event or a seed of the
+// boot ends the wait; the running case proves the end at the event, with no seed.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
 	t.Run("running", func(t *testing.T) {
@@ -120,11 +121,11 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 		rebindHeldPorts(t, &r.cfg)
 		r.boot()
 
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
 		r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" && e.Actor.Kind == "user" }))
 		if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 0 {
 			t.Fatalf("the set-backs of %s observed at seq %d after the boot applied the person's moves = %+v, want none, before its status lane runs", run.parent.Key, retro.Seq, setBacks)
 		}
+		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
 
 		held.release(run.parent.Key)
 		r.dispatchRowsDone(run.parent.Key)

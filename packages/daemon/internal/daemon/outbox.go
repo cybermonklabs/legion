@@ -1759,10 +1759,12 @@ func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload 
 	return false, events, nil
 }
 
-// finishUnwrittenReading is finishUnwritten for a path that read none of the issue's events: a
+// finishUnwrittenReading is finishUnwritten for a path that holds none of the issue's events: a
 // set-back (record.ReassertStatusRow) that finds the issue moved to a third status (statusMoved,
-// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. Every
-// other kind finishes as it does, settle's finish deleting the row, and reads nothing.
+// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. The
+// rule's first attempt (reassertRule.firstAttempt) can have read them already, through
+// setBackStands, but it gives none of them to this path. Every other kind finishes as it does,
+// settle's finish deleting the row, and reads nothing.
 func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
 	if payload.Kind != record.ReassertStatusRow {
 		return nil

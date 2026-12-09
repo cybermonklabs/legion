@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -134,6 +135,27 @@ func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent
 	if got := len(pendingSeeds(t, pool, gatedRoot)); got != seeds {
 		t.Fatalf("pending-basis seeds after the person's retro = %d, want the %d before it: the event ended the wait itself", got, seeds)
 	}
+}
+
+// A later session's status change supersedes the set-back of an earlier session's write and is
+// set back in turn: after one session's retro at seq 12, set back over retro, a second session,
+// which also holds no claim in LEGION-100's tree, writes needs_review at seq 13. The event retires
+// the set-back observed at seq 12 in its own transaction (retireSupersededSetBacks), and the
+// daemon sets the second session's write back (sessionStatusWrite), so the outbox holds one
+// set-back, over needs_review and observed at seq 13. The wait stands.
+func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn(t *testing.T) {
+	t.Parallel()
+	pool, engine, _ := registeredPending(t)
+	sessionRetroSetBack(t, pool, engine)
+
+	later := ancestorEvent(13, "needs_review", true, bySession)
+	later.ActorSession = "session-outside-later"
+	applyMirrored(t, pool, engine, "session-needs-review", later)
+
+	if got, want := setBacksOn(t, pool), []record.StatusWrite{record.ReassertStatusWrite("in_progress", "needs_review", 13)}; !slices.Equal(got, want) {
+		t.Fatalf("set-backs of %s after the session's needs_review at seq 13 = %+v, want %+v: the change retires the set-back of seq 12 and is set back itself", basisAncestor, got, want)
+	}
+	stillWaits(t, pool, "the session's needs_review")
 }
 
 // Nothing but a status change of anyone but the daemon, after the write a set-back undoes, retires
@@ -321,6 +343,60 @@ func TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath(t *testing.T) {
 	stillWaits(t, pool, "the person's done under the copy's later retro")
 	if queued := pendingSeeds(t, pool, gatedRoot); len(queued) != len(seeds)+1 || queued[len(queued)-1] != theSeed {
 		t.Fatalf("pending-basis seeds after the person's done = %#v, want the %d before it and the cue's %#v", queued, len(seeds), theSeed)
+	}
+}
+
+// A person's done stays on the seed path where a later session's retro at seq 15, with no set-back
+// yet, has put the copy of Dispatch at retro, whatever the record holds of the ancestor. Each case
+// applies a person's event at seq 13 whose own status is done: a changed done over a record at work
+// from seq 12, the same done where the daemon records no issue of LEGION-100, an edit of the done
+// issue with no changed list over a record of done from seq 12, and the same edit with no record.
+// None ends the wait at its event, since its status is no retro the copy shows, and each queues
+// one seed, whose verdict names whoever closed the request. Were the event's own status held to
+// the copy's only where the record shows the copy's retro, each would end the wait at its event on
+// the session's retro.
+func TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent(t *testing.T) {
+	t.Parallel()
+	edit := ancestorEvent(13, record.DoneStatus, false, byPerson)
+	edit.Title = "ancestor renamed"
+	for _, tc := range []struct {
+		name string
+		// recorded is the status LEGION-100's record last took from Dispatch, at seq 12, "" where the
+		// daemon records no issue of LEGION-100.
+		recorded string
+		event    intake.DispatchIssue
+	}{
+		{name: "a person's changed done, the record at work", recorded: "in_progress", event: ancestorEvent(13, record.DoneStatus, true, byPerson)},
+		{name: "a person's changed done, no record", event: ancestorEvent(13, record.DoneStatus, true, byPerson)},
+		{name: "a person's edit of a done issue, the record done", recorded: record.DoneStatus, event: edit},
+		{name: "a person's edit of a done issue, no record", event: edit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var pool *pgxpool.Pool
+			var engine *Engine
+			if tc.recorded != "" {
+				pool, engine, _ = registeredPending(t)
+				ancestorRecorded(t, pool, tc.recorded, 12)
+			} else {
+				// registeredPending's registration on an ancestor the daemon does not record.
+				pool, engine = migratedPool(t), testEngine(config.DesignGateRootIssues, nil)
+				seedGatedTree(t, pool)
+				applyFacts(t, pool, engine)("register-pending", onBasis(pendingBasis(), 6))
+				if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
+					t.Fatalf("the spec step after the pending registration on an ancestor the daemon does not record = %#v, want it pending", gate)
+				}
+			}
+			copyReading(t, pool, basisAncestor, "retro", 15)
+			seeds := pendingSeeds(t, pool, gatedRoot)
+
+			applyMirrored(t, pool, engine, tc.name, tc.event)
+
+			stillWaits(t, pool, tc.name+" under the copy's later retro")
+			if queued := pendingSeeds(t, pool, gatedRoot); len(queued) != len(seeds)+1 || queued[len(queued)-1] != theSeed {
+				t.Fatalf("pending-basis seeds after %s = %#v, want the %d before it and the cue's %#v", tc.name, queued, len(seeds), theSeed)
+			}
+		})
 	}
 }
 

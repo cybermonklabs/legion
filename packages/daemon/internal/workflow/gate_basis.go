@@ -1349,19 +1349,20 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // retro after a session's is not held to the set-back of the session's write.
 //
 // It ends them only on the event that moves the issue into retro, not on an edit made while retro
-// stood. For an event that Dispatch's changed list says moved the status
-// (intake.DispatchIssue.StatusChanged), Dispatch says which: the event ends the waits where its own
-// status is the copy's retro and its sequence is at least the one the record last took from
-// Dispatch (record.Issue.LastDispatchSeq). Each term is needed. The status keeps a person's changed
-// done on the seed path while a later reading has put the copy at retro. The sequence leaves an
-// older or replayed change to the seed, and lets through the change a listing recorded at this very
-// sequence before its event arrived. Such a change ends the waits even where the record holds retro
-// from an earlier event, because a status event between the two, a write of the daemon's own among
-// them, has not been applied. For every fact without that bit, the record's Dispatch status stays
-// the test: where the record already holds retro as what Dispatch last showed
-// (record.Issue.DispatchStatus), the retro came by an earlier event, perhaps a sign_off's write
-// ahead of a fact since refused, whose write back and the set-back it retired can both come before
-// this edit's event reaches the daemon; the seed reads Dispatch instead.
+// stood. Every fact's own status must be the copy's retro, whether or not the fact changed the
+// status. So a person's changed done, and an edit of a done issue, stay on the seed path, whose
+// verdict names whoever closed the request, even where a later reading has put the copy at retro.
+// For an event that Dispatch's changed list says moved the status
+// (intake.DispatchIssue.StatusChanged), its sequence must also be at least the one the record last
+// took from Dispatch (record.Issue.LastDispatchSeq), where the daemon records the issue. The
+// sequence leaves an older or replayed change to the seed, and lets through the change a listing
+// recorded at this very sequence before its event arrived. Such a change ends the waits even where
+// the record holds retro from an earlier event, because a status event between the two, a write of
+// the daemon's own among them, has not been applied. For every fact without that bit, the record's
+// Dispatch status is the second test: where the record already holds retro as what Dispatch last
+// showed (record.Issue.DispatchStatus), the retro came by an earlier event, perhaps a sign_off's
+// write ahead of a fact since refused, whose write back and the set-back it retired can both come
+// before this edit's event reaches the daemon; the seed reads Dispatch instead.
 func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {
 	if fact.ActorSession != "" {
 		return false, nil
@@ -1378,7 +1379,14 @@ func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err != nil {
 		return false, err
 	}
-	if recorded != nil && recorded.DispatchStatus == shown && !(fact.StatusChanged && fact.Status == shown && fact.Seq >= recorded.LastDispatchSeq) {
+	if fact.Status != shown {
+		return false, nil
+	}
+	if fact.StatusChanged {
+		if recorded != nil && fact.Seq < recorded.LastDispatchSeq {
+			return false, nil
+		}
+	} else if recorded != nil && recorded.DispatchStatus == shown {
 		return false, nil
 	}
 	act := ancestorLeft(fact.Key, "", shown, true)
