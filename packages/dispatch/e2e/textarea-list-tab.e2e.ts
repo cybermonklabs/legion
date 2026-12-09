@@ -97,21 +97,34 @@ async function openBox(page: Page, world: BoxWorld, box: Box) {
 }
 
 async function caret(field: Locator, at: number) {
-  await field.focus();
-  await field.evaluate((element, offset) => {
-    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-    element.setSelectionRange(offset, offset);
-  }, at);
+  await select(field, at, at);
 }
 
 async function expectCaret(field: Locator, at: number) {
+  await expectSelected(field, at, at);
+}
+
+/** Focuses `field` and selects `start`..`end`. */
+async function select(field: Locator, start: number, end: number) {
+  await field.focus();
+  await field.evaluate(
+    (element, [from, to]) => {
+      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      element.setSelectionRange(from, to);
+    },
+    [start, end]
+  );
+}
+
+/** `field` keeps the focus, with `start`..`end` selected. */
+async function expectSelected(field: Locator, start: number, end: number) {
   await expect(field).toBeFocused();
   expect(
     await field.evaluate((element) => {
       if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
       return [element.selectionStart, element.selectionEnd];
     })
-  ).toEqual([at, at]);
+  ).toEqual([start, end]);
 }
 
 function strings(value: unknown): string[] {
@@ -666,6 +679,61 @@ test("comment: Tab and Shift+Tab move every list item a selection touches", asyn
   await selected(flat);
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(nested);
+});
+
+// SLOW(>=2s): Opens a real comment and presses Tab and Shift+Tab on a selection from a first item.
+// Tab leaves a list's first item in place and moves the selected items after it under it, as the
+// document editor does, and Shift+Tab moves them back. A selection inside the first item alone
+// moves nothing, and the key still keeps the focus and adds no undo step.
+test("comment: Tab on a selection that starts on a list's first item moves the items after it", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const flat = "- One\n- Two\n- Three";
+  const nested = "- One\n  - Two\n  - Three";
+  await field.fill(flat);
+  await select(field, flat.indexOf("One"), flat.length);
+  await field.press("Tab");
+  await expect(field).toHaveValue(nested);
+  await expectSelected(field, nested.indexOf("One"), nested.length);
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(flat);
+  await expectSelected(field, flat.indexOf("One"), flat.length);
+  await select(field, flat.indexOf("One"), flat.indexOf("One") + "One".length);
+  await field.press("Tab");
+  await expect(field).toHaveValue(flat);
+  await expectSelected(field, flat.indexOf("One"), flat.indexOf("One") + "One".length);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(nested);
+});
+
+// SLOW(>=2s): Opens a real comment and moves a selection over items at two depths in and out.
+// Tab leaves the selected first item of a sublist in place and moves the next selected item, with
+// its child, under the item before it. Shift+Tab then lifts both selected items out of their
+// sublist, and the child stays under its item. One undo takes back the Shift+Tab.
+test("comment: Tab and Shift+Tab on a selection over items at different depths move what the editor moves", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "- One\n  - Two\n- Three\n  - Four";
+  const indented = "- One\n  - Two\n  - Three\n    - Four";
+  const outdented = "- One\n- Two\n- Three\n  - Four";
+  const words = (text: string): [number, number] => [
+    text.indexOf("Two"),
+    text.indexOf("Three") + "Three".length,
+  ];
+  await field.fill(before);
+  await select(field, ...words(before));
+  await field.press("Tab");
+  await expect(field).toHaveValue(indented);
+  await expectSelected(field, ...words(indented));
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(outdented);
+  await expectSelected(field, ...words(outdented));
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(indented);
 });
 
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.

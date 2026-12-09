@@ -1,4 +1,4 @@
-import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
+import { boundBlockNesting, maxBlockNesting } from "@legion/proof-editor/block-nesting";
 import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -19,6 +19,7 @@ interface Located {
   readonly parent: Item | undefined;
   readonly list: List;
   readonly quotes: number;
+  readonly depth: number;
 }
 
 /** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
@@ -26,20 +27,28 @@ function locate(
   nodes: readonly Block[],
   line: number,
   parent?: Item,
-  quotes = 0
+  quotes = 0,
+  depth = 0
 ): Located | undefined {
   for (const node of nodes) {
     if (node.type === "blockquote") {
-      const nested = locate(node.children, line, undefined, quotes + 1);
+      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1);
       if (nested !== undefined) return nested;
     }
     if (node.type !== "list") continue;
     for (let index = 0; index < node.children.length; index++) {
       const item = node.children[index];
       if (item.position?.start.line === line) {
-        return { item, list: node, parent, previous: node.children[index - 1], quotes };
+        return {
+          depth: depth + 2,
+          item,
+          list: node,
+          parent,
+          previous: node.children[index - 1],
+          quotes,
+        };
       }
-      const nested = locate(item.children, line, item, quotes);
+      const nested = locate(item.children, line, item, quotes, depth + 2);
       if (nested !== undefined) return nested;
     }
   }
@@ -95,6 +104,7 @@ interface ListMarker {
   readonly needsQuoteSpace: boolean;
   readonly padding: string;
   readonly prefixEnd: number;
+  readonly split?: { readonly start: number; readonly prefix: string };
   readonly token: string;
   readonly width: number;
 }
@@ -135,10 +145,109 @@ function marker(text: string, item: Item, quotes: number, original = sameOffset)
   return result?.at === offset ? result : undefined;
 }
 
+/** Reads this node's marker even when outer list markers precede it on the same line.
+ *  Those markers become continuation spaces, leaving the quotes and their content indentation.
+ *  A lift separates the line at `split`; its other lines still move by their content columns. */
+function selectionMarker(
+  text: string,
+  item: Item,
+  quotes: number,
+  original = sameOffset
+): ListMarker | undefined {
+  const ownLine = marker(text, item, quotes, original);
+  if (ownLine !== undefined) return ownLine;
+  const point = item.position?.start.offset;
+  if (point === undefined) return undefined;
+  const offset = original(point);
+  const head = markerLine(text, offset, 0);
+  if (head === undefined || head.at !== offset) return undefined;
+  const start = text.lastIndexOf("\n", offset - 1) + 1;
+  const line = text.slice(start, offset);
+  const containers = line.replace(/[^ \t>]/g, " ");
+  let prefixEnd = quotePrefixLength(containers, quotes);
+  // A normalized marker is not the quote's optional following space.
+  if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
+  const baseColumn = columns(containers.slice(0, prefixEnd));
+  const column = columns(line);
+  let split = offset;
+  while (split > start && (text[split - 1] === " " || text[split - 1] === "\t")) split--;
+  return {
+    ...head,
+    baseColumn,
+    indent: column - baseColumn,
+    indentEnd: offset - start,
+    needsQuoteSpace: false,
+    prefixEnd,
+    split: { prefix: containers.slice(0, prefixEnd), start: split },
+    width: markerWidth(head.token, head.padding, column),
+  };
+}
+
 interface SourceEdit {
   readonly start: number;
   readonly end: number;
   readonly text: string;
+}
+
+/** A list key's edit of a box's text: `replacement` for `start`..`end`, and where an offset of the
+ *  old text stands in the new one. */
+interface ListTabEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+  readonly map: (position: number) => number;
+}
+
+/** Content put after a bare marker, at `at`, so that CommonMark shows the marker's list context. */
+interface Probe {
+  readonly at: number;
+  readonly text: string;
+}
+
+/** `text` with each probe, in order of `at`, put in, and how an offset of that source maps back
+ *  onto `text`: an offset inside a probe reads as the place the probe was put. */
+function withProbes(text: string, probes: readonly Probe[]) {
+  const pieces: string[] = [];
+  const starts: number[] = [];
+  const shifts: number[] = [];
+  let copied = 0;
+  let added = 0;
+  for (const probe of probes) {
+    pieces.push(text.slice(copied, probe.at), probe.text);
+    starts.push(probe.at + added);
+    added += probe.text.length;
+    shifts.push(added);
+    copied = probe.at;
+  }
+  pieces.push(text.slice(copied));
+  const original = (offset: number) => {
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (starts[mid] < offset) low = mid + 1;
+      else high = mid;
+    }
+    if (low === 0) return offset;
+    const index = low - 1;
+    return Math.max(probes[index].at, offset - shifts[index]);
+  };
+  return { original, source: pieces.join("") };
+}
+
+/** The content a probe puts after the bare marker `candidate` reads: a space first where the marker
+ *  has none after it, since CommonMark reads no marker in `-x`. */
+function probeAfter(candidate: ListMarker): Probe {
+  return { at: candidate.end, text: candidate.padding === "" ? " x" : "x" };
+}
+
+/** A bare nested marker can be a lazy paragraph continuation, and one with no space after it a
+ *  setext underline. With content after it, the marker `candidate` reads on `line` is the item
+ *  it is being typed as, kept only where that item is nested in another item. */
+function probeLine(text: string, line: number, candidate: ListMarker) {
+  const { original, source } = withProbes(text, [probeAfter(candidate)]);
+  const found = locate(fromMarkdown(source).children, line);
+  return found?.parent === undefined ? undefined : { found, original };
 }
 
 /** The list item whose own line starts at `start`, where `candidate` reads that line's marker,
@@ -151,105 +260,146 @@ function locateLine(
   const line = text.slice(0, start).split("\n").length;
   const found = locate(fromMarkdown(text).children, line);
   if (found !== undefined) return { found, original: sameOffset };
-  if (!candidate.empty) return undefined;
-  // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
-  // a setext underline. Probe its list context with content, but build the edit only from the
-  // original, still-empty source.
-  const probeAt = candidate.end;
-  const probe = candidate.padding === "" ? " x" : "x";
-  const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
-  const inProbe = locate(fromMarkdown(probed).children, line);
-  if (inProbe?.parent === undefined) return undefined;
-  return {
-    found: inProbe,
-    original: (offset) => (offset > probeAt ? offset - probe.length : offset),
-  };
+  // Probe a bare marker's list context with content, but build the edit only from the original,
+  // still-empty source.
+  return candidate.empty ? probeLine(text, line, candidate) : undefined;
 }
 
-/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
-export function listTabEdit(text: string, caret: number, outdent: boolean) {
-  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
-  const candidate = markerLine(text, start);
-  if (candidate === undefined) return undefined;
-  const located = locateLine(text, start, candidate);
-  if (located === undefined) return undefined;
-  const { found, original } = located;
-  const quotes = found.quotes;
-  const current = marker(text, found.item, quotes);
-  if (current === undefined) return undefined;
-  const unchanged = { end: start, map: (position: number) => position, replacement: "", start };
-  const otherItem = outdent ? found.parent : found.previous;
-  if (otherItem === undefined) return unchanged;
-  const other = marker(text, otherItem, quotes);
-  if (other === undefined) return unchanged;
-  const by = outdent ? other.indent - current.indent : other.indent + other.width - current.indent;
-  if (by === 0) return unchanged;
-
-  let token = current.token;
-  if (!outdent && found.list.ordered) {
-    const nested = otherItem.children.at(-1);
-    const first = nested?.type === "list" ? nested.children[0] : undefined;
-    const compatible =
-      nested?.type === "list" &&
-      nested.ordered &&
-      first !== undefined &&
-      marker(text, first, quotes)?.token.at(-1) === token.at(-1);
-    // A new ordered sublist can interrupt the parent's paragraph only when it starts at 1.
-    if (!compatible) token = `1${token.at(-1)}`;
-  }
-  const edits: SourceEdit[] = [];
-  let end = start;
-  function moveItem(item: Item, head: ListMarker, by: number, token = head.token) {
-    const itemEnd = item.position?.end.offset;
-    if (itemEnd === undefined) return undefined;
-    end = original(itemEnd);
-    const itemStart = head.at - head.indentEnd;
-    const nextIndent = head.indent + by;
-    const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
-    const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
-    const continuationShift = nextIndent + nextWidth - head.indent - head.width;
-    let lineStart = itemStart;
-    for (const source of text.slice(itemStart, end).split("\n")) {
-      const at = lineStart;
-      lineStart += source.length + 1;
-      if (source.trim() === "") continue;
-      const indent = indentation(source, quotes);
-      if (source.slice(indent.indentEnd).trim() === "") continue;
-      const shift = at === itemStart ? by : continuationShift;
-      if (shift !== 0) {
-        const width = Math.max(0, indent.indent + shift);
-        const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
-        const spaces = " ".repeat(width + extra);
-        if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
-          edits.push({
-            end: at + indent.indentEnd,
-            start: at + indent.prefixEnd,
-            text: spaces,
-          });
-        }
-      }
-      if (at === itemStart && token !== head.token) {
-        edits.push({ end: head.at + head.token.length, start: head.at, text: token });
+/** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
+ *  `token` as its marker, and each later line with words by as far as the item's content moves.
+ *  Adds the changes to `edits` and returns the column the item's content then starts at and
+ *  where the item ends. `original` maps an offset of the source `item` was parsed from onto
+ *  `text`. */
+function moveItem(
+  text: string,
+  item: Item,
+  head: ListMarker,
+  by: number,
+  token: string,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[]
+): { readonly column: number; readonly end: number } | undefined {
+  const itemEnd = item.position?.end.offset;
+  if (itemEnd === undefined) return undefined;
+  const end = original(itemEnd);
+  const itemStart = head.at - head.indentEnd;
+  const nextIndent = head.indent + by;
+  const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
+  const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
+  const continuationShift = nextIndent + nextWidth - head.indent - head.width;
+  let lineStart = itemStart;
+  for (const source of text.slice(itemStart, end).split("\n")) {
+    const at = lineStart;
+    lineStart += source.length + 1;
+    if (source.trim() === "") continue;
+    const indent = indentation(source, quotes);
+    if (source.slice(indent.indentEnd).trim() === "") continue;
+    const shift = at === itemStart ? by : continuationShift;
+    if (at === itemStart && head.split !== undefined) {
+      edits.push({
+        end: head.at,
+        start: head.split.start,
+        text: `\n${head.split.prefix}${" ".repeat(nextIndent)}`,
+      });
+    } else if (shift !== 0) {
+      const width = Math.max(0, indent.indent + shift);
+      const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
+      const spaces = " ".repeat(width + extra);
+      if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
+        edits.push({
+          end: at + indent.indentEnd,
+          start: at + indent.prefixEnd,
+          text: spaces,
+        });
       }
     }
-    return nextBase + nextIndent + nextWidth;
+    if (at === itemStart && token !== head.token) {
+      edits.push({ end: head.at + head.token.length, start: head.at, text: token });
+    }
   }
+  return { column: nextBase + nextIndent + nextWidth, end };
+}
 
-  const childColumn = moveItem(found.item, current, by, token);
-  if (childColumn === undefined) return undefined;
-  if (outdent) {
+/** Whether a numbered item marked `token` that Tab puts in `other`'s sublist joins the numbered
+ *  list `other` ends with. Where it does not, it opens a list, which can interrupt `other`'s
+ *  paragraph only when it starts at 1. */
+function joinsList(
+  text: string,
+  other: Item,
+  token: string,
+  quotes: number,
+  original: (offset: number) => number,
+  readMarker = marker
+): boolean {
+  const nested = other.children.at(-1);
+  const first = nested?.type === "list" ? nested.children[0] : undefined;
+  return (
+    nested?.type === "list" &&
+    nested.ordered === true &&
+    first !== undefined &&
+    readMarker(text, first, quotes, original)?.token.at(-1) === token.at(-1)
+  );
+}
+
+/** Where the paragraph `item` ends with ends in `text`; undefined where the item ends with another
+ *  block, or with a paragraph that holds no more than a probe. */
+function endingParagraph(item: Item, original: (offset: number) => number): number | undefined {
+  const last = item.children.at(-1);
+  const start = last?.type === "paragraph" ? last.position?.start.offset : undefined;
+  const end = last?.position?.end.offset;
+  if (start === undefined || end === undefined) return undefined;
+  return original(start) < original(end) ? original(end) : undefined;
+}
+
+/** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
+ *  marker column of `parent`, the item the list stands in, and the items after it, up to the
+ *  next one lifted, move with their subtrees to its content column, so they stay at their level
+ *  as its children. Adds the changes to `edits` and returns where the list's last item ends. */
+function liftItems(
+  text: string,
+  list: List,
+  lifted: readonly number[],
+  parent: ListMarker,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[],
+  readMarker = marker
+): number | undefined {
+  let column = 0;
+  let last = -1;
+  let next = 0;
+  let end: number | undefined;
+  for (let index = lifted[0]; index < list.children.length; index++) {
+    const item = list.children[index];
+    const head = readMarker(text, item, quotes, original);
+    if (head === undefined) return undefined;
+    const lifts = index === lifted[next];
     // Proof's lift wraps the remaining siblings in a new sublist under the lifted item.
     // Count that list from 1 so CommonMark does not read it as a lazy continuation.
-    const first = found.list.children.indexOf(found.item) + 1;
-    for (let index = first; index < found.list.children.length; index++) {
-      const item = found.list.children[index];
-      const head = marker(text, item, quotes, original);
-      if (head === undefined) return undefined;
-      const indent = childColumn - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
-      const token = found.list.ordered ? `${index - first + 1}${head.token.at(-1)}` : head.token;
-      if (moveItem(item, head, indent - head.indent, token) === undefined) return undefined;
+    const token = last === -1 || !list.ordered ? head.token : `${index - last}${head.token.at(-1)}`;
+    const indent = lifts
+      ? parent.indent
+      : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
+    const moved = moveItem(text, item, head, indent - head.indent, token, quotes, original, edits);
+    if (moved === undefined) return undefined;
+    if (lifts) {
+      column = moved.column;
+      last = index;
+      next++;
     }
+    end = moved.end;
   }
+  return end;
+}
+
+/** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`. */
+function joinEdits(
+  text: string,
+  start: number,
+  end: number,
+  edits: readonly SourceEdit[]
+): ListTabEdit {
   const pieces: string[] = [];
   let copied = start;
   for (const edit of edits) {
@@ -274,6 +424,254 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
     return position + shift;
   };
   return { end, map, replacement, start };
+}
+
+/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
+export function listTabEdit(
+  text: string,
+  caret: number,
+  outdent: boolean
+): ListTabEdit | undefined {
+  const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
+  const candidate = markerLine(text, start);
+  if (candidate === undefined) return undefined;
+  const located = locateLine(text, start, candidate);
+  if (located === undefined) return undefined;
+  const { found, original } = located;
+  const quotes = found.quotes;
+  const current = marker(text, found.item, quotes);
+  if (current === undefined) return undefined;
+  const unchanged = { end: start, map: (position: number) => position, replacement: "", start };
+  const otherItem = outdent ? found.parent : found.previous;
+  if (otherItem === undefined) return unchanged;
+  const other = marker(text, otherItem, quotes);
+  if (other === undefined) return unchanged;
+  const by = outdent ? other.indent - current.indent : other.indent + other.width - current.indent;
+  if (by === 0) return unchanged;
+
+  const edits: SourceEdit[] = [];
+  if (outdent) {
+    const index = found.list.children.indexOf(found.item);
+    const end = liftItems(text, found.list, [index], other, quotes, original, edits);
+    return end === undefined ? undefined : joinEdits(text, start, end, edits);
+  }
+  if (!fits(found.item, found.depth + 2)) return unchanged;
+  const token =
+    found.list.ordered && !joinsList(text, otherItem, current.token, quotes, original)
+      ? `1${current.token.at(-1)}`
+      : current.token;
+  const moved = moveItem(text, found.item, current, by, token, quotes, original, edits);
+  return moved === undefined ? undefined : joinEdits(text, start, moved.end, edits);
+}
+
+/** Whether the selection overlaps one of the item's own paragraphs, not its nested lists.
+ *  Its first paragraph counts from its marker line (its own marker for a shared line).
+ *  Empty paragraphs allow a boundary touch; words require strict overlap. */
+function touchesItem(
+  text: string,
+  item: Item,
+  head: ListMarker | undefined,
+  original: (offset: number) => number,
+  from: number,
+  to: number
+): boolean {
+  if (head === undefined) return false;
+  const start = head.split === undefined ? head.at - head.indentEnd : head.at;
+  const first = item.children[0];
+  const firstEnd = first?.type === "paragraph" ? first.position?.end.offset : undefined;
+  // A task's box alone, and the content a probe put after a bare marker, are no words.
+  const opensWithWords = firstEnd !== undefined && !(head.empty && original(firstEnd) <= head.end);
+  if (!opensWithWords) {
+    const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
+    if (from <= end && start <= to) return true;
+  }
+  return item.children.some((child, index) => {
+    if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
+    const childStart = child.position?.start.offset;
+    const childEnd = child.position?.end.offset;
+    if (childStart === undefined || childEnd === undefined) return false;
+    const lineAt = index === 0 ? start : text.lastIndexOf("\n", original(childStart) - 1) + 1;
+    return from < original(childEnd) && lineAt < to;
+  });
+}
+
+/** For each line an item starts on, whether the first item there in document order, the one
+ *  `locate` finds, stands in another item. */
+function itemLines(
+  nodes: readonly Block[],
+  lines = new Map<number, boolean>(),
+  inItem = false
+): Map<number, boolean> {
+  for (const node of nodes) {
+    if (node.type === "blockquote") itemLines(node.children, lines, false);
+    if (node.type !== "list") continue;
+    for (const item of node.children) {
+      const line = item.position?.start.line;
+      if (line !== undefined && !lines.has(line)) lines.set(line, inItem);
+      itemLines(item.children, lines, true);
+    }
+  }
+  return lines;
+}
+
+/** The tree the moves of the selection `from`..`to` are planned in, how an offset of the source it
+ *  was parsed from maps onto `text`, and the lines of `bare` markers. A bare marker on a line of
+ *  the selection that is no item is probed as `locateLine` probes it, and kept where the probe
+ *  makes it an item in another item. One parse with every probe reads them all; where it keeps
+ *  only some, a last parse holds those alone. */
+function selectionTree(text: string, from: number, to: number) {
+  const tree = fromMarkdown(text).children;
+  const candidates: { readonly line: number; readonly probe: Probe }[] = [];
+  let items: Map<number, boolean> | undefined;
+  let start = from === 0 ? 0 : text.lastIndexOf("\n", from - 1) + 1;
+  for (let line = text.slice(0, start).split("\n").length; start <= to; line++) {
+    const candidate = markerLine(text, start);
+    if (candidate?.empty) {
+      items ??= itemLines(tree);
+      if (!items.has(line)) candidates.push({ line, probe: probeAfter(candidate) });
+    }
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  const unprobed = { bare: new Set<number>(), original: sameOffset, tree };
+  if (candidates.length === 0) return unprobed;
+  let probed = withProbes(
+    text,
+    candidates.map(({ probe }) => probe)
+  );
+  let probedTree = fromMarkdown(probed.source).children;
+  const nested = itemLines(probedTree);
+  const kept = candidates.filter(({ line }) => nested.get(line) === true);
+  if (kept.length === 0) return unprobed;
+  if (kept.length < candidates.length) {
+    probed = withProbes(
+      text,
+      kept.map(({ probe }) => probe)
+    );
+    probedTree = fromMarkdown(probed.source).children;
+  }
+  const bare = new Set(kept.map(({ line }) => line));
+  return { bare, original: probed.original, tree: probedTree };
+}
+
+/** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
+ *  deep, where a quote, a list and a list item each count one, as the Proof editor's
+ *  `subtreeFits` counts them. */
+function fits(node: Block, depth: number): boolean {
+  if (node.type !== "blockquote" && node.type !== "list" && node.type !== "listItem") return true;
+  if (depth > maxBlockNesting) return false;
+  for (const child of node.children) if (!fits(child, depth + 1)) return false;
+  return true;
+}
+
+/** Plans selected sibling runs from one tree, then re-indents each moved subtree once.
+ *  Descendants of moved items are never revisited. Lifts adopt following siblings under the
+ *  last lifted item. The disjoint source edits share one replacement and position map, so the
+ *  browser owns a single insertText and Undo. A caret retains `listTabEdit`'s behavior. */
+export function listSelectionTabEdit(
+  text: string,
+  from: number,
+  to: number,
+  outdent: boolean
+): ListTabEdit | undefined {
+  if (from === to) return listTabEdit(text, from, outdent);
+  const { bare, original, tree } = selectionTree(text, from, to);
+  const edits: SourceEdit[] = [];
+  let touched = false;
+  /** Visits only unmoved original branches; their source spans remain disjoint. */
+  const visit = (
+    nodes: readonly Block[],
+    parent: ListMarker | undefined,
+    quotes: number,
+    depth: number
+  ): void => {
+    for (const node of nodes) {
+      const start = node.position?.start;
+      if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
+      if (node.type === "blockquote") visit(node.children, undefined, quotes + 1, depth + 1);
+      if (node.type !== "list") continue;
+      const lifted: number[] = [];
+      // The item a touched item joins on Tab: the last that stays.
+      let other: Item | undefined;
+      let otherHead: ListMarker | undefined;
+      // In a numbered list, whether the next item put in `other` joins the numbered list `other`
+      // ends with, and where the paragraph it ends with ends; undefined before the first is put.
+      let joins: boolean | undefined;
+      let paragraphEnd: number | undefined;
+      // This list's items stand `depth + 2` deep, and one Tab puts in `other`'s sublist two deeper.
+      const sunkDepth = depth + 4;
+      for (let index = 0; index < node.children.length; index++) {
+        const item = node.children[index];
+        // An empty item's indentation still counts when the selection ends at its line's start.
+        const start = item.position?.start;
+        if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
+        const head = selectionMarker(text, item, quotes, original);
+        const selected = touchesItem(text, item, head, original, from, to);
+        if (selected) touched = true;
+        // Selected parents carry their descendants; revisit only items that stay.
+        if (selected && head !== undefined) {
+          if (outdent) {
+            if (parent !== undefined && parent.indent !== head.indent) {
+              lifted.push(index);
+              continue;
+            }
+          } else if (index > 0 && fits(item, sunkDepth)) {
+            const by =
+              otherHead === undefined ? 0 : otherHead.indent + otherHead.width - head.indent;
+            if (node.ordered && other !== undefined && joins === undefined) {
+              joins = joinsList(text, other, head.token, quotes, original, selectionMarker);
+              paragraphEnd = endingParagraph(other, original);
+            }
+            const token = joins === false ? `1${head.token.at(-1)}` : head.token;
+            const moved =
+              by === 0 ? undefined : moveItem(text, item, head, by, token, quotes, original, edits);
+            if (moved !== undefined) {
+              if (joins === false) {
+                // An item with no words on its line cannot interrupt a paragraph: CommonMark
+                // reads it as more of the paragraph, which then runs to the item's end. Any other
+                // opens the list the next item joins.
+                const wordless = head.at + head.token.length + head.padding.length === head.end;
+                const lineStart = head.at - head.indentEnd;
+                const continues =
+                  paragraphEnd !== undefined && text.indexOf("\n", paragraphEnd) + 1 === lineStart;
+                if (wordless && continues) paragraphEnd = moved.end;
+                else joins = true;
+              }
+              continue;
+            }
+          }
+        }
+        // An item after a lifted one moves under it, and nothing in it is touched: the selection
+        // reaches it only across its own first paragraph.
+        if (lifted.length > 0) continue;
+        // A bare marker is an item only as itself: CommonMark reads it as more of the item before
+        // it, so the items next to it and in it move by that item.
+        const isBare = item.position !== undefined && bare.has(item.position.start.line);
+        if (!isBare) {
+          other = item;
+          otherHead = head;
+          joins = undefined;
+          paragraphEnd = undefined;
+        }
+        if (isBare) visit(item.children, parent, quotes, depth);
+        else visit(item.children, head, quotes, depth + 2);
+      }
+      if (parent !== undefined && lifted.length > 0) {
+        const before = edits.length;
+        const end = liftItems(text, node, lifted, parent, quotes, original, edits, selectionMarker);
+        if (end === undefined) edits.length = before;
+      }
+    }
+  };
+  visit(tree, undefined, 0, 0);
+  if (!touched) return undefined;
+  if (edits.length === 0) {
+    return { end: from, map: (position) => position, replacement: "", start: from };
+  }
+  // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
+  edits.sort((a, b) => a.start - b.start);
+  return joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
 }
 
 /** What the newline key does with the caret at the end of a list item's own line: it starts the
@@ -320,7 +718,9 @@ function leftAlone(
   );
 }
 
-/** Runs after reference-picker keys. The browser owns both the edit and its undo history. */
+/** Runs after reference-picker keys. Tab and Shift+Tab move the caret's list item, or every item
+ *  a selection touches (`listSelectionTabEdit`). The browser owns both the edit and its undo
+ *  history. */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -335,7 +735,12 @@ export function textareaListKey(
     return true;
   }
   if (isListTabExit("nativeEvent" in event ? event.nativeEvent : event)) return false;
-  const edit = listTabEdit(field.value, field.selectionStart, event.shiftKey);
+  const edit = listSelectionTabEdit(
+    field.value,
+    field.selectionStart,
+    field.selectionEnd,
+    event.shiftKey
+  );
   if (edit === undefined) return false;
   const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
   // Native insertText can truncate a replacement at maxLength, so refuse the whole edit.

@@ -50,14 +50,15 @@ In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
-In a textarea, put the caret on a bullet, numbered or task item's marker line.
-The item and its descendants move together.
+In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
+With a selection, each item the selection touches moves as it does in a document.
+An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
-One undo restores the text before one indent or outdent.
+One undo restores the text before one press of `Tab` or `Shift+Tab`.
 
 To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
