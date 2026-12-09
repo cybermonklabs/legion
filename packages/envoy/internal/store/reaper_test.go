@@ -228,7 +228,25 @@ func TestAPassKeepsALapsedClaimThatNamesNoProcessWhileItsHolderIsAlive(t *testin
 		holder     = "ses_holding_a_claim_from_an_earlier_build"
 		liveWindow = time.Minute
 	)
-	reg, raw, start, _ := clockedColdRegistry(t)
+	// The pass (ReapRoleClaims) and the holder read (RoleHolder) use the role bucket alone, so the
+	// registry holds that bucket and a fake clock of the test's own (Registry.now, Registry.timers).
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	roles, err := bus.WrapKeyValue(conn, raw)
+	if err != nil {
+		t.Fatalf("wrap the role bucket: %v", err)
+	}
+	start := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	reg := &Registry{roleKV: roles, now: fake.Now, timers: fake}
 	putRenewedRoleClaim(t, raw, role, holder, "", start.Add(-2*liveWindow))
 
 	sweep, err := reg.ReapRoleClaims(context.Background(), func(id string) bool { return id == holder }, 0, liveWindow)
