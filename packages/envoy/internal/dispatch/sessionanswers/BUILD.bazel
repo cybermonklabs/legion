@@ -30,6 +30,9 @@ go_test(
         "sessionanswers_test.go",
         "statement_timing_test.go",
     ],
+    data = [
+        "//packages/contracts:fixtures/command-reply-outcomes.json",  # keep
+    ],
     embed = [":sessionanswers"],
     deps = [
         "//packages/envoy/internal/contracts",
