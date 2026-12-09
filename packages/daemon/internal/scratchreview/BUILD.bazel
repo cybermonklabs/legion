@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "scratchreview",
+    srcs = ["scratchreview.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/scratchreview",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "scratchreview_test",
+    srcs = ["scratchreview_test.go"],
+    embed = [":scratchreview"],
+)
