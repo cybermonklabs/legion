@@ -1396,6 +1396,159 @@ A group with no `--clients` run does not use npm. Two controls run in CI. A copy
 VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
 must each open on the fixture that exists to catch it.
 
+## outage-credit-evidence.py
+
+Judges the two deployment checks of the broker's outage-credit change, which replaces the broker's
+recovery lease rewrites with one outage row, from files other systems wrote. It is data only: it
+calls no cluster, database, log, metrics port or other network, and the one command it runs is
+`git merge-base --is-ancestor` in the checkout that holds it (`git -C <script dir> rev-parse
+--show-toplevel`). It needs python3 (3.12 or later, standard library only) and git.
+
+```bash
+packages/envoy/scripts/outage-credit-evidence.py --mode readers --serving serving-revisions.md \
+  --wiring broker-wiring.json --roll roll.txt --pulumi-prod Pulumi.prod.yaml --pin-commits pins.json \
+  --broker-readme README.md --renewals-merge <sha> --out readers.json [--rollback-attestation <file>]
+packages/envoy/scripts/outage-credit-evidence.py --mode production <the same flags> \
+  --writer-merge <sha> --monitoring monitoring.json --from <RFC 3339> --to <RFC 3339>
+```
+
+`--mode readers` is `c-readers-deployed`, read before the writer merges. It passes when every
+active and terminating serving broker pod, and the selected rollback image, run a build that holds
+the outage-aware readers (`--renewals-merge`), the roll is complete, every database-serving home is
+in the target catalog, and the broker README records the outage-reader rollback floor. Its
+predicates:
+
+- `all_digests`: the `broker.prod.server` row of `current` is `serving` and complete, and each
+  instance's digest resolves through exactly one commit of cybermonklabs/legion. A derivation
+  resolves a digest when one of its `image_digest`, `platform_digest` and `index_digest` names it,
+  its `commit` is 40 hex and its `repo` is `cybermonklabs/legion`. A digest in
+  `quarantined_records` never resolves, and two valid derivations of one digest with different
+  commits are a conflict.
+- `empty_terminating_set`: the roll reads `pods ending (deletionTimestamp set) 0`, 0 pods in another
+  ReplicaSet, and a wait that ended with 0 pods ending. Its pods table holds no ending pod, no
+  serving endpoint is `terminating` and no pod of the census is `ending`.
+- `same_roll`: every serving instance's pod and every serving pod of the broker's deployment in the
+  census is of the roll's current ReplicaSet (a pod is `<replicaset>-<suffix>`, so a pod replaced
+  inside that ReplicaSet between the reads passes), the census deployment is at the roll's
+  revision, and the roll was read before the serving read's `observed_at`.
+- `source_ancestry`: each serving digest's commit holds `--renewals-merge`.
+- `pin_commits_match`: the newest commit of `--pin-commits` carries the pin line of the stack's
+  `envoyImage` key, and its `<new>` is the digest the pin file names and every serving pod runs.
+- `selected_rollback`: the selected rollback image is that applied pin's `<new>`, the build serving
+  now. It must resolve and hold the renewals merge, and a serving digest that is not it fails.
+- `floor`: the "**How far back a rollback may pin.**" block of the README, up to its next heading,
+  holds a paragraph that names the renewals merge by its full SHA or by a prefix of at least 7 hex
+  digits of it. Until such a paragraph merges, `floor` fails and so does each mode's verdict.
+- `all_homes`: the census is `complete`, and each deployment of it with a pod whose container
+  names a database instance or a database URL is an inventory target of program `broker` (the same
+  cluster, namespace and workload). A home that serves no database, such as a namespace whose
+  workload is absent, is no missing home. A database-serving home the catalog lacks is `pending`:
+  "serving home `<ns>/<name>` is absent from the target catalog; report it to the architect".
+
+`--mode production` is `c-production`, read after the writer deploys. It keeps `all_digests`,
+`empty_terminating_set`, `same_roll`, `all_homes`, `pin_commits_match` and `floor`, and replaces
+the other two:
+
+- `writer_source`: each serving digest's commit holds `--writer-merge`.
+- `selected_rollback`: it walks `--pin-commits` newest first. Every commit before the match must
+  carry a pin line, since one without may be a manual pin. The first commit whose `<new>` holds the
+  writer merge is the writer's pin move, and its `<old>` is the selected rollback image, which must
+  resolve and hold the renewals merge. Its evidence names that commit and both digests.
+
+Then it reads the beat series of the Monitoring pages over `--from` to `--to`. Each serving process
+(`metric.labels.pod`, with its `resource.labels.instance`) has ten:
+`broker_outage_beat_rows` for each `table` (`broker_outages`, `enrollments`) and `operation`
+(`insert`, `update`, `delete`), and `broker_outage_beat_start_timestamp_seconds`,
+`broker_outage_beat_end_timestamp_seconds`, `broker_outage_beat_lease_seconds` and
+`broker_outage_beat_observed`. A recorded gap is the samples where a process's `observed` is 1, by
+their start and end values.
+
+- `interval`: `--to` is exactly 3600 s after `--from`, `--from` is at or after the serving episode's
+  start (the row's `episode_first_seen_at`, else `first_seen_at`), and every beat point is inside
+  the interval.
+- `all_processes`: every serving pod has all ten series; a missing one fails, since the series
+  surface did not deploy.
+- `scrape_coverage`: each series of each serving pod has no gap between two points, or between
+  either end of the interval and its nearest point, longer than 2.5 times its median spacing. Each
+  sample where `observed` is 1 has a point of every series at its moment, and `observed` is never
+  other than 0 or 1. A lost scrape fails: the interval is not complete, so read a later complete
+  interval. It leaves that process's recovery `unobserved`.
+- `one_recorder`: no two processes record the same gap.
+- `write_counts`: each sample of a recorded gap reads one `broker_outages` insert and no other
+  write. A same-value UPDATE counts as an update.
+- `ordered_gap`: each gap's start is before its end, both finite.
+- `writer_cap`: each gap's lease is finite, above 0, and the same at every sample.
+- `unobserved`: the recovery classification, also the output's `recovery`, decided in this order.
+  `failed` (fail): a recorded gap fails `one_recorder`, `write_counts`, `ordered_gap` or
+  `writer_cap`, and the reason names the gap and each predicate it failed. `observed` (pass): a
+  process recorded a gap, and every recorded gap passes those four. `unobserved` (pending): coverage
+  lost a scrape or a series is missing, so the samples lost may hold a recovery. `no-outage-observed`
+  (pass): every process's `observed` was 0 for the whole, complete interval. The deployment and the
+  series surface then pass, but the recovery is unexercised and is no evidence of one-row behavior:
+  its proof is the candidate-head CI and real-process evidence.
+
+A merge's commit holds another when `git merge-base --is-ancestor` exits 0. An exit other than 0 or
+1 (a commit the checkout lacks, a shallow clone, no repository) fails the predicate that asked with
+"commit `<sha>` is not in the checkout's history", never a pass. So run it from a full clone of this
+repository that holds both merges.
+
+The inputs, with `<deploy repo>` for the deployment repository, `<deploy commit>` for the commit it
+applied, and `<project>` for the Monitoring project:
+
+- `--serving` and `--wiring`: a run of the serving-evidence stack,
+  `gh workflow run envoy.yaml --repo <deploy repo> --ref main -f stacks=serving-evidence -f program=broker -f apply=false`.
+  `gh run download <run> -R <deploy repo> -n serving-revisions-<n>` writes `serving-revisions.md`,
+  which `--serving` takes as it is: the one fenced block opened by a line `` ```json `` holds the
+  `legion.serving.v1` envelope, read a line at a time (the file is hundreds of megabytes). The
+  envelope's own JSON is taken too. `-n serving-capture-broker-<n>` writes
+  `broker-wiring/broker-wiring.json`, the `agent-infra.broker-wiring.v1` census.
+- `--roll`: the `old_broker_roll_reads` output of the apply's step "The broker as the cluster
+  reports it", from `gh api --allow-escape-sequences repos/<deploy repo>/actions/jobs/<job>/logs`.
+  Log timestamps and ANSI colour codes are stripped. A missing summary line fails; it is never read
+  as a zero.
+- `--pulumi-prod` and `--broker-readme`:
+  `gh api "repos/<deploy repo>/contents/broker/<file>?ref=<deploy commit>" -H "Accept: application/vnd.github.raw"`,
+  for `Pulumi.prod.yaml` and `README.md`. The one key under `config:` that ends in `:envoyImage` is
+  the pin; zero or two such keys fail.
+- `--pin-commits`:
+  `gh api --paginate --slurp "repos/<deploy repo>/commits?path=broker/Pulumi.prod.yaml&sha=<deploy commit>&per_page=100" | jq add`.
+  A pin move's message carries `- broker/Pulumi.prod.yaml: <key>: <old image> -> <new image> (<tag>)`.
+- `--rollback-attestation` (optional): for a rollback digest no derivation of the serving envelope
+  names, `gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:<digest> --repo cybermonklabs/legion --format json`.
+  It counts as one more derivation of a digest its statement's subject names, when its
+  certificate's `sourceRepositoryURI` is `https://github.com/cybermonklabs/legion` and its
+  `sourceRepositoryDigest` is a 40-hex commit. A commit that differs from the envelope's is a
+  conflict, and an attestation that cannot be read fails `selected_rollback`.
+- `--monitoring` (production): the pages of one Cloud Monitoring `timeSeries.list` over the
+  interval, in order, as one response or a JSON list of them (`jq -s . page-*.json`):
+  `curl --fail -G -H @/dev/fd/3 "https://monitoring.googleapis.com/v3/projects/<project>/timeSeries" --data-urlencode 'filter=metric.type = starts_with("prometheus.googleapis.com/broker_outage_beat_")' --data-urlencode interval.startTime=<from> --data-urlencode interval.endTime=<to> --data-urlencode pageSize=1000`,
+  and again with `--data-urlencode pageToken=<nextPageToken>` while a page names one. A last page
+  that carries a `nextPageToken` fails every series predicate: the pages are incomplete.
+
+It prints one line per predicate, `<name>: <pass|fail|pending>: <reason>`, each reason naming its
+digest, commit, pod or series, then `verdict: <verdict>`. It evaluates every predicate whatever
+another answered. `--out` holds the same as JSON: `schema` (`legion.outage-credit-evidence.v1`),
+`mode`, `verdict`, `predicates` (each `name`, `result`, `reason` and `evidence`), `inputs` (each
+file's `path` and the `sha256` of its bytes as given) and, in production, `recovery` (`observed`,
+`failed`, `unobserved` or `no-outage-observed`). The verdict is `fail` when a predicate fails, else
+`pending` when one is pending, else `pass`.
+
+| Code | Meaning |
+|------|---------|
+| 0 | The verdict is `pass`. In production that includes a quiet, complete hour, with `recovery` `no-outage-observed`: read `recovery` before taking the run as evidence of a recovery. |
+| 1 | A predicate failed. |
+| 2 | A usage error: an unknown mode, a missing flag, a SHA that is not 40 lower-case hex, a time that is not RFC 3339, a production flag in readers mode, an input path it cannot read, or an `--out` whose directory does not exist. It writes no `--out`. |
+| 3 | No predicate failed and one is pending: a database-serving home absent from the catalog. A recovery `unobserved` is pending too, but it comes with a failed `scrape_coverage` or `all_processes`, so that run exits 1. |
+
+`outage_credit_evidence_test.py` runs from this directory, `python3 -B -m unittest -v
+outage_credit_evidence_test`, over the redacted real captures in `testdata/outage-credit`
+(`manifest.json` names each one's source, command and redactions). Every corrupted input it
+derives from one of them at run time, into a temporary directory. Its `contains` answers from the
+ancestry recorded in the module, and two real commits of `main` stand in for the merges, which do
+not exist yet. One test runs the command line, and one makes a git repository of its own for the
+git-backed `contains`. CI runs it in the `envoy-go-checks` job
+(`//packages/envoy/scripts:outage_credit_evidence_test`).
+
 ## legacy-subjects-gate.sh
 
 Says whether any reader or writer of the bus still uses the old form of a name the project rename

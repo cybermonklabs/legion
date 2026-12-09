@@ -58,6 +58,20 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the unittest module of
+# outage-credit-evidence.py, the data-only validator of the outage-credit deployment checks, over
+# the redacted real captures in testdata/outage-credit (no network, no database). Its git test makes
+# a repository of its own in a temporary directory.
+harness_test(
+    name = "outage_credit_evidence_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "outage_credit_evidence_test",
+    ],
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the exit test for approve-check.sh
 # (its steps library alone; no stack). A case holds each patch under approve/ (the controls
 # approve-check.sh builds) to name only files this tree holds: the broker's minted-token and DPoP
