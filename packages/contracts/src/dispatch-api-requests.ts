@@ -116,6 +116,15 @@ export interface IDCandidate {
   readonly deleted_by?: Actor;
 }
 
+/**
+ * A Dispatch refusal or failure. `503 DEPENDENCY_CONTENDED` and `503 WRITE_CONFLICT`
+ * carry `Retry-After: 1` and apply nothing in the refused issue transaction.
+ * A status change may already have committed steps: `changed` keeps those entries,
+ * and a repeat with the same `Idempotency-Key` resumes the refused step from the
+ * saved recovery point. This does not promise to undo a close's earlier document
+ * settlement. A plain keyed close after a committed settlement answers a repeat
+ * `409 KEY_COMMITTED` and requires a new key; an unkeyed resend runs the close again.
+ */
 export interface DispatchServiceErrorShape {
   readonly error?: string;
   readonly code?: string;
@@ -134,7 +143,8 @@ export interface DispatchServiceErrorShape {
   /** On a `409 PARENT_STATUS_CONFLICT`: each issue whose status the write would leave out of line
    *  with its parent's or its children's, with its status and whether it is the parent or a child. */
   readonly issues?: ParentStatusConflictIssue[] | null;
-  /** On every refusal of `POST /api/v1/issues/{key}/status-change`: the entry of each step that
-   *  wrote before the refusal, in the order the steps ran, and `[]` when none did. */
+  /** On every refusal of `POST /api/v1/issues/{key}/status-change`, including
+   *  dependency contention or a projection write conflict: each step that wrote
+   *  before the refusal, in order, or `[]` when none did. Those commits survive. */
   readonly changed?: StatusChangeEntry[] | null;
 }

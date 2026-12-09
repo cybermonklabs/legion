@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+// TestNoAdvisoryLockOutsideTheRegistry rejects PostgreSQL advisory-lock calls
+// and calls of SQLFunctions' lock-taking functions in non-test server Go files
+// outside advisorystore and its storetest fixture. The text-checks job runs it
+// by name; typed takes keep both direct and SQL-function acquisitions registered.
 func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	t.Parallel()
 	for _, source := range moduleSources(t) {

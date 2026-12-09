@@ -509,6 +509,11 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // from refs alone (ExcerptsOwedByRow). Neither fact is carried by Instance. Their tables, not
 // columns of server_processes, hold them so their migrations take no lock on server_processes,
 // which every page reads (migrations 20261202072449 and 20261205112557).
+// The row also records store.DependencyLockProtocol (1), not an Instance field.
+// A protocol-0 insert leaves its default and takes the dependency arrival gate,
+// stamping the mark even on an upsert or a lapsed row's readmission. This gate
+// is separate from the owner-lock gate: registration waits at most five seconds
+// for it, and heartbeat readmission also has the heartbeat's two-second deadline.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {

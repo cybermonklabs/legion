@@ -88,6 +88,27 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read.
+// Every create reads the dependency fleet before its issue transaction's first
+// lock and sets the tree marker only if that read and the arrival-gate rule find
+// no earlier build. A new root needs no tree lock, even with blockers. A parented
+// create completes the tree rounds before readCreateParent, taking its parent's
+// tree exclusively with blockers or shared without them. Both projections write
+// only the new issue's rows; a parented create reads ancestors under that tree lock.
+//
+// A scoped create checks parent access on the pool before the near-copy gate,
+// again in lockDependencyWrite, and finally in readCreateParent under the retained
+// tree lock. Missing and inaccessible private parents receive the same refusal.
+// A blocker-only root's final target checks follow its project owner lock.
+// Project visibility is also read on the pool, then again under the project
+// owner lock a visibility change takes; that second read decides. The access
+// race tests change that fact while the create waits.
+//
+// After reading the parent, the create takes its project owner lock before the
+// authoritative P0/controller, permission and depth checks and number update.
+// The new-child P0 check first runs on the pool before near-copy work, then
+// decides under the parent's tree and project owner locks. After the number
+// update come the project's rank lock and rank read, then the optional parent
+// FOR SHARE read under the parent-status rule, followed by the issue insert.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides

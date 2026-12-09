@@ -23,6 +23,9 @@ var ErrPriorityMembersFieldsProgressGone = errors.New("the priority_members fiel
 // At 500 issues per batch, production's ~17,646 issues finish in ~36 short transactions, each
 // holding the advisory lock for milliseconds so concurrent writers wait at most one batch.
 // FillPriorityMembersFields takes batches of the same size.
+// The membership and stored-field fills set no tree marker and keep an exclusive
+// projection-key take for every batch under 20261209070044's marker-first rule.
+// FillIssueResolved uses the same exclusive batch protocol for the other projection.
 const PriorityMembersBatch = 500
 
 const (

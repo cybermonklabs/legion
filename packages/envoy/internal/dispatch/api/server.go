@@ -1460,6 +1460,9 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.message }
 
+// Unwrap preserves a refusal's original cause. WRITE_CONFLICT keeps the projection
+// recompute's original *pgconn.PgError (SQLSTATE 40001) available to errors.As and
+// retry classification, while writeHandlerError answers a coded 503 with Retry-After: 1.
 func (e *apiError) Unwrap() error { return e.cause }
 
 // statusFor is the status e answers r with, in the version r's route serves.

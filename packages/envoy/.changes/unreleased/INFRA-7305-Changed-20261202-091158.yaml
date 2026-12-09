@@ -1,14 +1,19 @@
 kind: Changed
 body: |-
-  Dispatch no longer serializes blocker, parent, acceptance and priority writes across the
-  deployment once no earlier build is live or arriving: those writes lock only the issue trees
-  they need. If tree locks cannot stabilize after three rounds, Dispatch returns
-  `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`. A walk that exceeds the tree-lock limit
-  is refused with "the dependency graph reads more than 256 issue trees".
-  An `advances` write now locks its issue's tree, and the stored priority membership's
-  recompute takes its lock shared for these writes while no earlier build is live or arriving,
-  so a create under a parent or a reparent in one tree no longer waits at its commit on a write
-  in another tree.
+  Dispatch uses issue-tree locks for blocker, parent, acceptance, priority, `advances`,
+  `repo` and component-attachment writes once no earlier build is live or arriving.
+  Every create follows the same fleet rule. The deferred `priority_members` and
+  `issue_resolved` recomputes take their shared projection key under those tree locks,
+  so writes on unrelated trees no longer serialize there. Stored-field, pair, delete
+  and session-title callers follow the same marker-first mode rule.
+  In shared mode, membership recomputes check target `issues` rows with `FOR SHARE NOWAIT`.
+  A target held by another write causes `503 WRITE_CONFLICT` with `Retry-After: 1`,
+  preserving PostgreSQL's `40001` cause; exclusive recomputes and `issue_resolved`
+  take no such row lock. Clients can retry, with committed status-change steps kept;
+  a keyed plain close after committed document settlement needs a new key.
+  Three missed tree-lock rounds still return `503 DEPENDENCY_CONTENDED` with
+  `Retry-After: 1`. A walk beyond 256 trees is refused with
+  "the dependency graph reads more than 256 issue trees".
 time: 2026-12-02T09:11:58Z
 custom:
     Issue: INFRA-7305

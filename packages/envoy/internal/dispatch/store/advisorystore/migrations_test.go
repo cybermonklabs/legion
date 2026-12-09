@@ -381,6 +381,10 @@ func readMigrations(t *testing.T) []migration {
 	return migrations // filepath.Glob orders the versioned names
 }
 
+// TestEveryMigrationLockNamesARow checks live migration functions and top-level
+// acquisitions against SQLFunctions and the registry's key, mode and scope.
+// This includes every projection entry point: priority_members_lock,
+// priority_members_lock_shared and priority_members_trigger_lock.
 func TestEveryMigrationLockNamesARow(t *testing.T) {
 	t.Parallel()
 	for _, problem := range liveLockProblems(readMigrations(t)) {

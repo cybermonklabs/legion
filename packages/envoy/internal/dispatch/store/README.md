@@ -1,8 +1,14 @@
 # Dispatch store
 
 `advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
-The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+The delivery triggers and outbox drain take that same key inside PostgreSQL; their takes and the SQL-only owner-lock and dependency-arrival gates are not timed.
 The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
+
+`20261209070044_priority_members_tree_lock_mode` makes the three projection lock entry points choose shared mode first for a transaction marked `dispatch.dependency_locks = 'tree'`.
+Unmarked recomputes and the membership, stored-field and resolved fills stay exclusive; unmarked field and session-title callers stay shared unless an immediate twin marks the transaction exclusive.
+A marked membership recompute takes target `issues` rows `FOR SHARE NOWAIT` before deleting membership and raises `40001` on an in-flight row; exclusive membership recomputes and `issue_resolved_recompute` take no target row lock.
+Operator SQL and `cmd/dispatch-seed` keep row-first, deferred-trigger locking, with no projection-key take before their first issue row.
+`advisorystore.PriorityMembers` documents the mode rule beside its key, and `../../../cmd/dispatch/README.md` describes the conflict response and repair ordering.
 
 `migrations/` holds every `<version>_<name>.up.sql` boot applies in version order, with the `<version>_<name>.census.sql` each one declares for the pre-deploy census.
 `<version>` is one of the numbers the set grew up with, each of whose files keeps the number it landed with, and for every migration added since the UTC moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`):

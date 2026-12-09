@@ -258,6 +258,10 @@ func scopeName(s Scope) string {
 	return map[Scope]string{Transaction: "transaction", Session: "session"}[s]
 }
 
+// TestEveryRowTakesItsKeyAtTheBase compares every supported take with the
+// PostgreSQL key fixture or the declared source expression for its capture.
+// It keeps the registry's key compatibility explicit rather than inferring it
+// from the SQL statement's spelling.
 func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
@@ -455,6 +459,8 @@ func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, err
 	return problems, nil
 }
 
+// TestNoTwoRowsGiveOneKey rejects duplicate key families, comparing declared
+// forms and PostgreSQL's values of constant hash expressions.
 func TestNoTwoRowsGiveOneKey(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)

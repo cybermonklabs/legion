@@ -25,6 +25,13 @@ var activeMetrics atomic.Pointer[histograms]
 
 // Instrument registers the lock timers. Call it with the server's registry before opening its
 // store so that startup takes (including migrations) are timed too.
+// envoy_dispatch_advisory_lock_wait_seconds measures the lock statement;
+// envoy_dispatch_advisory_lock_hold_seconds measures grant to transaction end,
+// rollback of the savepoint that took it, session unlock, or connection close.
+// The only label is lock, the registry row's name, never an entity key. Histogram
+// buckets include 20 ms and 50 ms so the wait bound can be read directly.
+// PoolConfig and ConnConfig install the pgx tracers that track these lifetimes;
+// TracePool also ends holds when a pool destroys a connection.
 func Instrument(m *metrics.Registry) {
 	activeMetrics.Store(&histograms{
 		wait: m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),

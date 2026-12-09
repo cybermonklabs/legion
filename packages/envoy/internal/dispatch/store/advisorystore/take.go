@@ -26,6 +26,9 @@ type Querier interface {
 // SQL text, so the tracer can distinguish two uses of the same text without inspecting it.
 // A transaction-scoped take may use a transaction, savepoint, connection or pool. For a session
 // scope, pass a dedicated or checked-out connection and keep it until unlocking or closing.
+// All Go acquisitions go through these typed takes or their batch forms. Statement
+// text stays private to the registry; the take binds the declared key and exact
+// statement so every caller, including a different serving build, meets on that key.
 type Take struct {
 	row       *Row
 	statement Statement
@@ -51,8 +54,10 @@ func (t Take) Embed(sql string, args ...any) Take {
 	return t
 }
 
-// SQL returns the bound statement and its args, for embedding or for a batch that tracks the
-// corresponding queued query through Batch.Track.
+// SQL returns the bound statement and its args for embedding, a test's statement
+// observation, or a batch that tracks the queued query through Batch.Track.
+// It is the public route to the registry's private SQL; embedding keeps the same
+// key, mode, scope and parameter order rather than spelling another lock call.
 func (t Take) SQL() (string, []any) { return t.statement.sql, t.args }
 
 func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Take {
@@ -222,6 +227,8 @@ func LockProcessRegistry() Take {
 
 func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "", BuildAnnounceKey) }
 
+// LockRepoRename binds the repository-rename pass's own registry key. That pass
+// writes issues.repo and projects.default_repo without taking their owner locks.
 func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, "", RepoRenameNamespace) }
 
 func LockMigration() Take {

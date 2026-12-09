@@ -196,6 +196,8 @@ func applySessionSettings(config *pgx.ConnConfig) {
 // builds its own before it sizes it: every connection scans timestamptz in UTC
 // (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
 // a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// It installs advisorystore's pgx tracer through TracePool and ends outstanding
+// holds in BeforeClose when the pool destroys a connection.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -210,6 +212,8 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
 // databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
 // connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+// It installs advisorystore.Tracer so registry takes on dedicated connections
+// are timed across transaction and savepoint boundaries too.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {

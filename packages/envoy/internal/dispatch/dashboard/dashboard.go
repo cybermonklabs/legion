@@ -102,6 +102,11 @@ type asset struct {
 // not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
 // whole publish, naming it, since that is the most memory the router reserves for one store read.
 // Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+// The build row records store.DependencyLockProtocol (1) beside OwnerLockProtocol.
+// A protocol-0 build omits that column and its BEFORE INSERT arrival trigger,
+// including on an upsert, takes the dependency gate and stamps the arrival mark.
+// The boot publishes before its parent-status fix and process admission, so an
+// earlier build with a dashboard announces itself before repairs can unlink children.
 func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {

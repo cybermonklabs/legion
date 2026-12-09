@@ -71,10 +71,21 @@ const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 const earlierDependencyBuildVariable = "DISPATCH_EARLIER_DEPENDENCY_BUILD"
 
-// earlierDependencyRelease pins legion-envoy-v35.83.0, which takes the earlier dependency locks
-// but registers owner-lock protocol 1. It keeps the earlier dependency protocol in the suite
-// after the latest release starts taking tree locks. Remove the pin when the server stops
-// taking the earlier dependency locks.
+// earlierDependencyRelease pins legion-envoy-v35.83.0 at dependency-lock protocol 0
+// and owner-lock protocol 1. dispatch-two-builds supplies both the previous release
+// and this pin, so mixed-protocol cases still run when the previous release uses
+// trees. Remove the pin only when the rollback floor excludes protocol 0 and the
+// server no longer takes that protocol's locks.
+//
+// ci-job-dispatch-two-builds.yaml checks the tag against EARLIER_DEPENDENCY_COMMIT
+// before restoring or building the pin. Both its selected-unit Bazel action and
+// its direct fallback build include scripts:dispatch_earlier_dependency_build.
+// They forward the pin and output directory in the action environment and
+// --test_env; the Go test action likewise forwards DISPATCH_EARLIER_DEPENDENCY_BUILD
+// in both places. .github/ci/jobs/BUILD.bazel declares those step inputs.
+// ci-caches.yaml's dispatch-builds job fills this pinned build's cache on main.
+// dispatch-two-builds-same instead builds the current tree through Bazel as its
+// previous build, with that tree's source inputs, and leaves the pin unset.
 const earlierDependencyRelease = "a304f0d2cfb3d7dc86955283c1de62c4102db891"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
@@ -119,6 +130,8 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 	return build
 }
 
+// openEarlierDependencyBuild reads DISPATCH_EARLIER_DEPENDENCY_BUILD and refuses
+// a directory whose COMMIT differs from earlierDependencyRelease before booting it.
 func openEarlierDependencyBuild(t *testing.T) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + earlierDependencyRelease
@@ -195,6 +208,8 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
+// newEarlierDependencyBuilds also probes the running pin's registered protocol
+// and requires 0; a matching commit alone is not the test's protocol decision.
 func newEarlierDependencyBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openEarlierDependencyBuild(t)

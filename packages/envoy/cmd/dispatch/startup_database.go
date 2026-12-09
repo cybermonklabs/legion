@@ -45,6 +45,10 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	return database, nil
 }
 
+// openDatabase registers advisory-lock metrics before opening Postgres, so boot
+// locks are timed, then opens and migrates the store and publishes the dashboard.
+// main calls it before buildAppContext in startup_application.go runs the
+// parent-status fix and before serve in startup_http.go joins the process registry.
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
 	// Register the lock timers before opening Postgres so /metrics includes the boot's locks.
@@ -333,6 +337,10 @@ const dashboardPublishTimeout = 60 * time.Second
 // Published, whose empty build and entry say this process serves no dashboard. A failed publish
 // is the error returned, and refuses the boot; a failed prune is logged and the start goes on,
 // since it leaves only builds the next boot's prune deletes.
+// openDatabase calls this before buildAppContext's parent-status fix and serve's
+// process admission. A protocol-0 dashboard publish therefore stamps its arrival
+// before a boot repair can unlink a child. A boot without a dashboard publishes
+// no arrival here and first becomes visible at its later process registration.
 func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, timeout time.Duration) (dashboard.Published, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

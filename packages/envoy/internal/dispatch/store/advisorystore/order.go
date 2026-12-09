@@ -12,13 +12,6 @@ import (
 	"strings"
 )
 
-// The lock order, by the method of the Linux kernel's lock validator, lockdep: the order between lock classes is learned from what runs, and a cycle is
-// refused. The recorder (recorder.go) writes what each statement took while its connection held
-// what; Graph turns those records into the graph of "taken after" between classes; the server's
-// concurrent write tests, run with the recorder on (CI's dispatch-lock-order job), must leave a
-// graph whose only cycles are KnownCycles, each of which must still occur; and every edge but a
-// known cycle's exempt ones follows Order, which .dispatch/architecture/dispatch-store.md states.
-
 // Edge is a take of To while From is held.
 type Edge struct{ From, To string }
 
@@ -28,7 +21,13 @@ func (e Edge) String() string { return e.From + " -> " + e.To }
 // class taken after it was.
 type EdgeSite struct{ Held, Took string }
 
-// Graph is every edge of a set of records, with the writes that made it.
+// Graph records the "taken after" edges learned from actual lock acquisitions,
+// with their call sites, as lockdep learns an order between classes. The opt-in
+// recorder supplies each traced connection's granted takes and held classes.
+// CI's dispatch-lock-order job runs the concurrent write tests with it enabled.
+// It rejects unlisted cycles, including an unlisted cycle that uses a known cycle's
+// exempt edge, a listed cycle that no longer occurs, and edges that invert Order.
+// Order is the complete published order beside its source declaration below.
 type Graph map[Edge][]EdgeSite
 
 // maxSites bounds the writes a graph keeps for one edge.
@@ -297,8 +296,8 @@ func (g Graph) cycle(classes []string) Cycle {
 	return c
 }
 
-// KnownCycle is a cycle of the order that the graph finds and that a later change, which it
-// names, removes.
+// KnownCycle describes a cycle allowed by the recorded-order check, with the
+// writes and keys that can meet and the exact edges exempted from Order.
 type KnownCycle struct {
 	// Classes are the cycle's rows, in the order it runs.
 	Classes []string
@@ -312,7 +311,11 @@ type KnownCycle struct {
 	RemovedBy string
 }
 
-// KnownCycles is every cycle of the order that a later change removes.
+// KnownCycles lists the allowed cycles, each of which must still occur in the
+// recorded graph. The project-owner → issue-rank → issue-owner cycle comes from
+// create, a board PATCH that moves an issue, and a v1 read mark, respectively.
+// One project and one issue of it can meet all three; only the rank → issue-owner
+// edge is exempt from the published order.
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
@@ -460,16 +463,36 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 	return records, binaries, nil
 }
 
-// Order is the published lock order, every row of the registry and the created classes once each:
-// a transaction takes a class only after each class it holds that comes before it here, but for
-// a known cycle's exempt edges. The recorded edges decide where a class that they name stands; a
-// row that no recorded edge names stands where the code of its writers takes it: an access write
-// takes the approval lock of the person it removes, a group's name and then that group's owner
-// before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead); and the priority members' lock
-// comes after every lock a transaction takes, since its deferred triggers take it at the commit
-// and the fill's batch takes no other.
+// Order is the complete combined advisory-lock order, including every registry
+// row and each created class exactly once. Except for KnownCycles' exact exempt
+// edges, a transaction takes a class only after the classes it already holds here.
+// The order is:
+//
+//	DependencyLockGate → ProjectIssueDependencies → DeploymentIssueDependencies →
+//	DependencyTree → PersonMarks → MachineLoginApprovals → AccessGroupName →
+//	GroupOwner → ProjectArtifacts → AgentArtifacts → PullRequestLinkRead →
+//	OwnerLockGate → OwnerArtifact → OwnerIssue → OwnerProject → SpecTerms →
+//	ConditionalEditQueue → ProjectCopies → DecisionStep → DecisionRestore →
+//	LensKind → DocumentRoom → DocumentRoom (created) → IssueRank →
+//	OwnerIssue (created) → OwnerArtifact (created) → PriorityRank → SlackChannels →
+//	SessionOwner → TestHook → DashboardAssets → DeployRepository →
+//	DeliverySessionGroups → DeliveryChangeLog → LegionObservations → SearchItems →
+//	MergeWindowPostBudget → SearchCoverageCounts → FilesBackfill → DutyLease →
+//	ProcessRegistry → BuildAnnounce → RepoRename → PriorityMembers → Migration.
+//
+// The dependency gate is only tried by request writes. Beside protocol 0, project
+// locks in hash order and then the deployment lock precede all root reads and tree
+// rounds. Each round waits for tree IDs in increasing order before any rank or
+// owner lock, and only tries newly discovered IDs; rollback releases a missed
+// round before its next wait. Those dependency locks cannot form a ring of waits.
+//
+// Recorded edges place the classes they name. For classes with no recorded edge,
+// access writes take approval, group name and group owner before project owner,
+// and session owners last (access.LockForAccessWrite, access.PutGroup,
+// store.RecordReachedProjects). A head write takes PullRequestLinkRead before
+// owners (delivery.UpsertPullRequestHead). Deferred projection triggers take
+// PriorityMembers after the request's other advisory locks; fill batches take no
+// other advisory family.
 var Order = []string{
 	DependencyLockGate.Name,
 	ProjectIssueDependencies.Name,

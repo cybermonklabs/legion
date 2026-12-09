@@ -2901,19 +2901,29 @@ So for each surface the two builds share, this is what build N+1 may change whil
   If it sees no protocol 0 process or mark, it tries the dependency gate shared without waiting and reads the fleet again after a grant, in a separate statement.
   A failed try counts as an earlier build because its arrival holds the gate or is queued for it.
   The write holds a granted gate to transaction end, outside the savepoints for tree locks, so an arrival cannot commit past a write that has already decided to use only tree locks.
+  This fleet rule also runs for every create, including a root with no blockers or `advances`, because every insert queues an `issue_resolved` recompute.
+  PATCH dependency kinds include supplied `parent`, `priority` and `repo` (null included), `advances` (empty included), non-null `blocked_by`, components edits and `refuse_open_foreign_children: true`.
+  Writes of `advances`, `repo` and component attachments take the subject's tree exclusively; in particular, inserting or deleting `issue_components` changes what descendants resolve.
   On `/metrics`, `envoy_dispatch_advisory_lock_wait_seconds` and `envoy_dispatch_advisory_lock_hold_seconds` report the shared gate tries and tree locks under `lock="dependency-lock-gate"` and `lock="dependency-tree"`.
   The exclusive arrival takes run in PostgreSQL triggers and are not timed by these metrics.
   A publish waits up to its own deadline; registration waits at most 5 seconds for the gate.
   A registration that times out fails with `55P03` and the process exits, so it can start again after the gate is free.
 
 - **Dependency locks beside an earlier build.**
-  Beside a live or arriving protocol 0 build, protocol 1 takes the exclusive project locks of protocol 0 first (`dispatch-issue-dependencies`, in lock-id order for the written issue's project and the foreign projects of the parent and blockers it names), then the exclusive `dispatch-issue-dependencies-deployment` lock, then the tree-lock rounds.
+  For each write the earlier protocol locks, protocol 1 takes its exclusive project locks first (`dispatch-issue-dependencies`, in lock-id order for the written issue's project and the foreign projects of the parent and blockers it names), then its exclusive `dispatch-issue-dependencies-deployment` lock, then the tree-lock rounds.
   The earlier build does not take tree locks, so taking its locks first prevents it from moving a root or changing an edge between the new build's walk and commit.
   Both builds continue accepting writes during a rolling release or rollback; they do not refuse writes just because the protocols differ.
-  An `advances`-only PATCH takes neither earlier lock, since the earlier protocol locks no `advances` write; beside an earlier build no write of this build marks its transaction, so its recompute of `priority_members` takes the key exclusively and waits at its commit for the earlier build's recompute, which takes it exclusively too.
+  An `advances`-, `repo`- or components-only PATCH takes neither earlier lock, since that protocol locks none of those fields; a combination that also contains a kind it locks still takes both.
+  Beside an earlier build no write of this build marks its transaction, so both `priority_members_recompute` and `issue_resolved_recompute` take the projection key exclusively, read prior commits and take no target row lock.
   Without an earlier build, a dependency write skips the earlier locks and uses transaction advisory locks keyed by the `hashtext` of each relevant tree's root issue key.
   If the tree-lock rounds cannot finish in three tries, the issue transaction applies nothing and returns `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`.
   A status-change step may return that refusal after earlier steps committed; repeat the request under the same `Idempotency-Key` to resume the keyed change.
+  Shared-mode `priority_members_recompute` separately refuses a target `issues` row held by a write in flight: `for share nowait` raises SQLSTATE `40001`, which `writeIssue` maps to `503 WRITE_CONFLICT` with `Retry-After: 1`.
+  `apiError.Unwrap()` preserves the PostgreSQL cause for callers and retry classification; the refused issue transaction applies nothing.
+  Clients may resend a non-durable write under its key, and a keyed status change resumes from its recovery point without rerunning committed steps.
+  A plain keyed close whose document settlement already committed instead answers a repeat `409 KEY_COMMITTED` and needs a new key; an unkeyed resend can run the close again while keeping the settlement.
+  The server returns the conflict to its caller; it does not automatically run three request attempts.
+  The boot's parent-status fix retries either contention refusal after `Retry-After`, at most ten retries after the first attempt, then fails without a completion record.
 
 - **What the dependency fence does not see.**
   The fence does not see a protocol 0 process's lapsed row after 10 minutes of silence, once its arrival mark has also expired, until a heartbeat registers it again.
@@ -2927,9 +2937,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Keep the earlier protocol's locks and the `dispatch-two-builds` pin `earlierDependencyRelease` (`legion-envoy-v35.83.0`) until the rollback floor requires dependency-lock protocol 1 and no protocol 0 build can still serve.
   The pin keeps the mixed-protocol rows running even after the previous release reports protocol 1; those rows read the protocol from the running build's registration, not its tag.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
-./cmd/dispatch`, CI job `dispatch-two-builds`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`).
+CI job `dispatch-two-builds` runs `//packages/envoy/cmd/dispatch:dispatch_test` with Bazel's `twobuild` configuration and the selected tagged tests.
+`packages/envoy/scripts/build-dispatch-build.sh` builds the earlier releases from their commits through the Bazel build targets; both the selected-unit action and its fallback include the protocol-0 pin.
+The job gives `DISPATCH_EARLIER_DEPENDENCY_BUILD` to the Go action in its environment and `--test_env`, and `ci-caches.yaml` fills that pinned build's cache on main.
+`dispatch-two-builds-same` pairs the current tree with itself through Bazel and leaves the pin unset.
+Each pairing runs on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
@@ -3935,6 +3948,8 @@ Stop Dispatch and any other issue writers before the repair: a loop has no root,
 In one transaction, take the exclusive tree locks for the old and new roots in lock-id order before clearing `parent_key`.
 For an existing loop, lock every key on the repeated parent chain in place of the missing old root; the detached member is the new root.
 Replace `EXAMPLE-1` with the member to detach.
+This repair takes its tree locks before the row update, but takes no `priority_members_lock()` before that first `issues` row.
+Its deferred triggers choose the projection key's unmarked mode at commit, as operator SQL and `cmd/dispatch-seed` do (the stored-projection lock below).
 
 ```sql
 begin;
@@ -4253,13 +4268,23 @@ It takes a row lock on each issue it writes, and skips each row another transact
 A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
 Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
 
+Migration `20261202050203_dependency_lock_protocol` adds `dependency_lock_protocol integer not null default 0` to `server_processes` and `dashboard_builds`, with no row rewrite.
+This build publishes and registers 1; an omitted column reads as protocol 0.
+Protocol-0 `BEFORE INSERT` triggers, including on upserts and lapsed readmission, take the dependency gate `(1145393223, 0)` exclusively and advance the singleton `dependency_lock_earlier_mark`.
+The migration seeds the mark from the latest earlier dashboard publish within an hour.
+The fleet counts protocol-0 heartbeats for ten minutes and the arrival mark for an hour; the shared nonwaiting gate try and fresh second READ COMMITTED read fence an arrival as "Two builds at once" describes.
+A publish uses its own deadline, registration waits at most five seconds for the gate, and heartbeat readmission also has its two-second bound.
+Both column additions lock their table `ACCESS EXCLUSIVE` for the catalog change and each trigger takes `SHARE ROW EXCLUSIVE`; the runner bounds those waits.
+Its census answers `0`: constant defaults and catalog-only trigger definitions rewrite no existing row.
+
 Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
 `priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
 It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so the census sizes no other table for it.
 `20261203101732` creates the table, its index on `issue_key`, the functions `priority_members_lock` and `priority_members_recompute`, and two deferred constraint triggers on `issues`: after an insert with a parent, and after an update that changes `parent_key`.
 `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
 `priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
-It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row, so two writes that each change what the other's recompute reads are recomputed one after the other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see a write committed while it waited for that lock.
+It takes the projection key before reading a source row and refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would miss commits made while waiting.
+The tree-marker rule below chooses shared or exclusive mode; tree locks or the exclusive key order writes whose recomputes read each other's changes.
 An event append's update of `issues` sets no `parent_key`, so it fires neither trigger; it fires `issues_priority_members_pair` (below).
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
 The two tables' triggers are two migrations because a priority write locks `priority_tuples` and then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held the lock of one table while it waited for the other would wait for a write that waits for it, until its `lock_timeout` ended the attempt (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`).
@@ -4358,33 +4383,62 @@ The concurrent drop takes SHARE UPDATE EXCLUSIVE on `issues`, which no read or w
 Its `IF EXISTS` makes a repeat after a failed version record drop nothing, and a retry finishes a drop that failed part-way.
 The drop reads no row, and each census answers `0`.
 
-The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
-`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
-The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
-So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
-The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
-`events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
-Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
-So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
+Migration `20261209070044_priority_members_tree_lock_mode` replaces `priority_members_lock`, `priority_members_lock_shared`, `priority_members_trigger_lock` and `priority_members_recompute`, after the stored-field and twin migrations.
+All three lock entry points read the transaction's tree marker before choosing a mode; the immediate exclusive-flag twins remain in place.
+In shared mode the membership recompute takes target `issues` rows `for share nowait`, after computing targets and before deleting membership, and raises `40001` rather than waiting on an in-flight target writer.
+It changes no existing row while migrating: its `SET` and `CREATE OR REPLACE FUNCTION` statements are catalog-only and lock no existing table; its census answers `0`.
+The function bodies run only after the migration commits.
+
+The stored-projection key is `(hashtext('dispatch-priority-members'), 0)`, a transaction advisory lock used by both `priority_members` and `issue_resolved`.
+Both recomputes take it before their first source read; stored-field, pair, delete and session-title callers take it before writing their rows.
+Every caller in a transaction marked `dispatch.dependency_locks = 'tree'` takes it shared, even if an immediate twin also set `dispatch.priority_members_exclusive = 'on'`.
+The write sets that marker with `set_config(..., true)` after its successful tree round's savepoint is released, only if its own fleet read found no earlier build live or arriving; every create follows the same rule.
+The marker lasts only for that transaction, rollback to an earlier savepoint reverts it, and it reaches no next transaction on a pooled connection; a null or empty `current_setting(..., true)` is unmarked.
+Marked writes hold every tree their recomputes read: priority, parent and `advances` changes, `repo` changes and inserts or deletes of `issue_components` take the exclusive tree locks they require.
+Those trees keep the recomputes' parent-chain sources stable, so unrelated trees need not serialize on this key.
+
+Unmarked callers retain their mode rule: both recomputes and all three boot fills take the key exclusively; stored-field, pair, delete and session-title writers take it shared unless an exclusive-flag twin marked the transaction.
+The three issue triggers of `20261206010101` write only their issue's rows, and writers of one issue already serialize on its `issues` row.
+`priority_members_trigger_lock` refuses any isolation but READ COMMITTED, so each statement after a grant sees prior commits.
+`events_session_title` takes the same key before upserting `session_titles`; every event whose session actor carries a title reaches it, whatever the event's owner.
+A title caller waits behind conflicting exclusive holders or earlier conflicting requests, not behind marked recomputes' shared holds.
 An event of a person, or of a session whose origin carries no title, takes the lock only where it is an issue's, through `issues_priority_members_pair`.
 
-A transaction waits for the lock once, at the first of its triggers that takes it, and in the strongest mode any of them takes.
-Each write that queues a deferred trigger whose function takes the lock exclusive also fires an immediate twin, on the same table and columns with the same `WHEN` condition, which sets the transaction-local setting `dispatch.priority_members_exclusive` (`set_config(…, true)`): `issues_priority_members_insert_exclusive`, `issues_priority_members_parent_exclusive`, `issues_issue_resolved_insert_exclusive` and `issues_issue_resolved_update_exclusive` (`20261206010101`), `priority_tuples_priority_members_exclusive` (`20261206010000`), and `issue_components_issue_resolved_exclusive` and `issue_components_issue_resolved_moved_exclusive` (`20261206010001`).
-`priority_members_lock_shared` takes the lock exclusive in a transaction that set it, so a transaction whose first trigger takes it shared and a later one exclusive (a status move or an append, then a child made, a reparent or an assert) never asks to raise a shared hold to exclusive, which two such transactions, each waiting for the other's shared hold to end, would deadlock on (`TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst`).
+Server trigger paths choose one mode before deferred work and never upgrade a shared hold.
+Each write that queues an exclusive recompute also fires an immediate twin, on the same table and columns with the same `WHEN`, which sets the transaction-local `dispatch.priority_members_exclusive` (`set_config(…, true)`): `issues_priority_members_insert_exclusive`, `issues_priority_members_parent_exclusive`, `issues_issue_resolved_insert_exclusive` and `issues_issue_resolved_update_exclusive` (`20261206010101`), `priority_tuples_priority_members_exclusive` (`20261206010000`), and `issue_components_issue_resolved_exclusive` and `issue_components_issue_resolved_moved_exclusive` (`20261206010001`).
+Without a tree marker, the first shared-entry caller sees that flag and takes the key exclusive before any later recompute needs it; with a tree marker, every entry point chooses shared before consulting the flag.
+Thus neither mode needs a shared-to-exclusive upgrade (`TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst`).
 `TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin` reads the catalog and fails on a deferred trigger whose function takes the lock exclusive with no twin, and on a twin of no such trigger.
 The setting ends with its transaction and leaves nothing set on the connection (`TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone`).
 
-Why no deadlock forms: a transaction waits for the lock once, so a cycle needs a transaction that holds the lock and waits for a row that another transaction locked before it asked for the lock.
+In shared mode, `priority_members_recompute` takes its target rows in `issues` `for share nowait`, in key order, immediately after computing targets and before deleting membership.
+A status, claim, close or event append updates its issue row (the append advances `last_seq`) and holds it through its deferred field trigger.
+If that writer committed first, the recompute's next statement sees its fields; if it comes later, its update waits for the recompute to commit, then its field trigger updates the recomputed rows.
+An in-flight target writer makes the nonwaiting lock refuse with SQLSTATE `40001` and `priority_members_recompute: a target issue's row is held by a write in flight`.
+`writeIssue` answers `503 WRITE_CONFLICT` with `Retry-After: 1` and keeps the PostgreSQL cause through `apiError.Unwrap()`; the route's error log records that cause.
+Exclusive-mode membership recomputes take no such row lock, and `issue_resolved_recompute` takes none in either mode because its inputs are protected by the tree locks or the exclusive key.
+
+The row locks on `issues` therefore include the marked recompute's nonwaiting `for share`, alongside row updates, the event broker's `for no key update` (`store.QueueOwnerRow`), compatibility-mode owner locks, a parent-status create's parent `for share`, foreign keys' `for key share`, and the last-event-pair backfill's `for no key update skip locked`.
+The marked recompute never waits on a target row and, after taking it, runs only deferred work whose triggers never update `issues`.
+Its `for share` is compatible with a foreign-key check's `for key share`, so an insert that merely references a target does not cause the refusal.
+
+Operator repair SQL and `cmd/dispatch-seed` set no tree marker and keep row-first, deferred-trigger locking.
+They take no `priority_members_lock()` before their first `issues` row: an exclusive key holder waiting for a row could deadlock with that row's writer asking for the key at commit.
+The `parent_key` repair above still takes its tree locks before its rows, not the projection key; plain field writers take no tree lock, so that order adds no such ring.
+The membership, stored-field and resolved boot fills keep their exclusive projection-key lock for each batch.
+
+Why the projection lock adds no waiting cycle to server writes: trigger paths choose their strongest required mode once, and a marked recompute refuses rather than waits on an issue's row.
 At its commit a holder locks rows of `priority_members`, which only holders write;
 rows of `issue_resolved` (`20261205103100`), which only holders write but for an issue's delete (below), and, through its foreign key (`issue_key … references issues (key) on delete cascade`), a `FOR KEY SHARE` lock on the `issues` row that each `issue_resolved` row it inserts names;
 rows of `issue_sessions` (`20261204124951`), each of one issue, whose events every writer appends holding the issue's row (`events/broker.go`, `lockEventOwner`), so two transactions never commit events of one issue at once;
 counter rows of `comment_watermarks` (`20261106020619`), each of one issue's or one document's comments: a write of comments that takes the lock appends an event of that issue or document and so holds its row too, and one that appends none (a delivery's claim) never asks for the lock;
 and the row of `session_titles` (`20261117100015`) of the session whose event it appends, which two writes of one session on two issues reach at once.
 So `events_session_title` takes the lock before that row (`20261206010101`), and no transaction holds a session's title row while it waits for the lock.
-That closes the two forms the row made: a status, claim or close patch whose trigger took the lock, beside an append of the same session on another issue that had locked the title row and then asked for the lock (`TestAStatusPatchAndACommentOfOneSessionCommitAtOnce`); and a transaction whose recompute took the lock exclusive (a child made under a parent, a reparent, an assert) before its own title row, beside such an append (`TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce`).
-The rows of `issue_resolved` and that lock make one cycle, which needs a delete of an issue: the delete removes the issue's `issue_resolved` row by the cascade inside its own statement, and only at its commit asks for the lock (`issues_priority_members_delete`), while a holder that recomputes that issue waits for that row, or for the issue's row under `FOR KEY SHARE`, until the delete ends, so one of the two fails with 40P01.
+That keeps status, claim and close patches and recomputes ordered against a comment of the same session on another issue without reversing the projection-key/title-row order (`TestAStatusPatchAndACommentOfOneSessionCommitAtOnce`, `TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce`).
+An outside issue delete can still close a cycle with an unmarked exclusive recompute: the delete removes `issue_resolved` by cascade before requesting the key at commit, while the recompute holds the key and waits for that resolved row or its issue's foreign-key lock, so one fails with `40P01`.
 No server path deletes an issue: no statement of this module runs `delete from issues` (`20261205103100_issue_resolved.up.sql`, lines 36-44).
 `projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at the commit of a project's move to private, a write that queues no recompute, so its transaction never holds the lock exclusive: a shared request never waits for a shared hold, and one queued behind a waiting recompute is let ahead of it by Postgres's deadlock check, which reorders a wait queue to break such a cycle once `deadlock_timeout` has passed.
+A shared request conflicting only with a queued exclusive request can stall for about one `deadlock_timeout` (normally one second) before that queue reordering; it is not a failed write.
 
 Every stop of the deploy keeps that order.
 The runner commits each migration in its own transaction while the release before serves, so writes run on the schema after each of `20261206010000` to `20261206010103`, the concurrent build of `issues_in_flight` included.

@@ -10,6 +10,8 @@ import (
 // RunPriorityMembersFill runs store.FillPriorityMembers at boot in the background until the fill
 // records itself done, its progress row is gone, or ctx ends, with no lease (runUnleasedFill says
 // why none).
+// Each store batch sets no tree marker and takes the projection key exclusively;
+// migration 20261209070044 changes no fill's locking mode.
 func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersFill)
 }
@@ -18,6 +20,7 @@ func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 // RunPriorityMembersFill runs the fill of the membership and for its reasons, until the fill of the
 // fields priority_members stores records itself done in `priority_members_fields_fill`
 // (migration 20261206010102), its progress row is gone, or ctx ends.
+// Its batches also stay unmarked and exclusive, as the membership and resolved fills do.
 func RunPriorityMembersFieldsFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersFieldsFill)
 }

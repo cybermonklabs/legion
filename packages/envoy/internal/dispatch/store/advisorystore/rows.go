@@ -74,8 +74,12 @@ type Statement struct {
 	sql   string
 }
 
-// Row describes a distinct key family. Use the typed take constructors rather than forming
-// parameters from Key. ReachedBy describes takes performed only in SQL, without Go timers.
+// Row describes one advisory-lock key family: its name, key form, supported modes
+// and scopes, guarded state, reason for a deployment-wide key, and chance of a hash
+// collision between entities. Owners have separate issue, artifact and project rows.
+// Go callers use typed takes or batches rather than forming parameters from Key.
+// ReachedBy names SQL-only acquisition paths, which have no Go timers. A family
+// reached by both SQL and Go also declares the statements used by its typed take.
 type Row struct {
 	Name          string
 	Key           Key
@@ -448,6 +452,30 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	// PriorityMembers is (hashtext('dispatch-priority-members'), 0), the transaction
+	// key shared by priority_members membership and stored fields, issue_resolved,
+	// and session titles. Both recomputes take it before their first source read.
+	// Migration 20261209070044_priority_members_tree_lock_mode makes all three SQL
+	// entry points read dispatch.dependency_locks first: marked tree transactions
+	// always take it shared, including field, pair, delete and session-title callers.
+	// Exclusive-flag twins remain, but cause no shared-to-exclusive upgrade there.
+	// Unmarked recomputes and fills are exclusive; unmarked field and title callers
+	// are shared unless a twin marks dispatch.priority_members_exclusive = 'on'.
+	//
+	// Marked writes hold each tree their recomputes read, with exclusive subject
+	// locks for advances, repo and component-row changes. Unrelated trees can
+	// recompute together. Shared priority_members_recompute also takes its target
+	// issues rows FOR SHARE NOWAIT before deleting membership; refusal raises 40001
+	// rather than waiting on a field writer. Exclusive mode and
+	// issue_resolved_recompute take no target row lock.
+	//
+	// This one key orders both projections against writers with no tree marker:
+	// earlier builds, the three boot fills, seed and operator SQL. Each fill keeps
+	// an exclusive take per batch. Seed and outside SQL keep row-first,
+	// deferred-trigger locking and take no priority_members_lock() before their
+	// first issues row; taking the key first could deadlock with a row's writer
+	// that asks for the key at commit. A parent repair takes its tree locks before
+	// its rows, but still leaves the projection key to the deferred triggers.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The priority_members membership and its stored issue fields, issue_resolved, and the session-title rows reached by their writers. Recomputes and fill batches take the key before reading their sources; stored-field and title triggers take it before writing their rows.",
@@ -458,7 +486,9 @@ var (
 	}
 )
 
-// Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
+// Rows is the complete advisory-lock inventory, including SQL-only families.
+// Each family records its key, modes, scopes, guarded state, deployment-wide
+// reason where applicable, and hash-collision warning. Do not mutate these rows.
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &DependencyLockGate,

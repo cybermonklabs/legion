@@ -121,6 +121,8 @@ func loadStack(path string) (*stackFile, error) {
 }
 
 // endpoints is every address and credential a seed or a step uses.
+// The stack's Dispatch API serves /metrics and is the default -metrics endpoint.
+// The sampler scrapes it for the advisory wait/hold report by registry lock name.
 type endpoints struct {
 	dispatch, listener, nats, natsMon, pprof, pg string
 	// metrics is Dispatch's base URL for GET <metrics>/metrics, its API by default; empty under

@@ -1212,6 +1212,8 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // over an outage it is joined with — a TLS alert on one read beside a TransientError of another,
 // as the boot's catch-up joins the reads of one root — so a boot gate stops on it rather than
 // wait it out, as internal/natsauth's Unreachable lets an alert win.
+// Dispatch's 503 DEPENDENCY_CONTENDED and 503 WRITE_CONFLICT are both outages
+// under this rule, not PermanentRefusal: queued writes ride them out like other 5xx.
 func Unreachable(err error) bool {
 	if TransportRefusal(err) {
 		return false

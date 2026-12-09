@@ -2,6 +2,7 @@ package api
 
 // dependencyKind is a set of the dependency writes a request makes. A PATCH may set several
 // bits; a create can set at most one. Each bit matches one row of the dependency lock table.
+// The uint16 set includes advances, repo and issue_components changes as well as graph writes.
 type dependencyKind uint16
 
 const (
@@ -54,6 +55,12 @@ func (kind dependencyKind) String() string {
 	}
 }
 
+// patchDependencyKinds counts supplied parent, priority and repo fields even when null,
+// advances even when empty, a non-null blocked_by list, a supplied components edit, and
+// refuse_open_foreign_children when true. Components edits include the inserts and deletes
+// of issue_components that change inherited component ownership. A status-change unlink
+// supplies parent: null and counts as a reparent; a plain status change or child reopen
+// alone is not a dependency write.
 func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvided, repoProvided, componentsProvided bool) dependencyKind {
 	var kinds dependencyKind
 	if input.BlockedBy != nil {
@@ -80,6 +87,9 @@ func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvid
 	return kinds
 }
 
+// createDependencyKinds selects the tree-lock row for a create with a parent or blockers.
+// A root with neither returns zero, but every create still reads the fleet and follows
+// markDependencyLocks: every insert queues an issue_resolved recompute.
 func createDependencyKinds(blockers []string, parentKey string) dependencyKind {
 	if parentKey != "" {
 		if len(blockers) != 0 {

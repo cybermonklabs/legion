@@ -2,7 +2,14 @@ kind: Changed
 body: |-
   The Dispatch OpenAPI documents describe `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`
   on issue create and PATCH in both API versions and the `/api/v1` issue status-change POST.
-  Retry a keyed status change with the same `Idempotency-Key` to resume its contended step.
+  Dependency writes include `advances`, `repo` and component attachments so stored
+  `priority_members` and `issue_resolved` stay ordered by their source trees.
+  A shared membership recompute checks target `issues` rows with `FOR SHARE NOWAIT`;
+  a held target returns `503 WRITE_CONFLICT` with `Retry-After: 1`, with PostgreSQL's
+  `40001` cause preserved. The refused transaction applies nothing.
+  Retry a keyed status change with the same `Idempotency-Key` to resume its refused step;
+  earlier committed steps remain. A plain keyed close whose document settlement
+  committed instead answers a repeat `409 KEY_COMMITTED` and needs a new key.
 time: 2026-12-02T09:11:58Z
 custom:
     Issue: INFRA-7305

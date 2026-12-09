@@ -187,6 +187,12 @@ func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 // runs, and the refusal carries the entries of the steps that committed before it. An attempt
 // that took over a key an earlier attempt left unanswered resumes the call from that attempt's
 // recovery point (resumedStatusChange).
+// This includes 503 DEPENDENCY_CONTENDED from three missed tree rounds and
+// 503 WRITE_CONFLICT from a projection target-row refusal, both with Retry-After: 1.
+// Neither applies its refused transaction. Earlier durable steps are not rolled back
+// or rerun: a keyed caller repeats the same Idempotency-Key to resume the refused
+// step, while an unkeyed refusal reports the steps that committed in changed.
+// This recovery is not the plain keyed PATCH close's KEY_COMMITTED/new-key rule.
 func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
 	none := []statusChangeEntry{}
 	writer, err := s.requestWriter(r, input.Actor)

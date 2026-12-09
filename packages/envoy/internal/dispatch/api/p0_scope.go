@@ -280,6 +280,8 @@ var issuePriorityStandingQuery = `
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
 // key that no issue holds. It takes no lock. The deciding checks hold the tree
 // whose parent links and priorities it reads; the earlier pool checks only spare work.
+// The move and clear checks read the whole ancestor chain without filtering by the
+// credential's visible projects, as the new-child check does.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
 	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(

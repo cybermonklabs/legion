@@ -29,6 +29,9 @@ const (
 	treeLockPairing
 )
 
+// dependencyLockPairingOf chooses the test case from the previous build's
+// registered dependency protocol, never its tag, commit, job name or environment.
+// Protocol 0 requires the earlier locks; protocol 1 exercises tree locks.
 func dependencyLockPairingOf(protocol int) (dependencyLockPairing, error) {
 	switch protocol {
 	case 0:
@@ -40,6 +43,9 @@ func dependencyLockPairingOf(protocol int) (dependencyLockPairing, error) {
 	}
 }
 
+// dependencyGateRowSkip skips only the protocol-0 arrival cases beside protocol 1:
+// a tree build's arrival takes no earlier-protocol gate, while the ring race still
+// exercises the protocol-1 pairing.
 func dependencyGateRowSkip(pairing dependencyLockPairing) string {
 	if pairing == treeLockPairing {
 		return "The previous build takes tree locks. Its arrival never takes the earlier protocol's gate; TestTwoBuildsCommitOneOfTwoWritesThatCloseARing covers this pairing."
@@ -70,7 +76,11 @@ func TestTheDependencyLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *test
 	}
 }
 
-// The pin supplies another build, not another way of deciding its protocol.
+// forEachDependencyBuild runs the dependency races beside both the previous
+// release and the pinned protocol-0 release. Cases cover crossing dependency
+// writes and reparents, a reparent that moves a root, the depth cap, and the
+// publish/registration arrival gate. Each case reads the registered protocol;
+// the pin supplies another build, not another way to decide the protocol.
 func forEachDependencyBuild(t *testing.T, run func(*testing.T, *twoBuilds)) {
 	t.Helper()
 	t.Run("previous release", func(t *testing.T) { run(t, newTwoBuilds(t)) })

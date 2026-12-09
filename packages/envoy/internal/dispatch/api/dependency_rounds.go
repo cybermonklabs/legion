@@ -77,6 +77,7 @@ type dependencyChange struct {
 // successful round. The caller returns each verdict after the refusals that take
 // precedence over it. The tree locks hold the graph still through commit, and a
 // key found absent cannot become a newly accepted edge without a lock on its tree.
+// Later graph reads use these retained locks and acquire no new dependency lock.
 type dependencyVerdicts struct {
 	blockedBy    waitPathVerdict
 	parent       error
@@ -94,11 +95,18 @@ type dependencyVerdicts struct {
 // validateBlockedBy make the final checks under the write's locks.
 //
 // It then reads the fleet outside the rounds' savepoint so a rollback cannot release
-// the arrival gate. Beside a live or arriving earlier process, a write that
-// the earlier protocol locks takes those locks before reading any root.
-// After the tree rounds succeed, a write whose fleet read found no earlier build
-// records that it holds their locks, so the deferred priority_members recompute can
-// take its deployment key shared (markDependencyLocks).
+// the arrival gate. Beside a live or arriving earlier process, a write that the
+// earlier protocol locks takes its project locks in lock-id order and then its
+// deployment lock before reading any root. An advances-only, repo-only or
+// components-only write takes neither earlier lock: that protocol locks none of
+// them. A combination that includes an earlier-protocol kind still takes both.
+//
+// After the tree rounds succeed, a write whose own fleet read found no earlier build
+// calls markDependencyLocks for both stored projections. Beside an earlier build it
+// sets no marker, so both recomputes take the projection key exclusively and see
+// prior commits. Fleet and root reads are plain reads and these locks are advisory;
+// this dependency-lock phase assigns no transaction ID. Its caller stays at
+// READ COMMITTED and takes rank and owner locks only after the successful round.
 func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, change dependencyChange) (dependencyVerdicts, error) {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, change.blockers, change.newParent)
 	if err != nil {
@@ -121,11 +129,35 @@ func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, ca
 	return verdicts, s.markDependencyLocks(ctx, tx, earlier)
 }
 
-// markDependencyLocks records, for the rest of the transaction, that it holds the tree lock of
-// every tree its priority_members recompute reads, so priority_members_lock takes its key shared.
-// Beside a live or arriving earlier build it records nothing: that build's writes take no tree
-// lock and can move an ancestor out of a tree this write holds, so the recompute takes the key
-// exclusively and reads every row committed before it.
+// markDependencyLocks records set_config('dispatch.dependency_locks', 'tree', true)
+// after the successful round's savepoint is released, at the level that retains its
+// locks. Every create follows the same fleet rule, even a new root with no advances:
+// its recomputes read only its own, still-unseen issue and need no existing tree lock.
+// Other marked writes hold every tree their priority_members and issue_resolved
+// recomputes read; advances, repo and component-row changes hold the subject tree
+// exclusively. Unrelated trees can therefore recompute concurrently.
+//
+// Migration 20261209070044_priority_members_tree_lock_mode makes all three entry
+// points, priority_members_lock, priority_members_lock_shared and
+// priority_members_trigger_lock, read the tree marker first. Every caller in a
+// marked transaction takes the projection key shared: both recomputes, stored
+// fields, pair and delete triggers, and a session's title. Immediate exclusive-flag
+// twins stay in place, but never upgrade a marked transaction's shared hold.
+// Unmarked callers keep their usual rule: recomputes and fills are exclusive;
+// field and title writers are shared unless a twin set the exclusive flag.
+//
+// The marker is transaction-local. Rollback to an earlier savepoint reverts it and
+// a pooled connection passes none to the next transaction. The SQL entry points
+// read current_setting(..., true); null and empty mean unmarked.
+// Beside a live or arriving earlier build this function records nothing: that
+// build takes no tree locks and can move an ancestor out of a held tree. Both
+// recomputes then take the key exclusively and read prior commits. The shared
+// dependency arrival gate keeps a protocol-0 publish from overtaking a marked write.
+//
+// In marked priority_members_recompute, target issues rows are taken FOR SHARE
+// NOWAIT after target selection and before deleting membership. An in-flight
+// target writer causes SQLSTATE 40001, mapped by priorityMembersWriteConflict.
+// Exclusive recomputes take no target row lock; issue_resolved_recompute takes none.
 func (s *server) markDependencyLocks(ctx context.Context, tx pgx.Tx, earlier bool) error {
 	if earlier && s.dependencyFault != faultMarkBesideEarlier {
 		return nil
@@ -184,11 +216,27 @@ func tryTree(ctx context.Context, tx pgx.Tx, root string) (bool, error) {
 }
 
 // dependencyRounds selects the tree locks from the union of the write's kinds and
-// returns the verdicts from the first round that does not miss. Each round holds
-// one lock per id in the strongest required mode. A miss rolls back the savepoint
-// before the next round waits; a successful round keeps its locks through commit.
+// returns verdicts only from a round that holds every required lock. A tree consists
+// of the issues with the same parent-chain root. Each round starts from the named
+// subject, blocker targets and proposed parent, plus issues learned in prior rounds.
+//
+// A blocker, priority, acceptance, advances, repo or components PATCH takes the
+// subject tree exclusively. A reparent also takes the proposed parent's tree
+// exclusively. A create takes its parent's tree shared without blockers or
+// exclusive with blockers; a root create, including one with blockers, needs no
+// tree lock. Cycle-walk trees are shared unless another kind needs them exclusive.
+//
+// Each round holds one lock per hash ID at the strongest required mode, waits for
+// known IDs in increasing order, then rechecks roots. Walks only try newly found
+// IDs, shared and without waiting; they never retry a held ID or upgrade it.
+// A moved root, failed try or insufficient held mode is a miss. Discovery then
+// continues without more locks, and rollback releases the round before the next
+// round waits. A successful round releases its savepoint and keeps locks to commit.
+//
 // Three misses answer 503 DEPENDENCY_CONTENDED with Retry-After: 1. Reading more
-// than 256 distinct lock ids answers 409 DEPENDENCY_CYCLE; neither refusal writes anything.
+// than 256 distinct lock IDs answers 409 DEPENDENCY_CYCLE in v1 or ISSUE_CYCLE in v2:
+// "the dependency graph reads more than 256 issue trees". Neither refusal applies
+// anything in that transaction; earlier committed status-change steps stay committed.
 func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change dependencyChange) (dependencyVerdicts, error) {
 	if change.kinds == dependencyCreateWithBlockerOnly {
 		// No existing issue can reach a new root, so none of its blockers can close a ring.
@@ -260,8 +308,11 @@ func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change depende
 
 const priorityMembersRowLockMessage = "priority_members_recompute: a target issue's row is held by a write in flight"
 
-// priorityMembersWriteConflict maps only the recompute's refusal of an in-flight target row.
-// Keep the original error as its cause so a write-attempt runner can still read SQLSTATE 40001.
+// priorityMembersWriteConflict maps only the recompute's refusal of an in-flight target row
+// to 503 WRITE_CONFLICT with Retry-After: 1. The PostgreSQL cause has SQLSTATE 40001 and
+// message "priority_members_recompute: a target issue's row is held by a write in flight".
+// apiError.Unwrap preserves it for errors.As, conflict classification and route error logs;
+// callers receive the coded refusal rather than an uncoded 500.
 func priorityMembersWriteConflict(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == priorityMembersRowLockMessage {
@@ -504,6 +555,7 @@ type waitOverlay struct {
 // blocker's done reaches the parent's done, the only way a new issue can close
 // a ring. A missed round may learn more trees from these walks but cannot return
 // their verdicts to the caller as a decision.
+// It needs no allocated key for that new issue.
 func (r *dependencyRound) walks(ctx context.Context, change dependencyChange) (dependencyVerdicts, error) {
 	verdicts := dependencyVerdicts{parentAbsent: change.newParent != "" && r.checked[change.newParent].root == ""}
 	overlay := waitOverlay{

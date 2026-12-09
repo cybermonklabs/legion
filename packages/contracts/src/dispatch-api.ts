@@ -29,6 +29,14 @@
  *     helpers and client-side composites no route answers (`Advised`, `IssueRead`,
  *     `ArtifactVersionContent`, `CreateArtifactInput`, …).
  *
+ * Both OpenAPI versions describe `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`
+ * for issue create and PATCH; v1 also describes it on the issue status-change POST.
+ * Three missed tree-lock rounds apply nothing in that transaction. A projection
+ * recompute's separate target-row refusal is `503 WRITE_CONFLICT`, also with
+ * `Retry-After: 1`, on issue PATCH and status-change steps. Earlier committed
+ * steps survive either refusal; a keyed status change resumes them under the
+ * same `Idempotency-Key`, as DispatchServiceErrorShape describes.
+ *
  * An event payload is read two ways, and one rule names the two schemas. The tolerant reading,
  * what a reader of the bus makes of a frame, carries the plain name - `CommentEventPayloadSchema`
  * - because that is the name this package has always exported and every reader of the bus

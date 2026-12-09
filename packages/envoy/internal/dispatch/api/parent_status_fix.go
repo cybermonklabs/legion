@@ -54,11 +54,14 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // a skip at each try (duty.Exclusive). Else it takes the lease, reads the record again under it,
 // and when the record is still absent, runs the fix and then writes the record.
 //
-// A contended dependency write is retried at its Retry-After, at most ten times. A step that
-// still fails answers its error, and no record is written. The next boot plans again from what
-// stands, and since each step and its comment commit together, nothing is changed or commented
-// twice. A boot that stopped after its last step and before the record plans no step the next
-// time and writes only the record. A context that ends answers its error.
+// A step refused with 503 DEPENDENCY_CONTENDED or 503 WRITE_CONFLICT is retried
+// after its Retry-After, at most ten retries after the first attempt. This boot
+// caller retries its steps directly. A step that still fails answers its error,
+// and no completion record is written. The next boot plans
+// again from what stands, and since each step and its comment commit together,
+// nothing is changed or commented twice. A boot that stopped after its last step
+// and before the record plans no step next time and writes only the record.
+// A context that ends answers its error.
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil
@@ -170,8 +173,10 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	return nil
 }
 
-// runParentStatusFixStep retries a dependency contention or projection write conflict, each of
-// which applied nothing. Each attempt opens a new transaction; no earlier step or plan runs again.
+// runParentStatusFixStep retries 503 DEPENDENCY_CONTENDED and 503 WRITE_CONFLICT,
+// each of which applied nothing in its transaction. It sleeps for Retry-After
+// and makes at most ten retries (eleven attempts), each in a new transaction.
+// No earlier step or plan runs again. Exhaustion fails boot without recording completion.
 func (s *server) runParentStatusFixStep(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	for retries := 0; ; retries++ {
 		written, err := s.writeStatusStep(ctx, call)

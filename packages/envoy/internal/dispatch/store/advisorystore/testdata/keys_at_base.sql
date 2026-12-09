@@ -398,7 +398,7 @@ select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-m
 \echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
 select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
--- 20261204022000 adds a shared take of the same key captured at 3dbd603c.
+-- 20261209070044_priority_members_tree_lock_mode takes this same key shared in tree mode.
 begin;
 select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('dispatch-priority-members'), 0) \g /dev/null
 select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;

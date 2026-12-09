@@ -240,6 +240,25 @@ type issueWriteResult struct {
 // writes the issue's row and everything beside it, the call's comment included, in a transaction
 // of its own, which it commits. Then it publishes what it appended. Each refusal is an error that
 // writeHandlerError answers with the status, code and text the PATCH answers.
+//
+// It runs at READ COMMITTED. A dependency write completes lockDependencyWrite's
+// fleet check and tree rounds before any rank-allocation lock, then takes owners.
+// A priority or reparent write holds the subject tree exclusively and, for a move,
+// the proposed parent's tree too. Under those locks readPriorityMove reads the move
+// once: descendant selection, inherited events' changed fields and the P0 move or
+// clear check all use that value. Every descendant event owner joins the owner-lock
+// call before the first append. If nothing passed down changes, no descendant is
+// read or locked; a write naming neither parent nor priority reads no move.
+//
+// At commit, a marked priority_members_recompute checks its target issues rows
+// FOR SHARE NOWAIT before replacing membership, so it cannot overwrite concurrent
+// status, claim, close or event-sequence fields. A refused target raises 40001;
+// priorityMembersWriteConflict returns 503 WRITE_CONFLICT with Retry-After: 1 and
+// keeps the PostgreSQL cause through apiError.Unwrap. That transaction applies
+// nothing, but a close's earlier document settlement stays committed. An unkeyed
+// resend can run the close again; a keyed close whose settlement marked its key
+// committed needs a new key after 409 KEY_COMMITTED. A keyed status change instead
+// resumes its remaining steps from its recovery point (changeIssueStatusFrom).
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	var blockers []string

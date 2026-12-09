@@ -366,6 +366,8 @@ func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
 // documents, issues, projects order. Postgres sorts and deduplicates the keys within each
 // statement by hashtext. The statements go in one round trip. The reads they guard come after
 // them; while an earlier build is in the fleet, the owners' rows are taken first (lockOwnerRows).
+// The kind order prevents two callers taking the same owners in opposite orders,
+// and agrees with Inbox's document-before-issue order when both kinds are named.
 func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	if len(owners) == 0 {
 		return nil
