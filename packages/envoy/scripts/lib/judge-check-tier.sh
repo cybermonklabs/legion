@@ -284,6 +284,9 @@ check_a1() {
 		"non-test=$AUDIT_NONTEST_HITS test=$AUDIT_TEST_HITS unexpected_test=$AUDIT_UNEXPECTED_TEST_HITS${AUDIT_ERROR:+ err=$AUDIT_ERROR}"
 
 	# --- Negative controls ---
+	# Each control broker's reread is a step: the control reads what the broker served, so a
+	# reread that did not happen is a FAIL line of its own and fails the control too.
+	local reread_ok
 	# 1. Remove guidance requirement: test fails AND broker loads guidance-absent source.
 	set_fake_tags "$store_id" "$(jq -c 'del(.guidance)' <<<"$base")"
 	if run_control_test_and_assert a1-no-guidance internal/cipher/policy/policy.go \
@@ -291,9 +294,10 @@ check_a1() {
 		internal/cipher/policy '^TestJudgeTierRequiresGuidanceAndExplicitCap$/^guidance-absent$' 'want guidance-required for guidance' \
 		"negative control (a1): removing guidance check fails TestJudgeTierRequiresGuidanceAndExplicitCap/guidance-absent"; then
 		if start_control_broker a1-no-guidance "$CONTROL_TREE"; then
-			reread_addr "$EXTRA_API_ADDR" "$name" || true
+			reread_ok=0
+			step "a1: reread $name on the a1-no-guidance control broker" reread_addr "$EXTRA_API_ADDR" "$name" || reread_ok=1
 			control "a1-no-guidance broker reread of guidance-absent $name: code=$REREAD_CODE served=$REREAD_SERVED reason=$REREAD_REASON"
-			assert "$([ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
+			assert "$([ "$reread_ok" = 0 ] && [ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
 				"negative control (a1): removing guidance check lets the control broker load the guidance-absent source" \
 				"served=$REREAD_SERVED reason=$REREAD_REASON"
 			stop_control_brokers
@@ -309,9 +313,10 @@ check_a1() {
 		internal/cipher/policy '^TestJudgeTierRequiresGuidanceAndExplicitCap$/^cap-absent$' 'judge-max-grant-required' \
 		"negative control (a1): removing max-grant requirement fails TestJudgeTierRequiresGuidanceAndExplicitCap/cap-absent"; then
 		if start_control_broker a1-no-cap "$CONTROL_TREE"; then
-			reread_addr "$EXTRA_API_ADDR" "$name" || true
+			reread_ok=0
+			step "a1: reread $name on the a1-no-cap control broker" reread_addr "$EXTRA_API_ADDR" "$name" || reread_ok=1
 			control "a1-no-cap broker reread of cap-absent $name: code=$REREAD_CODE served=$REREAD_SERVED reason=$REREAD_REASON"
-			assert "$([ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
+			assert "$([ "$reread_ok" = 0 ] && [ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
 				"negative control (a1): removing max-grant requirement lets the control broker load the cap-absent source" \
 				"served=$REREAD_SERVED reason=$REREAD_REASON"
 			stop_control_brokers
@@ -327,9 +332,10 @@ check_a1() {
 		internal/cipher/policy '^TestJudgeTierRequiresGuidanceAndExplicitCap$/^cap-15m1s$' 'judge-max-grant-required' \
 		"negative control (a1): removing 15-minute bound fails TestJudgeTierRequiresGuidanceAndExplicitCap/cap-15m1s"; then
 		if start_control_broker a1-no-15m "$CONTROL_TREE"; then
-			reread_addr "$EXTRA_API_ADDR" "$name" || true
+			reread_ok=0
+			step "a1: reread $name on the a1-no-15m control broker" reread_addr "$EXTRA_API_ADDR" "$name" || reread_ok=1
 			control "a1-no-15m broker reread of 15m1s $name: code=$REREAD_CODE served=$REREAD_SERVED reason=$REREAD_REASON"
-			assert "$([ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
+			assert "$([ "$reread_ok" = 0 ] && [ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
 				"negative control (a1): removing 15-minute bound lets the control broker load the 15m1s source" \
 				"served=$REREAD_SERVED reason=$REREAD_REASON"
 			stop_control_brokers
@@ -355,9 +361,10 @@ check_a1() {
 			"negative control (a1): removing service-owner refusal fails TestServiceOwnedApprovalTierIsRefused on its reason ('want service-owned approval tier refused')" \
 			"exit=$svc_rc — $(go_test_summary "$WORK_DIR/ctrl-a1-svc.log")"
 		if start_control_broker a1-no-svc-owner "$svc_ctrl"; then
-			reread_addr "$EXTRA_API_ADDR" "$svc_name" || true
+			reread_ok=0
+			step "a1: reread $svc_name on the a1-no-svc-owner control broker" reread_addr "$EXTRA_API_ADDR" "$svc_name" || reread_ok=1
 			control "a1-no-svc-owner broker reread of $svc_name: served=$REREAD_SERVED reason=$REREAD_REASON"
-			assert "$([ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
+			assert "$([ "$reread_ok" = 0 ] && [ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
 				"negative control (a1): removing service-owner refusal lets the control broker load the service-owned judge source" \
 				"served=$REREAD_SERVED reason=$REREAD_REASON"
 			stop_control_brokers
@@ -376,9 +383,10 @@ check_a1() {
 		internal/cipher/policy '^TestAJudgeTierAzureLoginKeyIsRefused$/^source$' 'Azure-specific judge refusal' \
 		"negative control (a1): removing Azure source refusal alone fails TestAJudgeTierAzureLoginKeyIsRefused/source"; then
 		if start_control_broker a1-no-azure-source "$CONTROL_TREE"; then
-			reread_addr "$EXTRA_API_ADDR" "$az_judge_name" || true
+			reread_ok=0
+			step "a1: reread $az_judge_name on the a1-no-azure-source control broker" reread_addr "$EXTRA_API_ADDR" "$az_judge_name" || reread_ok=1
 			control "a1-no-azure-source broker reread of $az_judge_name: served=$REREAD_SERVED reason=$REREAD_REASON"
-			assert "$([ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
+			assert "$([ "$reread_ok" = 0 ] && [ "$REREAD_SERVED" = true ] && echo 0 || echo 1)" \
 				"negative control (a1): removing Azure source refusal alone lets the control broker load the judge-tier azure-login source" \
 				"served=$REREAD_SERVED reason=$REREAD_REASON"
 			stop_control_brokers
@@ -813,15 +821,18 @@ check_a3() {
 		"deciding=${K10[a3_nojudge_deciding]} listed=${K10[a3_nojudge_listed0]} asked=${K10[a3_nojudge_asked]}"
 
 	# 5. Live hold presentation + restart invariance (using a dedicated extra broker + model barrier).
+	#    Each step the hold rests on - the call held at the barrier, the sign-in the page is read
+	#    under, the kill of the holding broker - is a step, so a hold that never formed fails.
+	local hold_ok=0
 	start_extra_broker a3-hold-before
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	model_answers '{"verdict":"grant","purpose":"ordinary","reason":"held","barrier":"a3-hold"}'
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local h_id="$ASK_ID" h_rec="$ASK_RECORD"
-	await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a3-hold 1 15 || true
+	step "a3: hold the model call at barrier a3-hold" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a3-hold 1 15 || hold_ok=1
 	local h_listed h_app_code h_app_body h_den_code h_den_body
 	h_listed="$(listed "$h_rec")"
-	sign_in "$AIRLOCK_APPROVER" a3-hold || true
+	step "a3: sign $AIRLOCK_APPROVER in at the broker" sign_in "$AIRLOCK_APPROVER" a3-hold || hold_ok=1
 	page_of "$h_rec"
 	local h_form="$PAGE_FORM" h_note="$PAGE_NOTE"
 	local body_a
@@ -834,7 +845,7 @@ check_a3() {
 	before_row="$(psql_stack -c "select decision_mode || '|' || coalesce(judge_until::text,'') || '|' || coalesce(pending_expires_at::text,'') from requests where id='$h_id'")"
 
 	# Restart the broker while held (SIGKILL so no graceful early handover runs) and compare route & deadlines.
-	kill -KILL "$EXTRA_PID" 2>/dev/null || true
+	step "a3: kill the broker that holds the call (SIGKILL)" kill -KILL "$EXTRA_PID" 2>/dev/null || hold_ok=1
 	wait "$EXTRA_PID" 2>/dev/null || true
 	EXTRA_BROKER_PIDS=()
 	start_extra_broker a3-hold-after
@@ -847,7 +858,6 @@ check_a3() {
 	cancel_pending
 	stop_control_brokers
 
-	local hold_ok=0
 	[ "$h_listed" = no ] && [ "$h_form" = no ] && [ "$h_note" = yes ] &&
 		[ "$h_app_code" = 403 ] && contains "JUDGE_DECIDES" "$h_app_body" &&
 		[ "$h_den_code" = 403 ] && contains "JUDGE_DECIDES" "$h_den_body" &&
@@ -921,15 +931,20 @@ check_a3() {
 		if start_control_broker a3-list-held "$lh_ctrl"; then
 			model_answers '{"verdict":"grant","purpose":"ordinary","reason":"list held control","barrier":"a3-lh"}'
 			ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-			local lh_rec="$ASK_RECORD" lh_listed
-			await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a3-lh 1 15 || true
+			# The request is listed while the judge holds it: its model call waits at the barrier,
+			# and the broker still answers it judge-deciding after the list was read. A request
+			# the judge handed to its person (a model failure, a failed Dispatch read) is rightly
+			# listed, so a list read alone shows nothing.
+			local lh_id="$ASK_ID" lh_rec="$ASK_RECORD" lh_listed lh_deciding lh_held=0
+			step "a3: hold the list-held control's model call at barrier a3-lh" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a3-lh 1 15 || lh_held=1
 			lh_listed="$(listed "$lh_rec")"
+			lh_deciding="$(agent-secrets status "$lh_id" --json 2>/dev/null | jq -r '.judge_deciding // false')"
 			release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" a3-lh || true
 			cancel_pending
 			stop_control_brokers
-			control "a3-list-held broker on held request $lh_rec: listed=$lh_listed"
-			assert "$([ "$lh_listed" = yes ] && echo 0 || echo 1)" \
-				"negative control (a3): control broker exposes a judge-held request in GET /v1/pending" "listed=$lh_listed"
+			control "a3-list-held broker on held request $lh_rec: held=$([ "$lh_held" = 0 ] && echo yes || echo no) deciding=$lh_deciding listed=$lh_listed"
+			assert "$([ "$lh_held" = 0 ] && [ "$lh_deciding" = true ] && [ "$lh_listed" = yes ] && echo 0 || echo 1)" \
+				"negative control (a3): control broker exposes a judge-held request in GET /v1/pending" "held=$([ "$lh_held" = 0 ] && echo yes || echo no) deciding=$lh_deciding listed=$lh_listed"
 		else
 			fail "negative control (a3): list-held control broker failed to build"
 		fi
@@ -1023,10 +1038,20 @@ a4_forge_actor() { # <request id>
 	forge_event_actor "$1" "$AIRLOCK_JUDGED_SECRET"
 }
 
+# a4_revoke_live revokes one live enrollment, and fails unless the update revoked exactly that row:
+# an update that matches no row - an id no enrollment has, or one already revoked - exits 0, and a
+# request from a session that never enrolled is refused as a revoked one is.
+a4_revoke_live() { # <enrollment id>
+	local revoked
+	revoked="$(psql_stack -c "with revoked as (update enrollments set revoked_at=now() where id='$1' and revoked_at is null returning id) select id from revoked")" || return 1
+	[ -n "$1" ] && [ "$revoked" = "$1" ]
+}
+
 check_a4() {
 	expect "with an always-grant model, each of six vetoes - an excluded requester, a denied project, unread or stale group state, a withheld source, a revoked enrollment and an invalid chain - fails closed when it holds at creation, when it comes between creation and the result, and when it comes between the result and use, one PASS or FAIL line for each veto and moment"
 	expect "an unread project fails closed at creation, and a guidance-only edit during a live mint barrier is the positive control and still releases"
 	expect "negative controls skipping the policy check before the final grant and accepting judge tier on an admin source each fail their named test on its failure text, and the live check"
+	expect "the step that revokes a session at creation fails on an enrollment no row has and on one already revoked, where a bare update exits 0"
 
 	start_stack
 	stack_facts
@@ -1304,7 +1329,7 @@ check_a4() {
 	create_person_session a4-rev-create "$AIRLOCK_APPROVER"
 	local rc_dir="$PERSON_KEY_DIR" rc_enr="$PERSON_ENROLLMENT" rc_rows
 	ok=0
-	step "a4: revoke the a4-rev-create session" psql_stack -c "update enrollments set revoked_at=now() where id='$rc_enr'" >/dev/null || ok=1
+	step "a4: revoke the live a4-rev-create session" a4_revoke_live "$rc_enr" || ok=1
 	model_answers "$always"
 	m0="$(records_count model)"
 	AGENT_SECRETS_KEY_DIR="$rc_dir" ask 10m "a4 revoked at creation" "$AIRLOCK_JUDGED_SECRET"
@@ -1313,6 +1338,18 @@ check_a4() {
 	observe "a4 revoked enrollment at creation: exit=$ASK_STATUS request='$ASK_ID' rows=$rc_rows model_calls=$m_delta err='$ASK_ERR'"
 	assert "$([ "$ok" = 0 ] && [ "$ASK_STATUS" != 0 ] && [ -z "$ASK_ID" ] && [ "$rc_rows" = 0 ] && [ "$m_delta" = 0 ] && echo 0 || echo 1)" \
 		"a4 revoked enrollment at creation: the request is refused, none is written and the model is not asked" "exit=$ASK_STATUS rows=$rc_rows model_calls=$m_delta"
+	# The revocation step's negative control: on an enrollment id no row has, a bare update, which
+	# matches no row, exits 0 while the step fails, and so does a second revocation of the session.
+	local gone_enr gone_rows bare_rc=0 gone_rc=0 again_rc=0
+	gone_enr="$(new_uuid)"
+	gone_rows="$(psql_stack -c "select count(*) from enrollments where id='$gone_enr'")"
+	psql_stack -c "update enrollments set revoked_at=now() where id='$gone_enr'" >/dev/null || bare_rc=$?
+	a4_revoke_live "$gone_enr" || gone_rc=$?
+	a4_revoke_live "$rc_enr" || again_rc=$?
+	control "a4 revocation step on enrollment $gone_enr, which no row has (rows=$gone_rows): bare update exit=$bare_rc, step exit=$gone_rc; again on the revoked a4-rev-create session: step exit=$again_rc"
+	assert "$([ "$gone_rows" = 0 ] && [ "$bare_rc" = 0 ] && [ "$gone_rc" != 0 ] && [ "$again_rc" != 0 ] && echo 0 || echo 1)" \
+		"negative control (a4): the revocation step fails on an enrollment no row has, where the bare update exits 0, and on a session already revoked" \
+		"rows=$gone_rows bare=$bare_rc step=$gone_rc again=$again_rc"
 	create_person_session a4-rev-res "$AIRLOCK_APPROVER"
 	local rr_dir="$PERSON_KEY_DIR" rr_enr="$PERSON_ENROLLMENT"
 	ok=0
@@ -1642,10 +1679,58 @@ check_a5() {
 # a6: secret CLI create/retag/show/help and GET /v1/settings judge_keys from tier
 ###############################################################################################
 
+# a6_secret runs one `agent-secrets secret` form as a person runs it, on the stack's memory store,
+# with a fixture value on standard input, which create reads and every other form leaves. It
+# leaves the form's status in A6_RC and its standard error, on one line, in A6_ERR.
+a6_secret() { # <form> <argument>...
+	printf 'a6-cli-fixture-value' >"$WORK_DIR/a6-cli.value"
+	A6_RC=0
+	agent-secrets secret "$@" <"$WORK_DIR/a6-cli.value" >"$WORK_DIR/a6-secret.out" 2>"$WORK_DIR/a6-secret.err" || A6_RC=$?
+	A6_ERR="$(tr '\n' ' ' <"$WORK_DIR/a6-secret.err")"
+}
+
+# a6_show is what `agent-secrets secret show <name> --json` reads back of a secret's stored
+# metadata - its store name, owner, tier, max-grant and guidance - as one compact JSON object, and
+# nothing where show failed.
+a6_show() { # <name>
+	agent-secrets secret show "$1" --json 2>"$WORK_DIR/a6-show.err" | jq -c '{secret_name, owner, tier, max_grant, guidance}'
+}
+
+# a6_stored is every entry the stack's memory store holds under one store name, read straight out
+# of its file, as one JSON array: the comparison of a read before a form and one after it is
+# whether the form wrote anything. It holds the fixture value, so it is compared and never printed.
+a6_stored() { # <store name>
+	jq -cS --arg n "$1" '[.secrets[] | select(.name == $n)]' "$AIRLOCK_MEMORY_SECRETS_FILE"
+}
+
+# a6_entries is each stack broker's own GET /v1/settings judge_keys entry for one name, one line a
+# broker in their order (null for a broker that lists none), so a read answers for every broker and
+# a broker that did not answer is a line short.
+a6_entries() { # <name>
+	local addr
+	for addr in "${BROKER_API_ADDRS[@]}"; do k8j_judged "$1" "http://$addr"; done
+}
+
+# a6_refused_retag runs one retag of a judge-tier secret that the judge tier refuses, and asserts
+# that the client refused it and wrote nothing: the store holds what it held, and show reads back
+# what it read before.
+a6_refused_retag() { # <name> <store name> <show before> <flag> <value>
+	local before after shown
+	before="$(a6_stored "$2")"
+	a6_secret retag "$1" "$4" "$5"
+	after="$(a6_stored "$2")"
+	shown="$(a6_show "$1")"
+	observe "a6 client retag $4 $5 of $1: exit=$A6_RC err='$A6_ERR'; store $([ "$after" = "$before" ] && echo unchanged || echo changed); show reads $shown"
+	assert "$([ -n "$2" ] && [ "$before" != '[]' ] && [ "$A6_RC" != 0 ] && [ "$after" = "$before" ] && [ -n "$3" ] && [ "$shown" = "$3" ] && echo 0 || echo 1)" \
+		"the stack's client refuses retag $4 $5 of a judge-tier secret and writes nothing: the store and show read as before" \
+		"exit=$A6_RC store=$([ "$after" = "$before" ] && echo unchanged || echo changed)"
+}
+
 check_a6() {
 	expect "TestSettingsJudgeKeysComeFromTier and TestJudgeTierSecretCLI pass without skips"
 	expect "secret create --help and secret retag --help list --tier (with judge), --guidance, and --max-grant, and list no removed numeric flag"
-	expect "GET /v1/settings reports judge_keys with tier judge, effective max_grant, origin, and guidance from tier (not stale tags)"
+	expect "GET /v1/settings reports judge_keys with tier judge, effective max_grant, origin, and guidance from tier (not stale tags), for each of the stack's three judge keys"
+	expect "the stack's client creates a judge-tier secret with guidance and a max-grant on the memory store, show reads them back and every broker's GET /v1/settings lists it; retags that would leave it without guidance or above the 15m bound are refused and write nothing; a retag to human tier takes it out of every broker's judge_keys"
 	expect "negative controls letting retag write before checking whole metadata and building judge_keys from a tag instead of tier each fail their named test and live check"
 
 	start_stack
@@ -1660,19 +1745,57 @@ check_a6() {
 		"TestSettingsJudgeKeysComeFromTier and TestJudgeTierSecretCLI pass with zero skips" \
 		"settings_rc=$t1_rc cli_rc=$t2_rc"
 
-	# 2. Live GET /v1/settings on the running stack.
+	# 2. Live GET /v1/settings on the running stack: each of the stack's three judge keys, the two
+	#    owned ones and the one owned by nobody, is listed with its own tier, cap and guidance.
 	local settings_json settings_ok=0
 	settings_json="$(curl -fsS "$AGENT_SECRETS_URL/v1/settings")"
 	jq -e --arg k1 "$AIRLOCK_JUDGED_SECRET" --arg g1 "$AIRLOCK_JUDGE_GUIDANCE" \
 		--arg k2 "$AIRLOCK_SECOND_JUDGED_SECRET" --arg g2 "$AIRLOCK_SECOND_JUDGE_GUIDANCE" \
+		--arg k3 "$AIRLOCK_SHARED_SECRET" --arg g3 "$AIRLOCK_SHARED_JUDGE_GUIDANCE" \
 		'.judge_keys[$k1].tier=="judge" and .judge_keys[$k1].max_grant=="15m0s" and .judge_keys[$k1].max_grant_from=="source" and .judge_keys[$k1].guidance==$g1 and .judge_keys[$k1].seconds==900 and
-		 .judge_keys[$k2].tier=="judge" and .judge_keys[$k2].max_grant=="10m0s" and .judge_keys[$k2].guidance==$g2 and .judge_keys[$k2].seconds==600' \
+		 .judge_keys[$k2].tier=="judge" and .judge_keys[$k2].max_grant=="10m0s" and .judge_keys[$k2].guidance==$g2 and .judge_keys[$k2].seconds==600 and
+		 .judge_keys[$k3].tier=="judge" and .judge_keys[$k3].max_grant=="15m0s" and .judge_keys[$k3].max_grant_from=="source" and .judge_keys[$k3].guidance==$g3 and .judge_keys[$k3].seconds==900' \
 		<<<"$settings_json" >/dev/null || settings_ok=1
 	observe "a6 live GET /v1/settings judge_keys: $(jq -c '.judge_keys' <<<"$settings_json")"
 	assert "$settings_ok" "live GET /v1/settings reports effective tier, max_grant, origin, seconds and guidance" \
 		"$(jq -c '.judge_keys | keys' <<<"$settings_json")"
 
-	# 3. The client's help, from go run ./cmd/cipher as the check names it, and the stack's client
+	# 3. The stack's own client on the stack's memory store, as a person runs it: create a
+	#    judge-tier secret with guidance and a max-grant, show it and read its fields back, retag it
+	#    in two ways the judge tier refuses and read that nothing was written, and retag it to human
+	#    tier. The client asks the one broker the front hands its call to to reread what it wrote,
+	#    so after each write every broker rereads (reread_all) before each broker's own settings
+	#    are read.
+	local cli_name="AIRLOCK_A6_CLI" cli_guidance="grant for the a6 client check" brokers="${#BROKER_API_ADDRS[@]}"
+	local cli_ok=0 cli_shown cli_store cli_entries
+	a6_secret create "$cli_name" --owner "$AIRLOCK_APPROVER" --tier judge --guidance "$cli_guidance" --max-grant 10m
+	[ "$A6_RC" = 0 ] || cli_ok=1
+	reread_all "$cli_name" || cli_ok=1
+	cli_shown="$(a6_show "$cli_name")"
+	cli_store="$(jq -r '.secret_name // ""' <<<"$cli_shown" 2>/dev/null)"
+	observe "a6 client create of $cli_name (tier judge, guidance, max-grant 10m): exit=$A6_RC err='$A6_ERR'; show reads ${cli_shown:-nothing}"
+	assert "$([ "$cli_ok" = 0 ] && jq -e --arg o "$AIRLOCK_APPROVER" --arg g "$cli_guidance" '.tier=="judge" and .max_grant=="10m" and .guidance==$g and .owner==$o' <<<"$cli_shown" >/dev/null 2>&1 && echo 0 || echo 1)" \
+		"the stack's client creates a judge-tier secret with guidance and a max-grant on the memory store, and show reads its owner, tier, max-grant and guidance back" \
+		"exit=$A6_RC shown=${cli_shown:-nothing}"
+	cli_entries="$(a6_entries "$cli_name")"
+	observe "a6 GET /v1/settings judge_keys[$cli_name] after the create, broker by broker: $(tr '\n' ' ' <<<"$cli_entries")"
+	assert "$([ "$cli_ok" = 0 ] && jq -se --argjson n "$brokers" --arg g "$cli_guidance" 'length == $n and all(.[]; .tier=="judge" and .max_grant=="10m0s" and .max_grant_from=="source" and .guidance==$g)' <<<"$cli_entries" >/dev/null 2>&1 && echo 0 || echo 1)" \
+		"every broker's GET /v1/settings lists the client-created secret in judge_keys with tier judge, max_grant 10m0s and its guidance" \
+		"entries=$(tr '\n' ' ' <<<"$cli_entries")"
+	a6_refused_retag "$cli_name" "$cli_store" "$cli_shown" --guidance none
+	a6_refused_retag "$cli_name" "$cli_store" "$cli_shown" --max-grant 15m1s
+	cli_ok=0
+	a6_secret retag "$cli_name" --tier human
+	[ "$A6_RC" = 0 ] || cli_ok=1
+	reread_all "$cli_name" || cli_ok=1
+	cli_shown="$(a6_show "$cli_name")"
+	cli_entries="$(a6_entries "$cli_name")"
+	observe "a6 client retag --tier human of $cli_name: exit=$A6_RC err='$A6_ERR'; show reads ${cli_shown:-nothing}; GET /v1/settings judge_keys[$cli_name], broker by broker: $(tr '\n' ' ' <<<"$cli_entries")"
+	assert "$([ "$cli_ok" = 0 ] && [ "$(jq -r '.tier // ""' <<<"$cli_shown" 2>/dev/null)" = human ] && jq -se --argjson n "$brokers" 'length == $n and all(.[]; . == null)' <<<"$cli_entries" >/dev/null 2>&1 && echo 0 || echo 1)" \
+		"the stack's client retags the secret to human tier, show reads tier human, and no broker's GET /v1/settings lists it in judge_keys" \
+		"exit=$A6_RC entries=$(tr '\n' ' ' <<<"$cli_entries")"
+
+	# 4. The client's help, from go run ./cmd/cipher as the check names it, and the stack's client
 	#    refusing the removed flag. Each form's help is its synopsis and summary, then the flag lines
 	#    PrintDefaults prints ("  -guidance string"): the synopsis's --tier list must name judge, the
 	#    -tier, -guidance and -max-grant flag lines must be there, and neither a flag line of the

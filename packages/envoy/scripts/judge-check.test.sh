@@ -69,6 +69,13 @@
 #       tree whose build ID go list cannot answer;
 #   (t) step records a FAIL line for a step that did not happen, set_fake_tags and release fail
 #       for what they could not do, and forge_event_actor fails when it changed no event.
+#   (u) a4_revoke_live (lib/judge-check-tier.sh), a4's step that revokes a session, succeeds only
+#       where the update revoked the enrollment it names, and fails where it revoked none and where
+#       psql failed;
+#   (v) b1_row_diff (lib/judge-check-keys.sh), b1's comparison of a table's rows before and after
+#       migration 0059, prints nothing for equal reads, names a column whose value differs and one
+#       a row lacks, says the lengths of reads of different lengths, and fails for a read that is
+#       no JSON array.
 # The libs are sourced into this shell, each other function is read out of the script that
 # defines it, and all of them run here. Needs bash, jq, perl, python3, git and Linux's /proc.
 set -euo pipefail
@@ -927,6 +934,41 @@ event_forged() { # <scoped record>|<changed count>: forge_event_actor's status o
 }
 check "forge_event_actor succeeds for one approved event changed, and fails for a key with no scoped record and for no event changed" \
   test "$(event_forged 'rec-1|1') $(event_forged '|0') $(event_forged 'rec-1|0')" = "0 1 1"
+
+# --- (u) a4_revoke_live (lib/judge-check-tier.sh) is the step that revokes a4's session before its
+# request at creation. An update that matches no row exits 0, so the step reads back the id the
+# update revoked. Each answer is a stand-in psql_stack's output and status. ---
+definition="$(sed -n '/^a4_revoke_live() {/,/^}/p' "$script_dir/lib/judge-check-tier.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: lib/judge-check-tier.sh defines no a4_revoke_live()\n'; exit 1; }
+eval "$definition"
+revoked_with() { # <psql output>|<psql status>: a4_revoke_live's status for enrollment enr-1
+  (
+    answer="$1"
+    psql_stack() { printf '%s\n' "${answer%|*}"; return "${answer##*|}"; }
+    rc=0
+    a4_revoke_live enr-1 || rc=$?
+    echo "$rc"
+  )
+}
+check "a4_revoke_live succeeds where the update revoked the enrollment it names, and fails where it revoked none, revoked another, or psql failed" \
+  test "$(revoked_with 'enr-1|0') $(revoked_with '|0') $(revoked_with 'enr-2|0') $(revoked_with 'enr-1|2')" = "0 1 1 1"
+
+# --- (v) b1_row_diff (lib/judge-check-keys.sh) decides each of b1's "the table's rows read back
+# whole" lines. ---
+definition="$(sed -n '/^b1_row_diff() {/,/^}/p' "$script_dir/lib/judge-check-keys.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: lib/judge-check-keys.sh defines no b1_row_diff()\n'; exit 1; }
+eval "$definition"
+rows_read='[{"id":"1","x":"a","y":null},{"id":"2","x":"b","y":"c"}]'
+rows_changed='[{"id":"1","x":"a","y":null},{"id":"2","x":"B","y":"c"}]'
+rows_lacking='[{"id":"1","x":"a"},{"id":"2","x":"b","y":"c"}]'
+rows_short='[{"id":"1","x":"a","y":null}]'
+check "b1_row_diff prints nothing for equal reads, and names a column whose value differs, a column a row lacks, and the lengths of reads of different lengths" \
+  test "$(b1_row_diff "$rows_read" "$rows_read")|$(b1_row_diff "$rows_read" "$rows_changed")|$(b1_row_diff "$rows_read" "$rows_lacking")|$(b1_row_diff "$rows_read" "$rows_short")" = "|x|y|rows 2/1"
+row_diff_failed() { # <read>: "failed" when b1_row_diff refuses that read beside a good one
+  if b1_row_diff "$rows_read" "$1" >/dev/null 2>&1; then echo compared; else echo failed; fi
+}
+check "b1_row_diff fails for a read that is no JSON array: nothing read, and an object" \
+  test "$(row_diff_failed '') $(row_diff_failed '{"id":"1"}')" = "failed failed"
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

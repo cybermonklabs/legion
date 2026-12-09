@@ -8,10 +8,62 @@
 # b1: migration 0059 on a populated pre-change database, backfill & authority preservation
 ###############################################################################################
 
+# B1_TABLES are the five tables b1's fixture writes (forge_premigration_fixture), and B1_ROWS holds
+# each read of their fixture rows, B1_ROWS[<read>:<table>].
+B1_TABLES=(requests credential_requests credential_request_events grants request_secrets)
+declare -A B1_ROWS=()
+
+# b1_rows reads, whole, the rows <where> selects of one table of a database, in <order>: a JSON
+# array of one object a row, each column's value as text (null for a null). Where <columns>, a
+# comma-separated list, is given, each row keeps those columns alone, so that a read after
+# migration 0059 holds exactly the columns each row had before it.
+b1_rows() { # <db url> <table> <where> <order> [columns]
+	pg_url_run "$1" psql -Atq -v ON_ERROR_STOP=1 -c "select coalesce(jsonb_agg(r.cols order by $4), '[]'::jsonb)::text
+		from $2 t cross join lateral (select jsonb_object_agg(c.key, c.value) as cols from jsonb_each_text(to_jsonb(t)) c
+			where '${5:-}' = '' or c.key = any(string_to_array('${5:-}', ','))) r
+		where $3"
+}
+
+# b1_read_fixture reads the fixture rows of each of B1_TABLES on one database into
+# B1_ROWS[<read>:<table>]: the rows of the three requests and of their three records, each table's
+# in an order every read gives alike. With <columns of read>, each table keeps only the columns
+# its rows had in that read. It fails at the first read psql refuses.
+b1_read_fixture() { # <db url> <read> <request ids> <record ids> [columns of read]
+	local table where order columns
+	for table in "${B1_TABLES[@]}"; do
+		case "$table" in
+		requests) where="t.id in ($3)" order="t.id" ;;
+		credential_requests) where="t.id in ($4)" order="t.id" ;;
+		credential_request_events) where="t.record_id in ($4)" order="t.id" ;;
+		grants) where="t.request_id in ($3)" order="t.id" ;;
+		request_secrets) where="t.request_id in ($3)" order="t.request_id, t.name" ;;
+		esac
+		columns=""
+		if [ -n "${5:-}" ]; then
+			columns="$(jq -r '[.[] | keys[]] | unique | join(",")' <<<"${B1_ROWS[$5:$table]:-}")" || return 1
+		fi
+		B1_ROWS[$2:$table]="$(b1_rows "$1" "$table" "$where" "$order" "$columns")" || return 1
+	done
+}
+
+# b1_row_diff names what differs between two reads of one table's rows: the columns that one row
+# has and the row at the same place in the other read lacks, or whose values differ, or
+# "rows <n>/<m>" for reads of different lengths. It prints nothing for reads that agree, and fails
+# for a read that is no JSON array.
+b1_row_diff() { # <read> <other read>
+	jq -rn --argjson a "$1" --argjson b "$2" '
+		if ($a | type) != "array" or ($b | type) != "array" then error("a read is no JSON array")
+		elif ($a | length) != ($b | length) then "rows \($a | length)/\($b | length)"
+		else [range(0; $a | length) as $i | ($a[$i] // {}) as $x | ($b[$i] // {}) as $y | ($x + $y | keys[]) as $k |
+			select(($x | has($k)) != ($y | has($k)) or $x[$k] != $y[$k]) | $k] | unique | join(",") end'
+}
+
 check_b1() {
 	expect "applying migration 0059 to a populated pre-change database preserves the granted ordinary request's authority and backfills every applicable per-key field on the pending judge request while leaving automatic companions null"
+	expect "every fixture row of requests, credential_requests, credential_request_events, grants and request_secrets - the ordinary request's and both judged requests' - reads back after 0059 with every column it had before, one PASS or FAIL line a table, and each request's decision_mode is legacy with no aggregate record"
 	expect "TestJudgeKeyRowsAreMigratedAndBackfilled and TestJudgeKeyDecisionsSurvivePartialHandover pass without skips"
 	expect "negative controls that alter a granted request's authority or drop decision_record_id fail TestJudgeKeyRowsAreMigratedAndBackfilled and the populated-schema readback"
+	expect "a copy of 0059 that also rewrites the judged grant's decider, applied to a copy of the populated database, fails the requests readback on decided_by alone"
 
 	start_stack
 	stack_facts
@@ -21,11 +73,13 @@ check_b1() {
 	local b1_url
 	b1_url="$(db_url_for "$b1_db")"
 	admin_psql_server -c "drop database if exists ${b1_db};" >/dev/null 2>&1 || true
+	admin_psql_server -c "drop database if exists ${b1_db}_ctrl;" >/dev/null 2>&1 || true
 	admin_psql_server -c "create database ${b1_db};" >/dev/null
-	# Ensure disposable database is dropped even if an assertion fails.
+	# Ensure both disposable databases are dropped even if an assertion fails.
 	b1_drop_db() {
-		admin_psql_server -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='${b1_db}' and pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+		admin_psql_server -c "select pg_terminate_backend(pid) from pg_stat_activity where datname in ('${b1_db}', '${b1_db}_ctrl') and pid <> pg_backend_pid();" >/dev/null 2>&1 || true
 		admin_psql_server -c "drop database if exists ${b1_db};" >/dev/null 2>&1 || true
+		admin_psql_server -c "drop database if exists ${b1_db}_ctrl;" >/dev/null 2>&1 || true
 	}
 
 	# Apply pre-change schema (0001..0058).
@@ -53,6 +107,12 @@ check_b1() {
 	local before_ord before_ord_key
 	before_ord="$(pg_url_run "$b1_url" psql -Atq -c "select r.state||'|'||r.decided_by||'|'||cr.body||'|'||g.approver from requests r join credential_requests cr on cr.id=r.record_id join grants g on g.request_id=r.id where r.id='$ord_req'")"
 	before_ord_key="$(pg_url_run "$b1_url" psql -Atq -c "select name||'|'||decision||'|'||coalesce(source,'') from request_secrets where request_id='$ord_req' order by name")"
+	# Every fixture row of the five tables the fixture writes, read whole before the migration and
+	# again after it (b1_read_fixture). The copy of the populated database made here is the
+	# readback's negative control's.
+	local b1_reqs="'$ord_req','$jg_req','$jp_req'" b1_recs="'$ord_rec','$jg_rec','$jp_rec'" rows_ok=0 ctrl_ok=0
+	b1_read_fixture "$b1_url" before "$b1_reqs" "$b1_recs" || rows_ok=1
+	admin_psql_server -c "create database ${b1_db}_ctrl template ${b1_db};" >/dev/null || ctrl_ok=1
 
 	# Apply 0059_judge_key_records.up.sql.
 	pg_url_run "$b1_url" psql -q -v ON_ERROR_STOP=1 -f "$mdir/0059_judge_key_records.up.sql" || mig_ok=1
@@ -65,6 +125,9 @@ check_b1() {
 	jg_row="$(pg_url_run "$b1_url" psql -Atq -c "select coalesce(key_approver,'')||'|'||coalesce(key_lifetime_seconds::text,'')||'|'||coalesce(key_result,'')||'|'||coalesce(model_attempt,'')||'|'||coalesce(key_actor,'')||'|'||coalesce(decision_record_id,'') from request_secrets where request_id='$jg_req' and name='JUDGED_GRANTED_KEY'")"
 	jp_app_row="$(pg_url_run "$b1_url" psql -Atq -c "select coalesce(key_approver,'')||'|'||coalesce(key_lifetime_seconds::text,'')||'|'||coalesce(key_controller,'')||'|'||coalesce(key_result,'')||'|'||coalesce(model_attempt,'') from request_secrets where request_id='$jp_req' and name='PENDING_JUDGED_KEY'")"
 	jp_auto_row="$(pg_url_run "$b1_url" psql -Atq -c "select coalesce(key_approver,'')||'|'||coalesce(key_lifetime_seconds::text,'')||'|'||coalesce(key_controller,'')||'|'||coalesce(key_result,'')||'|'||coalesce(model_attempt,'') from request_secrets where request_id='$jp_req' and name='AUTO_COMPANION_KEY'")"
+	local modes
+	b1_read_fixture "$b1_url" after "$b1_reqs" "$b1_recs" before || rows_ok=1
+	modes="$(pg_url_run "$b1_url" psql -Atq -c "select string_agg(decision_mode||'|'||coalesce(aggregate_record_id,''), ',' order by case id when '$ord_req' then 1 when '$jg_req' then 2 else 3 end) from requests where id in ($b1_reqs)")"
 
 	[ "$before_ord" = "$after_ord" ] &&
 		[ "$ord_mode" = "legacy|" ] &&
@@ -78,6 +141,54 @@ check_b1() {
 	assert "$([ "$mig_ok" = 0 ] && [ "$before_ord_key" = "ORDINARY_KEY|approval|memory:ordinary-key" ] && [ "$after_ord_key" = "$before_ord_key" ] && [ "$ord_key_fields" = 0 ] && echo 0 || echo 1)" \
 		"the ordinary person request's ORDINARY_KEY row reads back after migration 0059 with its name, decision and source and no per-key field" \
 		"before='$before_ord_key' after='$after_ord_key' per-key fields set=${ord_key_fields:-unread}"
+	# Each table's fixture rows read back whole after 0059, every column each row had before it,
+	# beside the requests' decision_mode, which 0059 adds: legacy, with no aggregate record, for
+	# the ordinary request and both judged ones.
+	local table want held diff
+	for table in "${B1_TABLES[@]}"; do
+		case "$table" in
+		requests | credential_requests) want=3 ;;
+		credential_request_events) want=2 ;;
+		grants) want=1 ;;
+		request_secrets) want=4 ;;
+		esac
+		held="$(jq 'length' <<<"${B1_ROWS[before:$table]:-}" 2>/dev/null)"
+		diff="$(b1_row_diff "${B1_ROWS[before:$table]:-}" "${B1_ROWS[after:$table]:-}")" || diff="unread"
+		observe "b1 $table: ${held:-unread} fixture rows; before 0059 $(shape "${B1_ROWS[before:$table]:-}"), after $(shape "${B1_ROWS[after:$table]:-}"); differ in ${diff:-nothing}"
+		if [ "$table" = requests ]; then
+			assert "$([ "$rows_ok" = 0 ] && [ "$held" = "$want" ] && [ -z "$diff" ] && [ "$modes" = "legacy|,legacy|,legacy|" ] && echo 0 || echo 1)" \
+				"the ordinary, judged and pending judge requests' requests rows read back whole after migration 0059, each with decision_mode legacy and no aggregate record" \
+				"rows=${held:-unread} differ=${diff:-nothing} modes=$modes"
+		else
+			assert "$([ "$rows_ok" = 0 ] && [ "$held" = "$want" ] && [ -z "$diff" ] && echo 0 || echo 1)" \
+				"b1's $want $table fixture rows read back whole after migration 0059, every column each had before it" \
+				"rows=${held:-unread} differ=${diff:-nothing}"
+		fi
+	done
+
+	# Negative control of the readback: a disposable copy of 0059 that also rewrites the judged
+	# grant's decider, applied to the copy of the populated database made before the migration,
+	# reads back with its requests rows differing in decided_by alone and every other table as it
+	# was.
+	local ctrl_url ctrl_mig="$WORK_DIR/b1-ctrl-0059.up.sql" ctrl_req_diff ctrl_other=""
+	ctrl_url="$(db_url_for "${b1_db}_ctrl")" || ctrl_ok=1
+	cp "$mdir/0059_judge_key_records.up.sql" "$ctrl_mig" || ctrl_ok=1
+	mutate_file "$ctrl_mig" \
+		'$n = s/(from projected p where s\.request_id = p\.id and s\.name = p\.name;)/$1\nupdate requests set decided_by = \x27judge:changed-by-0059\x27 where state = \x27granted\x27 and decided_by like \x27judge:%\x27;/g; die "b1 readback seam != 1\n" unless $n == 1;' \
+		2>"$WORK_DIR/b1-ctrl-mutate.err" || ctrl_ok=1
+	if [ "$ctrl_ok" = 0 ]; then
+		pg_url_run "$ctrl_url" psql -q -v ON_ERROR_STOP=1 -f "$ctrl_mig" >/dev/null || ctrl_ok=1
+		b1_read_fixture "$ctrl_url" ctrl "$b1_reqs" "$b1_recs" before || ctrl_ok=1
+	fi
+	ctrl_req_diff="$(b1_row_diff "${B1_ROWS[before:requests]:-}" "${B1_ROWS[ctrl:requests]:-}")" || ctrl_req_diff="unread"
+	for table in credential_requests credential_request_events grants request_secrets; do
+		diff="$(b1_row_diff "${B1_ROWS[before:$table]:-}" "${B1_ROWS[ctrl:$table]:-}")" || diff="unread"
+		[ -z "$diff" ] || ctrl_other="${ctrl_other:+$ctrl_other; }$table: $diff"
+	done
+	control "b1-readback (a copy of 0059 that rewrites the judged grant's decided_by, on a copy of the populated database): made=$([ "$ctrl_ok" = 0 ] && echo yes || echo "no $(tr '\n' ' ' <"$WORK_DIR/b1-ctrl-mutate.err" 2>/dev/null)"); requests differ in ${ctrl_req_diff:-nothing}; other tables differ in ${ctrl_other:-nothing}"
+	assert "$([ "$ctrl_ok" = 0 ] && [ "$ctrl_req_diff" = decided_by ] && [ -z "$ctrl_other" ] && echo 0 || echo 1)" \
+		"negative control (b1): a migration that rewrites the judged grant's decider fails the requests readback, on decided_by alone, and leaves every other table's readback whole" \
+		"requests differ in ${ctrl_req_diff:-nothing}; other tables ${ctrl_other:-nothing}"
 	b1_drop_db
 
 	# Supporting Verification-named tests (zero skips).
@@ -859,6 +970,22 @@ b4_release_advisory_lock() {
 b4_pause_stack_brokers() { kill -STOP "${BROKER_PIDS[@]}"; }
 b4_resume_stack_brokers() { kill -CONT "${BROKER_PIDS[@]}"; }
 
+# b4_lock_graph reads, once, the lock graph of two racing last-key completions behind the commit
+# barrier: B4_C_WAITER, a session the advisory lock's holder (B4_HOLDER_PID) blocks, and
+# B4_P_WAITER, a session that waits on B4_C_WAITER and that the holder does not block itself. It
+# answers 0 when it found both. pg_blocking_pids also names the sessions ahead of a waiter in one
+# lock's queue, so a second completion queued on the barrier's own advisory lock is blocked by the
+# holder and by the first; only a session the holder does not block waits on another lock - the
+# parent row lock the first completion holds.
+b4_lock_graph() {
+	B4_C_WAITER="" B4_P_WAITER=""
+	[ -n "${B4_HOLDER_PID:-}" ] || return 1
+	B4_C_WAITER="$(psql_stack -c "select pid from pg_stat_activity where datname='$STACK_DB_NAME' and $B4_HOLDER_PID = any(pg_blocking_pids(pid)) limit 1")"
+	[ -n "$B4_C_WAITER" ] || return 1
+	B4_P_WAITER="$(psql_stack -c "select pid from pg_stat_activity where datname='$STACK_DB_NAME' and $B4_C_WAITER = any(pg_blocking_pids(pid)) and not ($B4_HOLDER_PID = any(pg_blocking_pids(pid))) limit 1")"
+	[ -n "$B4_P_WAITER" ]
+}
+
 # b4_final_grant_case drives the final grant check of an all-granted request into a stale group
 # read, on the broker the fronts point at: a request of the group key, whose requesters are a
 # Directory group, and AIRLOCK_JUDGED_SECRET, from the person session of key dir. The group key is
@@ -916,7 +1043,7 @@ check_b4() {
 	expect "handover vs judge result race and person decision vs judge result race each settle with a single consistent grant/outcome, and release verifies each key's own actor"
 	expect "an all-granted request whose final grant check fails on a stale group read stays pending, and the broker's sweep grants it once the read is fresh, with one grant and one terminal event"
 	expect "TestJudgeKeyAggregateChain and TestJudgeKeyDecisionRaces pass without skips"
-	expect "removing only the parent row lock (and the two retries of the final grant, finish()'s and the sweep's, that would mask it) causes both completions to reach the commit barrier and leave zero grants in both TestJudgeKeyDecisionRaces and the real-process race"
+	expect "removing only the parent row lock (and the two retries of the final grant, finish()'s and the sweep's, that would mask it) causes both completions to reach the commit barrier and leave zero grants in both TestJudgeKeyDecisionRaces and the real-process race, whose lock graph then finds no completion waiting on the other's parent lock"
 	expect "removing parent-terminal-state fences lets a late judge result mutate the key row after requester cancel and after sibling final deny in both TestJudgeKeyDecisionRaces and the real-process race"
 	expect "letting one decided_by stand for every key in the chain fails TestJudgeKeyAggregateChain"
 	expect "taking the sweep's retry of the final grant check out leaves the all-granted request pending after the read is fresh"
@@ -943,15 +1070,12 @@ check_b4() {
 	step "b4: hold both model calls at barrier b4-lk" await_barrier "$AIRLOCK_MODEL_BARRIERS_URL" b4-lk 2 15 || lk_ok=1
 	step "b4: release barrier b4-lk" release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" b4-lk || lk_ok=1
 	# Observe lock graph: one completion waiting on our advisory lock holder, the other waiting on that first completion's parent lock.
-	local lk_w=0 lk_graph_ok=1 c_waiter="" p_waiter=""
+	local lk_w=0 lk_graph_ok=1
+	B4_C_WAITER="" B4_P_WAITER=""
 	while [ -n "${B4_HOLDER_PID:-}" ] && [ "$lk_w" -lt 75 ]; do
-		c_waiter="$(psql_stack -c "select pid from pg_stat_activity where datname='$STACK_DB_NAME' and $B4_HOLDER_PID = any(pg_blocking_pids(pid)) limit 1")"
-		if [ -n "$c_waiter" ]; then
-			p_waiter="$(psql_stack -c "select pid from pg_stat_activity where datname='$STACK_DB_NAME' and $c_waiter = any(pg_blocking_pids(pid)) limit 1")"
-			if [ -n "$p_waiter" ]; then
-				lk_graph_ok=0
-				break
-			fi
+		if b4_lock_graph; then
+			lk_graph_ok=0
+			break
 		fi
 		sleep 0.2
 		lk_w=$((lk_w + 1))
@@ -961,7 +1085,7 @@ check_b4() {
 	step "b4: remove the commit barrier" b4_remove_commit_barrier || lk_ok=1
 	local lk_counts
 	lk_counts="$(psql_stack -c "select (select count(*) from grants where request_id='$lk_id')||'/'||(select count(*) from credential_request_events where record_id='$lk_rec' and event in ('approved','denied','cancelled','expired'))")"
-	observe "b4 last-key race (parent lock intact): commit_waiter=$c_waiter parent_waiter=$p_waiter state=$AWAIT_STATE grants/events=$lk_counts"
+	observe "b4 last-key race (parent lock intact): commit_waiter=$B4_C_WAITER parent_waiter=$B4_P_WAITER state=$AWAIT_STATE grants/events=$lk_counts"
 	assert "$([ "$lk_ok" = 0 ] && [ "$lk_graph_ok" = 0 ] && [ "$AWAIT_STATE" = granted ] && [ "$lk_counts" = "1/1" ] && echo 0 || echo 1)" \
 		"two racing last-key completions serialize on parent lock and create exactly one grant and one terminal event" \
 		"graph_ok=$lk_graph_ok state=$AWAIT_STATE counts=$lk_counts"
@@ -1201,6 +1325,11 @@ check_b4() {
 				sleep 0.2
 				npl_w=$((npl_w + 1))
 			done
+			# The race's lock graph read while both completions are queued on the commit barrier:
+			# with no parent lock, neither waits on the other's, so the graph test above fails.
+			local npl_c_waiter npl_p_waiter
+			b4_lock_graph
+			npl_c_waiter="$B4_C_WAITER" npl_p_waiter="$B4_P_WAITER"
 			step "b4: release the advisory lock" b4_release_advisory_lock || npl_settled=1
 			await_barrier_drained "$AIRLOCK_MODEL_BARRIERS_URL" b4-npl 15 || npl_settled=1
 			await_judge_key_logged "$npl_id" "$AIRLOCK_JUDGED_SECRET" 20 "$EXTRA_LOG" || npl_settled=1
@@ -1215,10 +1344,13 @@ check_b4() {
 			step "b4: let the stack's brokers go on" b4_resume_stack_brokers
 			cancel_pending
 			stop_control_brokers
-			control "b4 no-parent-lock real race (finish() and sweep retries of the final grant also removed): settled=$npl_settled commit_waiters=$npl_waiters granted_keys=$npl_keys grants/events=$npl_counts"
+			control "b4 no-parent-lock real race (finish() and sweep retries of the final grant also removed): settled=$npl_settled commit_waiters=$npl_waiters commit_waiter=$npl_c_waiter parent_waiter=$npl_p_waiter granted_keys=$npl_keys grants/events=$npl_counts"
 			assert "$([ "$npl_settled" = 0 ] && [ "$npl_waiters" -ge 2 ] && [ "$npl_keys" = 2 ] && [ "$npl_counts" = "0/0" ] && echo 0 || echo 1)" \
 				"negative control (b4): removing only the parent row lock lets both completions reach the commit barrier and leaves zero grants in the real-process race" \
 				"settled=$npl_settled waiters=$npl_waiters keys=$npl_keys counts=$npl_counts"
+			assert "$([ "$npl_waiters" -ge 2 ] && [ -n "$npl_c_waiter" ] && [ -z "$npl_p_waiter" ] && echo 0 || echo 1)" \
+				"negative control (b4): with no parent row lock, the race's lock graph, read while both completions are queued on the commit barrier, finds no completion waiting on the other's parent lock" \
+				"waiters=$npl_waiters commit_waiter=${npl_c_waiter:-none} parent_waiter=${npl_p_waiter:-none}"
 		else
 			fail "negative control (b4): no-parent-lock control broker failed to build"
 		fi
