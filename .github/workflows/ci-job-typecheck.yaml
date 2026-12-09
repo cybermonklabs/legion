@@ -4,8 +4,12 @@ name: CI job typecheck
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -31,11 +35,16 @@ env:
 
 jobs:
   typecheck:
+    name: typecheck-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-
+      BAZEL_UNIT: typecheck/typecheck
+      BAZEL_TARGETS: >-
+        //packages/daemon:go_vet_e2e
+        //packages/daemon:go_vet_darwin
+        //.github/ci/jobs:typecheck_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,28 +68,21 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
-      # sandbox/live*_test.go), which a caller runs against a real cluster.
-      - name: Vet the Go daemon, its e2e-tagged live proofs included
-        run: go vet -tags e2e ./...
-        working-directory: packages/daemon
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: typecheck
+          export-go-env: 'true'
 
-      # The same vet as macOS builds the module: `legion` ships for darwin
-      # (.github/go-release-targets.json), and a file with no build constraint that uses a symbol
-      # only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
-      # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
-      # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
-      # One darwin architecture is enough: no file of the module, or of the envoy packages it
-      # imports, tells amd64 from arm64 on darwin.
-      - name: Vet the Go daemon for darwin, its e2e-tagged live proofs included
-        run: |
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/daemon
-
+      # Runs //packages/daemon:go_vet_e2e and :go_vet_darwin through Bazel (each runs `go vet`
+      # with its analyzers, GOOS and build tags in the checkout).
+      - name: Vet the Go daemon for linux (e2e) and darwin
+        uses: ./.github/actions/bazel-test
+        with:
+          job: typecheck
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: typecheck
+          flags: --test_timeout=1800
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
