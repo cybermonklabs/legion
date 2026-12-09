@@ -3425,7 +3425,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	})
 	halfRemovedCase := func(t *testing.T, cleanup string) {
 		t.Parallel()
-		kit := harnessKit(t)
+		kit := gitKit(t)
 		eachClient(t, func(t *testing.T, client prepushClient) {
 			r, g, repo := newGitHubRig(t, kit)
 			commit := r.commit(t, repo, r.tree(map[string]string{"NOGITFILE": "x\n", "STALL": "x\n"}), "a commit whose check deletes its worktree's .git file and stalls", r.main[2])
@@ -3482,7 +3482,8 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if halfRemovedRegistered == "" {
 				t.Fatalf("git worktree list names no other run's half-removed worktree %s after the test added it", halfRemoved)
 			}
-			p := g.pushing(client.push("session"))
+			status := filepath.Join(r.root, "hook-status")
+			p := g.pushing(client.push("session"), prepushHarnessHookStatus+"="+status)
 			p.others = scratch
 			// The link is outside the push's directory and names its real TMPDIR, which push makes.
 			tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
@@ -3591,7 +3592,18 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if left := leftOf(t, res.dir, res.ended); len(left) > 0 {
 				t.Errorf("processes the push started are still there after its cleanup:\n%s", strings.Join(left, "\n"))
 			}
-			endedWithin(t, res, 240*time.Second)
+			if res.started.IsZero() {
+				t.Fatal("the push's output holds no first line of the step, `prepush: started at <epoch seconds>, bound 240 s`")
+			}
+			hook, err := os.Stat(status)
+			if err != nil {
+				t.Fatalf("the hook wrote no exit status: %v", err)
+			}
+			// The hook writes its status just before exiting, before git's transfer. The first
+			// line floors the start to whole seconds, which can hide up to one more second.
+			if took := hook.ModTime().Sub(res.started); took > 241*time.Second {
+				t.Errorf("the step ended %s after its first line, want within 240 s plus one floored second:\n%s", took, res.out)
+			}
 		})
 	}
 	for _, tc := range []struct{ suffix, cleanup string }{

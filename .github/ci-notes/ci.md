@@ -317,23 +317,27 @@ It reads the graph, CI workflow, configuration catalog and tool pins from H.
 A head without CI's `bazel-shards -- plan` step or the planner's source tree is incomplete.
 There is no affected-target fallback or separate local selection list.
 
-The consumer first runs `bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect --head H --base B --event local --out DIR`.
+For each of `lint-inputs`, `bazel-shards` and `bazel-cache`, the consumer calls `bazel run --config=ci --script_path=SCRIPT //tools/bazelci/cmd/TOOL` once to build the tool and write its executable script.
+It then runs that script for each call of the tool, under its existing bound and in its own process group.
+A plain `bazel run` holds the output base's lock until its binary exits: a planner's nested `bazel query` or a runner's nested `bazel test` would wait on that same lock.
+`--script_path` releases the lock before the tool runs, without guessing the built executable's output path.
+
+The first tool call is `lint-inputs collect --head H --base B --event local --out DIR`.
 DIR is its invocation-owned scratch directory's `lint-inputs` subdirectory.
 The collector prepares committed facts and source blobs, not targets or verdicts.
 The consumer passes DIR as `LEGION_LINT_INPUTS_DIR` to planning and execution.
 The catalog's lint configurations forward it with `--repo_env=LEGION_LINT_INPUTS_DIR`.
 Caller variables, including `GITHUB_EVENT_NAME`, `GITHUB_ACTIONS` and `CI`, cannot choose the event.
 
-The next command is `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan --quality`.
+The next tool call is `bazel-shards plan --quality`.
 It supplies H's configuration catalog, workflow and cold-seconds file, one shard per architecture, the empty local event name, B and registry mode `head`.
 The shared planner alone filters the catalog's quality-marked pattern sets and applies its normal run policy and query rules.
 The consumer reads its existing plan and label files without selecting another subset.
-Without B, collection uses `--no-base`.
-Planning uses that flag only when H's own planner help declares it.
-Otherwise the run is incomplete with the missing-mode reason.
+Without B, both collection and planning use `--no-base`, without probing the planner's help.
+If the planner refuses or fails on `--no-base`, the run is incomplete with that reason and no check runs.
 The missing-base reason remains visible even when whole-tree checks can run.
 
-For each shard, browser and lint entry, in plan order, the consumer runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- run`.
+For each shard, browser and lint entry, in plan order, the consumer runs `bazel-shards run` through the same prepared script.
 It passes the plan, job, entry, worktree and verified Bazel, with invocation-owned `keep`, `results` and `cache` directories.
 The shared runner constructs each configuration's command and retains its keep-going flags.
 Preparation, queries, drivers and check commands use one batch output base.
@@ -341,14 +345,18 @@ The setup-bazel bootstrap verifies bazelisk and Bazel against H's `.github/ci-to
 Their installation and native disk/repository caches live under `PREPUSH_CACHE`.
 No receipt or custom result cache decides whether a check runs.
 
-The native `bazel-cache verdict` reader follows each group's kept BEP on Linux.
+The native `bazel-cache verdict --command test|build` reader follows each group's kept BEP on Linux, with `--command` set to that group's command.
+A nonempty `BuildStarted` command must match that flag.
+The default mode, `test`, requires a test target's summary and all native attempt identities, not just a successful build.
+The `build` mode accepts a compile-only test target with one successful own build completion and no announced test execution, while still requiring complete build and invocation evidence.
+Where test execution is present, either mode judges all its native results.
 It records failed selected targets in `groups/<n>/native-failures` before the consumer prints their verdicts.
 The consumer aggregates those records into `PREPUSH_FAILURE_MARKER`.
 Exit 1 from the shared runner alone establishes no check failure.
 Without a confirmed failed check in native events, it is incomplete.
 A pass requires terminal native results for every planned label and no incomplete result from the runner.
-The runner's documented incomplete status prints each target and its reason.
-Missing events, unreadable results and undocumented statuses are incomplete, never passes.
+Every runner status other than 0 and 1 is incomplete, with the status and any target reasons the runner printed visible.
+Missing events and unreadable results are incomplete, never passes.
 A known FAIL outranks incomplete results in the same entry, later entries and cancellation.
 The consumer exits 0 for pass, 1 for FAIL and 3 for incomplete.
 
@@ -358,7 +366,11 @@ Cancellation or failed evidence retention keeps scratch for recovery.
 `PREPUSH_SCRATCH_PARENT`, `PREPUSH_FAILURE_MARKER`, `worktrees/head` and `groups/<n>/native-failures` preserve the push step's recovery paths.
 `bazel/prepush.test.sh` exercises committed fixtures through the real native verdict reader.
 Its `--mutant exit-one-is-failure` and `--mutant incomplete-is-pass` modes plant those two wrong verdict mappings.
-Each mode must fail the harness.
+The `--mutant nested-bazel-run` mode instead runs tools under plain `bazel run`, so the stand-in Bazel's held output-base lock refuses a nested command.
+Both this harness's stand-in and the Go push-step harness's stand-in hold that lock until a plain `run`'s child exits, but release it after writing a `--script_path` script.
+Any stand-in command started while the lock is held fails at once with `Another command (pid=<n>) is running.`
+These modes are manual negative controls: a person runs `bash bazel/prepush.test.sh --mutant <mode>`, and each must exit nonzero.
+The normal harness also plants the nested-run fault once and requires the lock refusal and an incomplete outcome.
 
 ## Why the Azure CLI lock check reads two files
 

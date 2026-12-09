@@ -53,7 +53,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Outside a pod, run `bazel/prepush.sh <commit> <default-branch-ref>` once on each commit before its push, by hand or through a jj alias of your own, since jj runs no git hooks: for example `bazel/prepush.sh "$(jj log --no-graph -r @- -T commit_id)" origin/main`.
   It checks the named commit in a private worktree, not your working tree or index, so commit the change first.
-  Its status is 0 for a pass, 1 for a FAIL and 3 for an incomplete run, and its last lines name each failing or incomplete check.
+  Its status is 0 for a pass, 1 for a FAIL and 3 for an incomplete run.
+  As each group finishes, it prints one verdict line per target and per configuration, then ends the run with `native evidence: <dir>` and `prepush: PASS`, `prepush: FAIL` or `prepush: INCOMPLETE`.
   It needs bash 4.4 or later, git 2.31 or later, Python 3.10 or later with PyYAML, `jq`, GNU coreutils (`timeout`, `mktemp`, `sha256sum`) and, for a run with an empty cache, `curl` and network access to the release assets that `.github/ci-tools.yaml` names: it installs its own bazelisk and Bazel from those rows into its cache (`PREPUSH_CACHE`, by default `~/.cache/legion-prepush`) and uses no Bazel on `PATH`.
   CI's `ubuntu-24.04` runner has bash 5.2.21, git 2.56.1, Python 3.12.3, jq 1.7.1 and curl 8.5.0; the worker image, on Debian trixie, has bash 5.2.37, git 2.47.3, Python 3.13.5 with PyYAML 6.0.2, jq 1.7.1 and curl 8.14.1.
   The push step in a pod also runs `setsid` (util-linux) and `pkill` and `ps` (procps), which the image installs.

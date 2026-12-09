@@ -6,8 +6,10 @@ if [ "$#" -ne 2 ]; then
   echo 'usage: bazel/prepush.sh <commit> <default-branch-ref>'
   exit 2
 fi
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS
+# The caller's Git context: no Git command of this script, of H's helpers or of a check reads it.
+git_context=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS)
+unset "${git_context[@]}"
 export PYTHONDONTWRITEBYTECODE=1
 PREPUSH_GIT_COMMAND=$(command -v git) || exit 3
 PREPUSH_RM_COMMAND=$(command -v rm) || exit 3
@@ -115,11 +117,10 @@ if ! bounded_git -C "$root" worktree add --quiet --detach "$scratch/worktrees/he
 fi
 # H's helpers also call Git and rm. Bound those commands without changing Git's retained
 # runtime configuration or the helpers themselves. These wrappers remain in the work session.
-cat > "$scratch/bounded/git" <<'SH'
+cat > "$scratch/bounded/git" <<SH
 #!/usr/bin/env bash
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS
-exec timeout -k 1 3 "$PREPUSH_GIT_COMMAND" "$@"
+unset ${git_context[*]}
+exec timeout -k 1 3 "\$PREPUSH_GIT_COMMAND" "\$@"
 SH
 cat > "$scratch/bounded/rm" <<'SH'
 #!/usr/bin/env bash
@@ -133,7 +134,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import signal
@@ -158,8 +158,6 @@ incomplete = bool(no_base)
 failed = False
 interrupted = False
 aggregated = set()
-git_context = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_CONFIG_PARAMETERS")
 
 
 def say(text):
@@ -180,14 +178,8 @@ def keep_scratch():
         pass
 
 
-def clean_env(given):
-    result = dict(given)
-    for name in git_context:
-        result.pop(name, None)
-    return result
-
-
-env = clean_env(os.environ)
+# The shell took the caller's Git context out of this process's environment before starting it.
+env = dict(os.environ)
 # Neither the planner's event nor the collector's local mode comes from the caller.
 for name in list(env):
     if name.startswith(("GITHUB_", "ACTIONS_", "RUNNER_")) or name in (
@@ -216,8 +208,7 @@ for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 
 def start(argv, **options):
     # Process groups, not new sessions: the hook can still end the entire work session.
-    process = subprocess.Popen([str(word) for word in argv], cwd=workspace,
-                               env=clean_env(options.pop("env", env)),
+    process = subprocess.Popen([str(word) for word in argv], cwd=workspace, env=env,
                                preexec_fn=os.setpgrp, **options)
     active.add(process)
     return process
@@ -229,13 +220,8 @@ def finish(process):
     return status
 
 
-def run(argv, *, capture=False, merge_stderr=False, output=None):
-    process = start(argv, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE if capture else output or sys.stderr,
-                    stderr=subprocess.STDOUT if merge_stderr else sys.stderr)
-    data, _ = process.communicate()
-    active.discard(process)
-    return process.returncode, data
+def run(argv, output=None):
+    return finish(start(argv, stdin=subprocess.DEVNULL, stdout=output or sys.stderr, stderr=sys.stderr))
 
 
 def end_children():
@@ -299,9 +285,9 @@ setup_bazel_install "$2" "$3" "$4" false || exit $?
 printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$5"
 '''
     exported = scratch / "bootstrap-env"
-    status, _ = run(["bash", "-c", shell, "prepush-bootstrap",
-                     workspace / ".github/actions/setup-bazel/bootstrap.sh", workspace,
-                     tool_root / "bin", tool_root / "bazelisk", exported])
+    status = run(["bash", "-c", shell, "prepush-bootstrap",
+                  workspace / ".github/actions/setup-bazel/bootstrap.sh", workspace,
+                  tool_root / "bin", tool_root / "bazelisk", exported])
     if status:
         missing(f"setup-bazel exited {status}")
         return False
@@ -348,21 +334,6 @@ os.execv(os.environ["PREPUSH_BAZEL"], [os.environ["PREPUSH_BAZEL"], *extra, *arg
                PREPUSH_OUTPUT_BASE=str(cache / "output-base"))
 
 
-def documented_incomplete_status():
-    # This head predates the distinct status unless its own CLI documentation says
-    # otherwise. Unknown statuses are incomplete too, never guessed passes or FAILs.
-    comments = []
-    for name in ("main.go", "run.go"):
-        path = workspace / "tools/bazelci/cmd/bazel-shards" / name
-        if path.is_file():
-            comments.extend(line.lstrip()[2:].strip() for line in path.read_text().splitlines()
-                            if line.lstrip().startswith("//"))
-    text = " ".join(comments)
-    statuses = {int(match[1]) for match in re.finditer(r"\b(\d+)\s+[^;.\n]*\bincomplete\b[^;.\n]*", text)
-                if int(match[1]) not in (0, 1, 2)}
-    return next(iter(statuses)) if len(statuses) == 1 else None
-
-
 def plan_entries(path):
     plan = json.loads(path.read_text())
     if plan.get("head") != head or plan.get("ci_base_sha", "") != base or plan.get("registry_mode") != "head":
@@ -405,26 +376,23 @@ def report_native(path, labels):
     return confirmed
 
 
-def native_reader():
-    status, _ = run([env["BAZEL"], "build", "--config=ci", "//tools/bazelci/cmd/bazel-cache"])
+def tool(label):
+    # `bazel run` holds the output base's lock until its binary exits, and the planner and the
+    # runner start Bazel commands of their own on that output base, which would wait for that lock
+    # until the bound. --script_path builds the tool, writes the script `bazel run` would run and
+    # ends, which releases the lock; each run of the tool is then a run of that script.
+    script = scratch / "tools" / label.rsplit("/", 1)[1]
+    script.parent.mkdir(exist_ok=True)
+    status = run([env["BAZEL"], "run", "--config=ci", f"--script_path={script}", label])
     if status:
-        missing(f"native verdict reader build exited {status}")
+        missing(f"{label} script preparation exited {status}")
         return None
-    status, data = run([env["BAZEL"], "info", "--config=ci", "bazel-bin"], capture=True)
-    if status:
-        missing(f"native reader output location exited {status}")
-        return None
-    reader = Path(os.fsdecode(data).strip()) / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-    if not reader.is_file() or not os.access(reader, os.X_OK):
-        missing(f"H's built native verdict reader is unavailable: {reader}")
-        return None
-    return reader
+    return [script]
 
 
-def execute_entries(path, entries, reader):
+def execute_entries(path, entries, runner, reader):
     global failed
     number = 0
-    incomplete_status = documented_incomplete_status()
     for job, entry in entries:
         followers = []
         try:
@@ -447,16 +415,15 @@ def execute_entries(path, entries, reader):
                 if sys.platform.startswith("linux"):
                     read_fd, write_fd = os.pipe()
                     try:
-                        follower = start([reader, "verdict", "--command", group["command"], "--requested", requested, "--follow",
+                        follower = start([*reader, "verdict", "--command", group["command"], "--requested", requested, "--follow",
                                           "--failure-marker", native_marker, bep],
                                          stdin=read_fd, stdout=output, stderr=sys.stderr)
                     finally:
                         os.close(read_fd)
                 followers.append((follower, write_fd, output, verdict, requested, labels, bep, native_marker))
-            run_status, _ = run([env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/bazel-shards", "--", "run",
-                                 "--plan", path, "--job", job, "--entry", entry["entry"],
-                                 "--keep", scratch / "keep", "--results", scratch / "results",
-                                 "--cache", scratch / "cache", "--root", workspace, "--bazel", env["BAZEL"]])
+            run_status = run([*runner, "run", "--plan", path, "--job", job, "--entry", entry["entry"],
+                              "--keep", scratch / "keep", "--results", scratch / "results",
+                              "--cache", scratch / "cache", "--root", workspace, "--bazel", env["BAZEL"]])
         except BaseException:
             end_children()
             raise
@@ -471,7 +438,7 @@ def execute_entries(path, entries, reader):
                 if follower is not None:
                     reader_status = finish(follower)
                 else:
-                    reader_status = run([reader, "verdict", "--command", group["command"], "--requested", requested, bep], output=output)[0]
+                    reader_status = run([*reader, "verdict", "--command", group["command"], "--requested", requested, bep], output=output)
             finally:
                 output.close()
             if follower is None and reader_status == 0:
@@ -512,10 +479,9 @@ def execute_entries(path, entries, reader):
         if run_status == 1 and not entry_failed:
             missing(f"{context}: run exited 1 without a confirmed failed check")
         elif run_status not in (0, 1):
-            if run_status == incomplete_status:
-                missing(f"{context}: run reported incomplete (exit {run_status}); see target reasons above")
-            else:
-                missing(f"{context}: run exited undocumented status {run_status}")
+            # Whatever the runner means by another status, it is no pass and no FAIL: the target
+            # reasons it printed stand above.
+            missing(f"{context}: run exited {run_status}, which is no pass")
         if entry_failed:
             say(f"{context}: FAIL")
 
@@ -529,37 +495,41 @@ def main():
     if not bootstrap():
         return
     bazel_wrapper()
+    collector = tool("//tools/bazelci/cmd/lint-inputs")
+    if collector is None:
+        return
     carrier = scratch / "lint-inputs"
-    collect = [env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/lint-inputs", "--", "collect", "--head", head]
+    collect = [*collector, "collect", "--head", head]
     collect.extend(["--base", base] if base else ["--no-base"])
-    status, _ = run([*collect, "--event", "local", "--out", carrier])
+    status = run([*collect, "--event", "local", "--out", carrier])
     if status:
         missing(f"lint-inputs preparation exited {status}")
         return
     env["LEGION_LINT_INPUTS_DIR"] = str(carrier)
-    planner = [env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/bazel-shards", "--"]
-    if not base:
-        _, help_text = run([*planner, "plan", "--help"], capture=True, merge_stderr=True)
-        if not re.search(rb"(?m)^\s*--?no-base(?:\s|=|$)", help_text or b""):
-            missing("H's planner has no no-base mode")
-            return
+    planner = tool("//tools/bazelci/cmd/bazel-shards")
+    if planner is None:
+        return
     path = scratch / "plan/plan.json"
     path.parent.mkdir()
     argv = [*planner, "plan", "--quality", "--configurations", ".github/ci/configurations.json",
             "--workflow", ".github/workflows/ci.yaml", "--cold-seconds", ".github/ci/cold-seconds.tsv",
             "--shards-x64", "1", "--shards-arm64", "1", "--event-name", ""]
     argv.extend(["--base", base] if base else ["--no-base"])
-    status, _ = run([*argv, "--registry-mode", "head", "--out", path, "--bazel", env["BAZEL"], "--root", workspace])
+    status = run([*argv, "--registry-mode", "head", "--out", path, "--bazel", env["BAZEL"], "--root", workspace])
+    if status and not base:
+        # An older head's planner has no no-base mode, and its flag parsing refuses the flag.
+        missing(f"required-target plan with --no-base exited {status}: H's planner refused or failed on --no-base")
+        return
     if status:
         missing(f"required-target plan exited {status}")
         return
     entries = plan_entries(path)
-    if entries:
-        reader = native_reader()
-        if reader is not None:
-            execute_entries(path, entries, reader)
-    else:
+    if not entries:
         say("no entries in the successful required-target plan")
+        return
+    reader = tool("//tools/bazelci/cmd/bazel-cache")
+    if reader is not None:
+        execute_entries(path, entries, planner, reader)
 
 
 try:
@@ -584,8 +554,13 @@ finally:
         evidence.mkdir(parents=True, exist_ok=False)
         for name in ("groups", "plan", "keep", "results"):
             source = scratch / name
-            if source.exists():
+            if not source.exists():
+                continue
+            if name == "groups":
+                # A retained scratch's recovery reads groups/*/native-failures there.
                 shutil.copytree(source, evidence / name)
+            else:
+                shutil.move(source, evidence / name)
         shutil.copy2(scratch / "head", evidence / "head")
         say(f"native evidence: {evidence}")
     except OSError as error:
