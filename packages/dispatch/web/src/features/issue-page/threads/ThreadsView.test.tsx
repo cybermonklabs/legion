@@ -1,14 +1,21 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import type { ReactNode } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
+import { api } from "../../../api/client";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import * as readersPlace from "../../doc/readers-place";
+import { parseIssuePath } from "../../refs/page-routes";
+import { useKeymapScope } from "../../shell/keymap";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
+import { NoTooltips } from "../NoTooltips";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -16,15 +23,19 @@ import {
   PRESET_NAMES,
   THREADS_WORDS,
 } from "../page-words";
+import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import { ThreadsView } from "./ThreadsView";
+import type { EntryFocus } from "./thread-address";
 import { routePagesQuery, threadEventsQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,
+  ISSUE,
   KEY,
   stubColumn,
   stubWindow,
@@ -80,6 +91,21 @@ function drawIn(width: number, path: string) {
       window.restore();
     },
   };
+}
+
+/** Threads at the address the router holds, as `drawThreads` draws them, with the router's
+ *  navigation handed out in `held`, so a case can follow an address with its history state: the
+ *  entry a message's address focuses (R12, `EntryFocus`). */
+function AtStatefulAddress({
+  held,
+}: {
+  readonly held: { navigate?: NavigateFunction };
+}): ReactNode {
+  useKeymapScope("issue");
+  const { pathname, search } = useLocation();
+  held.navigate = useNavigate();
+  const route = parseIssuePath(pathname, search);
+  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
 
 describe("the widths (content LS-4, sections 14 and 15)", () => {
@@ -156,11 +182,26 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     );
     // The view stands 200 px down the page, under the issue's head, so its top on the screen is
     // that less the page's scroll: a list scrolled 640 px puts the view's top above the window.
+    const header = document.createElement("header");
+    header.setAttribute("data-issue-header", "");
+    header.setAttribute("data-condensed", "false");
+    const identity = document.createElement("div");
+    identity.setAttribute("data-identity-block", "");
+    header.append(identity);
+    document.body.prepend(header);
+    let headerLayoutPending = false;
     let scrolled = 0;
     const viewTop = 200;
     const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element
     ) {
+      if (this === identity) {
+        if (headerLayoutPending) {
+          headerLayoutPending = false;
+          if (document.documentElement.style.overflowAnchor !== "none") scrolled -= 26;
+        }
+        return new DOMRect(0, 0, width, header.getAttribute("data-condensed") === "true" ? 40 : 66);
+      }
       if (this.matches(`section[aria-label="${PRESET_NAMES.threads}"]`)) {
         return new DOMRect(0, viewTop - scrolled, 0, 0);
       }
@@ -178,17 +219,6 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         top: scrolled,
       });
     }) as typeof window.scrollTo;
-    // A browser's native anchor compensates a later layout change above its chosen node, and no
-    // scroll goes above the page's top. The explicit restore must own that rendering update.
-    const nativeScrollTo = window.scrollTo;
-    window.scrollTo = ((options?: ScrollToOptions) => {
-      nativeScrollTo(options);
-      requestAnimationFrame(() => {
-        if (document.documentElement.style.overflowAnchor !== "none") {
-          scrolled = Math.max(0, scrolled - 26);
-        }
-      });
-    }) as typeof window.scrollTo;
     const user = userEvent.setup();
     try {
       // The list draws again under the measuring spies, as a list comes back over a record.
@@ -201,6 +231,7 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       scrolled = 640;
       act(() => {
         window.dispatchEvent(new Event("scroll"));
+        header.setAttribute("data-condensed", "true");
       });
       const row = rows()[15];
       if (row === undefined) throw new Error("The list draws fewer than 16 rows.");
@@ -211,11 +242,7 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         given.map((one) => one.top),
         "the record opened away from the page's top"
       ).toEqual([0]);
-      await act(async () => {
-        const frames = Promise.withResolvers<void>();
-        requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-        await frames.promise;
-      });
+      header.setAttribute("data-condensed", "false");
       given.length = 0;
       const back = strip(THREADS_WORDS.back_to_list);
       if (back === null) throw new Error("An opened record draws no Back to the list.");
@@ -229,6 +256,13 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
         requestAnimationFrame(() => requestAnimationFrame(() => drawn.resolve()));
         await drawn.promise;
       });
+      // Scroll-priority header rendering can commit after both frames of the old hold.
+      // The first-rAF layout model let that hold pass without covering this boundary.
+      expect(document.documentElement.style.overflowAnchor).toBe("none");
+      headerLayoutPending = true;
+      act(() => header.setAttribute("data-condensed", "true"));
+      await waitFor(() => expect(document.documentElement.style.overflowAnchor).toBe(""));
+      identity.getBoundingClientRect();
       expect(scrolled, "native anchoring moved the restored page after the header changed").toBe(
         640
       );
@@ -240,6 +274,7 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       box.mockRestore();
       canvas.mockRestore();
       drawn.done();
+      header.remove();
     }
   });
 
@@ -310,6 +345,148 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       expect(divider()).toHaveAttribute("aria-valuenow", String(Math.round(WIDEST / 3)));
     } finally {
       drawn.done();
+    }
+  });
+
+  test("opening a record in the split leaves the outer page still before the split's height is measured", async () => {
+    const widths = stubWindow(2560);
+    const column = stubColumn(SPLIT);
+    answerThreads();
+    // The first split commit has its scroll ownership but no constrained height yet.
+    // Its content fits its own column, while nearest placement in the window would move it.
+    const sheet = document.createElement("style");
+    sheet.textContent = "[data-thread-main] { overflow-y: auto; }";
+    document.head.append(sheet);
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.matches("[data-thread-record], [data-thread-main]")
+        ? new DOMRect(0, 100, 1166, 1800)
+        : new DOMRect();
+    });
+    const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+      this: Element
+    ) {
+      const boxes = this.hasAttribute("data-thread-record") ? [this.getBoundingClientRect()] : [];
+      return boxes as unknown as DOMRectList;
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-thread-main") ? 1800 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-thread-main") ? 1800 : 0;
+      },
+    });
+    const by = spyOn(window, "scrollBy").mockImplementation(() => {});
+    const to = spyOn(window, "scrollTo").mockImplementation(() => {});
+    const drawn = drawThreads(listPath);
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      drawn.go(recordPath);
+      await waitFor(() => expect(record()).not.toBeNull());
+      expect(main()).toHaveAttribute("id", "threads-record");
+      expect(by, "opening the split scrolled the outer page").not.toHaveBeenCalled();
+      expect(to, "opening the split reset the outer page").not.toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      by.mockRestore();
+      to.mockRestore();
+      rects.mockRestore();
+      rect.mockRestore();
+      if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+      if (scrollHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+      else Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+      sheet.remove();
+      column.restore();
+      widths.restore();
+    }
+  });
+
+  test("an entry the address focuses in the split takes the focus with no scroll, and the record's own column brings it in once the column has its height, leaving the page where it is", async () => {
+    const widths = stubWindow(2560);
+    const column = stubColumn(SPLIT);
+    answerThreads();
+    const spies = [
+      spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
+      spyOn(api, "listAgents").mockResolvedValue([]),
+    ];
+    const sheet = document.createElement("style");
+    sheet.textContent = "[data-thread-main] { overflow-y: auto; }";
+    document.head.append(sheet);
+    // The focused entry stands 2,600 px down the window: inside the column's whole content while
+    // the split has no height yet, and below its view of 1,340 px from 100 px once it has one.
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.matches(`[data-thread-entry="${FIRST}"]`)) return new DOMRect(0, 2600, 1166, 100);
+      if (this.matches("[data-thread-main]")) return new DOMRect(0, 100, 1166, 3000);
+      return new DOMRect();
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute("data-thread-main")) return 0;
+        return this.parentElement?.style.height === "" ? 3000 : 1340;
+      },
+    });
+    const moves = spyOn(readersPlace, "moveTheBox");
+    const focus = spyOn(HTMLElement.prototype, "focus");
+    const by = spyOn(window, "scrollBy").mockImplementation(() => {});
+    const to = spyOn(window, "scrollTo").mockImplementation(() => {});
+    const held: { navigate?: NavigateFunction } = {};
+    const view = render(
+      <MemoryRouter initialEntries={[listPath]}>
+        <AppProviders client={signedInAsReader(newQueryClient())}>
+          <NoTooltips>
+            <AtStatefulAddress held={held} />
+          </NoTooltips>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      // The list's pages are held, so the record opens in the commit that first draws the split,
+      // before the split's height is measured.
+      const state: EntryFocus = { threadEntry: FIRST };
+      act(() => {
+        void held.navigate?.(recordPath, { state });
+      });
+      await waitFor(() => expect(record()).not.toBeNull());
+      const entry = document.querySelector(`[data-thread-entry="${FIRST}"]`);
+      expect(document.activeElement, "the focused entry does not hold the focus").toBe(entry);
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      expect(
+        moves.mock.calls.filter(([box]) => box === main()).map(([, moved]) => moved),
+        "the record's column did not bring the focused entry into its view"
+      ).toContain(1260);
+      expect(
+        moves.mock.calls.some(([box]) => box === null),
+        "the page around the split moved"
+      ).toBe(false);
+      expect(by, "the page around the split scrolled").not.toHaveBeenCalled();
+      expect(to, "the page around the split was put elsewhere").not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      to.mockRestore();
+      by.mockRestore();
+      focus.mockRestore();
+      moves.mockRestore();
+      if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+      rect.mockRestore();
+      sheet.remove();
+      for (const spy of spies) spy.mockRestore();
+      column.restore();
+      widths.restore();
     }
   });
 

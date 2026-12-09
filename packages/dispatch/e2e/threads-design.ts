@@ -958,7 +958,8 @@ function settledScrolls(
       window: window.scrollY,
     });
     let last = read();
-    for (let still = 0, frames = 0; still < 10 && frames < 200; frames += 1) {
+    let still = 0;
+    for (let frames = 0; still < 10 && frames < 200; frames += 1) {
       const drawn = Promise.withResolvers<void>();
       requestAnimationFrame(() => drawn.resolve());
       setTimeout(drawn.resolve, 100);
@@ -966,6 +967,9 @@ function settledScrolls(
       const now = read();
       still = JSON.stringify(now) === JSON.stringify(last) ? still + 1 : 0;
       last = now;
+    }
+    if (still < 10) {
+      throw new Error(`Threads scrolls did not settle within 200 frames: ${JSON.stringify(last)}`);
     }
     return last;
   });

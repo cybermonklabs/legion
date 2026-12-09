@@ -1,6 +1,13 @@
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
-import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import {
+  giveAnchoringBack,
+  inlineAnchoring,
+  moveTheBox,
+  turnAnchoringOff,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { abortOnReaderAct } from "./reader-acts";
 
 /**
  * How tall the band that stays at the top of the screen is right now, on the document element,
@@ -98,31 +105,101 @@ export function bringOnScreen(element: HTMLElement): void {
   );
 }
 
+/** What holds the page's own scroll through a move the page makes itself (`holdPageScroll`). */
+export interface PageScrollHold {
+  /** Says the move is written. The hold then ends once the move's own rendering update has run
+   *  and the band has drawn itself for where the move left the page. */
+  readonly settle: () => void;
+  /** Ends the hold now. */
+  readonly release: () => void;
+}
+
+/**
+ * Holds the browser's own scroll anchoring off on the page for a move the page makes itself,
+ * from before the change the move answers: Threads' list put back at the scroll it had, or a new
+ * page of it brought to the list's top. Left on, the browser moves the page again for the layout
+ * that change and the move cause. Once the move is written (`settle`), the hold lasts through the
+ * move's own rendering update: two frames on, since a frame's callbacks run before that frame's
+ * layout (`ViewportAnchor`'s `releaseAfterRendering`). Where the move crosses `CONDENSED_AFTER`,
+ * it lasts until the header's scroll-priority render has drawn the band for the new place, which
+ * can commit after those frames. What is drawn then is laid out before anchoring comes back. The
+ * reader's first act, a change across `HEADER_SCROLLS_QUERY` and `release` end it at once.
+ */
+export function holdPageScroll(): PageScrollHold {
+  const boxes = [document.documentElement, document.body];
+  const held = inlineAnchoring(boxes);
+  turnAnchoringOff(boxes);
+  const header = document.querySelector<HTMLElement>("[data-issue-header]");
+  const block =
+    header?.querySelector<HTMLElement>("[data-identity-block]") ?? document.documentElement;
+  const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
+  let frame: number | undefined;
+  let rendered = false;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    changes.disconnect();
+    acts.abort();
+    narrow.removeEventListener("change", release);
+    giveAnchoringBack(held);
+  };
+  const settled = () => {
+    if (!rendered) return;
+    if (
+      header !== null &&
+      !narrow.matches &&
+      header.getAttribute("data-condensed") !== String(whereTheReaderIs(null) > CONDENSED_AFTER)
+    ) {
+      return;
+    }
+    // The attribute says the header's render committed, not that it was laid out: lay out what
+    // is drawn now while anchoring is still off, so the browser never answers it.
+    block.getBoundingClientRect();
+    release();
+  };
+  const changes = new MutationObserver(settled);
+  if (header !== null) changes.observe(header, { attributeFilter: ["data-condensed"] });
+  const acts = abortOnReaderAct(release);
+  narrow.addEventListener("change", release);
+  return {
+    release,
+    settle: () => {
+      if (released) return;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      rendered = false;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          rendered = true;
+          settled();
+        });
+      });
+    },
+  };
+}
+
 /**
  * Publishes the height of the band that stays at the top of the screen as
  * `IDENTITY_HEIGHT_PROPERTY` - `ref`, the identity block, from 761 px up, and the filter row at
  * 760 px and below, where the header scrolls away (`HEADER_SCROLLS_QUERY`) - and answers where
- * the page stands under the block, which decides the edge the block draws: `scrolled` once the
- * page has scrolled at all, which draws its lower line, and `condensed` once the block is stuck
- * to the top of the screen, which draws its soft shadow under that line too: the prototype's
- * `#hdr-sticky.stuck`. The block keeps its size stuck or not, the title its 22 px type and the
- * key its row, as the approved picture of the scrolled page draws them (63 px at 1440 px); the
- * properties line under it is not in the block, and scrolls away under it.
+ * the page stands under the block. `scrolled` draws its lower line from the first pixel scrolled.
+ * Past `CONDENSED_AFTER`, `condensed` draws the key and title in one slim line with a shadow.
+ * Its height changes in that scroll-priority render, which can commit after an explicit scroll's
+ * frame. The properties line under it is not in the block and scrolls away under it.
  *
  * The block draws its lower line, 1 px in the page's line colour, from the first pixel the page
  * scrolls, so the properties line passes under an edge and not under a cut (R22 of
  * dispatch://INFRA-3940), and its soft shadow once the page has scrolled more than
  * `CONDENSED_AFTER` pixels, as the prototype does. Both hold at the widths where it stays: at
  * 760 px and below it scrolls away with the page (`HEADER_SCROLLS_QUERY`), is never stuck, and
- * draws neither, and both are measured again when the width crosses that line. `restoringTo` is
- * the place the page is about to put the reader back at, in pixels down the document, where it
- * has one (`IssuePage`'s `panelScroll`): the edge is drawn for that place in the commit that
- * restores it, rather than a frame later.
+ * draws neither, and both are measured again when the width crosses that line.
  */
-export function useIdentityBlock(
-  ref: RefObject<HTMLElement | null>,
-  restoringTo?: number
-): { condensed: boolean; scrolled: boolean } {
+export function useIdentityBlock(ref: RefObject<HTMLElement | null>): {
+  condensed: boolean;
+  scrolled: boolean;
+} {
   const [stuck, setStuck] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
@@ -179,12 +256,7 @@ export function useIdentityBlock(
     };
   }, [ref]);
 
-  // A page restored past 0 is a page the block draws its line on, and one restored past
-  // `CONDENSED_AFTER` its shadow too, at the widths where it stays. The measurement above takes
-  // over as soon as the reader scrolls again.
-  if (restoringTo === undefined) return { condensed: stuck, scrolled };
-  const under = window.matchMedia(HEADER_SCROLLS_QUERY).matches ? 0 : restoringTo;
-  return { condensed: under > CONDENSED_AFTER, scrolled: under > 0 };
+  return { condensed: stuck, scrolled };
 }
 
 /** The element that stays at the top of the screen for `element`: itself or its nearest

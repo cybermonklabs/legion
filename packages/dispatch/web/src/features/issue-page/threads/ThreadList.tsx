@@ -24,16 +24,15 @@ import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import {
-  giveAnchoringBack,
-  inlineAnchoring,
   moveTheBox,
-  placeInView,
+  nearestScroll,
+  placingPort,
   putTheBoxAt,
-  turnAnchoringOff,
   whereTheReaderIs,
 } from "../../doc/readers-place";
 import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { holdPageScroll, type PageScrollHold } from "../identity-block";
 import { useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
@@ -119,6 +118,9 @@ export interface ChoiceView {
   readonly count: number;
   /** Whether the page a step asked for waits on a read: the page before it stays drawn. */
   readonly busy: boolean;
+  /** Whether that wait has stopped short of the page: a read the page waits on failed, or
+   *  answered an older build, and only its line's Retry sends it again. The page before stays. */
+  readonly stopped: boolean;
   /** The reads that failed, each its own line over the rows. */
   readonly failed: readonly FailedRead[];
   readonly olderBuild: OlderBuild | undefined;
@@ -165,6 +167,10 @@ function routeRead(
   };
 }
 
+/** The id of the line of a choice's own page reads (`failedRoutes`): a step whose wait stopped
+ *  waits on one of them, so the line's Retry takes that step up again (`ThreadList`). */
+const PAGE_READS_LINE = "page";
+
 /** One refusal for the list page, even when several of its routes fail (content ST-7, ST-15).
  *  Retry asks each failed first page or refresh from its start, and each failed next page from
  *  that position. Login, replies and mark failures keep their own distinct lines. */
@@ -179,7 +185,7 @@ function failedRoutes(routes: readonly RouteRead[], searching: boolean): FailedR
   return [
     {
       failure: failed.reduce((sum, route) => sum + route.failure, 0),
-      id: "page",
+      id: PAGE_READS_LINE,
       message: searching ? ANSWER_LINES.threads_search_unreadable : ANSWER_LINES.threads_unreadable,
       retry: () => {
         for (const route of failed) {
@@ -244,6 +250,7 @@ interface ChoicePages {
   readonly shown: number;
   readonly count: number;
   readonly busy: boolean;
+  readonly stopped: boolean;
   readonly failed: readonly FailedRead[];
   readonly olderBuild: OlderBuild | undefined;
   /** The records the choice read besides its pages: Waiting on me's thread reads. */
@@ -311,6 +318,14 @@ function useMergedChoice({
   const drawn = live && routes.every((route) => route.pages !== undefined);
   const busy = merged.refill.length > 0;
   const shown = busy ? page - 1 : page;
+  // The next pages the merge names (`refill`) are the reads the page asked for waits on, and one
+  // that failed is not sent again here; another route's failure is not that page's.
+  const stopped =
+    busy &&
+    merged.refill.some((at) => {
+      const route = routes[at];
+      return route !== undefined && route.nextFailed && !route.fetching;
+    });
   return {
     busy: live && busy,
     count: drawn ? merged.count : 0,
@@ -319,6 +334,7 @@ function useMergedChoice({
     read: [],
     rows: drawn ? merged.rows.slice((shown - 1) * THREADS_PAGE) : undefined,
     shown,
+    stopped: live && stopped,
   };
 }
 
@@ -446,6 +462,8 @@ function useWaitingChoice({
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
     rows: on && rows !== undefined ? drawn?.rows : undefined,
     shown: drawn?.page ?? page,
+    // A thread read that fails leaves its row out of the page, which is then whole.
+    stopped: false,
   };
 }
 
@@ -507,6 +525,7 @@ function useFilteredChoice({
     read: [],
     rows: whole ? kept.slice((shown - 1) * THREADS_PAGE, shown * THREADS_PAGE) : undefined,
     shown,
+    stopped: false,
   };
 }
 
@@ -819,6 +838,7 @@ export function useThreadLists(
       pages: lastPage,
       // A row is drawn once its mark is known, or once a read the mark needs has failed.
       rows: marks === undefined && !markFailed ? undefined : pageRows,
+      stopped: on.stopped,
     },
     waitingCount: waiting?.length,
   };
@@ -904,48 +924,81 @@ export function ThreadList({
   const scroller = useRef<HTMLDivElement>(null);
   const rowBox = useOneLineBox(column);
 
-  // A new page starts at the list's top (content PG-6): in the split its own column scrolls to it.
-  // Alone, the page's scroll brings the page's first row to the line under the list's head, which
-  // stays at the top of the page's scroll, wherever the row stood as the page came: above that
-  // head, under the Pager's band at the foot, or below the window. It is measured on the row and
-  // on what stays over and under the rows, not on the list's own top against the window's, which
-  // can stand anywhere while the row is out of view. It waits for the page's rows, and each move
-  // is the page's own (`putTheBoxAt`, `moveTheBox`).
+  // A new page starts at the list's top (content PG-6). Its held rows cannot consume that move
+  // while the requested page is busy. Once complete, align its new first row under the sticky
+  // head, even when it was already visible farther down the window. In the split only the list's
+  // own scroll moves. Both writes go through the page's place-keeping. Alone, a Pager step owns
+  // the page's scroll from its press, before the commit that draws the new page, through that
+  // move (`holdPageScroll`): a probe at 2560 px found the new first row out of view with the
+  // browser's own anchoring on, and in view with it off. A step that ends with no row to place
+  // lets the page's scroll go there: its page drawn with no row, or its wait stopped short of it.
   const head = useRef<HTMLDivElement>(null);
-  const foot = useRef<HTMLDivElement>(null);
   const pageDrawn = useRef(shown.page);
+  // The step's hold, and whether the step has placed its page's first row, after which the hold
+  // only settles.
+  const pageStep = useRef<{ readonly hold: PageScrollHold; placed: boolean } | undefined>(
+    undefined
+  );
+  const stepPage = (step: () => void) => {
+    if (!split) {
+      pageStep.current?.hold.release();
+      pageStep.current = { hold: holdPageScroll(), placed: false };
+    }
+    step();
+  };
+  // A Retry of the read a stopped step waits on takes that step up again, under a hold of its own.
+  const resume = (retry: () => void) => (shown.stopped ? () => stepPage(retry) : retry);
+  useEffect(() => () => pageStep.current?.hold.release(), []);
   useLayoutEffect(() => {
-    if (pageDrawn.current === shown.page || shown.rows === undefined) return;
-    pageDrawn.current = shown.page;
-    if (split) {
-      if (scroller.current !== null) putTheBoxAt(scroller.current, 0);
+    const step = pageStep.current;
+    const waiting = step !== undefined && !step.placed ? step : undefined;
+    if (shown.busy || shown.rows === undefined) {
+      // The page before stays drawn while the requested page reads, and under the line of a read
+      // the page waits on that failed: that wait has stopped, and the step ends.
+      if (shown.stopped) waiting?.hold.release();
       return;
     }
-    const first = scroller.current?.querySelector<HTMLElement>("[data-thread-row]");
-    if (first === null || first === undefined || head.current === null) return;
-    const under = head.current.getBoundingClientRect().bottom;
-    const above = foot.current?.getBoundingClientRect().top ?? window.innerHeight;
-    const row = first.getBoundingClientRect();
-    if (row.top >= under - 0.5 && row.bottom <= above + 0.5) return;
-    moveTheBox(null, row.top - under);
-  }, [shown.page, shown.rows, split]);
+    if (pageDrawn.current !== shown.page) {
+      if (split) {
+        if (scroller.current !== null) {
+          putTheBoxAt(scroller.current, 0);
+          pageDrawn.current = shown.page;
+        }
+      } else {
+        const first = scroller.current?.querySelector<HTMLElement>("[data-thread-row]");
+        if (first !== null && first !== undefined && head.current !== null) {
+          pageDrawn.current = shown.page;
+          const under = head.current.getBoundingClientRect().bottom;
+          moveTheBox(null, first.getBoundingClientRect().top - under);
+          if (waiting !== undefined) {
+            waiting.placed = true;
+            waiting.hold.settle();
+          }
+          return;
+        }
+      }
+    }
+    // The requested page is drawn whole with no new first row to place: it holds no row, or the
+    // list is back on the page it last placed. The step ends here.
+    waiting?.hold.release();
+  }, [shown.busy, shown.page, shown.rows, shown.stopped, split]);
 
-  // Beside the record, the list's own column shows the record's row where its page holds it
-  // (content ROW-13), once for each record, by the page's own move (`placeInView`).
+  // Beside the record, the list's own column shows the record's row where its page holds it,
+  // once for each record. The column owns this move even before it first overflows.
   const shownRow = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (!split || current === undefined || shownRow.current === current) return;
-    const drawnRows = scroller.current?.querySelectorAll<HTMLElement>("[data-thread-row]") ?? [];
+    const box = scroller.current;
+    if (box === null) return;
+    const drawnRows = box.querySelectorAll<HTMLElement>("[data-thread-row]");
     const row = [...drawnRows].find((one) => one.getAttribute("data-thread-row") === current);
     if (row === undefined) return;
     shownRow.current = current;
-    placeInView(row, { block: "nearest" });
+    moveTheBox(box, nearestScroll(row.getBoundingClientRect(), placingPort(box)));
   });
 
-  // Restore after the rows have their measured width. Keep native scroll anchoring off through
-  // the next rendering update: the restored scroll condenses the issue header, and anchoring
-  // would then move the window by that lost height (26 px at 1440 px). As ViewportAnchor does,
-  // release after two animation frames, without holding against any scroll the reader makes.
+  // Restore after the rows have their measured width. The restore owns native anchoring through
+  // its own rendering update and the header change it causes (`holdPageScroll`).
   // The list alone in one column runs down the page, so the page is the box it notes and gives
   // back (`whereTheReaderIs`, `putTheBoxAt`).
   const restored = useRef(false);
@@ -958,18 +1011,10 @@ export function ThreadList({
       if (!readyToRestore) return;
       restored.current = true;
       if (scroll.current > 0) {
-        const boxes = [document.documentElement, document.body];
-        const held = inlineAnchoring(boxes);
-        turnAnchoringOff(boxes);
-        const release = () => giveAnchoringBack(held);
-        let frame = requestAnimationFrame(() => {
-          frame = requestAnimationFrame(release);
-        });
-        releaseAnchoring = () => {
-          cancelAnimationFrame(frame);
-          release();
-        };
+        const hold = holdPageScroll();
         putTheBoxAt(null, scroll.current);
+        hold.settle();
+        releaseAnchoring = hold.release;
       }
     }
     const note = () => {
@@ -1103,7 +1148,7 @@ export function ThreadList({
               failure={read.failure}
               inlineAction
               message={read.message}
-              onRetry={read.retry}
+              onRetry={read.id === PAGE_READS_LINE ? resume(read.retry) : read.retry}
               retrying={read.retrying}
             />
           </div>
@@ -1114,7 +1159,7 @@ export function ThreadList({
               controlClassName={THREADS_CONTROL}
               inlineAction
               message={ANSWER_LINES.threads_older_build}
-              onRetry={shown.olderBuild.retry}
+              onRetry={resume(shown.olderBuild.retry)}
               retrying={shown.olderBuild.retrying}
             />
           </div>
@@ -1122,15 +1167,15 @@ export function ThreadList({
         {body}
       </div>
       {rows === undefined || rows.length === 0 ? null : (
-        <div className={PAGER_BAND} ref={foot}>
+        <div className={PAGER_BAND}>
           <Pager
             counted={{
               busy: shown.busy,
               canNext: !shown.busy && shown.page < shown.pages,
               canPrevious: !shown.busy && shown.page > 1,
               count: `${THREADS_WORDS.pager.count} ${first}–${first + rows.length - 1} ${THREADS_WORDS.pager.of} ${shown.count}`,
-              onNext: lists.next,
-              onPrevious: lists.previous,
+              onNext: () => stepPage(lists.next),
+              onPrevious: () => stepPage(lists.previous),
               page: shown.page,
               pages: shown.pages,
             }}

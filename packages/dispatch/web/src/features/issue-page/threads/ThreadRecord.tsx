@@ -19,13 +19,7 @@ import { newestAttempt } from "../../agents/exchange-delivery";
 import { AskAvatar } from "../../ask-body/ask-agent";
 import { deliveryMode } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
-import {
-  moveTheBox,
-  nearestScroll,
-  placeInView,
-  placingPort,
-  whatScrolls,
-} from "../../doc/readers-place";
+import { moveTheBox, nearestScroll, placeInView, placingPort } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { useAgentText } from "../../refs/AgentName";
@@ -45,6 +39,7 @@ import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import { scrollingAncestor } from "../scroll-box";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import {
@@ -271,8 +266,14 @@ export function OpenedRecord({
   const focused = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
     const element = article.current;
+    // A split owns this scroll even before its height is measured and it first overflows.
+    // Walking every scrollable box here would also move the page above that column.
+    const scroller = element === null ? null : scrollingAncestor(element);
     if (element !== null) {
-      placeInView(element, { block: "nearest" });
+      if (scroller === null) placeInView(element, { block: "nearest" });
+      else if (element.getClientRects().length > 0) {
+        moveTheBox(scroller, nearestScroll(element.getBoundingClientRect(), placingPort(scroller)));
+      }
       // The page's scroll padding knows its header, not Threads' strip. On this opening alone,
       // reveal the existing head by the same nearest rule, with the measured strip and 8 px clear.
       const strip =
@@ -281,7 +282,6 @@ export function OpenedRecord({
         "[data-thread-record-head], [data-ask-card-head]"
       );
       if (strip !== null && head !== null && head.getClientRects().length > 0) {
-        const scroller = whatScrolls(head);
         const port = placingPort(scroller);
         moveTheBox(
           scroller,
@@ -292,7 +292,9 @@ export function OpenedRecord({
         );
       }
     }
-    focused.current?.focus();
+    // In the split the column cannot scroll until its height is measured, so a focus that
+    // scrolled here would move the page; the split brings the entry in itself (`ThreadsView`).
+    focused.current?.focus(scroller === null ? undefined : { preventScroll: true });
   }, []);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(

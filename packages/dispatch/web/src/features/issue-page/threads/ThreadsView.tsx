@@ -16,7 +16,13 @@ import { useIsHuman } from "../../../hooks/useIsHuman";
 import { useAddressNavigate } from "../../../lib/page-address";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
-import { putTheBoxAt, whereTheReaderIs } from "../../doc/readers-place";
+import {
+  moveTheBox,
+  nearestScroll,
+  placingPort,
+  putTheBoxAt,
+  whereTheReaderIs,
+} from "../../doc/readers-place";
 import {
   clampListWidth,
   columnTemplate,
@@ -323,6 +329,25 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const split = open && !oneColumn;
   const splitBox = useRef<HTMLDivElement>(null);
   const splitHeight = useFootHeight(splitBox, split);
+  // An entry the address focuses (R12) stands in the record's column in the split. That column
+  // scrolls only once it has its height, so the record's focus takes no scroll there
+  // (`OpenedRecord`), and the column brings the entry in by its own nearest move once it has that
+  // height, once for each record. The page around the split stays where it is.
+  const focus = focusedEntry(state);
+  const openedId = opened?.id;
+  const placedFocus = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!split || splitHeight === undefined || focus === undefined || openedId === undefined) {
+      return;
+    }
+    const placing = `${openedId} ${focus}`;
+    if (placedFocus.current === placing) return;
+    const column = splitBox.current?.querySelector<HTMLElement>("[data-thread-main]");
+    const entry = column?.querySelector<HTMLElement>(`[data-thread-entry="${focus}"]`);
+    if (column === null || column === undefined || entry === null || entry === undefined) return;
+    placedFocus.current = placing;
+    moveTheBox(column, nearestScroll(entry.getBoundingClientRect(), placingPort(column)));
+  }, [focus, openedId, split, splitHeight]);
   // The list's width beside a record: the reader's, else the default for the column. The reader's
   // is kept under Threads' own preference, as `useListWidth` keeps the Inbox's under its own; it is
   // read here, because the default follows the column's width while nothing is kept.
@@ -440,7 +465,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       opened !== undefined ? (
         // One record at a time: another record opened starts with no box of the last one open.
         <OpenedRecord
-          focus={focusedEntry(state)}
+          focus={focus}
           issue={issue}
           key={opened.id}
           marks={lists.marks}

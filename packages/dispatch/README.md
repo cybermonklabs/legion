@@ -63,6 +63,10 @@ In the split layout, each record's existing head stays pinned inside its own scr
 The standing comment box hides its reply chip without changing its reply address or saved draft.
 Opening a record keeps nearest placement, then reveals any head hidden by the measured navigation strip with 8 px clear.
 This correction runs only on opening, not during later reader scrolls.
+Back restores the list's saved position while the page header takes its restored height.
+A Pager step keeps browser scroll anchoring off until the new first row is placed.
+A failed or empty step releases that hold, and Retry takes a new hold for the page it requests.
+An addressed reply keeps keyboard focus while the split's record column brings it into view without moving the surrounding page.
 Filter's lists expand inside its panel without a nested frame, above the fields that follow.
 View opens on its trigger's right edge and scrolls choices that exceed the available height.
 
