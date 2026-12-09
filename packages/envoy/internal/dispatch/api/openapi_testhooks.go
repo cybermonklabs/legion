@@ -15,9 +15,9 @@ import (
 // for the layer whose refusal code (SLOW_WRITE_CUT_OFF) no public operation lists.
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
-// renderOpenAPIHooks renders the test hooks' own document, committed at
-// OpenAPITestHooksDocumentPath, which RenderOpenAPI answers after the two public ones: each hook at
-// its /api/v1 path and at its /api/v2/_test path (openAPIHookDocumentRoutes), each operation
+// renderOpenAPIHooks renders the test hooks' own document at OpenAPITestHooksDocumentPath,
+// whose entries are committed and which RenderOpenAPI answers after the two public ones:
+// each hook at its /api/v1 path and at its /api/v2/_test path (openAPIHookDocumentRoutes), each operation
 // marked x-test-hook (markTestHook), the schemas they reference, and the codes only a hook answers
 // (apicode.HookCodes) as its components.x-refusal-codes. It reads every answer as the /api/v2
 // document does, closed where a Go struct writes it (closeObject): the document is new, so no
@@ -48,8 +48,9 @@ func openAPIHooksInfo() openapi31.Info {
 		"Generated from the route declarations of Dispatch's test hooks (one file per hook in " +
 			"internal/dispatch/api, each under the build tag testhooks) and the Go types each names, by " +
 			"`dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi`). Edit those, never " +
-			"this document: it is committed so the end-to-end client's types can be rendered from it, and " +
-			"`go run -tags testhooks ./cmd/dispatch openapi --check` refuses a tree where it is stale. " +
+			"this document: the committed entries are assembled into this ignored document so the " +
+			"end-to-end client's types can be rendered from it, and " +
+			"`go run -tags testhooks ./cmd/dispatch openapi --check` refuses a tree where the entries are stale. " +
 			"dispatchd-test, the build with the tag testhooks, serves each hook at its /api/v1 path and at " +
 			"its /api/v2/_test path, and no deployment serves any: the production build mounts none, and " +
 			"the public documents (dispatch-openapi.json, dispatch-openapi-v2.json) describe none. Every " +

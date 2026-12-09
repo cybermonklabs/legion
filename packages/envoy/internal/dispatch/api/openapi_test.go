@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // openAPIVersions are the versions of the API a public document is emitted for (RenderOpenAPI).
@@ -308,7 +308,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 
 // The committed artifacts are what the clients' types are rendered from, so a tree whose document
 // has moved on fails `go test` as well as `envoy-dispatch openapi --check`: nobody has to remember
-// to run the command. Each document this build renders is held to its committed file: the two
+// to run the command. Each document this build renders is held to its committed entries: the two
 // public ones in both builds, and the test hooks' own in the testhooks build, whose command alone
 // renders it.
 func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
@@ -338,21 +338,35 @@ func committedOpenAPI(t testing.TB) []byte {
 	return committedOpenAPIOf(t, apiV1)
 }
 
+// Each test reads the same snapshots. Assemble all three documents once, keyed by path
+// so the hooks' document cannot be confused with either public API version.
+var committedOpenAPIEntries = sync.OnceValues(func() (map[string][]byte, error) {
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath, OpenAPITestHooksDocumentPath}
+	documents := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		data, err := openapifiles.Read(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
+		if err != nil {
+			return nil, err
+		}
+		documents[path] = data
+	}
+	return documents, nil
+})
+
 // committedOpenAPIOf reads the committed document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
 	return committedOpenAPIAt(t, openAPIDocumentPathOf(version))
 }
 
-// committedOpenAPIAt reads the document committed at path, a path from the repository root.
+// committedOpenAPIAt reads the document's committed entries at a repository-relative path.
 func committedOpenAPIAt(t testing.TB, path string) []byte {
 	t.Helper()
-	// From this package to the repository root, which each document's path is written from.
-	committed, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
+	documents, err := committedOpenAPIEntries()
 	if err != nil {
 		t.Fatalf("read the committed %s: %v", path, err)
 	}
-	return committed
+	return documents[path]
 }
 
 // Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the committed

@@ -21,25 +21,21 @@
 #   1. It refuses to run before main's root .gitignore names
 #      packages/contracts/src/dispatch-api.generated.ts, where it would only delete the modules from
 #      the branch. It reads that line itself: a local or global exclude is not main's layout.
-#   2. The documents are emitted from the Go route table, so a conflict in any is resolved by
-#      emitting each again from the merged Go (`go run -tags testhooks ./cmd/dispatch openapi`, the
-#      build that renders the test hooks' document beside the public two, which it renders as the
-#      production build does, and writes each where the repository commits it), never by hand.
-#      That waits until no file of packages/envoy is still in conflict, since the documents are
-#      emitted from its Go and the files that reads.
+#   2. A conflict in an old aggregate is resolved by emitting the merged Go route table
+#      again (`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy).
+#      That build emits the test hooks' document beside the two public documents,
+#      which it renders as the production build does. The per-path/component entries
+#      remain committed; the aggregates are untracked.
+#      This waits until no file of packages/envoy is still in conflict.
 #   3. The generated types are rendered again from the documents the tree now holds.
-#   4. Each module leaves the commit (`git rm --cached`, `jj file untrack`) and stays on disk,
-#      ignored: main tracks none of the three modules, and every `bun install` renders all three.
-#      A branch that changed one met main's deletion as a conflict, which this resolves.
-#   5. It fails while the commit still holds a module, so a merge that would carry one back stops
-#      here rather than reaching main.
+#   4. The aggregates and TypeScript modules leave the commit and stay on disk, ignored.
+#   5. It fails while the commit still holds one, so a merge cannot carry one back.
 #
-# A step that main's later layout changes add (the document's line format, one file per route)
-# is added here by the change that makes it.
 set -euo pipefail
 
 generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
 documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
+generated+=("${documents[@]}")
 
 if root=$(jj root 2>/dev/null); then
   vcs=jj
@@ -57,7 +53,7 @@ unmerged() {
   fi
 }
 
-# The modules the commit being made still holds, one per line.
+# The generated outputs the commit being made still holds, one per line.
 tracked() {
   if [ "$vcs" = jj ]; then
     jj file list -r @ -- "${generated[@]}" 2>/dev/null
@@ -84,7 +80,8 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
   fi
   (cd packages/envoy && go run -tags testhooks ./cmd/dispatch openapi)
   if [ "$vcs" = git ]; then
-    git add -- "${documents[@]}"
+    git rm -q --cached -f --ignore-unmatch -- "${documents[@]}"
+    git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/ packages/contracts/schemas/dispatch-openapi-test-hooks/
   fi
   echo "adopt-api-layout: ${documents[*]} emitted again from the merged route table"
 fi

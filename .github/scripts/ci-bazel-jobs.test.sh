@@ -436,8 +436,8 @@ bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks 
 
 class AuditedScript(NamedTuple):
     """A person's reading of one script a graph target or workflow step reaches, pinned by the
-    SHA-256 of its whole text: each Go
-    test, vet or test compile it runs, as (the module directory it runs in, the command), or none;
+    SHA-256 of its whole text: each Go test, vet or test compile it runs, as (the module directory it
+    runs in, the command), or none;
     why, the reading's grounds; and callers, for a reading that holds only for the files naming it
     when it was read, each (path, SHA-256), since a stand-in go or the verb that never reaches a
     command is the caller's (None: whoever names it)."""
@@ -452,7 +452,7 @@ class AuditedScript(NamedTuple):
 # timeout and package values are written as the script spells them: they change no base tag.
 AUDITED_GO_SCRIPTS = {
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
-        "93e342ac36c0c197a628571ebd03309261dd6a3083426c95823e91966e926f85",
+        "bc4df8b00dc90ad1ee574bd56577879df89020cdee46502584c103365a4c4ee2",
         (("packages/envoy", 'go test -json -count=1 -tags testhooks "${race[@]}" "${skip[@]}" '
           '-timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}"'),),
         'cd "$(dirname "$0")/.." moves into packages/envoy; build=(-tags testhooks) is the only '
@@ -1918,18 +1918,23 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble all three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
-        "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi-test-hooks/",
+        "packages/contracts/scripts/gen-api.ts assembles the test hooks' document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
@@ -1938,18 +1943,23 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble all three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
-        "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
-        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi-test-hooks/",
+        "packages/contracts/scripts/gen-api.ts assembles the test hooks' document from these entries during postinstall",
     ),
     (
         "//.github/ci/jobs:lint_go_notices_steps",

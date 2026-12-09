@@ -209,8 +209,8 @@ test_names() {
 }
 
 vars=()
-# The module's base tag, under which every go command below builds, as every go test of the envoy
-# module in CI does (.github/scripts/go_build_tags.py's BASE_TAGS).
+# The module's base tag for this script's package listings and tests. Production CI actions
+# deliberately omit it; BASE_TAGS in .github/scripts/go_build_tags.py names the tagged default.
 build=(-tags testhooks)
 race=()
 skip=()

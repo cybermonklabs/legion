@@ -1,0 +1,12 @@
+{
+  "components": {
+    "schemas": {}
+  },
+  "info": {
+    "title": "Dispatch HTTP API",
+    "description": "Generated from Dispatch's route declarations (one file per route in internal/dispatch/api) and the Go types they name (routes_shapes.go) by `envoy-dispatch openapi`. Edit those, never this document: the committed entries are assembled into this ignored document so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {}
+}

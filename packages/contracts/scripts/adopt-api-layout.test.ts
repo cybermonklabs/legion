@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 // adopt-api-layout.sh run in scratch repositories that hold the shape of a branch made before main
-// stopped committing the generated modules: a base commit that tracks both modules, a main that
+// stopped committing the generated modules: a base commit that tracks all three modules, a main that
 // ignores and deletes them, and a branch that changed them, each side also changing one other file
 // so a conflict is left for the person. The generator is a stand-in that writes a known render,
 // since the script's own work is the version control, not the render.
 
 const script = resolve(import.meta.dir, "adopt-api-layout.sh");
-/** The module of each version of the API, as scripts/gen-api.ts renders them. */
+/** The module of each public API version and of the test hooks, as gen-api.ts renders them. */
 const MODULE = "packages/contracts/src/dispatch-api.generated.ts";
 const MODULE_V2 = "packages/contracts/src/dispatch-api-v2.generated.ts";
-const MODULES = [MODULE, MODULE_V2];
+const MODULE_TEST_HOOKS = "packages/contracts/src/dispatch-api-test-hooks.generated.ts";
+const MODULES = [MODULE, MODULE_V2, MODULE_TEST_HOOKS];
+const DOCUMENTS = [
+  "packages/contracts/schemas/dispatch-openapi.json",
+  "packages/contracts/schemas/dispatch-openapi-v2.json",
+  "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
+];
 const RENDER = "// rendered by the stand-in\n";
 /** The real jj on PATH, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not `CI`,
  * which agent harnesses on the devbox export), as pi-shared's jj test reads them. */
@@ -55,12 +61,15 @@ function write(root: string, path: string, text: string) {
 
 /** The scratch repository, on branch `branch`, with `main` beside it. `branchFiles` are written
  * into the branch's commit beside its change to the modules. */
-function scratch(branchFiles: Record<string, string> = {}) {
+function scratch(branchFiles: Record<string, string> = {}, changedDocument?: string) {
   const root = mkdtempSync(join(tmpdir(), "adopt-api-layout-"));
   roots.push(root);
   must(root, ["git", "init", "-q", "-b", "main", "."]);
   write(root, ".gitignore", "node_modules/\n");
   for (const module of MODULES) write(root, module, "// committed render\n");
+  if (changedDocument) {
+    for (const document of DOCUMENTS) write(root, document, "// base document\n");
+  }
   write(root, "notes.txt", "base\n");
   write(
     root,
@@ -71,13 +80,15 @@ function scratch(branchFiles: Record<string, string> = {}) {
   must(root, ["git", "commit", "-qm", "base"]);
   must(root, ["git", "checkout", "-qb", "branch"]);
   for (const module of MODULES) write(root, module, "// the branch's render\n");
+  if (changedDocument) write(root, changedDocument, "// branch document\n");
   write(root, "notes.txt", "branch\n");
   for (const [path, text] of Object.entries(branchFiles)) write(root, path, text);
   must(root, ["git", "add", "-A"]);
   must(root, ["git", "commit", "-qm", "branch"]);
   must(root, ["git", "checkout", "-q", "main"]);
-  write(root, ".gitignore", `node_modules/\n${MODULES.join("\n")}\n`);
-  must(root, ["git", "rm", "-q", ...MODULES]);
+  const ignored = [...MODULES, ...(changedDocument ? DOCUMENTS : [])];
+  write(root, ".gitignore", `node_modules/\n${ignored.join("\n")}\n`);
+  must(root, ["git", "rm", "-q", ...ignored]);
   write(root, "notes.txt", "main\n");
   must(root, ["git", "commit", "-qam", "main"]);
   must(root, ["git", "checkout", "-q", "branch"]);
@@ -85,6 +96,48 @@ function scratch(branchFiles: Record<string, string> = {}) {
 }
 
 describe("adopt-api-layout.sh", () => {
+  for (const document of DOCUMENTS) {
+    it(`adopts a branch that changed only the ${document} OpenAPI document`, () => {
+      const root = scratch({}, document);
+      mkdirSync(join(root, "packages/envoy"), { recursive: true });
+      write(
+        root,
+        "bin/go",
+        `#!/usr/bin/env bash
+set -euo pipefail
+[ "$*" = "run -tags testhooks ./cmd/dispatch openapi" ]
+root=$(git rev-parse --show-toplevel)
+for name in dispatch-openapi dispatch-openapi-v2 dispatch-openapi-test-hooks; do
+  mkdir -p "$root/packages/contracts/schemas/$name"
+  printf '{}\\n' > "$root/packages/contracts/schemas/$name/metadata.json"
+  printf 'aggregate\\n' > "$root/packages/contracts/schemas/$name.json"
+done
+`
+      );
+      chmodSync(join(root, "bin/go"), 0o755);
+      expect(run(root, ["git", "merge", "--no-edit", "main"]).code).not.toBe(0);
+      for (const other of DOCUMENTS.filter((path) => path !== document)) {
+        expect(must(root, ["git", "ls-files", "--", other])).toBe("");
+      }
+      const done = run(root, [
+        "env",
+        `PATH=${join(root, "bin")}:${process.env.PATH}`,
+        "bash",
+        script,
+      ]);
+      expect(done.code).toBe(0);
+      expect(must(root, ["git", "ls-files", "--", ...DOCUMENTS])).toBe("");
+      const staged = must(root, ["git", "diff", "--cached", "--name-only"]);
+      for (const tracked of DOCUMENTS) {
+        expect(staged).toContain(`${tracked.replace(/\.json$/, "")}/metadata.json`);
+      }
+      for (const module of MODULES) {
+        expect(must(root, ["git", "ls-files", "--", module])).toBe("");
+        expect(readFileSync(join(root, module), "utf8")).toBe(RENDER);
+      }
+    }, 60_000);
+  }
+
   it("with git, takes the modules out of the merge, renders them, and lists the other conflict", () => {
     const root = scratch();
     expect(run(root, ["git", "merge", "--no-edit", "main"]).code).not.toBe(0);

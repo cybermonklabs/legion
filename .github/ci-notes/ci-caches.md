@@ -304,7 +304,7 @@ The `forced-order` unit of `envoy-go-race`
 race build, and their vet facts: `packages/envoy/scripts/forced-order.sh` runs Envoy's forced-order tests on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+That run reads this family's host-Go race cache, as it reads go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -335,10 +335,11 @@ compile everything too, as every run did before this family.
 The four targets of `envoy-go-race`'s `forced-order` unit use `packages/envoy/scripts/forced-order.sh` to compile a hooked copy of nats-server for Envoy's race tests.
 This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
 The linked target also compiles `./internal/dispatch/legion/`; its full closure is not covered by the hooktest and cmd/listener measurement below.
-For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
+For hooktest and cmd/listener, before Envoy added testhooks to its base tags, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 
-Why the fill stays this broad. A fill of only those 899 packages, `go build -race -tags odatrace
+Why the fill stays this broad. Before Envoy added testhooks to its base tags, a fill of only those
+899 packages, `go build -race -tags odatrace
 -o /dev/null`, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill
 runs: it took 166 s and left 736 MiB of build cache, where the fill's own `go list -race -deps
 -test` names 1,155 packages (16 test binaries among them). `go build` writes no vet facts, which

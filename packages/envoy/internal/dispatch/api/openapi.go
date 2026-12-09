@@ -12,8 +12,8 @@
 // routes name are the whole input of the two public documents, in both builds. The testhooks build
 // renders a third, the test hooks' own (openapi_testhooks.go), which the production build holds
 // no line of.
-// `envoy-dispatch openapi` writes the documents of its build and `--check` holds each committed
-// artifact to them.
+// `envoy-dispatch openapi` writes the ignored aggregates and their committed per-path/component
+// entries for the documents of its build; --check holds those entries to the emitter.
 package api
 
 import (
@@ -36,11 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are where the emitted documents of /api/v1 and
-// /api/v2 are committed, from the repository root, and OpenAPITestHooksDocumentPath is where the
-// test hooks' own document is, which only the testhooks build renders (RenderOpenAPI). The
-// subcommand's --check and the tests that hold each artifact to the emitter resolve them against
-// their own directory, so each path is written once.
+// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
+// and /api/v2, from the repository root. OpenAPITestHooksDocumentPath is the test hooks'
+// aggregate, which only the testhooks build renders (RenderOpenAPI). All three documents'
+// committed entries live in the directories with the same names without .json.
 const (
 	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
 	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
@@ -59,8 +58,7 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
-// describes, 0 for the test hooks' document, which describes the hooks of both; where the
-// repository commits it; and its bytes.
+// describes (0 for the test hooks of both versions), its aggregate output path, and its bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -110,7 +108,7 @@ func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 	return rendered.Bytes(), nil
 }
 
-// openAPIDocumentPathOf is where the document of version is committed.
+// openAPIDocumentPathOf is the aggregate output path for version's public document.
 func openAPIDocumentPathOf(version apiVersion) string {
 	if version == apiV2 {
 		return OpenAPIV2DocumentPath
