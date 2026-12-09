@@ -6525,7 +6525,7 @@ test("an agent that arrives after an empty answer while the grouping count read 
     const region = screen.getByRole("region", { name: "Agents" });
     const heading = within(region).getByRole("heading", { level: 1, name: "Agents" });
     expect(within(region).getByText("No agents are connected.")).toBeTruthy();
-    // Every commit from the empty answer on.
+    // Every commit after the empty answer drew.
     const sinceEmpty = commits.markAt(document, "empty-answer");
     document.dispatchEvent(new Event("empty-answer"));
 
