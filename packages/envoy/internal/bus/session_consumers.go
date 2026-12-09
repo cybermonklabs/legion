@@ -472,6 +472,13 @@ type SessionConsumerStart struct {
 	// StartSeq, so there too AckFloor is StartSeq-1. Every start a relay runs from carries it
 	// (cmd/listener relayPassedSet.prune).
 	AckFloor uint64
+	// Redeliver is RestartAtFloor's report that it deleted and created again a consumer whose
+	// delivered messages awaited an acknowledgement, so the consumer it created delivers them
+	// again: what a paused relay's restart does. A restart that kept its consumer, one that
+	// recreated a consumer with nothing awaiting an acknowledgement (its next sequence past the
+	// stream's end), one that created a consumer at the start a failed restart left pending, and
+	// every other call report it unset.
+	Redeliver bool
 }
 
 // Ensure makes sessionID's consumer carry the session consumer settings and the filters subjects
@@ -645,9 +652,13 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
+	// redeliver is set when the consumer read had delivered messages awaiting an acknowledgement,
+	// which the create below delivers again (SessionConsumerStart.Redeliver).
+	redeliver := false
 	switch {
 	case err == nil:
 		startSeq = ackFloor(info) + 1
+		redeliver = info.NumAckPending > 0
 		// The consumer created again at startSeq holds nothing on a subject its filter drops,
 		// so every message on it from startSeq on, delivered and awaiting an ack or not, is
 		// passed over: counted before the delete, as an update's are (passedOverBy). The loss is
@@ -680,6 +691,7 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
+	start.Redeliver = redeliver
 	return start, nil
 }
 

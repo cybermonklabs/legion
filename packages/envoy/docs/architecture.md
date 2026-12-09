@@ -693,6 +693,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 ### Consumers and restarts
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
+A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
 - `redeliver`: `RestartAtFloor` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay does about every 5 seconds at first.
@@ -702,7 +703,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 - `repair`: `repairRegistered` made a consumer the session's entry lacked.
 
-- `other`: a reason outside the list.
+- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, or created again a consumer whose next sequence was past the stream's end.
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 

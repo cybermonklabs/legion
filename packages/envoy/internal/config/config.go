@@ -48,6 +48,10 @@ type Service struct {
 	// EdgeAdmits). Empty, the variable unset or empty, is every other listener, which reads
 	// nothing of it.
 	EdgeProjects []string
+	// ProfileAddress is where ENVOY_PROFILE_PORT asks the listener's profile server to bind:
+	// ListenHost on that port, port 0 being one the kernel chooses (parseProfilePort). Empty when
+	// the variable is unset or empty, and then no profile server starts.
+	ProfileAddress string
 }
 
 func (s Service) ListenAddress() string {
@@ -126,6 +130,10 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	if err != nil {
+		return Service{}, err
+	}
 	return Service{
 		AllowedHosts:   allowedHosts,
 		MachineID:      machine,
@@ -137,6 +145,7 @@ func Load(defaultPort int) (Service, error) {
 		Port:           port,
 		ListenSocket:   listenSocket,
 		EdgeProjects:   edgeProjects,
+		ProfileAddress: profileAddress,
 	}, nil
 }
 
@@ -189,6 +198,25 @@ func HostName(host string) string {
 		host = host[1 : len(host)-1]
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
+}
+
+// ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
+
+// parseProfilePort reads ENVOY_PROFILE_PORT as the address of the profile server on host: a port
+// from 0 to 65535, 0 being one the kernel chooses. Unset or empty is no profile server, the empty
+// address. Any other value is refused naming the variable, so a listener asked for a profile
+// server never starts without one.
+func parseProfilePort(raw, host string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	port, err := strconv.ParseUint(raw, 10, 16)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s %q: want a port from 0 to 65535", ProfilePortEnvVar, raw)
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(port, 10)), nil
 }
 
 // EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).
