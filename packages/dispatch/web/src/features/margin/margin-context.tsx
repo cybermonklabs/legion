@@ -760,8 +760,6 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
-  // A card stack listens while it is mounted, with the measure of its latest render, and takes
-  // itself back as it goes or as that measure changes.
   const listenToReports = useCallback((listener: () => void) => {
     reportListeners.current.add(listener);
     return () => {
