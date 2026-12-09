@@ -51,10 +51,12 @@ import (
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
-// the reason cmd/dispatch's older-build test reads its base the same way.
+// the reason cmd/dispatch's older-build test reads its base the same way. CI's text-checks job
+// runs this file's tests in api_basebuild_test with BASELINE_SHA set to the commit the run's tree
+// lands onto; cmd/dispatch's other basebuild tests remain named host runs.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := repositoryRoot(t)
 	commit := testbaseline.Commit(t)
 	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
 	rendered := renderOpenAPI(t, apiV1)
@@ -149,8 +151,28 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)
 	answerOf := func(document map[string]any, path string) map[string]any {
-		operation := document["paths"].(map[string]any)[path].(map[string]any)["get"].(map[string]any)
-		return operation["responses"].(map[string]any)["200"].(map[string]any)
+		t.Helper()
+		paths, ok := document["paths"].(map[string]any)
+		if !ok {
+			t.Fatal("this build's render declares no paths object")
+		}
+		operations, ok := paths[path].(map[string]any)
+		if !ok {
+			t.Fatalf("this build's render declares no path %s", path)
+		}
+		operation, ok := operations["get"].(map[string]any)
+		if !ok {
+			t.Fatalf("this build's render declares no GET operation for %s", path)
+		}
+		responses, ok := operation["responses"].(map[string]any)
+		if !ok {
+			t.Fatalf("GET %s's render declares no responses object", path)
+		}
+		answer, ok := responses["200"].(map[string]any)
+		if !ok {
+			t.Fatalf("GET %s's render declares no object for its 200 answer", path)
+		}
+		return answer
 	}
 	moved := func(what string, move func(document map[string]any)) servedDocument {
 		var document map[string]any
@@ -348,9 +370,6 @@ func scalarQueryToList(base, current string) bool {
 	return maps.EqualFunc(was, is, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-// TestAScalarQueryParameterWidensToAListAndNoOtherParameterMoves holds compareParameters to its
-// one allowance, both ways, over this build's render moved by hand. Constraints stay on the item,
-// serialization keeps its effective defaults, and no other parameter metadata changes.
 func TestAScalarQueryParameterWidensToAListAndNoOtherParameterMoves(t *testing.T) {
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)

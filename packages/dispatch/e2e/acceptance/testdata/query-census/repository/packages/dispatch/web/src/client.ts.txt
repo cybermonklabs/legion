@@ -1,0 +1,7 @@
+export function itemsURL() {
+  const query = new URLSearchParams();
+  query.append("kind", "issue");
+  query.append("kind", "document");
+  query.set("limit", "20");
+  return `/api/v1/items?${query}`;
+}
