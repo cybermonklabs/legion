@@ -872,7 +872,8 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	t.Parallel()
 	const durable = "without-admission-watch"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", durable))
-	ctx, cancel := context.WithCancel(testwait.Context(t))
+	// The caller must outlive testwait.Receive's GiveUpAt alarm.
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var hookConn atomic.Pointer[nats.Conn]
 	var cut sync.Once
