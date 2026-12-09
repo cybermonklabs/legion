@@ -1579,18 +1579,6 @@ func awaitDrops(started, bound time.Time) bool {
 	return false
 }
 
-// WaitForDrops waits until every drop storetest started so far has ended, its statement answered
-// and its connection back in the admin pool, and fails t when one is still running after
-// testdb.TeardownGrace (awaitDrops names each such drop). It is for a test that runs while no
-// other test of its binary starts a drop: Wait on the drops' sync.WaitGroup must not overlap a
-// first Add.
-func WaitForDrops(t testing.TB) {
-	t.Helper()
-	if !awaitDrops(time.Now(), time.Now().Add(testdb.TeardownGrace)) {
-		t.Fatalf("storetest: a drop it started was still running after %s; storetest's lines on stderr name each", testdb.TeardownGrace)
-	}
-}
-
 // dropWindow and dropPause bound the plain drop's retry: how long a drop is tried again while
 // Postgres says the database is still in use, and the wait between tries.
 const (
