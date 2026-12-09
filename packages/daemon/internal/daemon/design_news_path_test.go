@@ -203,16 +203,16 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// holderAgent is the agent of issue's running step (record.Issue.Running, RunningStep.Agent), held
-// or not, the first in task id order, and "" where it runs none: the agent whose record says what
-// issue's holder took.
+// holderAgent is the agent of issue's running step (record.Issue.Running, under the name of the
+// step's claim, RunningStep.RunsAsAgent), held or not, the first in task id order, and "" where it
+// runs none: the agent whose record says what issue's holder took.
 func (r *newsPathRig) holderAgent(issue string) claim.Agent {
 	r.t.Helper()
 	stands := readIssue(r.t, r.pool, issue)
 	if stands == nil || len(stands.Running) == 0 {
 		return ""
 	}
-	return stands.Running[0].Agent
+	return stands.Running[0].RunsAsAgent
 }
 
 // toldOf is issue's audience row as the record holds it, the zero row where there is none: for the

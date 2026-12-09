@@ -639,7 +639,7 @@ func (e *Engine) answerVerdictOpening(ctx context.Context, tx pgx.Tx, gate recor
 // is of, since the gate opens at the latest version. While the registered step owes its digest
 // (record.DigestOwed), a newer version Dispatch shows answers no wait for a person, and the wait
 // does not move to it: the answer comes when the digest settles that version (applyArtifact). A
-// version with the request still on the person's turn moves the wait as it does today.
+// version with the request still on the person's turn moves the wait to that version.
 //
 // A registration of another document is the architect choosing a new spec for the root: a gate
 // wait on the old document moves to the new one at the version Dispatch shows, and that document's
@@ -1671,12 +1671,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	}
 	// The members first, then the root's architect, since the gate is the root's. The workers told
 	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles, so a held step names nobody, and neither does a
-	// member's step of the architect, since accepting is an architect's own.
+	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
+	// nobody, and neither does a member's step of the architect, since accepting is an architect's
+	// own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent})
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
@@ -1876,13 +1877,13 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	return settled, nil
 }
 
-// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting,
-// RunningStep.Agent): the record the architect that holds member in the holder form is told on,
-// "" for a step of the key owner, whose agent has no name on the issue, and for a member at no
-// accepting step.
+// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting),
+// by record.RunningStep.RunsAsAgent: the record the architect that holds member in the holder form
+// is told on, "" for a step of the key owner, whose agent has no name on the issue, and for a
+// member at no accepting step.
 func acceptingStepAgent(member record.Issue) claim.Agent {
 	if at := member.RunningAt(phase.Accepting); len(at) > 0 {
-		return at[0].Agent
+		return at[0].RunsAsAgent
 	}
 	return ""
 }

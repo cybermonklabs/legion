@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
-
 import (
 	"bytes"
 	"cmp"
@@ -700,6 +697,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
+	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
 	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
@@ -715,6 +713,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
@@ -723,6 +722,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -764,6 +767,14 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+
+		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
+		// the relay, which this server has none of (routesNoSeedAnswers).
+		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		// The reader's words, of both versions: alice reads her own.
+		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
 	}
 }
 
@@ -843,6 +854,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
+		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
