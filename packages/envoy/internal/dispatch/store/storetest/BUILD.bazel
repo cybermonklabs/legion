@@ -93,7 +93,11 @@ go_test(
         "xidwindow_tracepages_linux_test.go",
     ],
     # server_template_test.go digests every file under ../migrations, the store's.
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    # postgres_command_test.go reads the shared Postgres URL corpus.
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:fixtures/pg-url.json",
+    ],  # keep
     embed = [":storetest"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -458,7 +460,7 @@ func probe() {
 		const root = "../.."
 		form := `{{with .Module}}{{if and .Main (eq .Path "` + agentSecretsModule + `")}}{{$.ImportPath}}{{end}}{{end}}`
 		list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/cipher")
-		list.Dir = root
+		list.Dir = testcheckout.In(t, root)
 		out, err := list.Output()
 		if err != nil {
 			var exit *exec.ExitError

@@ -24,3 +24,11 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
+# The pinned base oracle that packages/dispatch/e2e/corpus-test.ts reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["base-605c67fb-backlink-count/issue-one.sql"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

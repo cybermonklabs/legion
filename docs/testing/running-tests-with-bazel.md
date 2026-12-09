@@ -16,6 +16,14 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+
+Shared fixtures stay in their original package and reach each reader through a narrow `filegroup` or `exports_files` label in `data`.
+This declaration also makes fixture changes reach checkout-based targets through Bazel's dependency graph.
+
+In `packages/envoy`, tests that run a nested Go command use `testcheckout` to select the checkout's sources instead of runfiles symlinks.
+`testcheckout.In(t, dir)` resolves a path relative to the test package in that checkout, where `go:embed` reads regular files.
+Such targets keep their `no-sandbox` tags and declare the command's inputs in `data`.
+
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
