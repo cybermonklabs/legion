@@ -616,7 +616,7 @@ job_steps_test(
 # go_srcs outputs the six test packages' Go sources and embeds, plus those of their imports,
 # including store's migrations. Bazel's dependency graph also retains their go_test data edges,
 # including api_test's //packages/envoy:go_tree and each package's :all_files.
-# Runtime fixtures and the published architecture notes are explicit inputs below.
+# Runtime fixtures are explicit inputs below.
 # The script remains the one list of concurrent tests and host-Go commands.
 go_srcs(
     name = "dispatch_lock_order_go_srcs",
@@ -639,14 +639,13 @@ job_steps_test(
         ":action_install_gotestsum",
         ":dispatch_lock_order_go_srcs",
         ":postgres_service_settings",
-        "//:dispatch_architecture",
         "//.github/scripts:dispatch-lock-order.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
         "//packages/contracts:fixtures/agent-stream-stop.json",
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",
-        # The registry's package files include the runtime key fixture under testdata/.
+        # The registry's package files include README.md and the runtime key fixture under testdata/.
         "//packages/envoy/internal/dispatch/store/advisorystore:all_files",
     ],
 )

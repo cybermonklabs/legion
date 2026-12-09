@@ -225,7 +225,6 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
-        "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep

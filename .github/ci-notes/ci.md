@@ -3205,7 +3205,8 @@ Its `dispatch-lock-order/dispatch-lock-order` Bazel unit selects
 Its outputs use `GoArchive` to collect their Go sources and embedded files, including those of their imports.
 Selection follows Bazel's dependency graph, which also retains the `go_test` targets' `data` edges.
 These include `api_test`'s `//packages/envoy:go_tree` and each package's `:all_files`.
-The step target also holds the Go workspace and module files, runtime fixtures and published architecture notes.
+The step target also holds the Go workspace and module files and runtime fixtures.
+The registry's `:all_files` includes its package-local `README.md`, which states the published lock order.
 The job still executes the script with host Go.
 The unit declares inputs rather than replacing the recorded concurrent writes.
 
