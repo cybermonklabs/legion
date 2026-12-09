@@ -321,10 +321,12 @@ func readForeignKeyCatalog(ctx context.Context, q Querier, withColumns bool) ([]
 	const fromKeys = ` from pg_constraint c where contype = 'f' order by 1, 2, conname`
 	query := selectKey + fromKeys
 	if withColumns {
+		// pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
+		// unqualified call over the smallint key arrays ambiguous.
 		query = selectKey + `,
-			array(select coalesce(a.attname::text, '') from unnest(c.conkey) with ordinality k(attnum, ord)
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.conkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),
-			array(select coalesce(a.attname::text, '') from unnest(c.confkey) with ordinality k(attnum, ord)
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.confkey) with ordinality k(attnum, ord)
 				left join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord)` + fromKeys
 	}
 	rows, err := q.Query(ctx, query)

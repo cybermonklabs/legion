@@ -357,18 +357,20 @@ type boundedTable struct {
 }
 
 // boundedTableQuery, Catalog read 8, reads a table's boundedTable by its oid. It resolves no name.
+// It calls pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
+// unqualified call over the smallint key arrays ambiguous.
 const boundedTableQuery = `with key as (
 		select a.attname::text as name, a.atttypid as type, k.ord
 		from pg_constraint p
 		join pg_index i on i.indexrelid = p.conindid and i.indisvalid
-		cross join lateral unnest(p.conkey) with ordinality k(attnum, ord)
+		cross join lateral pg_catalog.unnest(p.conkey) with ordinality k(attnum, ord)
 		join pg_attribute a on a.attrelid = p.conrelid and a.attnum = k.attnum
 		where p.conrelid = $1::oid and p.contype = 'p'
 	)
 	select coalesce((select array_agg(name order by ord) from key), '{}'),
 		coalesce((select array_agg(type order by ord) from key), '{}'),
 		coalesce((select array_agg(distinct a.attname::text) from pg_constraint f
-			cross join lateral unnest(f.confkey) k(attnum)
+			cross join lateral pg_catalog.unnest(f.confkey) k(attnum)
 			join pg_attribute a on a.attrelid = f.confrelid and a.attnum = k.attnum
 			where f.confrelid = $1::oid and f.contype = 'f'), '{}'),
 		exists (select from pg_rewrite w where w.ev_class = r.oid),
@@ -388,11 +390,11 @@ func (w *writeReading) boundedTableOf(oid uint32) (facts boundedTable, found boo
 // primaryKeyQuery, Catalog read 9, names the columns of the primary key of the table the name $1
 // resolves to, '{}' where it resolves to none, has no primary key, or has one whose index is not
 // valid, as Catalog read 8 reads the key. It resolves the name, so it reads only in the
-// migration's catalog.
+// migration's catalog. It calls pg_catalog.unnest, as Catalog read 8 does.
 const primaryKeyQuery = `select coalesce(array_agg(a.attname::text), '{}')
 	from pg_constraint p
 	join pg_index i on i.indexrelid = p.conindid and i.indisvalid
-	cross join lateral unnest(p.conkey) k(attnum)
+	cross join lateral pg_catalog.unnest(p.conkey) k(attnum)
 	join pg_attribute a on a.attrelid = p.conrelid and a.attnum = k.attnum
 	where p.conrelid = to_regclass($1) and p.contype = 'p'`
 

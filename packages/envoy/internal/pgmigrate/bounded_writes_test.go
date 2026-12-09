@@ -250,6 +250,10 @@ func TestCensusAdmitsABoundedWriteAfterAPendingForeignKeyToItsPrimaryKey(t *test
 	t.Parallel()
 	ctx := context.Background()
 	conn := boundedWritesDatabase(t, ctx)
+	// The census's key-column reads must call pg_catalog.unnest beside a visible user overload.
+	if _, err := conn.Exec(ctx, "create function public.unnest(int[]) returns setof int language sql as $$ select 1 $$"); err != nil {
+		t.Fatalf("create public.unnest(int[]): %v", err)
+	}
 	reviewed := tuplesTriggerReviewed()
 	for _, row := range []struct {
 		name, earlier, exemption string
