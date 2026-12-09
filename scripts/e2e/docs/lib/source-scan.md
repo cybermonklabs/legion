@@ -41,27 +41,32 @@ Its rows are of three kinds.
   A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
   A `--setting NAME=value` among the options of `start_held` or `start_kept`, before their first standalone `--`, gives its value through the environment, and `--pass NAME` gives the name alone, so they pass, and so does a `docker run -e NAME` whose value docker reads from its own environment.
   A `--setting NAME=value` after that `--` is the service's own argument, and a `--pass NAME=value` gives `held-port.py` the value as its own argument, so each counts.
-
-- The reader of that scan uses the shell syntax tree, not lines or a regular expression over quoted text.
-  A setting is read only when one literal part writes its whole name and equals sign, as in `NAME="$value"` or `"NAME=$value"`.
-  A secret-named setting counts when its value holds an expansion; a value written literally in the script is already in the repository.
-  A whole, unmodified settings-array splice (`"${settings[@]}"`) counts as each setting it holds, where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
-  An array is read from every assignment in its own file's syntax tree, including case arms, conditions, loops, blocks and assignments followed by a comment, with every assignment counting at every splice.
-  A copied array is read through the array it splices, and `setting_flags` (lib/rig.sh's function, which fills the array) is read through each call of it in the file that splices it.
-  The rule is: a form the reader does not read exactly is refused.
-  In an array, only literal words, settings with literal names and whole, unmodified array splices are accepted; other words, including quoted scalar expansions and `"$@"`, are refused at each start that splices the array.
-  An array the file does not write out, an unread splice operator, and a fill by `read -a`, `mapfile`, `readarray` or an indexed assignment are also refused.
-  The builtin options are read in clusters, consuming each option's argument as the shell does; a fill whose options or array name cannot be read is refused at its own command.
-  Among `env`'s settings, a name in quoted pieces or built from an expansion, an unread word, and an unread option such as `-S` or `--split-string` are refused, and the reader continues to later settings.
-  Docker's `-e NAME=value`, `-de NAME=value` and `--env NAME=value` settings are read; a glued `-eNAME=value` or `--env=NAME=value`, including the helper's `--env=NAME=value`, is refused rather than read as clean.
-  A quoted scalar expansion before `env`'s command, such as `env "$x"`, is read as the command, so a setting hidden in `$x` is unseen.
+  Its reader accepts a small grammar and refuses every word or array-name mention outside it, by file and line.
+  A setting's name, before its first `=`, must be literal text; its value may be opaque, but an expansion that can split into additional words is refused.
+  An option is read from the whole shell word, including all quoted pieces, and the next word is consumed only when that whole option word takes a separate argument.
+  An `env` command must be literal text or a quoted scalar proved by the file's leading literal `readonly` declarations.
+  Every Docker invocation is read: the known global options are skipped to a literal subcommand, a subcommand other than `run` or `create` is no start, and an unread global option or subcommand is refused rather than read as no start.
+  Among a wrapper's own options, a word that is neither an option it knows, that option's argument, nor a whole array splice is refused.
+  An array a start splices is clean only when every mention of its name belongs to a literal assignment, a `setting_flags` fill or a whole, unmodified, quoted array splice.
+  A name used elsewhere, including a command argument, index, count or nameref target, refuses that array at every start that splices it.
+  A writer whose target name is computed rather than literal text (a `read`, `mapfile`, `readarray`, `printf -v`, `getopts`, `unset` or declaration target, a nameref's target, an `eval`, or an expansion in an arithmetic expression) may write any array, so it refuses every splice of its file.
+  Every assignment in the file counts at every splice, and copied arrays are read through the arrays they splice.
+  `setting_flags` (lib/rig.sh's function, which fills the array) is read through each call of it in the file that splices it.
+  A `--setting` in an array passes among a wrapper's own options and counts after its first standalone `--`.
   Shell text inside a heredoc is data: the guard reads the starts of the script itself, not the script a heredoc writes.
-  In particular, `lib/install-model-gateway.sh:272` and `:277` are starts in the generated hawk-token script, not starts of its writer.
-  The rows name settings and refusals by file and line, and list every refused word of a start, not only its first.
-  A second row holds the tree's exact refusals in sorted order, with a reason for each exception; the source scan reads scripts in the order of their names, so the rows do not depend on file-system order.
+  The rows name every refused word, not only the first, and hold the tree's exact exceptions in sorted order with a reason for each.
+  The source scan reads scripts in name order, so the rows do not depend on file-system order.
   Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
 
 - The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone.
+
+Each review round of the guard found a form that the reader of its day read as clean, and each fixed the forms it named.
+Round one stopped exempting a `--setting` or `--pass` word wherever it stood on the line.
+Round two read a `--setting` array where it is spliced and took an `env` with options before its settings as a start.
+Round three read the scripts in name order, read `setting_flags` calls and copied arrays, refused arrays filled at run time, and listed every refused word of a start.
+Round four replaced the line reader with the syntax-tree walk and refused names in quoted pieces or built from expansions, `env -S`, glued setting options, unread builtin options and unread splice operators.
+Round five found that the reader still read a word it did not model as clean: an unresolved quoted `env` command, a Docker option with quoted pieces, a Docker global option before `run`, and an array written by a command the reader did not model.
+So the reader now accepts only the grammar above and refuses everything else, and a reviewer checks the grammar's default rather than a list of spellings.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
 A program that keeps the rest of the script's environment, as `go test` of `dispatch-served-addresses.sh` does, takes its settings as assignments in front of its command (`NAME=value go test …`), which bash puts in its environment and in no process's arguments.

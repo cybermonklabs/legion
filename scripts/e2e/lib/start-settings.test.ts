@@ -309,6 +309,68 @@ function literalWord(word: ShellNode | undefined): string | undefined {
     : undefined;
 }
 
+/** Only the leading, literal readonly declarations prove scalar values without a second shell
+ *  interpreter. Later declarations and ordinary assignments do not prove a command's value. */
+function literalBindings(tree: ShellNode): Map<string, string> {
+  const bindings = new Map<string, string>();
+  for (const statement of nodes(tree, "Stmts")) {
+    const command = child(statement, "Cmd");
+    if (command?.Type !== "DeclClause" || value(child(command, "Variant")) !== "readonly") break;
+    const assigned = nodes(command, "Args").map((arg) => ({
+      name: value(child(arg, "Name")),
+      text: !arg.Append && !arg.Array && !arg.Index ? literalWord(child(arg, "Value")) : undefined,
+    }));
+    if (
+      assigned.length === 0 ||
+      !assigned.every(
+        (entry): entry is { name: string; text: string } =>
+          entry.name !== "" && entry.text !== undefined && !bindings.has(entry.name)
+      ) ||
+      new Set(assigned.map(({ name }) => name)).size !== assigned.length
+    )
+      break;
+    for (const { name, text } of assigned) bindings.set(name, text);
+  }
+  return bindings;
+}
+
+/** Resolves only quoted, unmodified scalars with literal bindings; unknown is never a command. */
+function wholeWord(word: ShellNode, bindings: ReadonlyMap<string, string>): string | undefined {
+  let text = "";
+  for (const part of pieces(word)) {
+    if ("text" in part) {
+      if (part.glob) return undefined;
+      text += part.text;
+      continue;
+    }
+    const parameter = part.expansion;
+    if (
+      !part.quoted ||
+      parameter.Type !== "ParamExp" ||
+      parameter.Exp ||
+      parameter.Index ||
+      parameter.Excl ||
+      parameter.Length ||
+      parameter.Width ||
+      parameter.Slice ||
+      parameter.Repl
+    )
+      return undefined;
+    const bound = bindings.get(value(child(parameter, "Param")));
+    if (bound === undefined) return undefined;
+    text += bound;
+  }
+  return text;
+}
+
+/** All literal pieces matter. The marker preserves an attached unread piece instead of
+ *  mistaking it for a missing option argument and consuming the next shell word. */
+function optionShape(word: ShellNode): string {
+  return pieces(word)
+    .map((piece) => ("text" in piece ? piece.text : "\0"))
+    .join("");
+}
+
 /** A setting is accepted only when one literal part writes its whole name and equals sign.
  *  Names in quoted pieces or containing an expansion are refused, not guessed. */
 function settingOf(
@@ -357,14 +419,25 @@ function spliceOf(part: ShellNode): { name: string; exact: boolean } | undefined
   };
 }
 
+/** The one array-word production shared by assignments, mentions and wrapper options. */
+function wholeSplice(word: ShellNode): string | undefined {
+  const parts = pieces(word);
+  const only = parts.length === 1 ? parts[0] : undefined;
+  if (only === undefined || "text" in only || !only.quoted) return undefined;
+  const array = spliceOf(only.expansion);
+  return array?.exact ? array.name : undefined;
+}
+
 /** Splices in words and alternate words, but not inside the commands a substitution runs. */
-function splices(word: ShellNode): { node: ShellNode; name: string; exact: boolean }[] {
+function splices(
+  word: ShellNode
+): { node: ShellNode; name: string; exact: boolean; quoted: boolean }[] {
   return pieces(word).flatMap((piece) => {
     if ("text" in piece) return [];
     const splice = spliceOf(piece.expansion);
     const alternate = child(child(piece.expansion, "Exp"), "Word");
     return [
-      ...(splice === undefined ? [] : [{ node: piece.expansion, ...splice }]),
+      ...(splice === undefined ? [] : [{ node: piece.expansion, ...splice, quoted: piece.quoted }]),
       ...(alternate === undefined ? [] : splices(alternate)),
     ];
   });
@@ -391,14 +464,12 @@ function arrayItems(words: readonly ShellNode[], allSettings: boolean, text: Buf
       continue;
     }
     const assigned = settingOf(word);
-    const parts = pieces(word);
-    const only = parts.length === 1 ? parts[0] : undefined;
-    const splice = only !== undefined && "expansion" in only ? spliceOf(only.expansion) : undefined;
+    const splice = wholeSplice(word);
     if (assigned?.name !== undefined) {
       if (secretName.test(assigned.name) && assigned.expands)
         items.push({ kind: "secret", name: assigned.name, setting });
       if (assigned.splits) items.push({ kind: "runTime", piece: sourceOf(text, word) });
-    } else if (splice?.exact) items.push({ kind: "splice", of: splice.name, setting });
+    } else if (splice !== undefined) items.push({ kind: "splice", of: splice, setting });
     else if (assigned !== undefined || literalWord(word) === undefined)
       items.push({ kind: "runTime", piece: sourceOf(text, word) });
     setting = allSettings;
@@ -406,54 +477,143 @@ function arrayItems(words: readonly ShellNode[], allSettings: boolean, text: Buf
   return items;
 }
 
-/** getopts consumes the remainder of a cluster as an argument, or the next word.
- *  An option or target not read exactly refuses the fill instead of inventing an array name. */
-function arrayFill(
-  args: readonly ShellNode[]
-): { name?: string; by: string; why?: string } | undefined {
-  const command = literalWord(args[0]);
-  if (command !== "read" && command !== "mapfile" && command !== "readarray") return undefined;
-  const takes = command === "read" ? "adinNptu" : "dnOsuCc";
-  const flags = command === "read" ? "ers" : "t";
-  let name: string | undefined;
-  let at = 1;
-  for (; at < args.length; at++) {
-    const word = literalWord(args[at]);
-    if (word === "--") {
-      at++;
-      break;
-    }
-    if (word === undefined) return { by: command, why: "options not written as literal words" };
-    if (!word.startsWith("-") || word === "-") break;
-    for (let letter = 1; letter < word.length; letter++) {
-      const option = word[letter] ?? "";
-      if (takes.includes(option)) {
-        const glued = word.slice(letter + 1);
-        const argumentWord = glued === "" ? args[++at] : undefined;
-        if (glued === "" && argumentWord === undefined)
-          return { by: command, why: `-${option} has no argument` };
-        if (command === "read" && option === "a") {
-          name = glued || literalWord(argumentWord);
-          if (name === undefined)
-            return { by: command, why: "the array name is not a literal name" };
-        }
-        break;
-      }
-      if (!flags.includes(option)) return { by: command, why: `option -${option} is not read` };
-    }
+/** Whether a writer whose target name is computed counts as a mention of every array of its
+ *  file. The architect's default-deny reading of round five; kept behind this one constant so the
+ *  exceptions it adds can be weighed (INFRA-8094). */
+const computedTargetsReadEveryArray = true;
+
+/** How each shell writer names its target: the option letters that take an argument, those whose
+ *  argument is a target, the letters that take none, and which operands are targets. printf's
+ *  first operand is its format, so a word it cannot read there is data, not an option. */
+const writerTargets: Record<
+  string,
+  {
+    takes: string;
+    target: string;
+    flags: string;
+    operands: "all" | "first" | "second" | "none";
+    data?: true;
   }
-  if (command !== "read") name = at < args.length ? literalWord(args[at]) : "MAPFILE";
-  if (command === "read" && name === undefined) return undefined;
-  return name !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-    ? { name, by: command === "read" ? "read -a" : command }
-    : { by: command, why: "the array name is not a literal name" };
+> = {
+  read: { takes: "adinNptu", target: "a", flags: "ers", operands: "all" },
+  mapfile: { takes: "dnOsuCc", target: "C", flags: "t", operands: "first" },
+  readarray: { takes: "dnOsuCc", target: "C", flags: "t", operands: "first" },
+  printf: { takes: "v", target: "v", flags: "", operands: "none", data: true },
+  getopts: { takes: "", target: "", flags: "", operands: "second" },
+  unset: { takes: "", target: "", flags: "fvn", operands: "all" },
+};
+
+/** The one rule for computed names: each writer of `tree` whose target name is not literal text,
+ *  as the source of that writer and target. Such a writer may write any array of its file. The
+ *  writers are the commands of writerTargets (behind `builtin` or `command` too), `eval`, a
+ *  declaration whose name or nameref target is computed, and an arithmetic evaluation that
+ *  expands a word into its expression. */
+function computedNameWriters(tree: ShellNode, text: Buffer): string[] {
+  const found: string[] = [];
+  const computed = (word: ShellNode | undefined): boolean =>
+    word !== undefined && literalWord(word) === undefined;
+  walkShell(tree, (node) => {
+    if (node.Type === "CallExpr") {
+      const args = nodes(node, "Args");
+      let at = 0;
+      while (["builtin", "command"].includes(literalWord(args[at]) ?? "")) at++;
+      const name = literalWord(args[at]) ?? "";
+      if (name === "eval") {
+        found.push(sourceOf(text, node));
+        return;
+      }
+      const spec = writerTargets[name];
+      if (spec === undefined) return;
+      const writer = (target: ShellNode, option = ""): void => {
+        found.push(`${name} ${option}${sourceOf(text, target)}`);
+      };
+      let next = at + 1;
+      for (; next < args.length; next++) {
+        const word = args[next] as ShellNode;
+        const option = literalWord(word);
+        if (option === "--") {
+          next++;
+          break;
+        }
+        if (option === undefined) {
+          if (!spec.data) writer(word);
+          break;
+        }
+        if (!option.startsWith("-") || option === "-") break;
+        for (let letter = 1; letter < option.length; letter++) {
+          const flag = option[letter] ?? "";
+          if (spec.flags.includes(flag)) continue;
+          if (!spec.takes.includes(flag)) {
+            writer(word);
+            break;
+          }
+          const glued = option.slice(letter + 1);
+          const argument = glued === "" ? args[++next] : undefined;
+          if (spec.target.includes(flag) && computed(argument))
+            writer(argument as ShellNode, `-${flag} `);
+          break;
+        }
+      }
+      const operands = args.slice(next);
+      const targets =
+        spec.operands === "all"
+          ? operands
+          : spec.operands === "first"
+            ? operands.slice(0, 1)
+            : spec.operands === "second"
+              ? operands.slice(1, 2)
+              : [];
+      for (const target of targets) if (computed(target)) writer(target);
+      return;
+    }
+    if (node.Type === "DeclClause") {
+      const variant = value(child(node, "Variant"));
+      const flags = nodes(node, "Args")
+        .filter((arg) => arg.Name === undefined)
+        .map((arg) => literalWord(child(arg, "Value")) ?? "");
+      const nameref = flags.some((flag) => /^-[A-Za-z]*n/.test(flag));
+      for (const arg of nodes(node, "Args")) {
+        const declared = child(arg, "Value");
+        if (arg.Name === undefined ? computed(declared) : nameref && computed(declared))
+          found.push(`${variant} ${sourceOf(text, arg)}`);
+      }
+      return;
+    }
+    if (node.Type === "ArithmCmd" || node.Type === "LetClause" || node.Type === "ArithmExp") {
+      // An expansion in arithmetic is evaluated as an expression, so it can assign any name. The
+      // operands are read here; a command a substitution runs is walked as its own command.
+      const operands = (expression: ShellNode | undefined): void => {
+        if (expression === undefined) return;
+        if (expression.Parts !== undefined) {
+          for (const part of pieces(expression))
+            if (
+              "expansion" in part &&
+              !part.expansion.Length &&
+              sourceOf(text, part.expansion).startsWith("$")
+            )
+              found.push(`arithmetic ${sourceOf(text, part.expansion)}`);
+          return;
+        }
+        operands(child(expression, "X"));
+        operands(child(expression, "Y"));
+      };
+      operands(child(node, "X"));
+      for (const expression of nodes(node, "Exprs")) operands(expression);
+    }
+  });
+  return [...new Set(found)];
 }
 
 /** All assignments and calls in the syntax tree count at every splice in their file.
  *  Branches, compound commands, trailing comments and nested brackets need no line parser. */
-function secretArrays(tree: ShellNode, text: Buffer): Map<string, ArraySettings> {
+function secretArrays(
+  tree: ShellNode,
+  text: Buffer,
+  bindings: ReadonlyMap<string, string>
+): Map<string, ArraySettings> {
   const raw = new Map<string, ArrayItem[]>();
   const assignments: ShellNode[] = [];
+  const allowedMentions = new Set<ShellNode>();
   const add = (name: string, items: readonly ArrayItem[]): void => {
     raw.set(name, [...(raw.get(name) ?? []), ...items]);
   };
@@ -481,11 +641,57 @@ function secretArrays(tree: ShellNode, text: Buffer): Map<string, ArraySettings>
       assignments.push(node);
     if (node.Type !== "CallExpr") return;
     const args = nodes(node, "Args");
-    if (literalWord(args[0]) === "setting_flags")
+    if (literalWord(args[0]) === "setting_flags") {
+      allowedMentions.add(args[0]!);
       add("setting_flags", arrayItems(args.slice(1), true, text));
-    const fill = arrayFill(args);
-    if (fill?.name !== undefined) add(fill.name, [{ kind: "runTime", piece: fill.by }]);
+    }
   });
+  // Names in a command argument, an index/count/indirect expansion or a nameref's target are
+  // outside the array grammar. This does not need a list of commands that can write arrays.
+  const mentions = new Map<string, Set<string>>();
+  walkShell(tree, (node) => {
+    if (!node.Parts || node.Type === "DblQuoted" || allowedMentions.has(node)) return;
+    const parts = pieces(node);
+    if (wholeSplice(node) !== undefined) return;
+    const named = wholeWord(node, bindings);
+    const names = new Map<string, string>();
+    // An option can carry a name without a separating blank. Since the command is outside
+    // the assignment/splice grammar, an overlapping name there is unread too.
+    for (const name of raw.keys())
+      if (
+        (named?.startsWith("-") && named.includes(name)) ||
+        parts.some(
+          (part) => "text" in part && (part.text === name || part.text.startsWith(`${name}[`))
+        )
+      )
+        names.set(name, "");
+    const literalPrefix = optionShape(node).split("\0")[0] ?? "";
+    const indexed = /^([A-Za-z_][A-Za-z0-9_]*)\[/.exec(literalPrefix)?.[1];
+    if (indexed !== undefined) names.set(indexed, "");
+    if (named !== undefined) {
+      const target = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?$/.exec(named)?.[1];
+      if (target !== undefined) names.set(target, "");
+    }
+    for (const part of parts)
+      if ("expansion" in part && part.expansion.Type === "ParamExp")
+        names.set(
+          value(child(part.expansion, "Param")),
+          spliceOf(part.expansion)?.exact ? "" : sourceOf(text, part.expansion)
+        );
+    for (const [name, piece] of names) {
+      if (!raw.has(name)) continue;
+      const found = mentions.get(name) ?? new Set<string>();
+      found.add(`mention ${JSON.stringify(piece || sourceOf(text, node))}`);
+      mentions.set(name, found);
+    }
+  });
+  for (const [name, found] of mentions) {
+    for (const piece of found) add(name, [{ kind: "runTime", piece }]);
+  }
+  if (computedTargetsReadEveryArray)
+    for (const writer of computedNameWriters(tree, text))
+      for (const name of raw.keys())
+        add(name, [{ kind: "runTime", piece: `writer ${JSON.stringify(writer)}` }]);
   for (const assigned of assignments) {
     const name = value(child(assigned, "Name"));
     if (raw.has(name)) add(name, arrayItems([child(assigned, "Value")!], false, text));
@@ -500,7 +706,6 @@ function secretArrays(tree: ShellNode, text: Buffer): Map<string, ArraySettings>
     for (const item of raw.get(name) ?? []) {
       if (item.kind === "secret") (item.setting ? setting : plain).push(item.name);
       else if (item.kind === "runTime") runTime.push(item.piece);
-      else if (item.of === name) continue;
       else if (!raw.has(item.of) || through.has(item.of)) runTime.push(`"\${${item.of}[@]}"`);
       else {
         const inner = resolve(item.of, new Set([...through, name]));
@@ -522,6 +727,17 @@ function secretArrays(tree: ShellNode, text: Buffer): Map<string, ArraySettings>
 }
 
 type StartReading = { names: string[]; refused: string[] };
+
+/** Each wrapper option here takes exactly one argument before the service's `--`. */
+const wrapperValueOptions: Record<string, true> = {
+  "--setting": true,
+  "--env": true,
+  "--pass": true,
+  "--host": true,
+  "--fd-env": true,
+  "--from": true,
+  "--port-file": true,
+};
 
 /** Docker options whose arity this reader knows. All others are refused before the image. */
 const dockerOptions: Record<string, "boolean" | "value"> = {
@@ -551,24 +767,84 @@ const dockerOptions: Record<string, "boolean" | "value"> = {
   "--env": "value",
 };
 
+/** Docker's known global option grammar; an unread prefix never means "not a start". */
+const dockerGlobalOptions: Record<string, "flag" | "value"> = {
+  "--config": "value",
+  "--context": "value",
+  "--host": "value",
+  "--log-level": "value",
+  "--debug": "flag",
+  "--tls": "flag",
+  "--tlsverify": "flag",
+  "--tlscacert": "value",
+  "--tlscert": "value",
+  "--tlskey": "value",
+};
+function dockerOptionsAt(
+  args: readonly ShellNode[],
+  from: number,
+  text: Buffer
+): { at?: number; refused: string[] } {
+  const unknown = (word: ShellNode | undefined): { refused: string[] } => ({
+    refused: [
+      `docker ${word === undefined ? "(missing subcommand)" : sourceOf(text, word)}: a command prefix this reader does not read exactly`,
+    ],
+  });
+  for (let at = from; at < args.length; at++) {
+    const word = args[at]!;
+    const literal = literalWord(word);
+    const shape = optionShape(word);
+    if (["--help", "--version", "-h", "-v"].includes(literal ?? "")) return { refused: [] };
+    if (shape.startsWith("--")) {
+      const flag = shape.split("=")[0] ?? "";
+      const kind = dockerGlobalOptions[flag];
+      if (kind === undefined || (kind === "flag" && literal !== flag)) return unknown(word);
+      if (kind === "value" && !shape.includes("=") && args[++at] === undefined)
+        return unknown(word);
+      continue;
+    }
+    if (shape.startsWith("-")) {
+      for (let letter = 1; letter < shape.length; letter++) {
+        const flag = shape[letter] ?? "";
+        if (flag === "D") continue;
+        if (!"Hcl".includes(flag)) return unknown(word);
+        if (letter + 1 === shape.length && args[++at] === undefined) return unknown(word);
+        break;
+      }
+      continue;
+    }
+    if (literal === undefined) return unknown(word);
+    const subcommand = literal === "container" ? literalWord(args[++at]) : literal;
+    if (subcommand === undefined) return unknown(args[at]);
+    return ["run", "create"].includes(subcommand) ? { at: at + 1, refused: [] } : { refused: [] };
+  }
+  return unknown(undefined);
+}
+
 /** The syntax of one command, with a refusal as the default in each setting position. */
 function readStart(
   args: readonly ShellNode[],
   text: Buffer,
-  arrays: ReadonlyMap<string, ArraySettings>
+  arrays: ReadonlyMap<string, ArraySettings>,
+  bindings: ReadonlyMap<string, string> = new Map()
 ): StartReading {
   const names: string[] = [],
     refused: string[] = [];
   const raw = (word: ShellNode): string => sourceOf(text, word);
   const literals = args.map(literalWord);
+  // `command -v/-V` inspects its operands; they are not invocations of those executables.
+  if (literals[0] === "command") {
+    for (let at = 1; at < literals.length; at++) {
+      const option = literals[at] ?? "";
+      if (!/^-[pvV]+$/.test(option)) break;
+      if (/[vV]/.test(option)) return { names, refused };
+    }
+  }
   const start = args.findIndex(
     (word, at) =>
       ["start_held", "start_kept", "start_process"].includes(literals[at] ?? "") ||
       envCommand.test(literals[at] ?? "") ||
-      (dockerCommand.test(literals[at] ?? "") &&
-        (["run", "create"].includes(literals[at + 1] ?? "") ||
-          (literals[at + 1] === "container" &&
-            ["run", "create"].includes(literals[at + 2] ?? "")))) ||
+      dockerCommand.test(literals[at] ?? "") ||
       (literals[at + 1] === "exec" && /held-port\.py|HELD_PORT|held_port/.test(raw(word)))
   );
   if (start < 0) return { names, refused };
@@ -608,9 +884,13 @@ function readStart(
       );
     for (const splice of splices(word)) {
       const held = arrays.get(splice.name);
-      if (!splice.exact) {
+      if (!splice.exact || !splice.quoted) {
         refused.push(
-          `${JSON.stringify(raw(splice.node))}: an array splice whose operator this reader does not read exactly`
+          `${JSON.stringify(raw(splice.node))}: ${
+            splice.exact
+              ? "an array splice outside quotes, whose words this reader does not read exactly"
+              : "an array splice whose operator this reader does not read exactly"
+          }`
         );
         continue;
       }
@@ -630,9 +910,24 @@ function readStart(
     if (literals[at] === "--env" || literals[at] === "--pass") {
       if (args[at + 1] !== undefined) setting(args[at + 1]!, literals[at]!, true);
     }
-    const first = pieces(word)[0];
-    if (first !== undefined && "text" in first && /^--(?:env|pass)=/.test(first.text))
+    const shape = optionShape(word);
+    const glued = /^--(?:env|pass)=/.test(shape);
+    if (glued)
       refused.push(`${raw(word)}: a glued setting option this reader does not read exactly`);
+    if (wrapper && at >= start + 4 && at < optionsEnd && !glued) {
+      const flag = shape.split("=")[0] ?? "";
+      const metadata =
+        !["--setting", "--env", "--pass"].includes(flag) &&
+        wrapperValueOptions[flag] === true &&
+        shape.includes("=");
+      if (
+        !(wrapperValueOptions[literals[at] ?? ""] === true && at + 1 < optionsEnd) &&
+        wrapperValueOptions[literals[at - 1] ?? ""] !== true &&
+        !metadata &&
+        wholeSplice(word) === undefined
+      )
+        refused.push(`start ${raw(word)}: an option word this reader does not read exactly`);
+    }
   }
   const docker = literals.findIndex((word, at) => at >= start && dockerCommand.test(word ?? ""));
   if (docker >= 0) {
@@ -642,10 +937,11 @@ function readStart(
         names.push(name);
       refused.push(`${raw(word)}: a glued setting option this reader does not read exactly`);
     };
-    for (let at = docker + (literals[docker + 1] === "container" ? 3 : 2); at < args.length; at++) {
+    const invocation = dockerOptionsAt(args, docker + 1, text);
+    refused.push(...invocation.refused);
+    for (let at = invocation.at ?? args.length; at < args.length; at++) {
       const word = args[at]!;
-      const first = pieces(word)[0];
-      const option = first !== undefined && "text" in first ? first.text : "";
+      const option = optionShape(word);
       if (!option.startsWith("-")) break; // The image, then the container's command.
       if (option.startsWith("--")) {
         const flag = option.split("=")[0] ?? "";
@@ -693,8 +989,7 @@ function readStart(
         )
       )
         continue;
-      const first = pieces(word)[0];
-      if (first !== undefined && "text" in first && first.text.startsWith("-")) {
+      if (optionShape(word).startsWith("-")) {
         refused.push(`env ${written}: an option this reader does not read exactly`);
         continue;
       }
@@ -713,18 +1008,12 @@ function readStart(
         continue;
       }
       if (literal !== undefined) break;
+      const resolved = wholeWord(word, bindings);
       if (
-        nodes(word, "Parts").length === 1 &&
-        nodes(word, "Parts")[0]?.Type === "DblQuoted" &&
-        parts.every(
-          (part) =>
-            "text" in part ||
-            (part.expansion.Type === "ParamExp" &&
-              !part.expansion.Exp &&
-              !part.expansion.Slice &&
-              !part.expansion.Index &&
-              !["@", "*"].includes(value(child(part.expansion, "Param"))))
-        )
+        resolved !== undefined &&
+        resolved !== "" &&
+        !resolved.includes("=") &&
+        !resolved.startsWith("-")
       )
         break;
       refused.push(
@@ -806,16 +1095,12 @@ function scannedStarts(tree: string): { at: string; reading: StartReading }[] {
       continue;
     }
     const bytes = Buffer.from(parsed.text);
-    const arrays = secretArrays(parsed.tree, bytes);
+    const bindings = literalBindings(parsed.tree);
+    const arrays = secretArrays(parsed.tree, bytes, bindings);
     walkShell(parsed.tree, (node) => {
       if (node.Type !== "CallExpr") return;
       const args = nodes(node, "Args");
-      const reading = readStart(args, bytes, arrays);
-      const fill = arrayFill(args);
-      if (fill?.why !== undefined)
-        reading.refused.push(
-          `${sourceOf(bytes, node)}: ${fill.by} fills an array this reader cannot name: ${fill.why}`
-        );
+      const reading = readStart(args, bytes, arrays, bindings);
       found.push({ at: `${name}:${child(node, "Pos")?.Line ?? 0}`, reading });
     });
   }
@@ -862,9 +1147,15 @@ function inTree(
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
   for (const { path, text } of files) {
     mkdirSync(dirname(join(tree, path)), { recursive: true });
-    writeFileSync(join(tree, path), `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
-    });
+    // $bin is the controls' known command, not an unresolved setting source.
+    // Keep the binding on the first body line so the file:line assertions do not move.
+    writeFileSync(
+      join(tree, path),
+      `#!/usr/bin/env bash\nreadonly bin=/usr/bin/true; ${text}\n${controlPlantMark}\n`,
+      {
+        mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
+      }
+    );
   }
   body(tree);
 }
@@ -914,53 +1205,228 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // in the file that splices it. Every call counts at each splice, so an identity array in one
   // call refuses every setting_flags splice in that file, even calls with no identity array.
   // The local-array exceptions below state why their unread words hold no secret-named setting.
+  // A writer whose target name is computed (computedTargetsReadEveryArray) may write any array
+  // of its file, so each splice there names that file's writers; none of them is given a secret.
   test("every start's settings can be read, but for the words named here", () => {
     const notWritten =
       "an array this file does not write out, whose settings are known only at run time";
-    const identity = `"\${setting_flags[@]}": an array whose words come at run time, from "\${dispatch_identity_listener_env[@]}" "\${dispatch_identity_dispatch_env[@]}"`;
-    const pushEnv = `"\${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"`;
-    const daemon = `"\${daemon[@]}": an array whose words come at run time, from "$work/legion" "$work/legion.yaml" "$app_proxy_write_profile" "$repo" "\${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" "$airlock_bundle"`;
-    expect(unreadableStarts()).toEqual([
-      `scripts/e2e/claude-backend-tmux.sh:571: "\${app_key_unsets[@]}": ${notWritten}`,
-      `scripts/e2e/claude-backend-tmux.sh:571: "\${dispatch_identity_listener_env[@]}": ${notWritten}`,
-      `scripts/e2e/claude-backend-tmux.sh:588: "\${app_key_unsets[@]}": ${notWritten}`,
-      `scripts/e2e/claude-backend-tmux.sh:588: "\${dispatch_identity_dispatch_env[@]}": ${notWritten}`,
-      `scripts/e2e/claude-backend-tmux.sh:682: "\${app_key_unsets[@]}": ${notWritten}`,
-      // The daemon array holds a binary, config and proxy-run arguments, not settings.
-      `scripts/e2e/claude-backend-tmux.sh:682: ${daemon}`,
-      `scripts/e2e/dispatch-live-stop.sh:380: ${identity}`,
-      `scripts/e2e/dispatch-live-stop.sh:396: ${identity}`,
-      `scripts/e2e/dispatch-session-settings.sh:297: ${identity}`,
-      `scripts/e2e/dispatch-session-settings.sh:316: ${identity}`,
-      // These --plugin-dir arguments are paths to the installed plugin.
-      `scripts/e2e/envoy-session-delivery.sh:1257: "\${plugin_dirs[@]}": an array whose words come at run time, from "$claude_plugin" "$claude_plugin/legion"`,
-      `scripts/e2e/envoy-session-states.sh:1673: ${identity}`,
-      `scripts/e2e/envoy-session-states.sh:760: ${identity}`,
-      `scripts/e2e/envoy-session-states.sh:784: ${identity}`,
-      `scripts/e2e/envoy-session-states.sh:826: ${identity}`,
-      `scripts/e2e/leak-guard-image-probe.sh:430: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:431: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:432: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:433: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:434: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:435: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:436: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:437: ${pushEnv}`,
-      `scripts/e2e/leak-guard-image-probe.sh:438: ${pushEnv}`,
-      `scripts/e2e/lib/codex-host.sh:96: "\${broker_env[@]}": ${notWritten}`,
-      `scripts/e2e/lib/codex-host.sh:96: "\${told_env[@]}": ${notWritten}`,
-      // Callers give kubeconfig/context, image, work/result paths and repository/branch names.
-      `scripts/e2e/lib/kind-sandbox.sh:157: "\${options[@]}": an array whose words come at run time, from "$1"`,
-      // _options holds helper options; --setting values are removed and exported instead.
-      `scripts/e2e/lib/rig.sh:269: "\${_options[@]}": an array whose words come at run time, from "$1"`,
-      // _run calls python or exec_with_env, whose settings are shell-function arguments.
-      `scripts/e2e/lib/rig.sh:269: "\${_run[@]}": an array whose words come at run time, from "$2" "$_python"`,
-      // passed holds --pass and validated variable names, never their values.
-      `scripts/e2e/lib/rig.sh:269: "\${passed[@]}": an array whose words come at run time, from "\${2%%=*}"`,
-      // The runtime word comes from session_unsets: -u and names from compgen -e.
-      `scripts/e2e/plan-pointer-drive.sh:457: "\${session_env[@]}": an array whose words come at run time, from "$name"`,
-      `scripts/e2e/plan-pointer-drive.sh:482: "\${session_env[@]}": an array whose words come at run time, from "$name"`,
-    ]);
+    const runTime = "an array whose words come at run time, from";
+    const writers = (...each: string[]): string =>
+      each.map((writer) => `writer ${JSON.stringify(writer)}`).join(" ");
+    const stopWriters = writers('unset "$variable"', 'printf -v "$2"');
+    const liveStopWriters = writers('unset "$name"');
+    const settingsWriters = writers('unset "$variable"');
+    const deliveryWriters = writers(
+      'export "$variable"',
+      'unset "$variable"',
+      "arithmetic $#",
+      'printf -v "$1"',
+      'printf -v "${1}_sha256"',
+      'unset "pid[$label]"',
+      'unset "fd[$1]"',
+      'export "${name?}"',
+      'export "${1?}"',
+      "arithmetic $1",
+      "arithmetic $3",
+      'printf -v "$3"',
+      'printf -v "$2"',
+      `arithmetic $(awk 'END {print NR + 0}' "$file")`,
+      'arithmetic ${count["$label:$m"]:-0}',
+      'arithmetic ${count["$s:$m"]:-0}'
+    );
+    const statesWriters = writers(
+      'unset "$variable"',
+      'printf -v "$2"',
+      'printf -v "$3"',
+      `arithmetic $(log_count "$work/omp.out" '"type":"agent_end"')`,
+      `arithmetic $(log_count "$work/claude.out" '"type":"result"')`,
+      "arithmetic ${role_reap_interval%s}"
+    );
+    const calloutWriters = writers(
+      'unset "$variable"',
+      "arithmetic $1",
+      'printf -v "$name"',
+      'export "${1?}"'
+    );
+    const rigWriters = writers('printf -v "${name}_pid"');
+    const planWriters = writers(
+      'eval "args=( $(cat "$dir/arg.txt") )"',
+      'declare kept="${arm}_dirs"'
+    );
+    const stageWriters = writers("arithmetic $$", "arithmetic $(date +%s)");
+    const identityIn = (between: string): string =>
+      `"\${setting_flags[@]}": ${runTime} "\${dispatch_identity_listener_env[@]}" ${between} "\${dispatch_identity_dispatch_env[@]}"`;
+    const pushEnv = `"\${push_env[@]}": ${runTime} "$rules_var=$rule_file" "$rules_var" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"`;
+    const daemon = `"\${daemon[@]}": ${runTime} "$work/legion" "$work/legion.yaml" "$app_proxy_write_profile" "$repo" "\${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" "$airlock_bundle" "\${daemon[@]}" mention "daemon" mention "--daemon-log" ${writers('unset "${role_environment_dropped[@]}"', "arithmetic $$", "arithmetic $(date +%s)", "local _env=$2", "arithmetic $1")}`;
+    const envCommands: { at: string; words: string[]; options: string[] }[] = [
+      // $1 is the built Go plan-driver binary; the remaining words are its test flags.
+      {
+        at: "scripts/e2e/approved-version-news.sh:697",
+        words: ['"$1"', '"^$sessions_test\\$"'],
+        options: ["-part-two-plan", "-test.count=1", "-test.run"],
+      },
+      // These two commands are the run's listener and Dispatch binaries.
+      {
+        at: "scripts/e2e/claude-backend-tmux.sh:571",
+        words: ['"$work/envoy-listener"'],
+        options: [],
+      },
+      {
+        at: "scripts/e2e/claude-backend-tmux.sh:588",
+        words: ['"$work/envoy-dispatch"'],
+        options: [],
+      },
+      // The CLI helper passes arguments after its Legion binary; the token is a file path.
+      {
+        at: "scripts/e2e/clean-session-stop-tmux.sh:515",
+        words: ['"$@"', '"$work/bin/legion"', '"$work/legion.yaml"', '"$work/operator-token"'],
+        options: ["--config", "--operator-token-file"],
+      },
+      // The profile helper invokes the installed Oh My Pi binary with its caller's arguments.
+      {
+        at: "scripts/e2e/clean-session-stop-tmux.sh:722",
+        words: ['"$@"', '"$omp_bin"'],
+        options: [],
+      },
+      // This start invokes Legion; its settings have already ended before the binary path.
+      {
+        at: "scripts/e2e/clean-session-stop-tmux.sh:865",
+        words: ['"$work/bin/legion"'],
+        options: [],
+      },
+      // The control client invokes Oh My Pi with an extension path and RPC mode.
+      {
+        at: "scripts/e2e/clean-session-stop-tmux.sh:944",
+        words: ['"$omp_bin"', '"$work/pi-envoy"'],
+        options: ["--extension", "--mode"],
+      },
+      // The Claude bridge invokes the run's Claude executable with stream-input flags.
+      {
+        at: "scripts/e2e/envoy-session-delivery.sh:1257",
+        words: ['"$work/bin/claude"'],
+        options: ["--input-format", "-p"],
+      },
+      // This Oh My Pi session uses the installed extension path and RPC mode.
+      {
+        at: "scripts/e2e/envoy-session-states.sh:963",
+        words: ['"$omp_bin"', '"$work/pi-envoy"'],
+        options: ["--extension", "--mode"],
+      },
+      // The Codex stand-in takes plugin/cwd paths and two log-file paths, not setting values.
+      {
+        at: "scripts/e2e/lib/codex-host.sh:96",
+        words: [
+          '"$base/cwd"',
+          '"$installed"',
+          '"$work/codex-bin/codex"',
+          '"$work/logs/$label-hooks.jsonl"',
+          '"$work/logs/$label-server.err"',
+        ],
+        options: ["--cwd", "--hook-log", "--plugin", "--stderr"],
+      },
+      // The e2e Go driver takes a test-name pattern and ordinary Go test flags.
+      {
+        at: "scripts/e2e/lib/live-rig.sh:376",
+        words: ['"$driver"', '"$pattern"'],
+        options: [
+          "-test.count=1",
+          "-test.run",
+          '-test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}"',
+          "-test.v",
+        ],
+      },
+      // $1 is this proof's compiled Go plan driver, as in approved-version-news.sh.
+      {
+        at: "scripts/e2e/merger-queued-conflict.sh:228",
+        words: ['"$1"', '"^$driver_test\\$"'],
+        options: ["-merger-queued-plan", "-test.count=1", "-test.run"],
+      },
+      // $real_git is this file's /usr/bin/git; the identity settings before it are no secrets.
+      {
+        at: "scripts/e2e/leak-guard-image-probe.sh:365",
+        words: ['"$real_git"'],
+        options: [],
+      },
+      // The selected jj binary reads the copied workspace's operation log.
+      {
+        at: "scripts/e2e/pack-memory-probe.sh:1376",
+        words: ['"$each_ws"', '"$jj"'],
+        options: ["--ignore-working-copy", "-R"],
+      },
+    ];
+    expect(unreadableStarts()).toEqual(
+      [
+        `scripts/e2e/claude-backend-tmux.sh:571: "\${app_key_unsets[@]}": ${notWritten}`,
+        `scripts/e2e/claude-backend-tmux.sh:571: "\${dispatch_identity_listener_env[@]}": ${notWritten}`,
+        `scripts/e2e/claude-backend-tmux.sh:588: "\${app_key_unsets[@]}": ${notWritten}`,
+        `scripts/e2e/claude-backend-tmux.sh:588: "\${dispatch_identity_dispatch_env[@]}": ${notWritten}`,
+        `scripts/e2e/claude-backend-tmux.sh:682: "\${app_key_unsets[@]}": ${notWritten}`,
+        // The daemon array holds a binary, config and proxy-run arguments, not settings.
+        // Its other mentions are a self-copy, the service label and --daemon-log.
+        `scripts/e2e/claude-backend-tmux.sh:682: ${daemon}`,
+        // listener_settings' ENVOY_API_TOKEN is a --setting among start_kept's own options, so its
+        // value reaches the listener through the environment; the other settings are paths and ports.
+        `scripts/e2e/clean-session-stop-tmux.sh:806: "\${setting_flags[@]}": ${runTime} ${stopWriters}`,
+        `scripts/e2e/dispatch-live-stop.sh:380: ${identityIn(liveStopWriters)}`,
+        `scripts/e2e/dispatch-live-stop.sh:396: ${identityIn(liveStopWriters)}`,
+        `scripts/e2e/dispatch-session-settings.sh:297: ${identityIn(settingsWriters)}`,
+        `scripts/e2e/dispatch-session-settings.sh:316: ${identityIn(settingsWriters)}`,
+        // These --plugin-dir arguments are paths to the installed plugin.
+        `scripts/e2e/envoy-session-delivery.sh:1257: "\${plugin_dirs[@]}": ${runTime} "$claude_plugin" "$claude_plugin/legion" ${deliveryWriters}`,
+        // replay_flag is empty or holds --replay-user-messages; its other mention is a log note.
+        `scripts/e2e/envoy-session-delivery.sh:1257: "\${replay_flag[@]}": ${runTime} mention "\${replay_flag[*]:-without --replay-user-messages}" ${deliveryWriters}`,
+        `scripts/e2e/envoy-session-states.sh:1673: ${identityIn(statesWriters)}`,
+        `scripts/e2e/envoy-session-states.sh:760: ${identityIn(statesWriters)}`,
+        `scripts/e2e/envoy-session-states.sh:784: ${identityIn(statesWriters)}`,
+        `scripts/e2e/envoy-session-states.sh:826: ${identityIn(statesWriters)}`,
+        `scripts/e2e/leak-guard-image-probe.sh:430: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:431: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:432: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:433: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:434: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:435: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:436: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:437: ${pushEnv}`,
+        `scripts/e2e/leak-guard-image-probe.sh:438: ${pushEnv}`,
+        `scripts/e2e/lib/codex-host.sh:96: "\${broker_env[@]}": ${notWritten}`,
+        `scripts/e2e/lib/codex-host.sh:96: "\${told_env[@]}": ${notWritten}`,
+        // Callers give kubeconfig/context, image, work/result paths and repository/branch names.
+        `scripts/e2e/lib/kind-sandbox.sh:157: "\${options[@]}": ${runTime} "$1"`,
+        // These internal calls forward the wrapper's option tail. Current callers use exports
+        // for secret settings and --env for port values; the tail itself remains unread.
+        `scripts/e2e/lib/rig.sh:223: start "\${@:4}": an option word this reader does not read exactly`,
+        `scripts/e2e/lib/rig.sh:292: start "\${@:4}": an option word this reader does not read exactly`,
+        // _options holds helper options; --setting values are removed and exported instead.
+        `scripts/e2e/lib/rig.sh:269: "\${_options[@]}": ${runTime} "$1" ${rigWriters}`,
+        // _run calls python or exec_with_env, whose settings are shell-function arguments.
+        // The transitive _settings count is metadata, not a setting value in argv.
+        `scripts/e2e/lib/rig.sh:269: "\${_run[@]}": ${runTime} "$2" mention "\${#_settings[@]}" ${rigWriters} "$_python"`,
+        // passed holds --pass and validated variable names, never their values.
+        `scripts/e2e/lib/rig.sh:269: "\${passed[@]}": ${runTime} "\${2%%=*}" ${rigWriters}`,
+        // broker_env holds the secrets broker's URL, identity kind and token-file path; omp_auth is
+        // told_env, none or NATS_AUTH=broker; claude_flags is none or --withhold-inbox-answers true.
+        `scripts/e2e/nats-callout-sessions.sh:581: "\${broker_env[@]}": ${runTime} ${calloutWriters}`,
+        `scripts/e2e/nats-callout-sessions.sh:581: "\${omp_auth[@]}": ${runTime} ${calloutWriters}`,
+        `scripts/e2e/nats-callout-sessions.sh:606: "\${claude_flags[@]}": ${runTime} ${calloutWriters}`,
+        `scripts/e2e/nats-callout-sessions.sh:909: "\${broker_env[@]}": ${runTime} ${calloutWriters}`,
+        // The runtime word comes from session_unsets: -u and names from compgen -e.
+        `scripts/e2e/plan-pointer-drive.sh:457: "\${session_env[@]}": ${runTime} "$name" ${planWriters}`,
+        `scripts/e2e/plan-pointer-drive.sh:482: "\${session_env[@]}": ${runTime} "$name" ${planWriters}`,
+        // envs is empty or the storage emulator's address and the fixture bucket's name.
+        `scripts/e2e/repository-cache-burst-probe.sh:950: "\${envs[@]}": ${runTime} ${writers("arithmetic $2", "arithmetic ${EPOCHREALTIME/./}", "arithmetic $n")}`,
+        // pane_home is env with two -u, the run's HOME and PATH.
+        `scripts/e2e/stage1-skeleton.sh:415: "\${pane_home[@]}": ${runTime} ${stageWriters}`,
+        `scripts/e2e/stage1-skeleton.sh:438: "\${pane_home[@]}": ${runTime} ${stageWriters}`,
+        `scripts/e2e/stage1-skeleton.sh:532: "\${pane_home[@]}": ${runTime} ${stageWriters}`,
+        `scripts/e2e/stage1-skeleton.sh:566: "\${pane_home[@]}": ${runTime} ${stageWriters}`,
+        ...envCommands.flatMap(({ at, words, options }) => [
+          ...words.map((word) => `${at}: env ${word}: a word this reader does not read exactly`),
+          ...options.map(
+            (option) => `${at}: env ${option}: an option this reader does not read exactly`
+          ),
+        ]),
+      ].sort()
+    );
   });
 
   // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
@@ -1223,7 +1689,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         expect(unreadableStarts(tree)).toEqual([
           'scripts/e2e/copied-arrays.sh:11: "${blind[@]}": an array whose words come at run time, from "${unknown[@]}"',
           'scripts/e2e/copied-arrays.sh:6: "${made[@]}": an array whose words come at run time, from $(cmd)',
-          'scripts/e2e/copied-arrays.sh:9: "${read_in[@]}": an array whose words come at run time, from mapfile',
+          'scripts/e2e/copied-arrays.sh:9: "${read_in[@]}": an array whose words come at run time, from mention "read_in"',
         ]);
       }
     );
@@ -1312,7 +1778,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A quoted expansion without an equals sign is env's command, not a setting.
+  // A quoted scalar is a command only when its binding proves a complete literal command.
   test("control: env keeps a quoted variable command after its settings or on its own", () => {
     inTree(
       [
@@ -1430,6 +1896,7 @@ describe("default-deny start settings controls", () => {
       ],
       names: [],
       refused: [
+        '3: env "$x": a word this reader does not read exactly',
         `3: env -S: ${option}`,
         `4: env -S"DISPATCH_TOKEN=$t cmd": ${option}`,
         `5: env --split-string="DISPATCH_TOKEN=$t cmd": ${option}`,
@@ -1468,10 +1935,10 @@ describe("default-deny start settings controls", () => {
       ],
       names: [],
       refused: [
-        '4: "${a[@]}": ' + runtimeArray + " read -a",
-        '7: "${r[@]}": ' + runtimeArray + " read -a",
-        '10: "${m[@]}": ' + runtimeArray + " mapfile",
-        '13: "${e[@]}": ' + runtimeArray + " e[…]=",
+        '4: "${a[@]}": ' + runtimeArray + ' mention "-aa" mention "-ar" mention "a"',
+        '7: "${r[@]}": ' + runtimeArray + ' mention "-ar"',
+        '10: "${m[@]}": ' + runtimeArray + ' mention "m"',
+        '13: "${e[@]}": ' + runtimeArray + ' e[…]= mention "${#e[@]}"',
       ],
     },
     {
@@ -1487,8 +1954,12 @@ describe("default-deny start settings controls", () => {
       ],
       names: [],
       refused: [
-        '4: read "$flags": read fills an array this reader cannot name: options not written as literal words',
-        "7: mapfile \"$flags\" '' a: mapfile fills an array this reader cannot name: options not written as literal words",
+        '5: "${a[@]}": ' +
+          runtimeArray +
+          ' mention "-aa" mention "a" writer "read \\"$flags\\"" writer "mapfile \\"$flags\\""',
+        '8: "${a[@]}": ' +
+          runtimeArray +
+          ' mention "-aa" mention "a" writer "read \\"$flags\\"" writer "mapfile \\"$flags\\""',
       ],
     },
     {
@@ -1632,5 +2103,219 @@ describe("default-deny start settings controls", () => {
         expect(unreadableStarts(tree)).toEqual([]);
       }
     );
+  });
+});
+
+describe("the start reader's grammar refuses unsupported input", () => {
+  const secret = ["DISPATCH", "TOKEN"].join("_");
+
+  test("control: unresolved words are refused where settings or commands can stand", () => {
+    const forms = [
+      [`payload="${secret}=$token"`, 'env "$payload" true'],
+      [`payload="${secret}=$token"`, "name=payload", 'env "${!name}" true'],
+      [`payload=("${secret}=$token")`, 'env "${payload[0]}" true'],
+      [`payload="${secret}=$token"`, 'env "prefix$payload" true'],
+    ];
+    for (const lines of forms) {
+      inTree([{ path: "scripts/e2e/unread-env-command.sh", text: lines.join("\n") }], (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([
+          `scripts/e2e/unread-env-command.sh:${lines.length + 1}: env ${lines.at(-1)!.slice(4, -5)}: a word this reader does not read exactly`,
+        ]);
+      });
+    }
+    inTree(
+      [
+        {
+          path: "scripts/e2e/unread-wrapper-option.sh",
+          text: `payload="--env=${secret}=$token"\nstart_held svc port FD "$payload" -- true`,
+        },
+      ],
+      (tree) => {
+        expect(unreadableStarts(tree)).toEqual([
+          'scripts/e2e/unread-wrapper-option.sh:3: start "$payload": an option word this reader does not read exactly',
+        ]);
+      }
+    );
+    inTree(
+      [
+        {
+          path: "scripts/e2e/literal-env-command.sh",
+          text: 'readonly command=/usr/bin/true\nenv "$command"\nenv /usr/bin/true',
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  test("control: Docker reads every piece of an option before consuming the next word", () => {
+    for (const option of [`-e"${secret}=$token"`, `-de'${secret}'="$token"`, '-e"$payload"']) {
+      inTree(
+        [
+          {
+            path: "scripts/e2e/attached-docker-setting.sh",
+            text: `payload="${secret}=$token"\ndocker run ${option} image`,
+          },
+        ],
+        (tree) => {
+          expect(unreadable(tree)).toEqual([]);
+          expect(unreadableStarts(tree)).toEqual([
+            `scripts/e2e/attached-docker-setting.sh:3: ${option}: a glued setting option this reader does not read exactly`,
+          ]);
+        }
+      );
+    }
+    inTree(
+      [
+        {
+          path: "scripts/e2e/split-option-pieces.sh",
+          text: `payload="${secret}=$token true"\nenv ""-S "$payload"`,
+        },
+      ],
+      (tree) => {
+        expect(unreadableStarts(tree)).toEqual(
+          [
+            'scripts/e2e/split-option-pieces.sh:3: env ""-S: an option this reader does not read exactly',
+            'scripts/e2e/split-option-pieces.sh:3: env "$payload": a word this reader does not read exactly',
+          ].sort()
+        );
+      }
+    );
+    inTree(
+      [
+        {
+          path: "scripts/e2e/split-wrapper-option.sh",
+          text: `payload="${secret}=$token"\nstart_held svc port FD --e"nv=$payload" -- true`,
+        },
+      ],
+      (tree) => {
+        expect(unreadableStarts(tree)).toEqual([
+          'scripts/e2e/split-wrapper-option.sh:3: --e"nv=$payload": a glued setting option this reader does not read exactly',
+        ]);
+      }
+    );
+    inTree(
+      [
+        {
+          path: "scripts/e2e/literal-docker-setting.sh",
+          text: "docker run -e 'PATH' --env 'LC_ALL=C' image",
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  test("control: Docker's executable is recognized before its global options are read", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/unknown-docker-prefix.sh",
+          text: `docker --unread-prefix argument run -e ${secret}="$token" image`,
+        },
+      ],
+      (tree) => {
+        expect(unreadableStarts(tree)).toEqual([
+          "scripts/e2e/unknown-docker-prefix.sh:2: docker --unread-prefix: a command prefix this reader does not read exactly",
+        ]);
+      }
+    );
+    for (const prefix of ["--host endpoint", "-H endpoint", "--context context"]) {
+      inTree(
+        [
+          {
+            path: "scripts/e2e/literal-docker-prefix.sh",
+            text: `docker ${prefix} run -e ${secret}="$token" image\ndocker ${prefix} create -e LC_ALL=C image`,
+          },
+        ],
+        (tree) => {
+          expect(startsWithSecretArguments(tree)).toEqual([
+            `scripts/e2e/literal-docker-prefix.sh:2: ${secret}`,
+          ]);
+          expect(unreadableStarts(tree)).toEqual([]);
+        }
+      );
+    }
+  });
+
+  // The array's name is built at run time, so no literal word of the file mentions it: only the
+  // computed-name rule (computedTargetsReadEveryArray) can see that the writer may reach it.
+  test("control: a writer whose target name is computed refuses every array of its file", () => {
+    const forms = [
+      `printf -v "$target[0]" '%s' "${secret}=$token"`,
+      `read -ra "$target" <<<"${secret}=$token"`,
+      `mapfile -t "$target" < <(printf '%s\\n' "${secret}=$token")`,
+      `declare -n ref=$target; ref+=("${secret}=$token")`,
+      `eval "$target+=(${secret}=\\$token)"`,
+    ];
+    for (const form of forms) {
+      inTree(
+        [
+          {
+            path: "scripts/e2e/computed-writer.sh",
+            text: [
+              "settings=()",
+              "a=sett",
+              "b=ings",
+              "target=$a$b",
+              form,
+              'env "${settings[@]}" true',
+            ].join("\n"),
+          },
+        ],
+        (tree) => {
+          // The source scan refuses an eval of its own as well; the start reader refuses the splice.
+          expect(unreadable(tree)).toEqual(
+            form.startsWith("eval")
+              ? [
+                  `scripts/e2e/computed-writer.sh:6: ${form}: eval runs text this scan does not parse, which may source a library`,
+                ]
+              : []
+          );
+          const refused = unreadableStarts(tree);
+          expect({ form, refused: refused.length }).toEqual({ form, refused: 1 });
+          expect(refused[0]).toStartWith(
+            'scripts/e2e/computed-writer.sh:7: "${settings[@]}": an array whose words come at run time, from writer '
+          );
+        }
+      );
+    }
+  });
+
+  test("control: an unsupported array mention invalidates a literal initial assignment", () => {
+    const forms = [
+      `builtin read -a settings <<<"${secret}=$token"`,
+      `command mapfile settings < <(printf '%s\\n' "${secret}=$token")`,
+      `read 'settings[0]' <<<"${secret}=$token"`,
+      `printf -v 'settings[0]' '%s' "${secret}=$token"`,
+      `declare -n ref=settings; ref+=("${secret}=$token")`,
+      `fill() { local -n ref=settings; ref+=("${secret}=$token"); }; fill`,
+      "unknown_writer settings",
+    ];
+    for (const form of forms) {
+      inTree(
+        [
+          {
+            path: "scripts/e2e/array-mention.sh",
+            text: `settings=()\n${form}\nenv "\${settings[@]}" true`,
+          },
+        ],
+        (tree) => {
+          expect(unreadable(tree)).toEqual([]);
+          const refused = unreadableStarts(tree);
+          expect(refused.length).toBeGreaterThan(0);
+          expect(
+            refused.every((line) =>
+              line.startsWith('scripts/e2e/array-mention.sh:4: "${settings[@]}":')
+            )
+          ).toBe(true);
+        }
+      );
+    }
   });
 });
