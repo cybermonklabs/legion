@@ -31,7 +31,9 @@ export async function witnessRow(
   );
   expect(record.judgement, "the attached record has no judgement").not.toBeNull();
   if (witnessCase.expected === "not producible") {
-    expect(record.judgement?.verdict, JSON.stringify(record.judgement, null, 2)).toBe("not producible");
+    expect(record.judgement?.verdict, JSON.stringify(record.judgement, null, 2)).toBe(
+      "not producible"
+    );
     return;
   }
   expect(record.judgement?.verdict, JSON.stringify(record.judgement, null, 2)).toBe("no loss");

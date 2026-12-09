@@ -764,15 +764,15 @@ interface Transition {
   readonly offset: 0 | 1;
   readonly keys: readonly string[];
   /** The keys of the row that continues this one, `remove-added-text`. */
-  readonly then?: { readonly name: string; readonly keys: readonly string[] };
+  readonly continuation?: { readonly name: string; readonly keys: readonly string[] };
 }
 
 const WORD = ["W", "O", "R", "D"];
 const REMOVE_WORD = { keys: ["Backspace", "Backspace", "Backspace", "Backspace"], name: "remove-added-text" };
 
 const TRANSITIONS: readonly Transition[] = [
-  { keys: WORD, name: "typing-before", offset: 0, then: REMOVE_WORD },
-  { keys: WORD, name: "typing-after", offset: 1, then: REMOVE_WORD },
+  { continuation: REMOVE_WORD, keys: WORD, name: "typing-before", offset: 0 },
+  { continuation: REMOVE_WORD, keys: WORD, name: "typing-after", offset: 1 },
   { keys: ["Enter"], name: "enter-before", offset: 0 },
   { keys: ["Enter"], name: "enter-after", offset: 1 },
   { keys: ["Backspace"], name: "backspace-before", offset: 0 },
@@ -799,10 +799,10 @@ for (const fixture of formFixtures()) {
         for (const [index, key] of transition.keys.entries()) {
           evidence.add({ step: await pressBoth(pair, key, `${transition.name}: key ${index + 1} ${key}`) });
         }
-        if (transition.then !== undefined) {
+        if (transition.continuation !== undefined) {
           let last: StepReading | undefined;
-          for (const [index, key] of transition.then.keys.entries()) {
-            last = await pressBoth(pair, key, `${transition.then.name}: key ${index + 1} ${key}`);
+          for (const [index, key] of transition.continuation.keys.entries()) {
+            last = await pressBoth(pair, key, `${transition.continuation.name}: key ${index + 1} ${key}`);
             evidence.add({ step: last });
           }
           if (last === undefined) throw new Error("remove-added-text pressed no key");

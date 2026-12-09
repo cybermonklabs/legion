@@ -891,7 +891,10 @@ async function drive(driving: Driving): Promise<void> {
         writer,
       }))
     );
-    driving.record.judgement = judgeNotProducible(source, rules.map(({ rule }) => rule));
+    driving.record.judgement = judgeNotProducible(
+      source,
+      rules.map(({ rule }) => rule)
+    );
     note(driving, "read the cell schema without attempting any producer step", { rules });
     return;
   }

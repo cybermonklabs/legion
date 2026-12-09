@@ -248,11 +248,7 @@ test("only the two-paragraph request and its writer-alone controls expect a sche
       .filter((entry) => entry.expected !== "no loss")
       .map((entry) => entry.id)
       .sort()
-  ).toEqual([
-    "C-programmatic",
-    "control:C-programmatic:A-alone",
-    "control:C-programmatic:B-alone",
-  ]);
+  ).toEqual(["C-programmatic", "control:C-programmatic:A-alone", "control:C-programmatic:B-alone"]);
   expect(everyCase.length).toBeGreaterThan(witnessCases.length);
 });
 

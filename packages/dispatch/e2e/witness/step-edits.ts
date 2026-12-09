@@ -221,7 +221,9 @@ function wordsShown(
   const why = stepWordsShown(step, has);
   if (why !== undefined) return why;
   const deleted = new Set(step.deletes.words);
-  const lost = had.filter((word) => !deleted.has(word) && !has.some((token) => token.includes(word)));
+  const lost = had.filter(
+    (word) => !deleted.has(word) && !has.some((token) => token.includes(word))
+  );
   return lost.length > 0 ? `the tree lost ${lost.join(", ")}` : undefined;
 }
 

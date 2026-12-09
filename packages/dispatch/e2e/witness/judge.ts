@@ -129,7 +129,7 @@ export function judgeNotProducible(
   }
   return {
     reason:
-      `At source ${source}, table_cell's content rule is exactly one paragraph (\"paragraph\"). ` +
+      `At source ${source}, table_cell's content rule is exactly one paragraph ("paragraph"). ` +
       "No transaction can make that cell hold two paragraphs under this schema. " +
       "No transaction or raw Yjs frame was attempted, and no content-loss conclusion is drawn. " +
       "Sources: @milkdown/preset-gfm/src/node/table/schema.ts; " +
