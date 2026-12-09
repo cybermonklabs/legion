@@ -170,8 +170,8 @@
 #                                         redirect to an https store is followed with none.
 #                                         .github/scripts/mirror-ci-tools.sh and the x86_64
 #                                         tool fallback proof read the package with it.
-#   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
-#                                         one reader of such an answer this repository has, and
+#   ci_tools_token_of <file>              the non-empty string `.token` of exactly one JSON
+#                                         object. It is the one reader of such an answer, and
 #                                         ci_tools__ghcr_token, the token request behind
 #                                         ci_tools_ghcr_token below, reads every token with it.
 #   ci_tools_ghcr_token [<max_time>]      the anonymous `pull` token for the package `registry:`
@@ -776,14 +776,12 @@ ci_tools__place() {
   return 0
 }
 
+# Read the whole answer before printing, so a second document or malformed tail yields no token.
+# Only an object's non-empty string token can become a bearer.
 ci_tools_token_of() {
-  PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import json
-import sys
-
-with open(sys.argv[1]) as handle:
-    print(json.load(handle)["token"])
-' "$1" 2>/dev/null
+  jq -ser '
+    select(length == 1) | .[0] | objects | .token | strings | select(length > 0)
+  ' "$1" 2>/dev/null
 }
 
 # ci_tools_ghcr_token [<max_time>]: the anonymous `pull` token for the package the manifest's

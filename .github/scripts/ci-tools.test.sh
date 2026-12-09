@@ -1183,6 +1183,33 @@ check "a token request handed a scope fails, since every token of this file is t
 check "saying what it takes" \
   "$(contains "$out" "^::error::ci-tools: ci_tools_ghcr_token takes an optional per-attempt bound, and this call gave 2$")"
 
+for token_case in null number object documents; do
+  echo "case: ghcr-mirror — a token answer holding $token_case"
+  origin "token-$token_case"
+  rm -- "$root/$ASSET_PATH"
+  case $token_case in
+    null) token_answer='{"token":null}' ;;
+    number) token_answer='{"token":5}' ;;
+    object) token_answer='{"token":{"value":"x"}}' ;;
+    documents) token_answer='{"token":"first"} {"token":"second"}' ;;
+  esac
+  printf '%s\n' "$token_answer" > "$root/ghcr/token"
+  run ci_tools_ghcr_token
+  check "the token request fails" "$(is "$status" 1)"
+  check "and reports no readable token" \
+    "$(is "$out" "the pull token request answered no .token this run could read")"
+  dest="$work/dest/token-$token_case"
+  run ci_tools_fetch tarred "$dest"
+  check "the fetch fails" "$(is "$status" 1)"
+  check "and names both sources and the unreadable token answer" \
+    "$(contains "$out" '^::error::ci-tools: tarred: no source served the bytes; github-release: curl exit 22; ghcr-mirror: the pull token request answered no .token this run could read$')"
+  check "and no blob was asked for" "$(is "$(asked_for "$log" "/ghcr/v2/")" false)"
+  check "and no request carried a bearer" \
+    "$(is "$(contains "$(cat "$log.auth")" ' Bearer ')" false)"
+  check "nothing is at the destination" "$(nothing_at "$dest")"
+  check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+done
+
 echo "case: ci_tools_registry_head — a HEAD the package answers, and one it redirects to the store"
 # The HEAD .github/scripts/mirror-ci-tools.sh and the tool-fallback job read the package with. A
 # registry may answer a HEAD of a blob with a redirect to the store that holds it, so the HEAD

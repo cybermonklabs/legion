@@ -113,6 +113,8 @@ bash .github/scripts/tool-fallback-package-blobs.sh
 
 The script reads every `ghcr-mirror` row and requires HTTP 200 from its blob HEAD request.
 It obtains an anonymous pull token without a write credential.
+The response must be one JSON object with a non-empty string `token`.
+Other responses fail before any blob request.
 The bearer reaches only the initial registry request; a store redirect is read without it.
 A missing blob fails this precheck because the fallback case needs an available second source.
 The copier instead leaves an unavailable-upstream cold row green so unrelated copies can finish.
