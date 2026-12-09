@@ -16,11 +16,12 @@ body: |-
   help button and panel under the message box are gone. The global keys list and Keyboard page
   hold the send and newline keys, the live view's `/` and `!`, and the `@`, `#` and `[[` that
   open the reference picker at the start of a word. The agents docs say what the live view
-  relays, keeps and runs, and the comments docs explain pasting or dropping attachments. Actual
-  refusal reasons and accessible names stay. Send in the box at the bottom of the new issue page
-  now gives a screen reader its refusal reason before the first press, as its description, where
-  it named an empty line until a press drew the reason. In a writing box, Tab and Shift+Tab over
-  a selection of list items move each item as they do in a document.
+  relays, keeps and runs, and the comments, margin comments and agent row docs explain pasting
+  or dropping attachments. Actual refusal reasons and accessible names stay. Send in the box at
+  the bottom of the new issue page now gives a screen reader its refusal reason before the first
+  press, as its description, where it named an empty line until a press drew the reason. In a
+  writing box, Tab and Shift+Tab over a selection of list items move each item as they do in a
+  document.
   Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
   When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
   marker and comes straight after the moved item's last paragraph, Dispatch writes a blank line

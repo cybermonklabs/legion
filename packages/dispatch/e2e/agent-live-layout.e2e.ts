@@ -200,7 +200,7 @@ test("the live view's header holds the back link, the name, the live state and a
   }
 });
 
-// R6. One row under the message box holds its parts, and at a laptop width it is one line:
+// One row under the message box holds its parts, and at a laptop width it is one line:
 // every part of it shares that line, and the directory - the one part that stretches - is what
 // gives way when there is not room for all of it. The width is set here for every project, so
 // this row reads the same claim wherever it runs and carries no phone tag.

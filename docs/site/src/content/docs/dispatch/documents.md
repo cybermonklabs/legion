@@ -129,6 +129,8 @@ Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. T
 also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
 under **Closed**.
 
+A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
+
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:

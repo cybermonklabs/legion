@@ -29,6 +29,7 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -4631,13 +4632,6 @@ function describedLines(button: HTMLElement): string[] {
     .split(/\s+/u)
     .filter((id) => id !== "")
     .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
-}
-
-/** What `element` draws on screen: its text without the lines it keeps off screen (`sr-only`). */
-function shownText(element: HTMLElement): string {
-  const shown = element.cloneNode(true) as HTMLElement;
-  for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
-  return shown.textContent ?? "";
 }
 
 // The issue page's box draws why Send refuses only once the reader presses it, and Send says that

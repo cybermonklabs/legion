@@ -233,9 +233,9 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
 }
 
 /**
- * One session's live view: its thread, its message box, and the one row under the message box
- * (R6), which says what a message is delivered as, where the session runs, what it runs on and
- * how full its window is. That row's groups, in this order: Facts and Window (the context ring).
+ * One session's live view: its thread, its message box, and the one row under the message box,
+ * which says what a message is delivered as, where the session runs, what it runs on and how
+ * full its window is. That row's groups, in this order: Facts and Window (the context ring).
  * Facts holds three groups, in this order: Delivery (the mode picker), Place (the machine and the
  * directory, or the line that the session is not listed) and Session (the model and thinking
  * pickers, `SessionSettings`). A row too narrow for all three facts moves the last group that

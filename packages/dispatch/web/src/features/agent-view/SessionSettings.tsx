@@ -188,7 +188,7 @@ export function SessionSettings({
 
 /**
  * What the latest switch is doing, and why a session shows less than the pickers: each on a
- * line of its own under the row the pickers sit in (R6).
+ * line of its own under the row the pickers sit in.
  *
  * Under the row rather than in it, because the facts wrap as groups: a status sentence beside
  * the pickers would shrink to a sliver and stack a word per line.

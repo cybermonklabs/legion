@@ -15,6 +15,7 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -2039,30 +2040,30 @@ test("a reply open when its comment is deleted is refused before Send, and a pre
 // address, where the reader pressed nothing, so no reason is drawn there, nor once the box's own
 // end of the reply brings it back, though Send refuses the empty draft for the same reason at
 // each - until Send is pressed again. Send's description says that reason at each address all
-// the same. Review 6081271841, its first thread: an edit of the reader's comment is another
-// address too, which the edit line writes while the write line waits under it, hidden, so a
-// reason pressed on the write line is not drawn there once Escape ends the edit.
+// the same. An edit of the reader's comment is another address too, which the edit line writes
+// while the write line waits under it, hidden, so a reason pressed on the write line is not drawn
+// there once Escape ends the edit.
 test("Send's reason drawn after a press goes when the box moves to another target", async () => {
   const user = userEvent.setup();
   const { empty } = COMPOSER_ANSWER_WORDS.send_refusals;
   const send = () => within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   const page = renderPage();
   await user.click(send());
-  await waitFor(() => expect(shownText()).toContain(empty));
+  await waitFor(() => expect(shownText(composerBox())).toContain(empty));
   expect(send()).toHaveAccessibleDescription(empty);
 
   await page.press(user, "comment-1", "r");
   await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
   await waitFor(() => expect(writeField()).toHaveFocus());
   expect(send()).toHaveAccessibleDescription(empty);
-  expect(shownText()).not.toContain(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(targetWords()).toBeNull());
   expect(send()).toHaveAccessibleDescription(empty);
-  expect(shownText()).not.toContain(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
 
   await user.click(send());
-  await waitFor(() => expect(shownText()).toContain(empty));
+  await waitFor(() => expect(shownText(composerBox())).toContain(empty));
   expect(send()).toHaveAccessibleDescription(empty);
 
   await editHoldingFrames(page, "comment-2", "My own words");
@@ -2074,7 +2075,7 @@ test("Send's reason drawn after a press goes when the box moves to another targe
   await user.keyboard("{Escape}");
   await waitFor(() => expect(page.writer().editing).toBeUndefined());
   expect(send()).toHaveAccessibleDescription(empty);
-  expect(shownText()).not.toContain(empty);
+  expect(shownText(composerBox())).not.toContain(empty);
 });
 
 // R3: the target line names the entry a reply answers by its author and the page's word for its
@@ -2684,15 +2685,6 @@ async function drawn(words: string): Promise<void> {
   await waitFor(() => expect(composerBox().textContent ?? "").toContain(words));
 }
 
-/** What an element draws on screen, the box by default: its text without the lines it keeps off
- *  screen (`sr-only`), such as the line of Send's own that says its reason before any press
- *  (`RefusableButton`). */
-function shownText(element: Element = composerBox()): string {
-  const shown = element.cloneNode(true) as Element;
-  for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
-  return shown.textContent ?? "";
-}
-
 /** The planner's thread as the issue's messages read sends it: bob's message to the session the
  *  registry lists as Planner, so a reply to it goes to that session in its thread's mode. */
 function plannerThread(): MessageRead {
@@ -2815,11 +2807,11 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // names as its description.
   let page = renderPage();
   await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
-  expect(shownText()).not.toContain(refusals.empty);
+  expect(shownText(composerBox())).not.toContain(refusals.empty);
   expect(send()).toHaveAccessibleDescription(refusals.empty);
   found.push(...unlisted("at rest"));
   await user.click(send());
-  await waitFor(() => expect(shownText()).toContain(refusals.empty));
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.empty));
   expect(send()).toHaveAccessibleDescription(refusals.empty);
   found.push(...unlisted("at rest, Send pressed"));
 
@@ -2827,13 +2819,13 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const question = composerBox().querySelector<HTMLElement>('[data-composer-kind="ask"]');
   if (question === null) throw new Error("the box drew no Question chip");
   await user.click(question);
-  await waitFor(() => expect(shownText()).not.toContain(refusals.empty));
-  expect(shownText()).not.toContain(refusals.emptyQuestion);
+  await waitFor(() => expect(shownText(composerBox())).not.toContain(refusals.empty));
+  expect(shownText(composerBox())).not.toContain(refusals.emptyQuestion);
   expect(send()).toHaveAccessibleDescription(refusals.emptyQuestion);
   found.push(...unlisted("writing a question"));
   await user.click(writeField());
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(shownText()).toContain(refusals.emptyQuestion));
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.emptyQuestion));
   found.push(...unlisted("writing a question, Enter pressed"));
   await user.keyboard("Half a thought");
   await page.press(user, "comment-1", "r");
@@ -3084,9 +3076,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await page.press(user, "message-1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
   await user.keyboard("/btw ");
-  expect(shownText()).not.toContain(refusals.afterCommand.before);
+  expect(shownText(composerBox())).not.toContain(refusals.afterCommand.before);
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(shownText()).toContain(refusals.afterCommand.before));
+  await waitFor(() => expect(shownText(composerBox())).toContain(refusals.afterCommand.before));
   found.push(...unlisted("a reply in a thread with a command and nothing after it"));
   cleanup();
 

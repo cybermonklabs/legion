@@ -5538,7 +5538,7 @@ function clearedFrame(seq: number): AgentStreamFrame {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
-/** The parts the one row under the message box carries (R6), in the order a reader meets them. */
+/** The parts the one row under the message box carries, in the order a reader meets them. */
 const FOOTER_PARTS = [
   "agent-delivery-picker",
   "agent-footer-machine",

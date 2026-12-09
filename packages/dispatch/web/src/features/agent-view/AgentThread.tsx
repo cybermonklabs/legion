@@ -895,8 +895,8 @@ export function AgentThread({
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const refusal = boxEmpty && !held ? "Type a message first." : null;
-  // The line under the box reads nothing until a person presses Send and the press is refused
-  // (R6): an empty box is where this view rests, and a reason printed there before anybody tries
+  // The line under the box reads nothing until a person presses Send and the press is refused:
+  // an empty box is where this view rests, and a reason printed there before anybody tries
   // is rule text on the page, which the help page explains. The reason reaches a screen
   // reader all the same, on the button's own hidden line and its title, and the next thing typed
   // clears the press.
@@ -1223,8 +1223,8 @@ export function AgentThread({
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At
-              rest it reads nothing - how to send is explained on the help page (R6), not by a word
-              about this press. */}
+              rest it reads nothing - the keys that send are listed under Writing in the app's
+              keyboard shortcuts (`?`) and on the docs' Keyboard page, not on this line. */}
           <p
             className={`text-xs ${textMutedOnCanvas}`}
             data-testid="agent-composer-hint"

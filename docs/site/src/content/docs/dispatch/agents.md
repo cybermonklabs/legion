@@ -93,6 +93,8 @@ message box.
 By default the message goes straight to the agent, on no issue. Choose **Choose issue** to file it
 on an open issue instead; it is then posted on that issue as a comment that mentions the agent.
 
+A picture you paste or drop into the message box shows inline, and any other file is attached.
+
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send.
 
 Select words of a message in the row and choose **Quote reply** on the bar that appears over them, or press `q`.
