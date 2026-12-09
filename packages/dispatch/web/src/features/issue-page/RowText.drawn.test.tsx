@@ -271,6 +271,45 @@ test("unchanged excerpt markdown receiving a richer server tree draws the server
   }
 });
 
+test("a large row refreshed with a new equal-content tree stays complete without pending slices", async () => {
+  const paragraphs = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`);
+  const markdown = paragraphs.join("\n\n");
+  const tree = displayTree(markdown);
+  expect(tree, "the engine refused the large row's words").toBeDefined();
+  const drawn = renderRowText(<RowText markdown={markdown} tabStops tree={tree} />);
+  let restoreTasks: (() => void) | undefined;
+  try {
+    await waitFor(() => {
+      expect(
+        [...drawn.view.container.querySelectorAll(".dispatch-markdown p")].map(
+          (paragraph) => paragraph.textContent
+        )
+      ).toEqual(paragraphs);
+      expect(drawn.view.container.querySelector(".dispatch-markdown")).not.toHaveAttribute(
+        "data-markdown-pending"
+      );
+    });
+
+    const clock = stepPageTasks();
+    restoreTasks = clock.restore;
+    act(() => {
+      drawn.rerender(<RowText markdown={markdown} tabStops tree={tree && { ...tree }} />);
+    });
+    expect(
+      [...drawn.view.container.querySelectorAll(".dispatch-markdown p")].map(
+        (paragraph) => paragraph.textContent
+      )
+    ).toEqual(paragraphs);
+    expect(drawn.view.container.querySelector(".dispatch-markdown")).not.toHaveAttribute(
+      "data-markdown-pending"
+    );
+    expect(clock.pending(), "an equal-content refresh scheduled sliced continuation tasks").toBe(0);
+  } finally {
+    drawn.unmount();
+    restoreTasks?.();
+  }
+});
+
 test("a large row transitioning from client parse to server tree on unchanged markdown paints in slices", async () => {
   const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join(
     "\n\n"

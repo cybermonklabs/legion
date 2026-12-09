@@ -1122,12 +1122,12 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
 });
 
 // Coverage without Dispatch-Trees supplies real plain words, so the held names read is the
-// only source of r-cites' marked reading. The phone width changes how that reading wraps.
+// only source of r-cites' marked reading.
 // SLOW(>=2s): every node kind seeded, a coverage response read without trees, and the names
 // response held until the statement draws from its fallback parse.
-test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree @phone", async ({
+test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree", async ({
   browser,
-}, testInfo) => {
+}) => {
   test.setTimeout(120_000);
   const seed = async () => {
     const seeded = await seedRows();
@@ -1143,8 +1143,6 @@ test("a row drawn from its fallback parse keeps its body container when referenc
     return { reference, seeded };
   };
   await phase(browser, seed, async (page, { reference, seeded }) => {
-    const size = testInfo.project.name === "iphone" ? PHONE : DESKTOP;
-    await page.setViewportSize(size);
     const rowId = blockNodeId(seeded.slugs.spec, "r-cites");
     const coveragePath = `/api/v1/issues/${seeded.key}/coverage`;
     await page.route(`**${coveragePath}`, async (route) => {

@@ -1,4 +1,5 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -710,7 +711,9 @@ export function useRenderedMarkdown(
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first = painted.current !== markdown || paintedTree.current !== tree;
+      const first =
+        painted.current !== markdown ||
+        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;

@@ -48,12 +48,7 @@ import { titleReading } from "./statement-rules";
  * A text whose read sent the server's reading of it (`tree`) is drawn from that reading, with
  * the renderer every other surface draws a stored text with (`MarkdownBody`): a heading, bold
  * words, a list and a code span are drawn as what they are, never as the `#`, `**`, `-` and
- * backticks the author typed, and the browser parses nothing to draw them. When no `tree` is
- * supplied yet, the fallback `markdown` text is parsed on the page by the shared engine and drawn
- * through the same `DrawnText` component. Once an authoritative `tree` arrives (which for block
- * callers can hold the whole stored document with richer text, markup, and links than the
- * fallback `markdown` excerpt), `RowText` draws that `tree` inside the same `DrawnText` container
- * rather than unmounting and remounting it.
+ * backticks the author typed, and the browser parses nothing to draw them.
  *
  * Either way a reference in the words - a `dispatch://` reference, a dashboard address, the key
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
