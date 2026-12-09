@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "recon",
+    srcs = [
+        "audit.go",
+        "doc.go",
+        "permission.go",
+        "refpattern.go",
+        "requiredchecks.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/sim/recon",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "recon_test",
+    srcs = [
+        "audit_test.go",
+        "permission_test.go",
+        "refpattern_test.go",
+        "requiredchecks_test.go",
+    ],
+    embed = [":recon"],
+)
