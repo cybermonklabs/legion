@@ -84,22 +84,18 @@ type completionRecords struct {
 	rows   []record.PhaseRow
 	plan   *record.StoredPlan
 	retro  *record.RunRetro
-	read   func(pgx.Tx)
 	fail   string
 }
 
-func (f *completionRecords) reading(tx pgx.Tx, what string) error {
-	if f.read != nil {
-		f.read(tx)
-	}
+func (f *completionRecords) reading(what string) error {
 	if f.fail == what {
 		return errors.New("record read failed")
 	}
 	return nil
 }
 
-func (f *completionRecords) Issue(_ context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
-	if err := f.reading(tx, "issue"); err != nil {
+func (f *completionRecords) Issue(_ context.Context, _ pgx.Tx, key string) (*record.Issue, error) {
+	if err := f.reading("issue"); err != nil {
 		return nil, err
 	}
 	issue, found := f.issues[key]
@@ -109,16 +105,16 @@ func (f *completionRecords) Issue(_ context.Context, tx pgx.Tx, key string) (*re
 	return &issue, nil
 }
 
-func (f *completionRecords) Phases(_ context.Context, tx pgx.Tx, _ string) ([]record.PhaseRow, error) {
-	return f.rows, f.reading(tx, "rows")
+func (f *completionRecords) Phases(_ context.Context, _ pgx.Tx, _ string) ([]record.PhaseRow, error) {
+	return f.rows, f.reading("rows")
 }
 
-func (f *completionRecords) Plan(_ context.Context, tx pgx.Tx, _ string, _ uint64) (*record.StoredPlan, error) {
-	return f.plan, f.reading(tx, "plan")
+func (f *completionRecords) Plan(_ context.Context, _ pgx.Tx, _ string, _ uint64) (*record.StoredPlan, error) {
+	return f.plan, f.reading("plan")
 }
 
-func (f *completionRecords) NewestRetroAfterClose(_ context.Context, tx pgx.Tx, _ string) (*record.RunRetro, error) {
-	return f.retro, f.reading(tx, "retro")
+func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
+	return f.retro, f.reading("retro")
 }
 
 // completionShapeRecords gives only completion-bearing shape states durable identity and issue

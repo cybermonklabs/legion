@@ -341,8 +341,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is of, which selectCompletion chose above: phase.Of's, and
-	// the issue's for the architect, which leaves none. The record a phase with a handoff ends
+	// The record a phase with a handoff ends
 	// with is read back and held to the completion before anything is recorded: always when the
 	// role works the issue's phase, and for a phase it left only when the completion names one. A
 	// completion of a left phase that names none is the engine's to decide (workflow's

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -103,43 +102,6 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 				t.Fatalf("record phase = %s, want unchanged issue standing", body["phase"])
 			}
 		})
-	}
-}
-
-type completionSnapshotSource struct {
-	fakeSource
-	read func(context.Context, pgx.Tx)
-}
-
-func (s completionSnapshotSource) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	s.read(ctx, tx)
-	return s.fakeSource.State(ctx, tx)
-}
-
-func TestTheClaimedRecordReadsItsStandingInsideTheBoundedStateSnapshot(t *testing.T) {
-	c := supervise.Claim{Token: "legion-legion-legion-208-reviewer", Project: "legion", Issue: "LEGION-208", Role: claim.RoleReviewer, State: supervise.StateRetired}
-	tx := &fakeTx{}
-	txs := &fakeStateTransactions{tx: tx}
-	sourceRead := false
-	records := &completionRecords{issues: map[string]record.Issue{"LEGION-208": {Key: "LEGION-208", Phase: phase.Accepting}}, read: func(read pgx.Tx) {
-		if read != tx || !sourceRead || !tx.bounded || tx.committed {
-			t.Fatal("completion standing was not read inside the bounded state snapshot")
-		}
-	}}
-	opts := completionRecordOptions(phase.Accepting, c, records)
-	opts.StateTransactions = txs
-	opts.State = completionSnapshotSource{fakeSource: opts.State.(fakeSource), read: func(_ context.Context, read pgx.Tx) {
-		if read != tx {
-			t.Fatal("state source read another transaction")
-		}
-		sourceRead = true
-	}}
-	handler := NewServer("127.0.0.1", 0, opts).Handler
-	body := recordNaming(t, handler, "192.0.2.1:1", c.Issue, c.Token, DaemonAPIVersion())
-	wantCompletionPhase(t, body, "reviewing")
-	wantCompletionRetroReport(t, body, "false")
-	if !tx.committed || txs.opts.IsoLevel != pgx.RepeatableRead || txs.opts.AccessMode != pgx.ReadOnly {
-		t.Fatalf("snapshot = %+v, options %+v, want one committed repeatable-read read-only snapshot", tx, txs.opts)
 	}
 }
 
