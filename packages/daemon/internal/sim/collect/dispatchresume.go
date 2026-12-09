@@ -241,15 +241,27 @@ func eventFileKey(name string) (string, bool) {
 // reuseDispatch checks completed inputs against their manifest before claiming them, hashing
 // once as reuse does. Discovery records are deliberately not substituted for this inventory.
 func (c *collection) reuseDispatch(name string) ([]byte, bool, error) {
-	content, held, err := c.held(name)
+	content, sum, held, err := c.heldDispatch(name)
 	if err != nil || !held {
 		return nil, held, err
 	}
+	return content, true, c.took(name, sum[:])
+}
+
+// heldDispatch is reuseDispatch without the claim: the content of a completed Dispatch input and
+// its sha256, checked against the finished directory's manifest where it holds one. A
+// native-evidence migration's preflight verifies saved events this way, before the restore
+// that follows it claims them (took claims a file once).
+func (c *collection) heldDispatch(name string) ([]byte, [sha256.Size]byte, bool, error) {
+	content, held, err := c.held(name)
+	if err != nil || !held {
+		return nil, [sha256.Size]byte{}, held, err
+	}
 	sum := sha256.Sum256(content)
 	if c.finished != nil && hex.EncodeToString(sum[:]) != c.finished.Files[name] {
-		return nil, false, fmt.Errorf("collect: %s does not match the sha256 in %s", name, raw.RawManifestFile)
+		return nil, sum, false, fmt.Errorf("collect: %s does not match the sha256 in %s", name, raw.RawManifestFile)
 	}
-	return content, true, c.took(name, sum[:])
+	return content, sum, true, nil
 }
 
 // reuseIssue derives all event facts again and seeds them with the original detail links. A
@@ -259,6 +271,23 @@ func (c *collection) reuseIssue(key string, read issueRead) error {
 	if err != nil {
 		return err
 	}
+	facts, err := savedIssueFacts(key, read, content, nil)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.issues[key] = facts
+	c.mu.Unlock()
+	return nil
+}
+
+// savedIssueFacts is what readIssue derives of one issue from its detail and its events, taken
+// from what a collection saved of them: the first-read record's parent and blockers, then the
+// facts of each saved event (issueFacts.keep), the children its payloads name among them. A
+// record of a directory that kept none (a finished legacy one) seeds nothing, and the events
+// alone give the links. each, where set, is handed each event before its facts are kept, and
+// its error ends the reading.
+func savedIssueFacts(key string, read issueRead, content []byte, each func(raw.DispatchEvent) error) (*issueFacts, error) {
 	facts := &issueFacts{related: slices.Clone(read.BlockedBy)}
 	if read.Parent != "" {
 		facts.parents = append(facts.parents, read.Parent)
@@ -266,14 +295,16 @@ func (c *collection) reuseIssue(key string, read issueRead) error {
 	for _, element := range linesOf(content) {
 		event, err := raw.ParseDispatchEvent(element)
 		if err != nil {
-			return fmt.Errorf("collect: an event of %s: %w", key, err)
+			return nil, fmt.Errorf("collect: an event of %s: %w", key, err)
+		}
+		if each != nil {
+			if err := each(event); err != nil {
+				return nil, err
+			}
 		}
 		facts.keep(event, element)
 	}
-	c.mu.Lock()
-	c.issues[key] = facts
-	c.mu.Unlock()
-	return nil
+	return facts, nil
 }
 
 // restoreDispatch takes a completed Dispatch input set without today's listing or detail reads.
@@ -334,7 +365,11 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 		} else if read.Missing {
 			c.gone(key)
 		} else {
-			c.issues[key] = &issueFacts{}
+			facts, err := savedIssueFacts(key, read, nil, nil)
+			if err != nil {
+				return err
+			}
+			c.issues[key] = facts
 		}
 	}
 	if err := c.readIssues(ctx, reads); err != nil {

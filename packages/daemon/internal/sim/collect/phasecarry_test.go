@@ -35,7 +35,7 @@ func phaseCarryFixture(t *testing.T, out string) (*fixture, string) {
 	return f, plain
 }
 
-func requireInitialPhysicalPhase(t *testing.T, w window.Window, key, phase string) {
+func requireInitialPhysicalPhase(t *testing.T, w window.Window, key, phase, source string) {
 	t.Helper()
 	iss := w.Issues[key]
 	if iss == nil {
@@ -45,8 +45,23 @@ func requireInitialPhysicalPhase(t *testing.T, w window.Window, key, phase strin
 	if len(iss.Timeline.Segments) != 1 || iss.Timeline.Segments[0].Phase != phase || !iss.Timeline.Segments[0].Start.Equal(reach) {
 		t.Fatalf("initial physical phase = %+v; want only %s from %s", iss.Timeline.Segments, phase, reach)
 	}
-	if len(iss.Timeline.Moves) != 0 || len(iss.Timeline.Ready) != 0 || len(iss.Timeline.FreshRetries) != 0 || len(iss.Timeline.Workflow) != 0 {
-		t.Errorf("seeding initial state replayed a move or left its workflow start unknown: %+v", iss.Timeline)
+	parsed, err := raw.ParseLogLine([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed, ok := parsed.(raw.PhaseChanged)
+	if !ok || observed.Issue != key || string(observed.To) != phase || !observed.Time.Before(reach) {
+		t.Fatalf("source expectation is no pre-reach %s phase of %s: %s", phase, key, source)
+	}
+	// These fixtures' physical phases fold to themselves. Retain the original observation,
+	// not a replay at reach or a derived execution cause/drop.
+	want := window.PhaseMove{At: observed.Time, From: string(observed.From), To: string(observed.To),
+		RecordedFrom: string(observed.From), RecordedTo: string(observed.To), Trigger: string(observed.Trigger)}
+	if !reflect.DeepEqual(iss.Timeline.Moves, []window.PhaseMove{want}) {
+		t.Errorf("initial state lost or replayed its source observation: got %+v; want %+v", iss.Timeline.Moves, want)
+	}
+	if len(iss.Timeline.Ready) != 0 || len(iss.Timeline.FreshRetries) != 0 || len(iss.Timeline.Workflow) != 0 {
+		t.Errorf("seeding initial state replayed effects or left its workflow start unknown: %+v", iss.Timeline)
 	}
 }
 
@@ -76,7 +91,7 @@ func TestACollectionCarriesThePhysicalPhaseWithoutAnInReachMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireInitialPhysicalPhase(t, after, "ACME-1", "implementing")
+	requireInitialPhysicalPhase(t, after, "ACME-1", "implementing", phase)
 	requireCarriedSlot(t, after, "ACME-1", "")
 	if !reflect.DeepEqual(before.Caps, after.Caps) || !reflect.DeepEqual(before.Parts, after.Parts) ||
 		!reflect.DeepEqual(before.Boots, after.Boots) || !reflect.DeepEqual(before.DownSpans, after.DownSpans) ||
@@ -151,16 +166,16 @@ func TestPreReachPhasesUseRecordedTimeAndStableDuplicateOrder(t *testing.T) {
 	tested := phaseObservation("08:40:00", "implementing", "testing")
 	left := `{"time":"2001-03-05T08:40:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`
 	for _, row := range []struct {
-		name        string
-		lines       []string
-		again, want string
+		name                string
+		lines               []string
+		again, want, source string
 	}{
-		{"latest recorded time", []string{implementing}, phaseObservation("08:00:00", "admitted", "planning"), "implementing"},
-		{"equal time", []string{implementing, tested}, "", "testing"},
-		{"duplicate does not move again", []string{implementing, tested}, implementing, "testing"},
-		{"reverse equal time", []string{tested, implementing}, tested, "implementing"},
-		{"move then leave", []string{implementing, left}, implementing, ""},
-		{"leave then move", []string{left, implementing}, left, "implementing"},
+		{"latest recorded time", []string{implementing}, phaseObservation("08:00:00", "admitted", "planning"), "implementing", implementing},
+		{"equal time", []string{implementing, tested}, "", "testing", tested},
+		{"duplicate does not move again", []string{implementing, tested}, implementing, "testing", tested},
+		{"reverse equal time", []string{tested, implementing}, tested, "implementing", implementing},
+		{"move then leave", []string{implementing, left}, implementing, "", ""},
+		{"leave then move", []string{left, implementing}, left, "implementing", implementing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -182,7 +197,7 @@ func TestPreReachPhasesUseRecordedTimeAndStableDuplicateOrder(t *testing.T) {
 					t.Errorf("equal-time exit did not fence the phase: %+v", got)
 				}
 			} else {
-				requireInitialPhysicalPhase(t, w, "ACME-1", row.want)
+				requireInitialPhysicalPhase(t, w, "ACME-1", row.want, row.source)
 			}
 		})
 	}
@@ -193,7 +208,8 @@ func TestAHeldRootRetryKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "raw")
 	f, _ := phaseCarryFixture(t, out)
 	f.cfg.DispatchURL = f.dispatchServing(t, heldRootRetried())
-	f.cfg.Logs = append(f.cfg.Logs, writeInput(t, t.TempDir(), "phase.jsonl", phaseObservation("07:30:00", "planning", "implementing")+"\n"))
+	phase := phaseObservation("07:30:00", "planning", "implementing")
+	f.cfg.Logs = append(f.cfg.Logs, writeInput(t, t.TempDir(), "phase.jsonl", phase+"\n"))
 	if _, err := Collect(context.Background(), f.cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +217,7 @@ func TestAHeldRootRetryKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireInitialPhysicalPhase(t, w, "ACME-1", "implementing")
+	requireInitialPhysicalPhase(t, w, "ACME-1", "implementing", phase)
 }
 
 func TestAResumeRecomputesPhysicalPhaseWithoutRewritingTheKeptLog(t *testing.T) {
@@ -227,7 +243,7 @@ func TestAResumeRecomputesPhysicalPhaseWithoutRewritingTheKeptLog(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireInitialPhysicalPhase(t, w, "ACME-1", "implementing")
+	requireInitialPhysicalPhase(t, w, "ACME-1", "implementing", phase)
 	if err := os.Remove(filepath.Join(out, phaseCarryPath)); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +337,7 @@ func TestCarriedPhysicalPhaseBytesSurviveMultilineCollectionAndRefresh(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireInitialPhysicalPhase(t, w, "ACME-1", "implementing")
+		requireInitialPhysicalPhase(t, w, "ACME-1", "implementing", phase)
 		f.cfg.Resume, f.cfg.RefreshLogs = true, true
 	}
 }

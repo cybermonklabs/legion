@@ -307,6 +307,12 @@ func (c *collection) readEarlier() error {
 	if err := c.checkDispatchReuse(); err != nil {
 		return err
 	}
+	if c.cfg.NativeEvidenceManifest != "" {
+		// The migration's whole proof reads the directory and the files given, and writes nothing.
+		if err := c.prepareNativeMigration(records); err != nil {
+			return err
+		}
+	}
 	// Refusal above is read-only. Only an accepted resume cleans cut files and records.
 	if c.out != "" {
 		for _, name := range left.parts {
@@ -370,7 +376,7 @@ func (c *collection) readEarlier() error {
 // directory, and takes the inputs that collection could not read from it: they are the manifest's
 // alone, since the answers of its walk of the base branches, which name some of them, went with
 // the collection that finished (dropRecords), and this collection reads no file it holds whole
-// again.
+// again. A native-evidence migration binds the sha256 of the bytes it read (finishedSHA256).
 func (c *collection) readFinished() ([]string, bool, error) {
 	content, err := os.ReadFile(filepath.Join(c.in(), raw.RawManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -397,6 +403,10 @@ func (c *collection) readFinished() ([]string, bool, error) {
 	}
 	c.unreadBefore = manifest.Unread
 	c.finished = &manifest
+	if c.cfg.NativeEvidenceManifest != "" {
+		sum := sha256.Sum256(content)
+		c.finishedSHA256 = hex.EncodeToString(sum[:])
+	}
 	return collectorsOf(manifest.Collectors, manifest.Collector), true, nil
 }
 

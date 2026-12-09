@@ -135,12 +135,14 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 // issue to another. todos is each moment the issue entered Legion's line at todo from no status
 // or from one out of the workflow (raw.OutOfWorkflow), where a root's tree starts a generation: a
 // todo written over a status in the workflow, the retry of a held root among them, starts none.
+// todoEvents keeps each boundary's exact event beside its time for migration fence evidence.
 type issueFacts struct {
 	repo         string
 	related      []string
 	parents      []string
 	attributions []raw.DispatchAttribution
 	todos        []time.Time
+	todoEvents   []json.RawMessage
 	lastStatus   string
 }
 
@@ -259,27 +261,71 @@ func (c *collection) listIssues(ctx context.Context) ([]string, error) {
 	}
 }
 
+// issueWalk is where a walk of Dispatch's links finds each issue: the facts of one it holds, each
+// issue it has found Dispatch does not have, and the read of issues it holds neither of. A
+// collection's own walk reads Dispatch for those (liveWalk); a native-evidence migration's walk
+// takes what a finished collection saved and sends no request (savedClosure.walk). Both walk the
+// same links under the same bounds: one hop of blockers and children (related), and each parent
+// chain up to raw.AncestorLevels (ancestors).
+type issueWalk struct {
+	held    func(key string) (*issueFacts, bool)
+	missing func() []string
+	read    func(keys []string) error
+}
+
+// liveWalk is the walk that reads the detail and the events of each issue the collection holds
+// no facts of from Dispatch (readIssues).
+func (c *collection) liveWalk(ctx context.Context) issueWalk {
+	return issueWalk{
+		held: func(key string) (*issueFacts, bool) {
+			facts, held := c.issues[key]
+			return facts, held
+		},
+		missing: func() []string {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.missing
+		},
+		read: func(keys []string) error { return c.readIssues(ctx, keys) },
+	}
+}
+
 // readRelated reads one hop of blockers and children named by keys, without reading a held or
 // missing issue again. It returns the whole related set, including held inputs, as ancestor
 // walk seeds. Related issues do not themselves start another related-issue walk.
 func (c *collection) readRelated(ctx context.Context, keys []string) ([]string, error) {
+	return c.liveWalk(ctx).related(keys)
+}
+
+// related is readRelated through the walk w: the whole related set of keys, sorted, once each
+// issue of it that w holds no facts of and has not found missing is read.
+func (w issueWalk) related(keys []string) ([]string, error) {
 	related := map[string]bool{}
 	for _, key := range keys {
-		if facts := c.issues[key]; facts != nil {
+		if facts, _ := w.held(key); facts != nil {
 			for _, key := range facts.related {
 				related[key] = true
 			}
 		}
 	}
-	gone := c.goneKeys()
+	gone := keySet(w.missing())
 	keys = sortedKeys(related)
 	var reads []string
 	for _, key := range keys {
-		if _, held := c.issues[key]; !held && !gone[key] {
+		if _, held := w.held(key); !held && !gone[key] {
 			reads = append(reads, key)
 		}
 	}
-	return keys, c.readIssues(ctx, reads)
+	return keys, w.read(reads)
+}
+
+// keySet is keys as a set.
+func keySet(keys []string) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[key] = true
+	}
+	return set
 }
 
 // readIssues reads the detail and the whole event log of each of keys, at most the
@@ -412,6 +458,7 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 	if event.Issue != nil {
 		if event.Issue.Status == "todo" && (f.lastStatus == "" || raw.OutOfWorkflow(f.lastStatus)) {
 			f.todos = append(f.todos, event.At)
+			f.todoEvents = append(f.todoEvents, slices.Clone(element))
 		}
 		f.lastStatus = event.Issue.Status
 		f.related = append(f.related, event.Issue.BlockedBy...)
@@ -445,17 +492,32 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 // It walks held ancestors too, without another read, so a finished resume follows new links
 // without restarting the depth bound above every held ancestor.
 func (c *collection) readAncestors(ctx context.Context, keys []string) error {
+	missing, err := c.liveWalk(ctx).ancestors(keys)
+	if err != nil {
+		return err
+	}
+	// The window lists each of these among the inputs it lacks: the reader of the raw directory
+	// makes that entry itself, from the manifest's own list, with the issues below the ancestor
+	// that needed the priority it resolves (raw.Build).
+	c.ancestors = missing
+	return nil
+}
+
+// ancestors is readAncestors through the walk w: it walks each parent chain above keys, up to
+// raw.AncestorLevels, reading each ancestor w holds no facts of, and answers each ancestor found
+// missing, sorted.
+func (w issueWalk) ancestors(keys []string) ([]string, error) {
 	tried := map[string]bool{}
 	for _, key := range keys {
 		tried[key] = true
 	}
-	gone := c.goneKeys()
+	gone := keySet(w.missing())
 	missing := map[string]bool{}
 	level := sortedKeys(tried)
 	for depth := 1; depth <= raw.AncestorLevels && len(level) > 0; depth++ {
 		parents := map[string]bool{}
 		for _, key := range level {
-			facts := c.issues[key]
+			facts, _ := w.held(key)
 			if facts == nil {
 				continue
 			}
@@ -471,14 +533,14 @@ func (c *collection) readAncestors(ctx context.Context, keys []string) error {
 		next := sortedKeys(parents)
 		var reads []string
 		for _, key := range next {
-			if _, held := c.issues[key]; !held {
+			if _, held := w.held(key); !held {
 				reads = append(reads, key)
 			}
 		}
-		if err := c.readIssues(ctx, reads); err != nil {
-			return err
+		if err := w.read(reads); err != nil {
+			return nil, err
 		}
-		for _, key := range c.missing {
+		for _, key := range w.missing() {
 			if !gone[key] {
 				gone[key], missing[key] = true, true
 			}
@@ -486,14 +548,10 @@ func (c *collection) readAncestors(ctx context.Context, keys []string) error {
 		level = nil
 		for _, key := range next {
 			tried[key] = true
-			if _, held := c.issues[key]; held {
+			if _, held := w.held(key); held {
 				level = append(level, key)
 			}
 		}
 	}
-	// The window lists each of these among the inputs it lacks: the reader of the raw directory
-	// makes that entry itself, from the manifest's own list, with the issues below the ancestor
-	// that needed the priority it resolves (raw.Build).
-	c.ancestors = sortedKeys(missing)
-	return nil
+	return sortedKeys(missing), nil
 }

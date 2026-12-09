@@ -60,13 +60,13 @@ type lineFacts struct {
 // A refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's
 // lines again from the files it is given (refreshLogs).
 func (c *collection) readLogs() error {
-	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
 	if c.cfg.RefreshLogs {
 		return c.refreshLogs()
 	}
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
 	// Phase carry is recomputed on every resume as well as refresh: an older carry is no
 	// substitute for native lifecycle fences in the gathered files.
-	digests, err := readManifests(c.cfg.Manifests)
+	digests, err := readManifests(c.cfg.Manifests, nil)
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		return c.eachDaemonLine(digests, nil)
+		return c.eachDaemonLine(digests, nil, nil)
 	}
 	type kept struct {
 		at  time.Time
@@ -112,7 +112,7 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	err := c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, _ [sha256.Size]byte) {
 		lines = append(lines, kept{at: parsed.Head().Time, raw: bytes.Clone(line)})
 		c.lines.keep(parsed)
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -130,8 +130,10 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // once, the first copy of a line standing for every other: its bytes, which keep copies to hold
 // them past the call, the line it reads as, and its identity (lineIdentity). Pre-reach gate facts
 // and slot and physical-phase state go to their separate carried files. A nil keep gathers those alone.
+// audit, where set, takes each file's whole-file sha256 as the one pass over it reads it, and
+// each pre-reach line before the carries take it (a native-evidence migration's preflight).
 func (c *collection) eachDaemonLine(digests gatheredDigests,
-	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
+	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte), audit *sourceAudit,
 ) error {
 	files, err := filesOf(c.cfg.Logs, nil)
 	if err != nil {
@@ -164,6 +166,11 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if when.Before(c.reach) {
+				if audit != nil && audit.preReach != nil {
+					if err := audit.preReach(line, parsed, &sum); err != nil {
+						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
+					}
+				}
 				if c.gatheredGates {
 					c.carryGate(raw.SourcedLine{Line: line}, parsed)
 				}
@@ -196,6 +203,11 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 		}
 		for i := firstGate; i < len(c.gates); i++ {
 			c.gates[i].source.SourceSHA256 = sum
+		}
+		if audit != nil {
+			if err := audit.add(file, sum); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -336,7 +348,7 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 		c.counts.LauncherLines = count
 		return nil
 	}
-	content, err := c.gatherLauncherLines(digests)
+	content, err := c.gatherLauncherLines(digests, nil)
 	if err != nil {
 		return err
 	}
@@ -346,8 +358,9 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 
 // gatherLauncherLines is the launcher's lines of the project's issue pods in the inputs' reach in
 // the files an operator gathered, each file held to its manifest, in time order and each once, as
-// the raw directory holds them.
-func (c *collection) gatherLauncherLines(digests gatheredDigests) ([]json.RawMessage, error) {
+// the raw directory holds them. audit, where set, takes each file's whole-file sha256 as the pass
+// reads it.
+func (c *collection) gatherLauncherLines(digests gatheredDigests, audit *sourceAudit) ([]json.RawMessage, error) {
 	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
 	if err != nil {
 		return nil, err
@@ -359,7 +372,7 @@ func (c *collection) gatherLauncherLines(digests gatheredDigests) ([]json.RawMes
 		if err != nil {
 			return nil, err
 		}
-		err = readElements(file, want, func(file string, at int, element []byte) error {
+		sum, err := readElementsSource(file, want, audit != nil, func(file string, at int, element []byte) error {
 			line, err := raw.ParseLauncherEntry(element)
 			if err != nil {
 				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
@@ -373,6 +386,11 @@ func (c *collection) gatherLauncherLines(digests gatheredDigests) ([]json.RawMes
 		})
 		if err != nil {
 			return nil, err
+		}
+		if audit != nil {
+			if err := audit.add(file, sum); err != nil {
+				return nil, err
+			}
 		}
 	}
 	slices.SortStableFunc(lines, func(a, b raw.LauncherLine) int { return a.Time.Compare(b.Time) })
@@ -466,8 +484,9 @@ type gatheredDigests struct {
 // sha256sum writes it, then the name, which may carry sha256sum's star for a file read as bytes,
 // and then the fields an export writes beside it (`rows=<n>`), which are no part of the name.
 // The name is a path relative to the manifest's own directory. It refuses a manifest line of
-// another shape, and two manifests that give one file two digests.
-func readManifests(manifests []string) (gatheredDigests, error) {
+// another shape, and two manifests that give one file two digests. audit, where set, takes each
+// manifest's own path and sha256, in the order given.
+func readManifests(manifests []string, audit *sourceAudit) (gatheredDigests, error) {
 	gathered := gatheredDigests{digests: map[string]string{}, dirs: map[string]bool{}, manifests: map[string]bool{}}
 	for _, manifest := range manifests {
 		content, err := os.ReadFile(manifest)
@@ -479,6 +498,11 @@ func readManifests(manifests []string) (gatheredDigests, error) {
 			return gatheredDigests{}, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
 		}
 		gathered.manifests[filepath.Join(dir, filepath.Base(manifest))] = true
+		if audit != nil {
+			sum := sha256.Sum256(content)
+			audit.files = append(audit.files, sourceDigest{Path: filepath.Join(dir, filepath.Base(manifest)),
+				SHA256: hex.EncodeToString(sum[:])})
+		}
 		for number, line := range strings.Split(string(content), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) == 0 {

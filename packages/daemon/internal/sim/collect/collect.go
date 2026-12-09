@@ -150,6 +150,18 @@ type Config struct {
 	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
 	// collector marked whose log is whole.
 	RefreshLogs bool
+	// NativeEvidenceManifest is the file of a native-evidence migration's manifest, which a
+	// refresh (RefreshLogs) of a finished directory alone takes: within the log reach, the refresh
+	// then restores the original lines of the four native messages an earlier parser read nothing
+	// of (the two queued decisions, `admission hand-over` and `admission orphan`) beside its pod
+	// lines, under the same byte, reach, order and copy rules, and refuses every other line as
+	// any refresh does. Before the collection's first write it holds the manifest to the saved
+	// raw.json's sha256, the window, the ordered inventory of every gathered file and manifest with
+	// its sha256, each restored line and admission before the reach, and the discovery closure of
+	// the issues the restored lines name, which the saved directory alone must prove: a refusal
+	// writes nothing and sends no request (prepareNativeMigration). Admissions before the reach
+	// stay in the carried files, whose change of carried/phases.jsonl it tells.
+	NativeEvidenceManifest string
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
 	// for one of them, and the reading of the work it recorded, which names the heads the git
@@ -202,6 +214,9 @@ type Collected struct {
 	// IssueTotalsUnavailable means first-read records are absent from a finished legacy
 	// directory. Issues and Missing then prove only partial totals. MissingAncestors stays known.
 	IssueTotalsUnavailable bool
+	// NativeMigration is what a native-evidence migration (Config.NativeEvidenceManifest)
+	// restored, proved and changed; nil for any other collection.
+	NativeMigration *NativeMigration
 	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
 	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
 	// is each repository the collection read nothing of, Unread each other input it could not
@@ -374,11 +389,18 @@ type collection struct {
 	collectors []string
 
 	// keptIssues holds first-read detail links, including those changed after the events'
-	// cutoff. finished names the complete input set a finished directory already holds.
+	// cutoff. finished names the complete input set a finished directory already holds, and
+	// finishedSHA256 is the sha256 of its raw.json as read, which a native-evidence migration
+	// binds (readFinished).
 	keptIssues     map[string]issueRead
 	discovered     *issueDiscovery
 	closedDispatch *dispatchClosure
 	finished       *raw.RawManifest
+	finishedSHA256 string
+	// native is the native-evidence migration whose preflight held before the first write
+	// (prepareNativeMigration), and what the refresh writes from it; nil for any other
+	// collection.
+	native *nativeMigration
 
 	// listing, where set, is the merges the git phase would make, which GitWants names: with it
 	// the phase makes no merge at all and reads each as clean, so it runs on as it will once
@@ -482,8 +504,9 @@ func (c *collection) read(ctx context.Context) error {
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
 // collection writes, the merges a git phase has left asked for with no raw directory to count
 // them of, the merges a git phase makes given as none of all, none and a whole number of at
-// least one, a refresh of the gathered logs that resumes no output directory, and an output
-// directory that holds files already, which only a resume carries on (readEarlier).
+// least one, a refresh of the gathered logs that resumes no output directory, a native-evidence
+// manifest given to a collection that is no such refresh, and an output directory that holds
+// files already, which only a resume carries on (readEarlier).
 func (cfg Config) check() error {
 	_, capped := mergeCapOf(cfg.Merges)
 	switch {
@@ -516,6 +539,10 @@ func (cfg Config) check() error {
 	case cfg.RefreshLogs && (!cfg.Resume || cfg.Out == ""):
 		return errors.New("collect: --refresh-logs reads the gathered logs of the collection --out holds again, and " +
 			"so carries that collection on: give it --resume and that --out")
+	case cfg.NativeEvidenceManifest != "" && (!cfg.Resume || !cfg.RefreshLogs || cfg.Out == ""):
+		return errors.New("collect: --native-evidence-manifest restores native lines into the log of the finished " +
+			"collection --out holds, beside the pod lines a refresh of its gathered logs corrects: give it --resume, " +
+			"--refresh-logs and that --out")
 	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone && !capped:
 		return fmt.Errorf("collect: the merges the git phase makes are given as %q; name %q, which makes each "+
 			"merge it has to make, %q, which makes none and names each one it leaves, or a whole number of at "+
@@ -804,6 +831,10 @@ func (c *collection) collected() Collected {
 	counted.Unread = c.unreadInputs()
 	counted.Files = maps.Clone(c.files)
 	counted.PeakMemory = c.guard.mostMemory()
+	if c.native != nil {
+		report := c.native.report
+		counted.NativeMigration = &report
+	}
 	for _, repo := range c.repos {
 		counted.Repositories = append(counted.Repositories, repo.name)
 		counted.PullRequests += len(repo.numbers)

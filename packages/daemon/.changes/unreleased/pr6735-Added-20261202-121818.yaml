@@ -195,6 +195,19 @@ body: |-
     For a finished legacy directory, both a plain resume and a log refresh remain offline for
     Dispatch and report unavailable issue and missing-issue totals on standard output, with known
     missing ancestors listed separately.
+    With `--native-evidence-manifest <file>` beside `--resume --refresh-logs`, a refresh of a
+    finished collection also restores the original lines of the two queued-decision messages,
+    `admission hand-over` and `admission orphan` that an earlier parser omitted, under the
+    refresh's byte, reach, order and copy rules, and still refuses every other added work line.
+    The caller's manifest binds the saved `raw.json` digest, the window, the ordered sha256
+    inventory of every gathered log, launcher file and log manifest, each restored line and each
+    admission before the reach with their class counts, and the discovery closure of the issues the
+    restored lines newly name, which the saved first-read records and events, or for a finished
+    legacy directory its events alone, must prove. Any mismatch refuses before the first write and
+    sends no request, so a second migration under the same manifest is refused by its changed
+    base. Admissions before the reach stay in the carried files. Each change of
+    `carried/phases.jsonl`, and each phase candidate the carry rejects, is reported with the
+    source line or saved Dispatch event that fenced it.
     Architect turns no longer manufacture admitted work, a slot or workflow flight. Native
     queued-decision observations retain their issue/root identities and distinguish positive
     pre-workflow activity from unestablished start or lifecycle history. Existing earlier and

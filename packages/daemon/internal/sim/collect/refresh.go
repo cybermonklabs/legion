@@ -35,13 +35,40 @@ type loggedLine struct {
 	given bool
 }
 
-// gatheredPod is a line of a pod's start, teardown or absence that the files given to a refresh
-// hold and its log does not: its moment, its bytes as the file it came from holds them, and the
-// line it reads as.
-type gatheredPod struct {
-	at   time.Time
-	raw  json.RawMessage
-	line raw.LogLine
+// gatheredLine is a line the files given to a refresh hold and its log does not, which the
+// refresh takes into the log: a pod's start, teardown or absence, or, under a native-evidence
+// migration (Config.NativeEvidenceManifest), one of the four native messages the earlier
+// parser omitted (native, nativeClass). It holds the line's moment, its bytes as the file it
+// came from holds them, the line it reads as, and its identity (lineIdentity).
+type gatheredLine struct {
+	at       time.Time
+	raw      json.RawMessage
+	line     raw.LogLine
+	identity [sha256.Size]byte
+	native   bool
+}
+
+// refreshRead is what a refresh reads of the files it is given before it holds them to the log:
+// the manifests' digests, each line of the log with whether a file given holds it, each line the
+// files hold that the log does not and the refresh takes in (added), each other such line, which
+// it refuses (extra), and the launcher's lines.
+type refreshRead struct {
+	digests  gatheredDigests
+	logged   []loggedLine
+	added    []gatheredLine
+	extra    namedLines
+	launcher []json.RawMessage
+}
+
+// refreshWrite is what a refresh writes once the files given hold: the daemon's log, how many of
+// its lines are pod lines it took in (pods) and native lines a migration restored (natives), how
+// many pod lines it took out, and the launcher's lines, with the manifests' digests the
+// provider's record is held to.
+type refreshWrite struct {
+	digests                gatheredDigests
+	content                []json.RawMessage
+	pods, natives, removed int
+	launcher               []json.RawMessage
 }
 
 // namedLinesShown is how many lines of one kind a refusal of a refresh names; it counts the
@@ -52,6 +79,20 @@ const namedLinesShown = 3
 // what it leaves to the separate carried files.
 const refreshCorrects = "collect: --refresh-logs corrects pod starts and ends alone within the log reach. " +
 	"Pre-reach gates, slots and generation-fenced physical phases are carried separately; git wants are collected again."
+
+// nativeRestores opens each such refusal under a native-evidence migration: what it restores
+// beside a refresh's pod lines, and what it leaves to the carried files.
+const nativeRestores = "collect: --native-evidence-manifest restores within the log reach only the original lines of " +
+	"the two queued-decision messages, `admission hand-over` and `admission orphan`, beside the pod starts and ends " +
+	"--refresh-logs corrects. Admissions before the reach stay in the carried files; git wants are collected again."
+
+// refreshOpener is what opens each refusal of the lines this refresh is given.
+func (c *collection) refreshOpener() string {
+	if c.cfg.NativeEvidenceManifest != "" {
+		return nativeRestores
+	}
+	return refreshCorrects
+}
 
 // namedLines is how many lines of one kind a refresh refuses, and the first of them, named.
 type namedLines struct {
@@ -79,58 +120,42 @@ func (n namedLines) String() string {
 
 // refreshLogs is readLogs of a refresh of the gathered logs (Config.RefreshLogs). It reads the
 // daemon's and the launcher's lines again from the files given now, each file held to the
-// manifests given now, and holds the daemon's lines to the log the directory holds
-// (refreshedLog). Then it writes that log with the lines of a pod's start, teardown or absence the
-// files give in place of its own, the launcher's lines the files give, and the marker, which names
-// the files given now. It writes none of them before every file of the daemon's and the launcher's
-// lines given is read whole and its lines are held to the log, so a refresh it refuses for those
-// lines leaves the log and the marker as they were. The provider's record is read after them, as
-// any resume reads it.
+// manifests given now (gatherRefresh), and holds the daemon's lines to the log the directory
+// holds (refreshedLog). Then it writes that log with the lines of a pod's start, teardown or
+// absence the files give in place of its own, the launcher's lines the files give, and the
+// marker, which names the files given now. It writes none of them before every file of the
+// daemon's and the launcher's lines given is read whole and its lines are held to the log, so a
+// refresh it refuses for those lines leaves the log and the marker as they were. The provider's
+// record is read after them, as any resume reads it.
+//
+// A native-evidence migration (Config.NativeEvidenceManifest) read and held those files in its
+// preflight, before the collection's first write (prepareNativeMigration), and the log it
+// writes holds the native lines it restores too: it reads no file of them a second time.
 func (c *collection) refreshLogs() error {
-	digests, err := readManifests(c.cfg.Manifests)
-	if err != nil {
-		return err
-	}
-	held, _, err := c.held(raw.RawLogFile)
-	if err != nil {
-		return err
-	}
-	logged, index, err := c.readLogged(held)
-	if err != nil {
-		return err
-	}
-	var added []gatheredPod
-	var extra namedLines
-	err = c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte) {
-		switch at, there := index[identity]; {
-		case there:
-			logged[at].given = true
-		case podLine(parsed):
-			added = append(added, gatheredPod{at: parsed.Head().Time, raw: bytes.Clone(line), line: parsed})
-		default:
-			extra.add(parsed)
+	var write refreshWrite
+	if c.native != nil {
+		// Taken once: the log and the launcher's lines are held no longer than this write.
+		write, c.native.refresh = c.native.refresh, refreshWrite{}
+	} else {
+		digests, err := readManifests(c.cfg.Manifests, nil)
+		if err != nil {
+			return err
 		}
-	})
-	if err != nil {
-		return err
-	}
-	var launcher []json.RawMessage
-	if len(c.cfg.LauncherLogs) > 0 {
-		if launcher, err = c.gatherLauncherLines(digests); err != nil {
+		read, err := c.gatherRefresh(digests, nil, nil)
+		if err != nil {
+			return err
+		}
+		if write, err = c.refreshedLog(read); err != nil {
 			return err
 		}
 	}
-	content, removed, err := c.refreshedLog(logged, added, extra)
-	if err != nil {
-		return err
-	}
-	c.counts.LogLines = len(content)
-	if err := c.putLines(raw.RawLogFile, content, true); err != nil {
+	c.counts.LogLines = len(write.content)
+	if err := c.putLines(raw.RawLogFile, write.content, true); err != nil {
 		return err
 	}
 	if len(c.cfg.LauncherLogs) > 0 {
-		c.counts.LauncherLines = len(launcher)
-		if err := c.putLines(raw.RawLauncherFile, launcher, true); err != nil {
+		c.counts.LauncherLines = len(write.launcher)
+		if err := c.putLines(raw.RawLauncherFile, write.launcher, true); err != nil {
 			return err
 		}
 	}
@@ -139,8 +164,56 @@ func (c *collection) refreshLogs() error {
 	}
 	fmt.Fprintf(c.stderr(), "collect: the refresh took %d lines of an issue pod's start, teardown or absence into "+
 		"%s and %d out of it, kept its other %d lines as they stood, and wrote %s naming the files given now\n",
-		len(added), raw.RawLogFile, removed, len(content)-len(added), collectMarkerFile)
-	return c.readProvider(digests)
+		write.pods, raw.RawLogFile, write.removed, len(write.content)-write.pods-write.natives, collectMarkerFile)
+	if c.native != nil {
+		c.native.tellRestored(c.stderr())
+	}
+	return c.readProvider(write.digests)
+}
+
+// gatherRefresh reads what a refresh holds to the log the directory holds: that log, each of the
+// daemon's lines the files given hold in the inputs' reach, each sorted as the log holds it, a
+// line it takes in or a line it refuses (refreshRead), and the launcher's lines the files give.
+// Under a native-evidence migration a line of the four native messages the earlier parser
+// omitted (nativeClass) is taken in beside the pod lines; every other line the log lacks is
+// refused, as by any refresh. daemon and launcher, where set, take what the migration's
+// preflight binds of the files as the one pass over each reads it (sourceAudit).
+func (c *collection) gatherRefresh(digests gatheredDigests, daemon, launcher *sourceAudit) (refreshRead, error) {
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	restores := c.cfg.NativeEvidenceManifest != ""
+	held, _, err := c.held(raw.RawLogFile)
+	if err != nil {
+		return refreshRead{}, err
+	}
+	logged, index, err := c.readLogged(held)
+	if err != nil {
+		return refreshRead{}, err
+	}
+	read := refreshRead{digests: digests}
+	err = c.eachDaemonLine(digests, func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte) {
+		switch at, there := index[identity]; {
+		case there:
+			logged[at].given = true
+		case podLine(parsed):
+			read.added = append(read.added, gatheredLine{at: parsed.Head().Time, raw: bytes.Clone(line), line: parsed,
+				identity: identity})
+		case restores && nativeClass(parsed) != "":
+			read.added = append(read.added, gatheredLine{at: parsed.Head().Time, raw: bytes.Clone(line), line: parsed,
+				identity: identity, native: true})
+		default:
+			read.extra.add(parsed)
+		}
+	}, daemon)
+	if err != nil {
+		return refreshRead{}, err
+	}
+	read.logged = logged
+	if len(c.cfg.LauncherLogs) > 0 {
+		if read.launcher, err = c.gatherLauncherLines(digests, launcher); err != nil {
+			return refreshRead{}, err
+		}
+	}
+	return read, nil
 }
 
 // readLogged is each line of the daemon's log a refresh holds the files it is given to, in the
@@ -183,24 +256,26 @@ func (c *collection) readLogged(content []byte) ([]loggedLine, map[[sha256.Size]
 	return logged, index, nil
 }
 
-// refreshedLog is the daemon's log a refresh writes, and how many lines of the log it took out:
-// every line of the log where it stands and as its bytes stand, but a line of a pod's start,
-// teardown or absence that no file given holds; and each such line the files hold that the log
-// does not (added), after the log's lines of its own moment and before those after it. A line is
-// one line by its identity, so a copy of it in another file, or with its members in another order,
-// is that line.
+// refreshedLog is what a refresh writes of what it read (refreshWrite): every line of the log where
+// it stands and as its bytes stand, but a line of a pod's start, teardown or absence that no file
+// given holds; and each line the files hold that the log does not and the refresh takes in
+// (added), after the log's lines of its own moment and before those after it, those of one
+// moment in the order the files give them. A line is one line by its identity, so a copy of it in
+// another file, or with its members in another order, is that line, and its first copy is the one
+// the log holds.
 //
 // It refuses files whose other lines are not the log's: a line of the log they lack, but a line
 // the reader reads nothing of, which no file gives, and a line they hold that the log does not
 // (extra). Those lines are the window's work and what the collection read Dispatch, GitHub and
 // git by. It refuses as well pod lines that name an issue no other line names, or that leave
 // unnamed an issue the log names: the collection read the events of each issue its lines name,
-// and a refresh reads no issue again. It keeps what the refreshed log names (lineFacts).
-func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extra namedLines) (
-	[]json.RawMessage, int, error,
-) {
+// and a refresh reads no issue again. The issues the native lines a migration restores name are
+// other lines' issues here; its preflight proves the saved closure of each of them that the
+// collection's first read did not name (proveClosure). It keeps what the refreshed log names
+// (lineFacts).
+func (c *collection) refreshedLog(read refreshRead) (refreshWrite, error) {
 	var lacking namedLines
-	for _, line := range logged {
+	for _, line := range read.logged {
 		if !line.read || line.pod != nil || line.given {
 			continue
 		}
@@ -211,25 +286,35 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 		// The line parsed as it was read (readLogged), so it parses as the same line again.
 		parsed, err := raw.ParseLogLine(line.raw)
 		if err != nil {
-			return nil, 0, fmt.Errorf("collect: %s of the collection before this one: %w", raw.RawLogFile, err)
+			return refreshWrite{}, fmt.Errorf("collect: %s of the collection before this one: %w", raw.RawLogFile, err)
 		}
 		lacking.add(parsed)
 	}
-	if lacking.count > 0 || extra.count > 0 {
+	if lacking.count > 0 || read.extra.count > 0 {
 		var differ []string
 		if lacking.count > 0 {
 			differ = append(differ, fmt.Sprintf("it holds lines no file given holds, %d in all (%s)", lacking.count, lacking))
 		}
-		if extra.count > 0 {
-			differ = append(differ, fmt.Sprintf("the files give lines it does not hold, %d in all (%s)", extra.count, extra))
+		if read.extra.count > 0 {
+			differ = append(differ, fmt.Sprintf("the files give lines it does not hold, %d in all (%s)", read.extra.count,
+				read.extra))
 		}
-		return nil, 0, fmt.Errorf("%s The other lines given differ from %s in %s: %s. Those lines determine the "+
+		return refreshWrite{}, fmt.Errorf("%s The other lines given differ from %s in %s: %s. Those lines determine the "+
 			"window's work and its Dispatch, GitHub and git reads, %s",
-			refreshCorrects, raw.RawLogFile, c.out, strings.Join(differ, "; and "), c.refreshRefused())
+			c.refreshOpener(), raw.RawLogFile, c.out, strings.Join(differ, "; and "), c.refreshRefused())
 	}
 
+	write := refreshWrite{digests: read.digests, launcher: read.launcher}
+	for _, line := range read.added {
+		if line.native {
+			write.natives++
+			c.lines.keep(line.line)
+		} else {
+			write.pods++
+		}
+	}
 	before, after := maps.Clone(c.lines.issues), maps.Clone(c.lines.issues)
-	for _, line := range logged {
+	for _, line := range read.logged {
 		if line.pod == nil {
 			continue
 		}
@@ -238,8 +323,10 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 			nameIssues(after, line.pod)
 		}
 	}
-	for _, line := range added {
-		nameIssues(after, line.line)
+	for _, line := range read.added {
+		if !line.native {
+			nameIssues(after, line.line)
+		}
 	}
 	if gained, lost := keysOutside(after, before), keysOutside(before, after); len(gained)+len(lost) > 0 {
 		var differ []string
@@ -251,30 +338,32 @@ func (c *collection) refreshedLog(logged []loggedLine, added []gatheredPod, extr
 			differ = append(differ, fmt.Sprintf("they name no more %s, which a line of %s names",
 				strings.Join(lost, ", "), raw.RawLogFile))
 		}
-		return nil, 0, fmt.Errorf("%s Pod lines may not change the issues named by the log: %s. The collection read "+
+		return refreshWrite{}, fmt.Errorf("%s Pod lines may not change the issues named by the log: %s. The collection read "+
 			"each named issue's events, and a refresh reads no issue again, %s",
-			refreshCorrects, strings.Join(differ, "; and "), c.refreshRefused())
+			c.refreshOpener(), strings.Join(differ, "; and "), c.refreshRefused())
 	}
-	// The pod lines name issues alone, and the refreshed log names the issues the log named.
+	// The pod lines name issues alone, and the refreshed log names the issues the log and the
+	// native lines a migration restores named.
 	c.lines.issues = after
 
-	slices.SortStableFunc(added, func(a, b gatheredPod) int { return a.at.Compare(b.at) })
-	content := make([]json.RawMessage, 0, len(logged)+len(added))
-	next, removed := 0, 0
-	for _, line := range logged {
+	added := read.added
+	slices.SortStableFunc(added, func(a, b gatheredLine) int { return a.at.Compare(b.at) })
+	write.content = make([]json.RawMessage, 0, len(read.logged)+len(added))
+	next := 0
+	for _, line := range read.logged {
 		for ; next < len(added) && added[next].at.Before(line.at); next++ {
-			content = append(content, added[next].raw)
+			write.content = append(write.content, added[next].raw)
 		}
 		if line.pod != nil && !line.given {
-			removed++
+			write.removed++
 			continue
 		}
-		content = append(content, line.raw)
+		write.content = append(write.content, line.raw)
 	}
 	for _, line := range added[next:] {
-		content = append(content, line.raw)
+		write.content = append(write.content, line.raw)
 	}
-	return content, removed, nil
+	return write, nil
 }
 
 // refreshRefused ends each refusal of the lines a refresh is given: the directory stands as it

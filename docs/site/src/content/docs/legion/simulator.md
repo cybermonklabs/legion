@@ -493,6 +493,7 @@ Without those lines, the reader can charge a dead pod until a later launch or th
 Gather the missing pod lines, earlier gate history, earlier slot grants and releases, physical phase changes and their lifecycle fences, then resume with `--refresh-logs` beside `--resume`.
 Include the leaves, lingers, readmissions and hold releases that can invalidate an older phase, as well as the physical observations themselves.
 Keep the original in-reach work lines: ordinary refresh corrects pod lines, not arbitrary work lines.
+The lines of four native messages an earlier parser omitted are restored only under a manifest that binds them, as "Restore the native lines an earlier parser omitted" below says; a refresh without one refuses them as it refuses any other work line `log.jsonl` lacks.
 
 ```sh
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
@@ -533,6 +534,100 @@ Changes to physical phase carry can change the reads built at those ends and the
 A refresh needs the directory's `collect.json`, a whole `log.jsonl`, and a completed Dispatch input set, recorded either in `raw.json` or in the completion record of `collect-issues.jsonl` if the collection stopped later in GitHub or git.
 Every recorded Dispatch input must still be whole: a refresh sends no issue, listing or event request, even for an issue whose first read was missing or kept no events.
 It writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
+
+#### Restore the native lines an earlier parser omitted
+
+An earlier parser read nothing of four native messages, so a collection whose gathered lines it read lacks their lines:
+`workflow: a person's decision on a tree waiting for its slot is kept for its architect's start`, `workflow: a session's decision on a tree waiting for its slot is not kept`, `admission hand-over` and `admission orphan`.
+`--native-evidence-manifest <file>` beside `--resume --refresh-logs` restores them to a finished collection, and no other line:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'restore the native lines of a recorded window' collect \
+  --resume --refresh-logs --native-evidence-manifest native-manifest.json --out raw/w1 \
+  ... every --log, --launcher-log and --log-manifest the manifest binds, and every other flag of the run, unchanged ...
+```
+
+Within the reach, each line of those four messages that the files give and `log.jsonl` lacks joins the log as a refresh's pod line does: as its first copy's bytes stand, at its moment, after the log's lines of that moment, and in the order the files give lines of one moment.
+Every other line is held to the log as any refresh holds it, so a line of other work, or a line of the log the files lack or give otherwise, is refused.
+The admissions before the reach stay out of the log: physical phase carry reads each as a tree exit, and `carried/phases.jsonl` is recomputed under the rules of step 1.
+The migration tells on standard error, and `collect` prints on standard output, the lines it restored and the admissions before the reach by message, the newly named issues and their closure, and each change of `carried/phases.jsonl`.
+It also names each phase candidate the carry rejects, whether or not `carried/phases.jsonl` held it before, with what fenced it: the exact line and the sha256 of its source, or the saved Dispatch event and the sha256 of its events file.
+
+The manifest is a JSON object the operator writes from an audit of the window's files.
+The collector checks it field by field and embeds none of its values:
+
+```json
+{
+  "discoveryMode": "first_read_journal",
+  "savedRawSHA256": "<sha256 of raw/w1/raw.json>",
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T13:00:00Z",
+  "before": "1h0m0s",
+  "after": "30m0s",
+  "sourceManifests": [{"path": "/gathered/logs/manifest.sha256", "sha256": "<sha256>"}],
+  "daemonSources": [{"path": "/gathered/logs/daemon.jsonl", "sha256": "<sha256>"}],
+  "launcherSources": [{"path": "/gathered/launcher/launcher.jsonl", "sha256": "<sha256>"}],
+  "added": {
+    "counts": {
+      "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start": 1,
+      "workflow: a session's decision on a tree waiting for its slot is not kept": 0,
+      "admission hand-over": 0,
+      "admission orphan": 0,
+      "total": 1
+    },
+    "lines": [{
+      "class": "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start",
+      "identity": "<sha256>",
+      "payloadSHA256": "<sha256>"
+    }]
+  },
+  "preReachAdmissions": {
+    "counts": {"admission hand-over": 0, "admission orphan": 1, "total": 1},
+    "lines": [{"class": "admission orphan", "identity": "<sha256>", "payloadSHA256": "<sha256>", "sourceSHA256": "<sha256>"}]
+  },
+  "discoveryClosure": {
+    "named": ["ACME-5"],
+    "covered": [
+      {"key": "ACME-5", "events": 0},
+      {"key": "ACME-6", "events": 2, "eventsSHA256": "<sha256>"},
+      {"key": "ACME-7", "missing": true, "events": 0}
+    ]
+  }
+}
+```
+
+- `discoveryMode` is `first_read_journal` for a directory that holds `collect-issues.jsonl`, and `legacy_finished_event_closure` for a finished directory of an older collector that holds neither that file nor a part of it.
+  A mode that is not the directory's is refused, either way.
+
+- `savedRawSHA256` is the sha256 of the directory's `raw.json`, which must be there: the migration carries on a finished collection alone.
+  A migration writes `raw.json` again, so a second one under the same manifest is refused before it writes or adds anything.
+
+- `project`, `from`, `to`, `before` and `after` are the window's.
+
+- `sourceManifests`, `daemonSources` and `launcherSources` list every `--log-manifest` file, every file `--log` names and every file `--launcher-log` names, in the order the collection reads them, each by its cleaned absolute path with the sha256 of its whole bytes.
+  A file missing, not given, not listed, in another place of the order or of other bytes is refused.
+
+- `added` lists each line the migration restores within the reach, and `preReachAdmissions` each admission line before the reach, once by its identity, the sha256 of the line's members in one order, its first copy standing for the others.
+  Each gives its message, the sha256 of its payload's bytes and, before the reach, the sha256 of the file its first copy came from.
+  `counts` names every message, a zero included, and `total`.
+
+- `discoveryClosure.named` lists each issue the restored lines name that the collection's first read did not, or in the legacy mode each issue they name, and `covered` each issue of their closure with its saved outcome: `missing`, no events, or its count of saved events with the sha256 of their file.
+
+The closure is the walk a fresh collection makes of the named issues: each of them, its blockers and children one hop away, and the parent chain of each of those up to 32 levels.
+The migration walks it in the saved directory alone and sends no request.
+With `collect-issues.jsonl`, an issue's links come from its first-read record, its `parent` and `blocked_by`, and from its saved events, `payload.child_key` among them, as a resume derives them.
+Each covered issue needs its first-read record: a recorded missing outcome stands as it was read, and so does a first read that kept no events, whose recorded links the walk follows.
+An issue with events needs its `events/<KEY>.jsonl`, whose bytes match the sha256 in `raw.json` and end at a line's end, each line an event of the issue in rising seq before the inputs' end, as many as its record counts.
+In the legacy mode the links come from the saved events alone: each covered issue needs such an events file, and an ancestor alone may instead stand in `raw.json`'s `missingAncestors`.
+A legacy directory never recorded detail links newer than the events' cutoff, or the other issues Dispatch did not have or that kept no events: the migration invents none of them and claims no equality with a fresh collection.
+
+Every check runs before the collection's first write and before any request.
+A refusal names what differs and leaves `log.jsonl`, `collect.json`, `raw.json`, the carried files, each part file, `collect-issues.jsonl` and `collect-walk.jsonl` as they were.
+The files given are read once, and the refresh writes what that read held.
+Every answer of Dispatch and GitHub and every git verdict the directory holds stays as it was.
+The restored lines and the recomputed carry can move stretch ends, so run `collect git-wants --raw raw/w1` after the migration and resume for any new wants, as after a refresh.
+An ordinary `--resume`, given the files the migration was given, carries the migrated directory on.
 
 ### 7. Build the window file
 

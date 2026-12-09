@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +21,12 @@ import (
 // the raw directory records beside its inputs. Both commands take the same flags, since
 // git-wants reads the same window to say what the clones given do not answer; both take
 // --merges besides, which merges the git phase makes and git-wants names; collect takes
-// --resume, which carries on the raw directory it writes, and --refresh-logs, which has that
-// resume read the gathered logs again for the lines of a pod's start, teardown or absence; and
-// git-wants takes --raw, the raw directory it reads and never writes, and --merges-left, what the
-// git phase of that directory has left to merge.
+// --resume, which carries on the raw directory it writes, --refresh-logs, which has that
+// resume read the gathered logs again for the lines of a pod's start, teardown or absence, and
+// --native-evidence-manifest, which has that refresh restore the four native messages an
+// earlier parser omitted under the manifest that binds them; and git-wants takes --raw, the raw
+// directory it reads and never writes, and --merges-left, what the git phase of that directory
+// has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -54,12 +58,13 @@ type collectFlags struct {
 	parts           []string
 	collector       string
 
-	out         string
-	resume      bool
-	refreshLogs bool
-	merges      string
-	raw         string
-	mergesLeft  bool
+	out            string
+	resume         bool
+	refreshLogs    bool
+	nativeManifest string
+	merges         string
+	raw            string
+	mergesLeft     bool
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -121,8 +126,8 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs, Merges: f.merges, Raw: f.raw,
-		MergesLeft: f.mergesLeft,
+		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs,
+		NativeEvidenceManifest: f.nativeManifest, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -307,8 +312,20 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
 			"Also recompute outstanding pre-reach slot grants and generation-fenced physical phases with their lifecycle fences, "+
 			"and carry earlier gate registrations and changes in separate files. "+
-			"Physical phase carry can change stretch ends and git wants. "+
-			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
+			"Physical phase carry can change stretch ends, so the git phase collects its wants again. "+
+			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts. "+
+			"A refresh replaces no other work line: only --native-evidence-manifest adds lines beside the pod lines")
+	cmd.Flags().StringVar(&flags.nativeManifest, "native-evidence-manifest", "",
+		"with --resume and --refresh-logs, the file of a native-evidence migration's manifest: within the log reach, "+
+			"also restore the original lines of the two queued-decision messages, \"admission hand-over\" and "+
+			"\"admission orphan\", which an earlier parser omitted, keeping their bytes and the refresh's reach, order "+
+			"and copy rules; refuse every other line as a refresh does. Admission lines before the reach stay in the "+
+			"carried files, and each change of carried/phases.jsonl is told with what fenced it. Before any write and any "+
+			"request, the manifest must bind the finished directory's raw.json sha256, its discovery mode, the window, "+
+			"every --log-manifest, --log and --launcher-log file in order with its sha256, each restored line and each "+
+			"admission before the reach with its class counts, and the discovery closure of the issues the restored "+
+			"lines name, which the saved directory alone must prove; a refusal leaves every file as it was and sends no "+
+			"request. The simulator's page gives the manifest's fields")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+
@@ -391,6 +408,41 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 		fmt.Fprintf(stdout, "ancestors Dispatch does not have: %s\n", strings.Join(collected.MissingAncestors, ", "))
 	}
 	fmt.Fprintf(stdout, "repositories: %s\n", strings.Join(collected.Repositories, ", "))
+	if migration := collected.NativeMigration; migration != nil {
+		fmt.Fprintf(stdout, "native evidence restored (%s): %d lines; admissions before the reach, kept in the carried "+
+			"files: %d\n", migration.Mode, migration.Added["total"], migration.PreReach["total"])
+		for _, class := range slices.Sorted(maps.Keys(migration.Added)) {
+			if class != "total" {
+				fmt.Fprintf(stdout, "  restored %q: %d\n", class, migration.Added[class])
+			}
+		}
+		for _, class := range slices.Sorted(maps.Keys(migration.PreReach)) {
+			if class != "total" {
+				fmt.Fprintf(stdout, "  before the reach %q: %d\n", class, migration.PreReach[class])
+			}
+		}
+		fmt.Fprintf(stdout, "discovery closure: %d newly named issues (%s) over %d saved issues\n",
+			len(migration.Named), strings.Join(migration.Named, ", "), len(migration.Covered))
+		for _, change := range migration.Phases {
+			switch {
+			case change.After == nil:
+				fmt.Fprintf(stdout, "carried phase of %s dropped: %s, %s\n", change.Issue, change.Before, change.Why)
+			case change.Before == nil:
+				fmt.Fprintf(stdout, "carried phase of %s added: %s\n", change.Issue, change.After)
+			default:
+				fmt.Fprintf(stdout, "carried phase of %s replaced: %s in place of %s\n", change.Issue, change.After,
+					change.Before)
+			}
+		}
+		for _, rejected := range migration.RejectedPhases {
+			if rejected.Candidate == nil {
+				fmt.Fprintf(stdout, "no carried phase of %s: %s\n", rejected.Issue, rejected.Why)
+			} else {
+				fmt.Fprintf(stdout, "carried phase candidate of %s rejected: %s, %s\n", rejected.Issue,
+					rejected.Candidate, rejected.Why)
+			}
+		}
+	}
 	fmt.Fprintf(stdout, "pull requests: %d; heads: %d; verdicts: %d, of which conflicts: %d\n",
 		collected.PullRequests, collected.Heads, collected.Verdicts, collected.Conflicts)
 	fmt.Fprintf(stdout, "pairs merged: %d, of which conflicts: %d\n", collected.Pairs, collected.PairConflicts)
