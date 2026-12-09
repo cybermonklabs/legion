@@ -7,5 +7,4 @@ gh api 'repos/cybermonklabs/legion/actions/runs/47573041552/artifacts?per_page=1
 gh api repos/cybermonklabs/legion/actions/runs/47579031385 > run-merge-group.json
 gh api repos/cybermonklabs/legion/actions/runs/47447270607 > run-schedule.json
 gh api repos/cybermonklabs/legion/actions/runs/47569279272 > run-dispatch.json
-gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?status=cancelled&per_page=5' > workflow-runs-cancelled.json
 gh api repos/cybermonklabs/legion/compare/refs/heads/main...9d1aabcf25c5a5a043e67941ccbccdbbfd6d53fb | jq -c 'del(.base_commit, .merge_base_commit, .commits, .files)' > compare-main-behind.json

@@ -4,17 +4,13 @@
 // thousands of lines would answer a check about a paragraph that says the opposite.
 //
 // A doc test reads no guide. It reads its package's extract, a copy of the regions it checks in
-// the guide's own bytes, committed in the test's own directory, and internal/textcheck holds each
-// region of that copy to the guide's lines between the same two markers. A test that read the
-// guide would need the guide in its Bazel target's data, so a documentation-only edit would rerun
-// every test of that target, and a read of the guide outside that data fails in the sandbox.
+// the guide's own bytes, committed in the test's own directory. Keep the extract in step with the
+// guide. A test that read the guide would need it in its Bazel target's data, so a documentation-
+// only edit would rerun every test of that target, and a read outside that data fails in the sandbox.
 //
 // Region finds the region an extract names by its two markers and fails by naming what it cannot
-// place; ExtractRegions reads an extract into all its regions, which Region and
-// internal/textcheck's comparison with the guide both read it by; FlattenKeepingLines and
-// MarkedRun find the run of a document's lines two markers bound, which Region and that
-// comparison's search of the guide both bound a region by; RequireDocFacts holds a region, or one
-// bullet of it, to its facts; RegionBullets and BulletNaming read a region that is a list as the
+// place. FlattenKeepingLines records the source lines of flattened prose. RequireDocFacts holds a
+// region, or one bullet of it, to its facts; RegionBullets and BulletNaming read a region as the
 // list it is, so each fact is held to the bullet that carries it. Which facts a region must state
 // stays each test's own, and so does a list whose shape is its own, such as the reclaim
 // paragraph's two lists under their headings.
@@ -39,8 +35,7 @@ type Fact struct {
 // The two lines that open a region of an extract. regionFrom and the region's start marker make
 // the first, regionTo and its end marker the line under it, and every line under those two, to
 // the next regionFrom line, is the region in the guide's own bytes; above the first region an
-// extract carries its `#` header. internal/textcheck reads the extracts through ExtractRegions
-// too, and finds the guide's lines by the markers they name.
+// extract carries its `#` header.
 const (
 	regionFrom = "from: "
 	regionTo   = "to: "
@@ -54,10 +49,9 @@ const (
 // It fails by name rather than skipping or passing. An extract that cannot be read, a region it
 // does not name by both markers, or a marker that region does not carry, is a region that was
 // moved or reworded, and a check that cannot find what it bounds is a check that stopped
-// checking, which reads exactly like a pass. The region is named by the test's own two markers
-// because internal/textcheck finds the guide's lines by them: a marker changed in the test alone
-// would otherwise hold the facts to one bound and the guide to another. A start marker found
-// twice in the region fails as well, since the check would read whichever comes first.
+// checking, which reads exactly like a pass. Keep the test's two markers and the extract's
+// markers in step with the guide. A start marker found twice in the region fails as well,
+// since the check would read whichever comes first.
 //
 // The markers are prose and may straddle line ends, so they are found in a flattened copy and
 // carried back to the lines they cover, which is what a list read as a list needs
@@ -77,43 +71,34 @@ func Region(t testing.TB, extract, what, start, end string) ([]string, string) {
 func regionOfExtract(t testing.TB, extract, text, what, start, end string) ([]string, string) {
 	t.Helper()
 	var named []string
-	for _, r := range ExtractRegions(t, extract, text) {
+	for _, r := range extractRegions(t, extract, text) {
 		if r.Start == start && r.End == end {
 			named = append(named, strings.Join(r.Lines, "\n"))
 		}
 	}
 	if len(named) != 1 {
 		t.Fatalf("%s has %d regions from %q to %q, want exactly 1, so %s cannot be read: the extract names "+
-			"each region by the two markers its test bounds it by, and internal/textcheck holds the guide's "+
-			"lines between those markers to it, so change a marker in the test, the extract and the guide "+
-			"together", extract, len(named), start, end, what)
+			"each region by the two markers its test bounds it by, so change a marker in the test, "+
+			"the extract and the guide together", extract, len(named), start, end, what)
 	}
 	return region(t, extract, named[0], what, start, end)
 }
 
-// ExtractRegion is one region of an extract: the two markers its opening lines name, and the
+// extractRegion is one region of an extract: the two markers its opening lines name, and the
 // guide's lines under them.
-type ExtractRegion struct {
+type extractRegion struct {
 	Start, End string
 	Lines      []string
 }
 
-// ExtractRegions reads text, the content of extract, into its regions. Above the first regionFrom
+// extractRegions reads text, the content of extract, into its regions. Above the first regionFrom
 // line a line is the `#` header or blank; a regionFrom line opens a region, and the line under it
 // must be that region's regionTo line; every other line is the open region's own, and the blank
 // lines that end a region are dropped, since a region ends on the line holding its end marker. An
-// extract whose shape cannot be read that way fails the test by name, as Region does. An extract
-// that holds no region at all is none of those failures, so a caller that reads every region, as
-// internal/textcheck does, fails that itself.
-//
-// Region and internal/textcheck read the extracts by this one parse, and that does not let the
-// two drift together: textcheck holds each region the parse answers to the guide's own lines
-// between the region's markers, found in the guide by a search of its own, so a parse that
-// dropped, added or moved a line would hand it a region the guide does not carry there, and it
-// fails.
-func ExtractRegions(t testing.TB, extract, text string) []ExtractRegion {
+// extract whose shape cannot be read that way fails the test by name, as Region does.
+func extractRegions(t testing.TB, extract, text string) []extractRegion {
 	t.Helper()
-	var regions []ExtractRegion
+	var regions []extractRegion
 	for i, line := range strings.Split(text, "\n") {
 		open := len(regions) - 1
 		switch {
@@ -122,7 +107,7 @@ func ExtractRegions(t testing.TB, extract, text string) []ExtractRegion {
 			if start == "" {
 				t.Fatalf("%s:%d: %q names no start marker, so the region it opens cannot be found", extract, i+1, line)
 			}
-			regions = append(regions, ExtractRegion{Start: start})
+			regions = append(regions, extractRegion{Start: start})
 		case open < 0:
 			if line != "" && !strings.HasPrefix(line, "#") {
 				t.Fatalf("%s:%d: %q stands above the first %q line, where only the `#` header is, so which "+
@@ -158,48 +143,48 @@ func region(t testing.TB, doc, text, what, start, end string) ([]string, string)
 	t.Helper()
 	lines := strings.Split(text, "\n")
 	flat, lineOf := FlattenKeepingLines(lines)
-	first, last, bounded, err := MarkedRun(flat, lineOf, start, end)
+	first, last, bounded, err := markedRun(flat, lineOf, start, end)
 	switch {
-	case errors.Is(err, ErrNoStartMarker):
+	case errors.Is(err, errNoStartMarker):
 		t.Fatalf("%s has no %q, so %s cannot be found: the region was reworded or removed, and this "+
 			"check stops checking the moment it cannot find it", doc, start, what)
-	case errors.Is(err, ErrStartMarkerTwice):
+	case errors.Is(err, errStartMarkerTwice):
 		t.Fatalf("%s has %q more than once, so it no longer says where %s starts: the check would read "+
 			"whichever comes first and cannot tell that it read the wrong one", doc, start, what)
-	case errors.Is(err, ErrNoEndMarker):
+	case errors.Is(err, errNoEndMarker):
 		t.Fatalf("%s has no %q after %q, so the end of %s moved: an unbounded search would pass on a "+
 			"sentence anywhere in the document", doc, end, start, what)
 	}
 	return lines[first : last+1], bounded
 }
 
-// The ways two markers fail to bound a run of a document (MarkedRun). Each caller words the
+// The ways two markers fail to bound a run of a document (markedRun). Each caller words the
 // failure for its own reader, so these name the failure and nothing of what to do about it.
 var (
-	ErrNoStartMarker    = errors.New("the document has no start marker")
-	ErrStartMarkerTwice = errors.New("the document has the start marker more than once")
-	ErrNoEndMarker      = errors.New("the document has no end marker after its start marker")
+	errNoStartMarker    = errors.New("the document has no start marker")
+	errStartMarkerTwice = errors.New("the document has the start marker more than once")
+	errNoEndMarker      = errors.New("the document has no end marker after its start marker")
 )
 
-// MarkedRun is the run of a document's lines that the markers start and end bound, found in flat
+// markedRun is the run of a document's lines that the markers start and end bound, found in flat
 // and lineOf, the document as FlattenKeepingLines answers it: the indexes of the run's first and
 // last lines, from the line the start marker opens on through the line the end marker finishes
 // on, and the flattened text from the start marker's first word through the end marker's last. A
 // start marker the document does not carry, one it carries more than once, and an end marker it
-// does not carry after the start marker answer ErrNoStartMarker, ErrStartMarkerTwice and
-// ErrNoEndMarker, since a run bounded by whichever start comes first, or by no end, would hold a
+// does not carry after the start marker answer errNoStartMarker, errStartMarkerTwice and
+// errNoEndMarker, since a run bounded by whichever start comes first, or by no end, would hold a
 // check to lines nobody chose.
-func MarkedRun(flat string, lineOf []int, start, end string) (first, last int, text string, err error) {
+func markedRun(flat string, lineOf []int, start, end string) (first, last int, text string, err error) {
 	startOffset := strings.Index(flat, start)
 	if startOffset < 0 {
-		return 0, 0, "", ErrNoStartMarker
+		return 0, 0, "", errNoStartMarker
 	}
 	if strings.Contains(flat[startOffset+len(start):], start) {
-		return 0, 0, "", ErrStartMarkerTwice
+		return 0, 0, "", errStartMarkerTwice
 	}
 	endOffset := strings.Index(flat[startOffset:], end)
 	if endOffset < 0 {
-		return 0, 0, "", ErrNoEndMarker
+		return 0, 0, "", errNoEndMarker
 	}
 	lastOffset := startOffset + endOffset + len(end) - 1
 	return lineOf[startOffset], lineOf[lastOffset], flat[startOffset : lastOffset+1], nil

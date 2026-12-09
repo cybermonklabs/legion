@@ -208,12 +208,12 @@ export class PoolError extends CannotRunError {
 }
 
 /** Whether each arm agreed with the person on one case, in one run. */
-export interface ArmOutcome {
+interface ArmOutcome {
   skill: boolean;
   control: boolean;
 }
 
-export interface RunOutcomes {
+interface RunOutcomes {
   directory: string;
   /** One entry per case both arms answered, which a refusal keeps the same across the runs. */
   cases: Map<string, ArmOutcome>;
@@ -223,7 +223,7 @@ export interface RunOutcomes {
   skillSha: string | null;
 }
 
-export interface RunReading {
+interface RunReading {
   directory: string;
   finishedAt: string | null;
   skillSha: string | null;
@@ -288,7 +288,7 @@ export interface Unread {
  * it is printed beside is a measurement to read and a wrong one, so the reading then carries no
  * bounds at all and says why in the words the record prints in their place.
  */
-export type BootstrapReading = BootstrapRead | Unread;
+type BootstrapReading = BootstrapRead | Unread;
 
 /**
  * The t interval where it was read, at the level it was read at: the bounds, the two-sided
@@ -313,9 +313,9 @@ export interface TUnread extends Unread {
   freedom: number;
 }
 
-export type TReading = TRead | TUnread;
+type TReading = TRead | TUnread;
 
-export interface Spread {
+interface Spread {
   lowest: number;
   highest: number;
   range: number;
@@ -323,7 +323,7 @@ export interface Spread {
   deviation: number | null;
 }
 
-export interface Pooling {
+interface Pooling {
   shape: Shape;
   runs: RunReading[];
   cases: PooledCase[];
@@ -364,7 +364,7 @@ export interface BuildReading {
   shift: number;
 }
 
-export interface PooledRecord {
+interface PooledRecord {
   whole: Pooling;
   builds: BuildReading[];
   unrecorded: RunPlace[];
@@ -409,7 +409,7 @@ function outcomesOf(held: Iterable<AnswerRow>): Map<string, Partial<Record<ArmNa
  * the measured model, as every row written before rows recorded the agent's own model is, and
  * pooling it as a non-agreement would print a measured zero for a run that measured nothing.
  */
-export async function readRun(directory: string, shape: Shape): Promise<RunOutcomes> {
+async function readRun(directory: string, shape: Shape): Promise<RunOutcomes> {
   const path = answersPath(directory, shape);
   const rows = await readAnswerRows(path);
   if (rows === null) {
@@ -552,7 +552,7 @@ function atThisCount(resamples: number, size: number, seed: number): string {
  * never does. What comes back for such a level says it was not read, and carries no bound a
  * reader could take for a measurement.
  */
-export function bootstrapIntervals(
+function bootstrapIntervals(
   differences: readonly number[],
   resamples: number,
   seed: number,
@@ -626,7 +626,7 @@ function tQuantile(confidence: number, freedom: number): number {
  * zero, since a pair of zeros is a measurement to look at and, over a difference of +1.000, one
  * that excludes the estimate it was printed beside.
  */
-export function tIntervals(
+function tIntervals(
   differences: readonly number[],
   levels: readonly number[] = LEVELS
 ): TReading[] {
@@ -669,7 +669,7 @@ function readingAt<Reading extends { confidence: number }>(
 }
 
 /** How far the runs' own differences spread, which is the variation the bootstrap holds fixed. */
-export function spreadOf(runs: readonly RunReading[]): Spread {
+function spreadOf(runs: readonly RunReading[]): Spread {
   const differences = runs.map((run) => run.difference);
   if (differences.length === 0) return { lowest: 0, highest: 0, range: 0, deviation: null };
   const lowest = Math.min(...differences);
@@ -684,13 +684,13 @@ export function spreadOf(runs: readonly RunReading[]): Spread {
   return { lowest, highest, range: highest - lowest, deviation: Math.sqrt(variance) };
 }
 
-export interface PoolOptions {
+interface PoolOptions {
   resamples?: number;
   seed?: number;
   shape?: Shape;
 }
 
-export function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions = {}): Pooling {
+function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions = {}): Pooling {
   const { resamples = DEFAULT_RESAMPLES, seed = DEFAULT_SEED, shape = DEFAULT_SHAPE } = options;
   const caseIds = caseListOf(runs);
   const cases: PooledCase[] = caseIds.map((caseId) => {
@@ -732,7 +732,7 @@ export function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions = {}
 }
 
 /** What this checkout holds now of the command and of the skill, each read off this checkout. */
-export interface CheckoutBuild {
+interface CheckoutBuild {
   command: string | null;
   skill: string | null;
 }
@@ -742,7 +742,7 @@ export interface CheckoutBuild {
  * they fall into, the runs whose provenance no copy of the skill records, and this checkout
  * beside those builds. Every hash it carries is one read off a file.
  */
-export function recordOf(
+function recordOf(
   runs: readonly RunOutcomes[],
   checkout: CheckoutBuild,
   options: PoolOptions = {}
@@ -801,7 +801,7 @@ export function recordOf(
 }
 
 /** The record as the JSON beside the markdown carries it, each build under its own hash. */
-export interface RecordJson {
+interface RecordJson {
   whole: Pooling;
   builds: Record<string, BuildReading>;
   unrecorded: RunPlace[];
@@ -825,7 +825,7 @@ export interface RecordJson {
  * this file alone tells which bounds are which level off the reading that holds them, and never
  * off the name of its field alone.
  */
-export function recordJson(record: PooledRecord): RecordJson {
+function recordJson(record: PooledRecord): RecordJson {
   return {
     whole: record.whole,
     builds: Object.fromEntries(record.builds.map((build) => [build.skillSha, build])),
@@ -1188,7 +1188,7 @@ function spreadLines(pooling: Pooling): string[] {
  * build those runs fall into, the spread between the runs, and this checkout beside those
  * builds. No line of it carries a hash a person typed.
  */
-export function reportLines(record: PooledRecord): string[] {
+function reportLines(record: PooledRecord): string[] {
   const pooling = record.whole;
   const runs = pooling.runs.length;
   const cases = pooling.cases.length;
@@ -1269,7 +1269,7 @@ function readFlags(argv: readonly string[]): Flags {
  * (`reserve.ts`), whose outcomes are agreements with the person's answers on INFRA-2897's next
  * final test, or one of another corpus, which nothing here can say is not reserved.
  */
-export function refuseRunsOutside(
+function refuseRunsOutside(
   runs: readonly RunOutcomes[],
   corpus: ReadonlyMap<string, unknown>
 ): void {
@@ -1325,5 +1325,5 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-// Only when run: a test that imports `pooledOf` must not run a command.
+// Importing the module for PoolError does not run the command.
 if (import.meta.main) process.exit(await main(Bun.argv.slice(2)));

@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // The way back of store migration 20261111225552 stands in the migration's header, which ships
@@ -47,8 +45,7 @@ const (
 	// wayBackMark is the line that deletes the migration's version row, which no other rollback's
 	// block carries. The version is internal/daemon's phaseEntryMigration, written out because
 	// importing internal/daemon would make textcheck_test build the daemon and every package it
-	// imports; the one product package this file imports, internal/store/migrations, imports no
-	// other package of the daemon.
+	// imports.
 	// A version that moved cannot pass silently either way: the header, the guide and the extract
 	// all carry it, so a guide whose block names another version holds no fence this mark finds,
 	// which fails loudly.
@@ -140,20 +137,6 @@ func assertTheExtractIsTheGuidesBlock(t *testing.T, extract, heading, mark strin
 	assertIsTheGuidesBlock(t, heldBlock{Text: copied, Label: "the extract", Name: extract,
 		Why: "the extract is the copy internal/daemon checks the migration headers against, so the procedure " +
 			"page answers for the migrations only while the two are equal"}, heading, mark)
-}
-
-// headersWayBack is the way back the header of the migration version carries, read by the one
-// reader of it (migrations.WayBack), which internal/store's tests run over a store, so the text a
-// check here holds to the shipped page is the text those tests run. name names the header in a
-// failure. A migration that is not embedded, and a header with no way back, stop the test by name:
-// a block this cannot find is a block a check would pass while comparing nothing.
-func headersWayBack(t *testing.T, version int, name string) string {
-	t.Helper()
-	block, err := migrations.WayBack(version)
-	if err != nil {
-		t.Fatalf("read the way back %s gives from %s: %v", wayBackGuide, name, err)
-	}
-	return block
 }
 
 // heldBlock is a way back a check holds to a procedure block: Text is the block; Name names where

@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -16,31 +14,20 @@ import (
 	"time"
 )
 
-func openDocsTestWriteExtract(t *testing.T, path string, lines []openDocsExtractLine, gz bool) {
+func openDocsTestWriteExtract(t *testing.T, path string, lines []openDocsExtractLine) {
 	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create %s: %v", path, err)
 	}
 	defer f.Close()
-	var w io.Writer = f
-	var gzw *gzip.Writer
-	if gz {
-		gzw = gzip.NewWriter(f)
-		w = gzw
-	}
 	for _, l := range lines {
 		b, err := json.Marshal(l)
 		if err != nil {
 			t.Fatalf("marshal line: %v", err)
 		}
-		if _, err := w.Write(append(b, '\n')); err != nil {
+		if _, err := f.Write(append(b, '\n')); err != nil {
 			t.Fatalf("write line: %v", err)
-		}
-	}
-	if gzw != nil {
-		if err := gzw.Close(); err != nil {
-			t.Fatalf("close gzip: %v", err)
 		}
 	}
 }
@@ -111,7 +98,7 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 			ElapsedMS: 30000 + int64(i)*1000,
 		})
 	}
-	openDocsTestWriteExtract(t, linesPath, lines, false)
+	openDocsTestWriteExtract(t, linesPath, lines)
 	openDocsTestWriteMemory(t, memPath, openDocsMemoryExtract{
 		WorkingSet: []openDocsPodMemorySeries{{
 			Pod:    "dispatch-pod-a",
@@ -218,7 +205,7 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 	badLinesPath := filepath.Join(dir, "bad-lines.jsonl")
 	openDocsTestWriteExtract(t, badLinesPath, []openDocsExtractLine{
 		{Timestamp: "2026-11-30T23:14:00Z", Time: "2026-11-30T23:14:00Z", Pod: "dispatch-pod-a", Room: "doc-future", Status: 101, ElapsedMS: 30000},
-	}, false)
+	})
 	err = openDocsDayRunWith(context.Background(), []string{
 		"-from", "2026-11-30T23:13:00Z",
 		"-to", "2026-11-30T23:15:00Z",

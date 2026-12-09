@@ -690,8 +690,11 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 // the rule finds no userinfo in what is left and keeps the start of the user name and the password
 // as the URL's host. The launcher writes no part of either.
 //
-//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs). The user name and the password go into the URL as the other tests of this package build one, so the pre-push leak check reads no credential in the source. The line's first 80 runes end inside the password, before the "@".
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
+	// The user name and the password go into the URL as the other tests of this package build one,
+	// so the pre-push leak check reads no credential in the source. The line's first 80 runes end
+	// inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
 	connect := notADaemon(t, strings.Replace("moved to https://d.example/launch", "://", "://"+user+":"+pass+"@", 1))
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")

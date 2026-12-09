@@ -9,13 +9,12 @@
 # (cluster/cluster.sh:1046-1056) is the model: the deployment runs its containers on plain
 # virtual machines, so only the transport changes, from kubectl exec to ssh.
 #
-# usage: sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [-c CGROUP ROOT] [-p PROC]
+# usage: sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE]
 #                  ROLE[=CGROUP DIR] ...
 #
-# A role with no "=" reads <cgroup root>/<role>. -n 0, the default, never stops: the collector
-# holds the ssh open for the whole run and ends it itself. -c and -p point the reads at a
-# prepared tree. A file this VM cannot read is an "error" line of that reading, never a dropped reading,
-# as cluster.sh's SAMPLE_SCRIPT reports one.
+# A role with no "=" reads /sys/fs/cgroup/<role>. -n 0, the default, never stops: the collector
+# holds the ssh open for the whole run and ends it itself. A file this VM cannot read is an
+# "error" line of that reading, never a dropped reading, as cluster.sh's SAMPLE_SCRIPT reports one.
 set -u
 
 interval=5
@@ -32,14 +31,12 @@ die() {
 while [ $# -gt 0 ]; do
   flag=$1
   case $flag in
-    -i | -n | -m | -c | -p)
+    -i | -n | -m)
       [ $# -ge 2 ] || die "$flag needs a value"
       case $flag in
         -i) interval=$2 ;;
         -n) rounds=$2 ;;
         -m) machine_role=$2 ;;
-        -c) cgroup_root=$2 ;;
-        -p) proc=$2 ;;
       esac
       shift 2
       ;;

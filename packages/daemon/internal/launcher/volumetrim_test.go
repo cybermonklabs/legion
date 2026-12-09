@@ -6709,8 +6709,9 @@ func TestAPanicInTheIntervalThatChangedThePeriodLeavesTheClockAtTheNewOne(t *tes
 // closed by the sweep only once the listing had returned them, and the handle on a target's child
 // only once its measurement had returned.
 //
-//nolint:paralleltest // it turns the whole process's garbage collector off. realRoot is the volume root of f as a descriptor's link names it.
+//nolint:paralleltest // it turns the whole process's garbage collector off.
 func TestAPanicInTheListingOrAWalkMeasurementLeavesNoHandleOpen(t *testing.T) {
+	// realRoot is the volume root of f as a descriptor's link names it.
 	realRoot := func(t *testing.T, f *trimFixture) string {
 		t.Helper()
 		root, err := filepath.EvalSymlinks(f.root)

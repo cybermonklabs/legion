@@ -63,15 +63,14 @@ A test that runs an intake holds a rig of its own:
 its own database (`storetest.Open`), its own NATS account (`testnats.URL`), its own fake daemons and its own intake, whose clock, logger (`Intake.log`) and client window (`Intake.stateOptions`, `rig.windowed`) are the rig's.
 A test of the client or of a whole read has a fake daemon or a database of its own, and the rest share nothing.
 So every top-level test but three calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
-The three that stay serial say why in a `// Not parallel:` comment on their first line:
+The three that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
 `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
 and the two forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
-Nothing checks the marker here:
-a new test with neither the call nor the comment runs alone for no reason.
+`paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
 These tests assert a bound of a few seconds on wall time, and run beside the others too:
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
-One that misses its bound under that load on a correct product runs alone, with a `// Not parallel:` comment that names the bound.
+One that misses its bound under that load on a correct product runs alone, with a `//nolint:paralleltest // reason` directive above the function that names the bound.
 
 CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
 and a command that runs the whole package passes the same:

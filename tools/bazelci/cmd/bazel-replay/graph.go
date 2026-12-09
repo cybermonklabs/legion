@@ -206,22 +206,6 @@ func (g *Graph) walk(start int32, seen []uint32, stamp uint32, visit func(int32)
 	}
 }
 
-// Files returns the repository files label reads, sorted.
-func (g *Graph) Files(label string) ([]string, error) {
-	i, ok := g.byLabel[mainLabel(label)]
-	if !ok {
-		return nil, fmt.Errorf("the graph holds no %s", label)
-	}
-	var files []string
-	g.walk(i, make([]uint32, len(g.nodes)), 1, func(j int32) {
-		if f := g.nodes[j].file; f != "" {
-			files = append(files, f)
-		}
-	})
-	slices.Sort(files)
-	return slices.Compact(files), nil
-}
-
 // globalFile says a change to path, which no target reads in the graph, can change every
 // target's actions: Bazel's own configuration, a Starlark file that defines rules and macros,
 // and the files the module extensions read (Go modules and the Go workspace). The graph holds no
@@ -238,21 +222,15 @@ func globalFile(p string) bool {
 
 // readIndex says which requested targets read each repository file.
 type readIndex struct {
-	targets []string
-	byFile  map[string][]int32
+	byFile map[string][]int32
 }
 
-// index builds the read index of the requested targets, each a rule of the graph.
-func (g *Graph) index(targets []string) (*readIndex, error) {
-	return g.indexLabels(targets, nil)
-}
-
-// indexLabels is index over the requested targets, each a rule of the graph, and then the extra
+// indexLabels builds the read index over the requested targets, each a rule of the graph, and extra
 // labels (the build spawns' targets): an extra label the graph does not hold as a rule reads no
 // file of it, and only a global file changes its key.
 func (g *Graph) indexLabels(targets, extra []string) (*readIndex, error) {
 	all := append(slices.Clip(targets), extra...)
-	x := &readIndex{targets: all, byFile: map[string][]int32{}}
+	x := &readIndex{byFile: map[string][]int32{}}
 	seen := make([]uint32, len(g.nodes))
 	for t, label := range all {
 		i, ok := g.byLabel[mainLabel(label)]
@@ -278,30 +256,6 @@ func (x *readIndex) readers(p string) (targets []int32, global bool) {
 		return t, false
 	}
 	return nil, globalFile(p)
-}
-
-// reach returns the requested targets a change to the given files reaches, sorted.
-func (x *readIndex) reach(files []string) []string {
-	hit := make([]bool, len(x.targets))
-	for _, f := range files {
-		ts, global := x.readers(f)
-		if global {
-			for i := range hit {
-				hit[i] = true
-			}
-		}
-		for _, t := range ts {
-			hit[t] = true
-		}
-	}
-	var out []string
-	for i, h := range hit {
-		if h {
-			out = append(out, x.targets[i])
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // aggregates finds the aggregate each target holds: the filegroup in its closure (the target

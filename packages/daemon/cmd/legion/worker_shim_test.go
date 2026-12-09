@@ -737,8 +737,10 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 // before its "@", where the rule finds no userinfo in what is left and keeps the start of the user
 // name and the password as the URL's host. The shim writes no part of either.
 //
-//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs). Built as the other tests of this package build one, so the pre-push leak check reads no credential in the source. The line's first 80 bytes end inside the password, before the "@".
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
+	// Built as the other tests of this package build one, so the pre-push leak check reads no
+	// credential in the source. The line's first 80 bytes end inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
 	early := strings.Replace("moved to https://d.example/launch", "://", "://"+user+":"+pass+"@", 1)
 	dir := t.TempDir()

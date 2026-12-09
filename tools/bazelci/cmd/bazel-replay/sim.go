@@ -137,19 +137,6 @@ type Target struct {
 	Build bool
 }
 
-// Path returns the result under p.
-func (r *Result) Path(p writePath) *PathResult { return &r.Paths[p] }
-
-// Run returns run id's result, or nil.
-func (p *PathResult) Run(id int64) *RunResult {
-	for i := range p.Runs {
-		if p.Runs[i].Run.ID == id {
-			return &p.Runs[i]
-		}
-	}
-	return nil
-}
-
 // unit is one test shard the scheduler runs.
 type unit struct {
 	// target is its configured target's place in Result.Targets, label its label's place in

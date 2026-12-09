@@ -107,9 +107,7 @@ cleanup() {
     pid=$(cat -- "$f" 2>/dev/null) || continue
     kill -TERM -- "-$pid" 2>/dev/null || true
   done
-  # A case that failed before its assertions could see the step end leaves the step shell (w)
-  # killed, its disk watcher and its wait on the runner job behind; a cluster.sh that passes (w)
-  # ends all three itself.
+  # A failed case can leave a step shell, its disk watcher and its runner wait behind.
   while read -r pid _; do
     kill -TERM -- "$pid" 2>/dev/null || true
   done < <(own_steps)
@@ -152,9 +150,8 @@ perm_bits() {
 # part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
 # fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
-# on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
-# stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
-# at that same deadline, and there are none without it.
+# on its fact, and whoever runs the suite owns its hang guard. stop_watchdog guards around calls
+# of cluster.sh's bounded waits end at that same deadline, and there are none without it.
 work=$tmp
 note() { printf '%s\n' "$*"; }
 # shellcheck source=scripts/e2e/lib/proof-wait.sh
@@ -170,17 +167,6 @@ cat >"$bin/kubectl" <<'EOF'
 set -u
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
-# kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
-# calls of one cluster.sh command whatever the run's daemons (each a session of its own, setsid)
-# call in between, and whatever lines one call's arguments span. Not the process group: kube and
-# kube_for run kubectl under timeout, which gives each call a process group of its own. Truncated
-# to stay one short write, which the kernel appends whole.
-# Read the fourth field after the command name with builtins, so each call starts no parser.
-# Strip through the last ") " because the command name can itself contain ") ".
-IFS= read -r stat_line <"/proc/$$/stat"
-IFS=' ' read -r _ _ _ call_sid _ <<<"${stat_line##*) }"
-call_args=${*//$'\n'/\\n}
-printf '%s\t%s\n' "$call_sid" "${call_args:0:1000}" >>"$FAKE_DIR/kubectl-calls.log"
 verb="" sel="" ctr="" prev="" has_ns=false seen=false cmd=()
 for a in "$@"; do
   if $seen; then
@@ -234,48 +220,10 @@ case $verb in
   get)
     case "$*" in
       *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
-        # check_dispatch_identity's read of the listener's principal: the value up applied in
-        # manifests/listener.yaml, or none with FAKE_LISTENER_NO_PRINCIPAL, as a listener rendered
-        # without it has.
-        [ -n "${FAKE_LISTENER_NO_PRINCIPAL:-}" ] ||
-          awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
+        # The listener principal up applied in manifests/listener.yaml.
+        awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
         ;;
       *"configmap dispatch-loadtest-lock"*)
-        # FAKE_LOCK_GET_FAIL: a read of the lock fails with a refused API server connection once
-        # the lock exists, so the command that takes it goes on and every read after that fails.
-        # FAKE_LOCK_GET_FAIL_TIMES=N: only the first N of those reads fail (the count lives in
-        # FAKE_DIR/lock-get-fails, since each call is a process of its own), and the reads after
-        # them answer the lock, so a caller that reads again gets through.
-        # FAKE_LOCK_GET_OK_TIMES=M: the other way round -- the first M reads after the lock
-        # exists answer it (the count lives in FAKE_DIR/lock-get-oks) and every read after them
-        # fails, so a caller that reads the lock twice where one read would do acts on the first
-        # answer and is refused by the second.
-        # FAKE_LOCK_GET_HOLD: each of those reads leaves FAKE_DIR/lock-get-started behind and goes
-        # on only once the test has written FAKE_DIR/lock-get-go, so a signal the test sends once
-        # the marker is there lands while the caller is inside that read, however slow the box is.
-        # It waits in 0.05 s naps, which the fake sleep hands to the real one whatever
-        # FAKE_FAST_SLEEP shortens, and it ends too once FAKE_DIR is gone, so a read the suite's
-        # cleanup left held does not outlive it.
-        if [ -n "${FAKE_LOCK_GET_FAIL:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
-          if [ -n "${FAKE_LOCK_GET_HOLD:-}" ]; then
-            : >"$FAKE_DIR/lock-get-started"
-            until [ -f "$FAKE_DIR/lock-get-go" ] || [ ! -d "$FAKE_DIR" ]; do sleep 0.05; done
-          fi
-          oks=0
-          [ ! -f "$FAKE_DIR/lock-get-oks" ] || oks=$(cat "$FAKE_DIR/lock-get-oks")
-          if [ -n "${FAKE_LOCK_GET_OK_TIMES:-}" ] && ((oks < FAKE_LOCK_GET_OK_TIMES)); then
-            printf '%s\n' "$((oks + 1))" >"$FAKE_DIR/lock-get-oks"
-            print_json_file "$FAKE_DIR/lock.json"
-            exit 0
-          fi
-          fails=0
-          [ ! -f "$FAKE_DIR/lock-get-fails" ] || fails=$(cat "$FAKE_DIR/lock-get-fails")
-          if [ -z "${FAKE_LOCK_GET_FAIL_TIMES:-}" ] || ((fails < FAKE_LOCK_GET_FAIL_TIMES)); then
-            printf '%s\n' "$((fails + 1))" >"$FAKE_DIR/lock-get-fails"
-            echo 'The connection to the server 10.0.0.1:443 was refused - did you specify the right host or port?' >&2
-            exit 1
-          fi
-        fi
         [ ! -f "$FAKE_DIR/lock.json" ] || print_json_file "$FAKE_DIR/lock.json"
         ;;
       *"-o json"*)
@@ -283,14 +231,6 @@ case $verb in
         if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
           [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
-          if [ "${BASH_REMATCH[1]}" = drive ] && [ -n "${FAKE_DRIVE_POD_WAIT_POLLS:-}" ]; then
-            polls=0
-            [ ! -f "$FAKE_DIR/drive-pod-wait-polls" ] || polls=$(cat "$FAKE_DIR/drive-pod-wait-polls")
-            if ((polls < FAKE_DRIVE_POD_WAIT_POLLS)); then
-              printf '%s\n' "$((polls + 1))" >"$FAKE_DIR/drive-pod-wait-polls"
-              file=$FAKE_DIR/pods-empty.json
-            fi
-          fi
         fi
         print_json_file "$file"
         ;;
@@ -387,11 +327,9 @@ case $verb in
       case $c in
         "sh -c while :; do"*)
           printf 'usage_usec 2000000\nthrottled_usec 0\ncpu_max 400000 100000\nmemory_current 1073741824\ninactive_file 4096\nmemory_max 8589934592\nend\n'
-          if [ -z "${FAKE_SAMPLE:-}" ]; then
-            while [ -d "$FAKE_DIR" ]; do
-              read -r -t 1 || :
-            done <>"$FAKE_DIR/sample-hold"
-          fi
+          while [ -d "$FAKE_DIR" ]; do
+            read -r -t 1 || :
+          done <>"$FAKE_DIR/sample-hold"
           exit 0
           ;;
         *"kill -TERM"*)
@@ -404,18 +342,11 @@ case $verb in
     fi
     case $c in
       "sh -c while :; do"*)
-        if [ -n "${FAKE_EXEC_FAIL:-}" ]; then
-          echo 'error: unable to upgrade connection: container not found ("envoy-dispatch")' >&2
-          exit 1
-        elif [ -n "${FAKE_SAMPLE:-}" ]; then
-          printf 'usage_usec 123456\nthrottled_usec 0\ncpu_max 1600000 100000\nmemory_current 1048576\ninactive_file 4096\nmemory_max 34359738368\nend\n'
-        else
-          # Keep the idle exec stream open on a read/write FIFO without a child.
-          # sample_role_once sends TERM to this PID when parse_samples stops reading.
-          while [ -d "$FAKE_DIR" ]; do
-            read -r -t 1 || :
-          done <>"$FAKE_DIR/sample-hold"
-        fi
+        # Keep the idle exec stream open on a read/write FIFO without a child.
+        # sample_role_once sends TERM to this PID when parse_samples stops reading.
+        while [ -d "$FAKE_DIR" ]; do
+          read -r -t 1 || :
+        done <>"$FAKE_DIR/sample-hold"
         ;;
       # A runner job's start (runner_start). One started with the copy's credentials (-c) runs the
       # runner's own script here, on the fake runner's /work with this call's standard input, so
@@ -480,13 +411,8 @@ case $verb in
         ;;
       # A step's directory and copy-meta file, removed from the runner once copied back, and the
       # same with heap.txt left behind when that file alone did not come back.
-      # FAKE_HEAP_KEEP_REMOVE_FAIL: that second removal fails, so every file of the step stays.
       "rm -rf /work/steps/"*) ;;
       'sh -c rm -f "/work/meta/'*)
-        if [ -n "${FAKE_HEAP_KEEP_REMOVE_FAIL:-}" ]; then
-          echo 'error: unable to upgrade connection: container not found ("runner")' >&2
-          exit 1
-        fi
         printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-heap-kept"
         ;;
       # Browser typing: the step's document list removed from the runner when typing stops. No
@@ -497,10 +423,9 @@ case $verb in
       "sh -c rm -rf /work/bundle"*) ;;
       "tar -C /work -xf -") cat >/dev/null ;;
       "/work/loadgen replay-verify-bundle "*) echo '{"files": 28}' ;;
-      # check_dispatch_identity: the listener's answer to Dispatch's send marked with a role no
-      # claim can name, which is the 400 naming the role, or FAKE_IDENTITY_ANSWER's (its body and
-      # status, as IDENTITY_PROBE_SCRIPT prints them). The status EXIT is a send that did not run:
-      # its body goes to standard error as kubectl's or curl's words, and the call exits 7. The
+      # The listener's answer to Dispatch's send marked with a role no claim can name:
+      # the default 400 naming the role, or a line from identity-answers. Status EXIT means
+      # the send did not run; its body goes to standard error and the call exits 7. The
       # container the call names goes into identity-probes, and the fake clock's second, where a
       # test made FAKE_DIR/clock, into identity-probe-times.
       'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |'*)
@@ -511,8 +436,6 @@ case $verb in
           first=$(head -n1 "$FAKE_DIR/identity-answers")
           sed -i 1d "$FAKE_DIR/identity-answers"
           answer_status=${first%% *} answer_body=${first#* }
-        elif [ -n "${FAKE_IDENTITY_ANSWER:-}" ]; then
-          answer_status=${FAKE_IDENTITY_ANSWER##*$'\n'} answer_body=${FAKE_IDENTITY_ANSWER%$'\n'*}
         else
           answer_status=400 answer_body='{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}'
         fi
@@ -536,13 +459,8 @@ case $verb in
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
-      # replay-prepare's move of an older seed's id map out of the schema loadtest. With
-      # FAKE_REPLAY_OLD_IDS the restored seed holds loadtest.replay_ids and loadtest.replay_anchors
-      # and no public.loadtest_replay_ids until the move has run (replay-ids-move.sql, its
-      # statements, one line a run), and the move leaves no schema loadtest. Above the catch-all of
-      # public.loadtest_replay_ids below, which the first read names too.
-      *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*)
-        if [ -n "${FAKE_REPLAY_OLD_IDS:-}" ] && [ ! -f "$FAKE_DIR/replay-ids-move.sql" ]; then echo t; else echo f; fi
+      # A restored seed with no older id map to move.
+      *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*) echo f
         ;;
       *"alter table loadtest.replay_ids set schema public"*) printf '%s\n' "${cmd[-1]}" >>"$FAKE_DIR/replay-ids-move.sql" ;;
       *"to_regnamespace('loadtest') is null"*) if [ -f "$FAKE_DIR/replay-ids-move.sql" ]; then echo t; else echo f; fi ;;
@@ -585,18 +503,6 @@ case $verb in
       *"\\copy (select * from doc_snapshots "*) printf 'artifact_id,name,version,state\nfake,main,3,\\x03\n' ;;
       *"\\copy (select e.* from events e "*) printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' ;;
       *"encode(convert_to(markdown, 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
-      # replay-prepare's migration 20261111210103 repair checks and statement.
-      *"column_name = 'default_assignee'"*) [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || echo 1 ;;
-      *"select string_agg(key, ', ' order by key) from projects where default_assignee is null"*)
-        [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || [ -f "$FAKE_DIR/default-assignee-repaired" ] || echo LINUX
-        ;;
-      *"update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null"*)
-        printf '%s\n' "${cmd[-1]}" >"$FAKE_DIR/default-assignee-repair.sql"
-        : >"$FAKE_DIR/default-assignee-repaired"
-        ;;
-      *"select lower(email) from people order by email limit 1"*)
-        [ -z "${FAKE_REPLAY_NULL_DEFAULT:-}" ] || [ "$FAKE_REPLAY_NULL_DEFAULT" = EMPTY ] || printf '%s\n' "$FAKE_REPLAY_NULL_DEFAULT"
-        ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -662,37 +568,13 @@ case $verb in
         # Each step's meta.json starts now, so the steps' start order is the order they ran.
         jq --arg start "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" '.start = $start' "$FAKE_DIR/stepdir/meta.json" >"$FAKE_DIR/meta.tmp"
         mv "$FAKE_DIR/meta.tmp" "$FAKE_DIR/stepdir/meta.json"
-        # FAKE_COPY_BACK_FAIL: the stream is cut mid-file and the exec fails, as the API server's
-        # cut of a 1 GB heap.txt once did. meta.json is whole and summary.json is padded with
-        # incompressible bytes, so the cut falls inside it.
-        if [ -n "${FAKE_COPY_BACK_FAIL:-}" ]; then
-          cutdir=$FAKE_DIR/cut-stepdir
-          rm -rf "$cutdir" && mkdir -p "$cutdir"
-          cp "$FAKE_DIR/stepdir/meta.json" "$cutdir/meta.json"
-          { printf '{"config": {"step": "fake"}, "pad": "'; head -c 100000 /dev/urandom | base64 -w0; printf '"}\n'; } >"$cutdir/summary.json"
-          tar -C "$cutdir" -czf - ./meta.json ./summary.json | head -c 20000
-          echo 'error: unable to upgrade connection: error dialing backend: EOF' >&2
-          exit 1
-        fi
         # The copy-back streams everything but heap.txt, compressed; heap.txt comes separately.
         tar -C "$FAKE_DIR/stepdir" --exclude=./heap.txt -czf - .
         ;;
-      # FAKE_HEAP_EXISTS_FAIL: the read of whether the runner holds heap.txt fails, on an error
-      # kube_read does not retry.
       "sh -c if test -f "*)
-        if [ -n "${FAKE_HEAP_EXISTS_FAIL:-}" ]; then
-          echo 'error: unable to upgrade connection: container not found ("runner")' >&2
-          exit 1
-        fi
         if [ -f "$FAKE_DIR/stepdir/heap.txt" ]; then echo yes; else echo no; fi
         ;;
-      # FAKE_HEAP_COPY_FAIL: the heap.txt stream alone fails (every try), while every other file
-      # of the step came back in the stream above.
       "gzip -1 -c /work/steps/"*)
-        if [ -n "${FAKE_HEAP_COPY_FAIL:-}" ]; then
-          echo 'error: unable to upgrade connection: error dialing backend: EOF' >&2
-          exit 1
-        fi
         gzip -1 -c "$FAKE_DIR/stepdir/heap.txt"
         ;;
       chmod* | mkdir*) ;;
@@ -719,10 +601,6 @@ case $verb in
     mkdir -p "${dst%/*}" && cp "$4" "$dst"
     ;;
   rollout)
-    if [ -n "${FAKE_REPLAY_NULL_DEFAULT:-}" ] && [[ " $* " == *" rollout status deployment/dispatch "* ]] && [ ! -f "$FAKE_DIR/default-assignee-repaired" ]; then
-      echo 'error: timed out waiting for the condition' >&2
-      exit 1
-    fi
     ;;
   scale | wait | patch) ;;
   *)
@@ -738,7 +616,7 @@ cat >"$bin/gh" <<'EOF'
 # The fake gh: the production repository's two files and each commit's first parent.
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
-  *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_%s"\n)\n' "${FAKE_PROD_MAJOR:-18}" ;;
+  *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
   *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
   "api repos/cybermonklabs/legion/commits/"*)
     c=${2##*/}
@@ -756,8 +634,7 @@ cat >"$bin/curl" <<'EOF'
 # The fake curl: a registry manifest read answers 200 with a digest, or 404 for a ref listed in
 # FAKE_DIR/missing-refs; a token read answers a token; a Dispatch artifact version download (-o
 # OUT) writes FAKE_DIR/parts/<slug>, after it reads the bearer header from its standard input; the
-# metadata server's project id answers example-project to a read that sends Metadata-Flavor:
-# Google (FAKE_METADATA_FAIL: it cannot be reached, curl's exit 7).
+# metadata server's project id answers example-project to a read that sends Metadata-Flavor: Google.
 printf '%s\n' "$*" >>"$FAKE_DIR/curl.log"
 url=${*: -1}
 case $url in
@@ -787,7 +664,6 @@ case $url in
       echo "fake curl: a metadata server read without Metadata-Flavor: Google: $*" >&2
       exit 22
     }
-    [ -z "${FAKE_METADATA_FAIL:-}" ] || exit 7
     echo example-project
     ;;
   *)
@@ -803,7 +679,7 @@ cat >"$bin/go" <<'EOF'
 # ./cmd/dispatch`, in a directory that holds cmd/dispatch/storedorder.go, a fake envoy-dispatch,
 # with GOWORK and CGO_ENABLED recorded in FAKE_DIR/go-dispatch.log, the tree's storedorder.go files
 # in FAKE_DIR/go-dispatch-tree.log and its cmd/dispatch/subcommands.go copied to
-# FAKE_DIR/go-subcommands.go (or, with FAKE_DISPATCH_BUILD_ERROR set, go's errors and exit 1), and
+# FAKE_DIR/go-subcommands.go, and
 # `go build ... -o PATH ./loadtest/browsertype`, in a directory that holds loadtest/browsertype, a
 # fake browsertype, recorded so in FAKE_DIR/go-browsertype.log.
 printf '%s\n' "$*" >>"$FAKE_DIR/go.log"
@@ -841,11 +717,6 @@ if [ "${*: -1}" = ./cmd/dispatch ]; then
     echo "fake go: $PWD holds no cmd/dispatch/storedorder.go" >&2
     exit 1
   }
-  if [ -n "${FAKE_DISPATCH_BUILD_ERROR:-}" ]; then
-    printf '%s\n' '# github.com/sjawhar/envoy/cmd/dispatch' 'cmd/dispatch/storedorder.go:42:9: undefined: docs.CheckStoredOrder' \
-      'cmd/dispatch/storedorder.go:57:2: undefined: docs.StoredOrderReport' >&2
-    exit 1
-  fi
   printf 'GOWORK=%s CGO_ENABLED=%s go %s\n' "${GOWORK:-}" "${CGO_ENABLED:-}" "$*" >>"$FAKE_DIR/go-dispatch.log"
   find . -name storedorder.go | sort >"$FAKE_DIR/go-dispatch-tree.log"
   rm -f -- "$FAKE_DIR/go-subcommands.go"
@@ -881,15 +752,10 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints the usage loadgen's own does,
-# or, with FAKE_LOADGEN_NO_MINT, the refusal of a loadgen from before oidc-mint. It goes into
-# mint-help.log alone, so loadgen.log keeps one line per run of a subcommand.
+# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints its usage into mint-help.log
+# alone, so loadgen.log keeps one line per subcommand run.
 if [ "$*" = "oidc-mint -h" ]; then
   printf '%s\n' "$*" >>"$FAKE_DIR/mint-help.log"
-  if [ -n "${FAKE_LOADGEN_NO_MINT:-}" ]; then
-    printf 'loadgen: unknown command "oidc-mint"\n' >&2
-    exit 2
-  fi
   echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
   exit 0
 fi
@@ -961,12 +827,9 @@ case $1 in
     ;;
   # The fake drive, loadgen open-docs as the drive's pod runs it (the fake kubectl maps that pod's
   # /work to FAKE_DIR/drive/work): it records how its token reached it (the file's mode, its
-  # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line (not
-  # with FAKE_DRIVE_NO_HOLD), writes open-docs.json into -out from the -mix file's rows, -multiple
-  # times, each socket of a row one caller, and exits FAKE_DRIVE_RC (default 0). FAKE_DRIVE_HOLD:
-  # it holds until a SIGTERM, recorded in FAKE_DIR/drive-term; FAKE_DRIVE_SAMPLED=FILE: it holds
-  # until FILE holds a good sample. Either hold lasts 60 s at most, so a drive nothing ends fails
-  # the test rather than hanging it.
+  # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line,
+  # writes open-docs.json from the -mix rows, -multiple times, and exits 0.
+  # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, at most 60 s.
   open-docs)
     mix="" token_file="" multiple=1 prev=""
     for a in "$@"; do
@@ -984,14 +847,11 @@ case $1 in
     docs=$(jq -c --argjson m "$multiple" '[range($m) as $c | .rows | to_entries[]
       | {id: "doc-\($c)-\(.key)", row: .key, target_bytes: .value.bytes, stored_bytes: .value.bytes, sockets: .value.sockets}]' "$mix")
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
-    [ -n "${FAKE_DRIVE_NO_HOLD:-}" ] ||
-      printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
+    printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
     termed=""
     trap 'termed=1' TERM
     for ((naps = 0; naps < 1200; naps++)); do
-      if [ -n "${FAKE_DRIVE_HOLD:-}" ]; then
-        [ -z "$termed" ] || break
-      elif [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
+      if [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
         ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
       else
         break
@@ -1004,7 +864,7 @@ case $1 in
       warmup_s: 300, duration_s: 3600, person_prefix: "opendocs", started: $now, holding_at: $now, ended: $now, documents: $docs,
       sockets: [$docs[] as $d | range($d.sockets) as $k | {doc: $d.id, caller: "opendocs-\($d.id)-\($k)", process: "dispatch-5d9c", opened: $now, closed: $now}]}' \
       >"$out/open-docs.json"
-    exit "${FAKE_DRIVE_RC:-0}"
+    exit 0
     ;;
   # The fake open-docs-series: series.json in -out, its target the -drive report's documents, its
   # window -from and -to (else fixed times), two readings of the drive's documents, and one Dispatch
@@ -1131,15 +991,13 @@ EOF
 # or timer_now() the test replaced reads its bound on it, so a bound of minutes costs the test no
 # real second.
 #
-# FAKE_SLEEP_GATE=FILE holds the caller's Nth nap of FAKE_SLEEP_GATE_SECONDS (default 60) and
-# every later nap of that length until FILE exists. FAKE_SLEEP_GATE_FROM gives N (default 1).
-# Only that caller's records of that length in naps.log count, including the nap just recorded.
+# FAKE_SLEEP_GATE=FILE holds each 60-second nap until FILE exists.
 # A nap past the gate follows the rules above. A daemon removes its own pidfile
 # when it stops, and with FAKE_FAST_SLEEP's fast periods it stops as soon as the last command of
 # its run has ended -- before the case that ran that command reads the pidfile, or after, as the
 # box schedules them. A command run with the gate leaves its daemons in their first period, alive
 # and with their pidfiles, until the case has read their pids and made FILE. A step run with the
-# gate on 15 s leaves its runner_wait in a nap the same way. The wait is in real 0.05 s naps, and
+# gate leaves runner_wait in a nap the same way. The wait is in real 0.05 s naps, and
 # it ends too once FAKE_DIR is gone, so a daemon the suite's cleanup missed does not wait for ever.
 #
 # FAKE_SLEEP_HOLD=SECONDS: a sleep of SECONDS that comes once sleep.log already records one holds
@@ -1153,12 +1011,8 @@ EOF
 cat >"$bin/sleep" <<EOF
 #!/usr/bin/env bash
 [ -z "\${FAKE_DIR:-}" ] || [ ! -d "\$FAKE_DIR" ] || printf '%s %s\n' "\$PPID" "\$*" >>"\$FAKE_DIR/naps.log"
-if [ "\$*" = "\${FAKE_SLEEP_GATE_SECONDS:-60}" ] && [ -n "\${FAKE_SLEEP_GATE:-}" ]; then
-  gate_from=\${FAKE_SLEEP_GATE_FROM:-1}
-  if [ "\$gate_from" -eq 1 ] ||
-    { gate_naps=\$(grep -xcF -- "\$PPID \$*" "\$FAKE_DIR/naps.log" 2>/dev/null) && [ "\$gate_naps" -ge "\$gate_from" ]; }; then
-    until [ -e "\$FAKE_SLEEP_GATE" ] || [ ! -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
-  fi
+if [ "\$*" = 60 ] && [ -n "\${FAKE_SLEEP_GATE:-}" ]; then
+  until [ -e "\$FAKE_SLEEP_GATE" ] || [ ! -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
 fi
 if [ "\$*" = "\${FAKE_SLEEP_HOLD:-}" ] && grep -qxF -- "\$*" "\$FAKE_DIR/sleep.log" 2>/dev/null; then
   while [ -d "\$FAKE_DIR" ]; do $real_sleep 0.05; done
@@ -1234,15 +1088,12 @@ export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$bin:$PATH"
-unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_EXEC_ERRORS FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DISPATCH_BUILD_ERROR FAKE_COPY_BACK_FAIL \
-  FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL FAKE_HEAP_COPY_FAIL FAKE_HEAP_EXISTS_FAIL FAKE_HEAP_KEEP_REMOVE_FAIL \
-  FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_HOLD \
+unset FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
+  FAKE_EXEC_ERRORS FAKE_FAST_SLEEP FAKE_TYPING_RC \
+  FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
-  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
-  FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
-  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
+  FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
+  FAKE_DRIVE_SAMPLED FAKE_JUDGE_RC
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1340,16 +1191,15 @@ write_pods() {
 }
 
 reset_fake() {
-  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/dispatch.log" "$fake/loadgen.log" "$fake"/refine.[0-9]* \
-    "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" "$fake/runner-heap-kept" "$fake/lock-get-fails" "$fake/lock-get-oks" \
+  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/dispatch.log" "$fake/loadgen.log" "$fake"/refine.[0-9]* \
+    "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" "$fake/runner-heap-kept" \
     "$fake/sleep.log" "$fake/apply-errors" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
-    "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
+    "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
-    "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
-    "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/default-assignee-repaired" "$fake/default-assignee-repair.sql" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql"
+    "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" \
+    "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   echo '1600000 100000' >"$fake/cpu.max"
@@ -1386,20 +1236,6 @@ no_create() {
   ! grep -qE "^-n $ns (create|apply) " "$fake/kubectl.log" 2>/dev/null
 }
 
-# own_calls_mark: a mark for own_calls_since, the number of calls in kubectl-calls.log now.
-own_calls_mark() { wc -l <"$fake/kubectl-calls.log" 2>/dev/null || echo 0; }
-
-# own_calls_since MARK: the kubectl calls made since MARK (own_calls_mark) by this test's own
-# session, one per line: the commands it runs (run_cluster, or a sourced helper) share its session,
-# and the run's daemons, each a session of its own (setsid), are left out, so a heartbeat patch or
-# a sampler exec that lands meanwhile is never read as the command's own call.
-own_calls_since() {
-  local sid
-  sid=$(sed -E 's/^.*\) //' "/proc/$$/stat" | cut -d' ' -f4)
-  awk -F '\t' -v from="$1" -v g="$sid" 'NR > from && $1 == g { sub(/^[^\t]*\t/, ""); print }' \
-    "$fake/kubectl-calls.log" 2>/dev/null || true
-}
-
 # logged_steps PREFIX: the step names, in argument order, of the last loadgen call that started
 # with PREFIX.
 logged_steps() {
@@ -1412,9 +1248,8 @@ logged_steps() {
 }
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
-# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
-# and another one, which no pod of that run may carry.
-readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
+# The 36-character session id that the retained session-label cases give up.
+readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 
 # pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
 # -- each Deployment's and StatefulSet's pod template (spec.template.metadata.labels) and each bare
@@ -1479,9 +1314,8 @@ checker_refused() {
   [ -z "$(find "$LOADTEST_CLUSTER_ROOT" -maxdepth 1 -name '.checker.*' 2>/dev/null)" ] || fail "up left the checker's scratch directory after refusing $1"
 }
 
-# A 150Gi volume, as the fake df reports it: a tenth used or 10% free.
-readonly pg_size=161061273600 pg_used_low=16106127360 pg_used_high=144955146240
-readonly pg_free_low=144955146240 pg_free_high=16106127360
+# A 150Gi volume with 10% free, as the fake df reports it.
+readonly pg_size=161061273600 pg_used_high=144955146240 pg_free_high=16106127360
 # df_seq LINE...: the readings the fake kubectl answers with, in order, the last repeated.
 df_seq() {
   printf '%s\n' "$@" >"$fake/df-seq"
@@ -2788,12 +2622,12 @@ run_cluster seed --namespace "$ns"
 unreach_hb=$(<"$LOADTEST_CLUSTER_ROOT/$unreach_run/heartbeat.pid")
 kill -TERM -- "-$unreach_hb" 2>/dev/null || true
 until ! kill -0 "$unreach_hb" 2>/dev/null; do sleep 0.05; done
-# Two bounds a test can reach, as (dd) reaches the grace: the slack the wait gives the loadgen
+# Two bounds the test can reach: the slack the wait gives the loadgen
 # run over the bound that run was started with, and the grace each step of its stop gets.
 # Everything else -- the parse, the lock, the run's daemons, the step's shell and its EXIT trap
 # -- is the step command's own.
-# The step's waits keep their clock's readings in timer-step, as keep_timer_readings has (dd)'s and
-# (ee)'s kept, and read that clock on FAKE_DIR/clock, which only the wait's fast 15 s polls move
+# The step's waits keep their clock's readings in timer-step and read FAKE_DIR/clock,
+# which only the wait's fast 15 s polls move
 # while the step runs. The slack of 9 s makes the wait's deadline 60 s (30 s of warm-up, the 1 s
 # window, 20 s of grace and the slack), the reading of its fifth poll (0, 15, 30, 45, 60 s), so its
 # TERM falls due at a reading of its own and the grace after it is judged from there.

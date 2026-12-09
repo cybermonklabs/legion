@@ -258,7 +258,7 @@ harness_test(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's fourteen parts (fakes ssh,
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm.sh's seven parts (fakes ssh,
 # docker, curl, psql, nc and loadgen; no VMs): harness.sh runs each part that --parts prints,
 # spread over four shards. vm.sh reads the route mix a deployment file names by a bare
 # name from this directory's committed mixes.

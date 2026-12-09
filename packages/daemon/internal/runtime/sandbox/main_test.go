@@ -14,7 +14,7 @@ import (
 // sandboxTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel as its first statement but those that change
 // something the whole process shares, or that need a step to land inside a window of the wall
-// clock (each says what in a `Not parallel:` comment on its first line), which run first, one at a
+// clock (each gives its reason in a `//nolint:paralleltest` directive above the function), which run first, one at a
 // time. Each test drives its own fake API server, launchers and store (newRig), while the
 // runtime's waits run on the wall clock, or on a fake one the test moves where it asserts which
 // deadline a wait meets

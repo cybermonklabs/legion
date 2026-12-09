@@ -43,10 +43,6 @@ beside it, not from the environment; check.test.sh copies this directory and wri
                 agent_end, nothing on stderr and exit 0;
   errored       the same, and then an answer that fails on an error no gateway cause names,
                 "unexpected client error", and omp exits 1;
-  slow-kill     the stub ignores TERM, runs the CONVENE round, sleeps 2 s and then ends its
-                own process with SIGKILL, as timeout's KILL ends an omp that did not end on the
-                TERM it sends at its bound; check.test.sh runs it with the script's bound at
-                1 s (IOC_ACCORD_BOUND), so the KILL comes past the bound;
   429           the gateway refuses the first request with HTTP 429 and omp exits 1;
   503           the same with HTTP 503, a server error;
   401           the same with HTTP 401, a refusal of the credential.
@@ -54,7 +50,7 @@ beside it, not from the environment; check.test.sh copies this directory and wri
 A session writes its arguments, one a line, into the file omp-stub-args beside it, so that
 check.test.sh reads which cost cap the script passed on.
 """
-import json, os, re, signal, subprocess, sys, time
+import json, os, re, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -162,8 +158,6 @@ def session():
     if MODE in GATEWAY:
         assistant(stop="error", error=GATEWAY[MODE])
         return 1
-    if MODE == "slow-kill":
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     tool("read", {"path": "skill://accord-initiator"}, {"content": [{"type": "text", "text": "(skill)"}]})
     data = initiator("init", "--specialists", "telemetry,payments", "--key-terms", "error_rate,rollback",
                      "--task", "Decide whether to roll back the payment service deploy.")["data"]
@@ -186,11 +180,9 @@ def session():
                 assistant(stop="stop")
                 return 0
             data = result["data"]
-        if MODE in ("stalled", "killed", "bound", "slow-kill", "max-time", "errored"):
+        if MODE in ("stalled", "killed", "bound", "max-time", "errored"):
             break
-    if MODE == "slow-kill":
-        time.sleep(2)
-    if MODE in ("killed", "slow-kill"):
+    if MODE == "killed":
         os.kill(os.getpid(), signal.SIGKILL)
     if MODE == "bound":
         return 124

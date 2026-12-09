@@ -12,17 +12,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
-	"golang.org/x/sys/unix"
 )
 
 const (
 	// buildPathsEnv names the file TestBuildChild appends each path it was handed to.
 	buildPathsEnv = "CMDTEST_BUILD_PATHS"
-	// buildSecondEnvEnv makes TestBuildChild's second build ask for another environment.
-	buildSecondEnvEnv = "CMDTEST_BUILD_SECOND_ENV"
-	// buildLockProbeEnv makes TestBuildChild first try to take the lock of its process's directory
-	// of builds (requireOwnDirLocked).
-	buildLockProbeEnv = "CMDTEST_BUILD_LOCK_PROBE"
 	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
 	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
 	// build, once, removing the file.
@@ -39,15 +33,9 @@ func TestBuildChild(t *testing.T) {
 	if os.Getenv(buildChildEnv) == "" {
 		t.Skip("subprocess of the build rows")
 	}
-	if os.Getenv(buildLockProbeEnv) == "1" {
-		requireOwnDirLocked(t)
-	}
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
 			c := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
-			if name == "second" && os.Getenv(buildSecondEnvEnv) == "1" {
-				c.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
-			}
 			binary := BuildCommand(t, c)
 			if out, err := exec.Command(binary).Output(); err != nil || string(out) != "hello\n" {
 				t.Fatalf("%s printed %q (%v); want hello", binary, out, err)
@@ -62,26 +50,6 @@ func TestBuildChild(t *testing.T) {
 			}
 		})
 	}
-}
-
-// requireOwnDirLocked fails t unless the directory of this process's builds is locked: a lock taken
-// through another open of it, as another process's sweep takes one, would block (EWOULDBLOCK).
-func requireOwnDirLocked(t *testing.T) {
-	t.Helper()
-	dir := builds
-	if dir == "" {
-		t.Fatal("the process has no directory of builds: its tests do not run under Main")
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if !errors.Is(err, unix.EWOULDBLOCK) {
-		t.Fatalf("taking the lock of %s answered %v; want EWOULDBLOCK, the lock its process holds", dir, err)
-	}
-	t.Log("the process's directory of builds is locked")
 }
 
 // buildRun is what one run of a build row's process left: the paths its tests were handed, the

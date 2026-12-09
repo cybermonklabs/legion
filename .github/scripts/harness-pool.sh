@@ -68,7 +68,7 @@
 # it: it takes that entry's turn, a lock on `<entry>.turn` that its recorder holds until it has
 # written its start, which costs nothing while it waits and ends as that entry starts or its
 # recorder is gone (next_in_line). Then, next in line, it starts its stamper and counts the
-# running harnesses every HARNESS_POOL_POLL until it has a slot (admit).
+# running harnesses every half second until it has a slot (admit).
 #
 # Beside the log of each harness the pool records when each of its lines was written. GitHub
 # stamps a job's log by the line, and a pooled harness's log reaches GitHub only when the wait
@@ -94,9 +94,6 @@
 # flushed as it is read. Every wait writes `judged` in the pool's directory first of all, the
 # number of entries it found and 0 for none, so that a reader can tell a job that queued no
 # harness from one whose record was lost: both would otherwise be a job with no case in it.
-# HARNESS_POOL_LINE_TIMES names the stamper (default: harness_line_times.py beside this
-# script); it is a seam for harness-pool.test.sh, which points it at a stamper that fails to
-# check that a failing stamper changes nothing. No workflow sets it.
 #
 # The recorder exports PYTHONUNBUFFERED=1 to the harness: a Python program writing to a file
 # block-buffers its output, so without it a Python harness's lines would all reach the log when
@@ -109,10 +106,6 @@
 # job's end ("Cleaning up orphan processes"), so a harness outlives the step that started it and
 # the job's timeout-minutes still bounds it.
 #
-# HARNESS_POOL_SECONDS_PER_MINUTE (default 60) is the length of one of --minutes' minutes in
-# seconds. It is a seam for harness-pool.test.sh alone, which stops a harness at its bound in a
-# few seconds rather than in minutes; no workflow sets it.
-#
 # Its tests are in harness-pool.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -123,13 +116,7 @@ if ! [[ $slots =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::harness-pool: HARNESS_POOL_SLOTS is '$slots', not a positive whole number" >&2
   exit 2
 fi
-seconds_per_minute=${HARNESS_POOL_SECONDS_PER_MINUTE:-60}
-if ! [[ $seconds_per_minute =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" >&2
-  exit 2
-fi
-poll=${HARNESS_POOL_POLL:-0.5}
-line_times=${HARNESS_POOL_LINE_TIMES:-$(dirname "${BASH_SOURCE[0]}")/harness_line_times.py}
+line_times=$(dirname "${BASH_SOURCE[0]}")/harness_line_times.py
 
 # proc_start <pid>: sets `pstart` to the process's start time (field 22 of /proc/<pid>/stat), or
 # fails when there is no such process. Forks nothing. A pid with its start time names one process:
@@ -237,7 +224,7 @@ next_in_line() {
     fi
     flock "$before.turn" true {turn}>&- || true
     if [[ ! -e $before.started ]] && alive "$before"; then
-      sleep "$poll"
+      sleep 0.5
     fi
   done
 }
@@ -249,7 +236,7 @@ next_in_line() {
 # (next_in_line), so of the entries queued one alone counts.
 admit() {
   until [[ -e $1.name ]] && count "$1" && ((ahead == 0 && running < slots)); do
-    sleep "$poll"
+    sleep 0.5
   done
 }
 
@@ -363,7 +350,7 @@ run() {
   # Started: the entry queued after this one is next in line now.
   exec {turn}>&-
   if [[ -n $minutes ]]; then
-    bound=$((minutes * seconds_per_minute))
+    bound=$((minutes * 60))
     # The minutes as given, for the wait's message, and the bound in seconds, for its judgement.
     echo "$minutes $bound" > "$base.bound"
     frac=${started#*.}
@@ -505,7 +492,7 @@ wait_all() {
   while [[ -z $stopped ]] && count && ((running + draining + waiting > 0)); do
     # An INT to the wait's group ends this sleep too, with 130; errexit must not take that for
     # the wait's own failure before the trap's report.
-    sleep "$poll" || true
+    sleep 0.5 || true
   done
   # The report itself ignores a further INT or TERM (the runner follows a cancel's INT with a
   # TERM 7.5 s later), and so does every process it starts, which inherits that: a signal

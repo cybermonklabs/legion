@@ -901,10 +901,10 @@ QUIET_WAIT=""
 
 # box_busy_reading: one reading of the box's busy fraction, four decimals: `stack.sh loadgen
 # box-busy`, the same 5 s /proc/stat measure as meta.json's box_busy_before (loadgen's boxBusy over
-# boxBusyBeforeWindow). A test replaces it.
+# boxBusyBeforeWindow).
 box_busy_reading() { "$(dirname -- "${BASH_SOURCE[0]}")/stack.sh" loadgen box-busy; }
 
-# quiet_pause SECONDS: the gate's pause before its next reading. A test replaces it.
+# quiet_pause SECONDS: the gate's pause before its next reading.
 quiet_pause() { sleep "$1"; }
 
 # quiet_fraction VALUE: VALUE is a fraction between 0 and 1 written as a JSON number (0, 0.10, 1,

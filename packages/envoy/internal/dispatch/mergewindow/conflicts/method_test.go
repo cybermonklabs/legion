@@ -637,7 +637,7 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 // protected heads land each distinct (below, head) once, merge no step-2 (parent, protected) the
 // first questions merged again, and answer as NewUnchangedHandler does.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -734,7 +734,7 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 // base2's landings, so questions at base2 again land nothing. Every answer is
 // NewUnchangedHandler's.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -869,7 +869,7 @@ const baseLandings = 4
 // that fails the read, the clone's packs being moved aside meanwhile. base2 stays recorded, and
 // questions at base2 again land nothing. Every answer is NewUnchangedHandler's.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -945,7 +945,7 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 // second request at base3 about the same heads lands none of them again. Every answer is
 // NewUnchangedHandler's.
 //
-// Not parallel: it sets the package variables maintainEvery and baseMovePause.
+//nolint:paralleltest // it sets the package variables maintainEvery and baseMovePause.
 func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1017,7 +1017,7 @@ func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
 // collection deletes in place the base- directory a base move left there, with the loose objects
 // it moved aside, and what a stopped pass left, so the space they hold frees.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestATrashCollectionWithNoTrashDirectoryDeletesTheTrash(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)

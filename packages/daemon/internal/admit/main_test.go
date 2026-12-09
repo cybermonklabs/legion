@@ -18,8 +18,8 @@ import (
 // none sets, a package variable, flags), and the one test that publishes to NATS (testJetStream)
 // holds a server of testnats' pool to itself, as testnats.URL says. A test that has to change such
 // a thing, or that holds a wall-clock bound the parallel tests' load could make it miss, says why
-// in a `Not parallel:` comment on its first line instead, and go test runs it alone, before the
-// parallel ones.
+// in a `//nolint:paralleltest` directive above the function instead, and go test runs it alone,
+// before the parallel ones.
 // Four is the CI runner's own core count, the one internal/intake and internal/workflow run at.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.

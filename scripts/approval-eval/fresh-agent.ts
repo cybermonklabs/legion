@@ -1355,7 +1355,7 @@ async function writeReport(out: string, report: FreshReport): Promise<void> {
  * reserve left out (`reserve.ts`), whose figure is a figure of INFRA-2897's next final test, or
  * one of another corpus, which nothing here can say is not reserved.
  */
-export function refuseReportsOutside(
+function refuseReportsOutside(
   shapes: FreshShapes,
   corpus: ReadonlyMap<string, CaseRow>,
   out: string

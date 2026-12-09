@@ -19,7 +19,6 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
     go_cpu_record.py bars --run <id> --packages <import path> ... [--listed <file>] [--accepted <file>]
     go_cpu_record.py roundtrips --runs <id> ... [--delay-runs <id> ... [--half-delay-runs <id> ...]]
                                [--alone-runs <id> ...] [--guard-job <job id>] ... [--root <dir>]
-    go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
     go_cpu_record.py postgres-packages [--root <dir>]
 
 `spread` and `factors` count the nine `envoy-go` jobs (legs 1-5, alone, race-impossible, skip
@@ -182,11 +181,6 @@ harness keeps none for its control runs. It prints, for each job, each package i
 what they show of it and its rows, then a row for each job; it exits 1, naming each job and
 package on stderr, where a package that ran has no row, and for a job with no events, or no
 artifact, which it prints as UNKNOWN; 0 otherwise.
-
-`rule` runs the same rule over a table in a file, so it can be tested on numbers chosen by hand:
-`{"median_spread": <fraction>, "rows": [{"d": <number>, "<factor>": <value>, ...}, ...]}`, a
-factor numeric where its values are numbers and categorical where they are strings, and null
-UNKNOWN.
 
 `postgres-packages` prints each package directory under --root (packages/envoy by default) that
 `go test ./...` there walks, so none of a nested module, and whether its tests use Postgres.
@@ -1115,38 +1109,6 @@ def decide(title: str, rows: list[dict], factors, method: str, bar: float | None
         if len(meeting) > 1:
             print("\n".join(within(meeting[0], meeting[1], kinds, rows, method, bar)))
     print()
-
-
-def rule_command(args: argparse.Namespace) -> int:
-    try:
-        with open(args.table, encoding="utf-8") as file:
-            payload = json.load(file)
-    except (OSError, ValueError) as error:
-        raise Failure(f"--table {args.table} could not be read as JSON: {error}") from error
-    spread = payload.get("median_spread") if isinstance(payload, dict) else None
-    rows = payload.get("rows") if isinstance(payload, dict) else None
-    if not is_number(spread) or not isinstance(rows, list):
-        raise Failure(f"--table {args.table} holds no median_spread number and rows list")
-    names: dict[str, None] = {}
-    for row in rows:
-        if not isinstance(row, dict) or not is_number(row.get("d")):
-            raise Failure(f"--table {args.table}: a row with no number d: {json.dumps(row)}")
-        names.update(dict.fromkeys(key for key in row if key != "d"))
-    factors = []
-    for name in names:
-        known = [row[name] for row in rows if row.get(name) is not None]
-        if all(is_number(v) for v in known):
-            factors.append((name, NUMERIC))
-        elif all(isinstance(v, str) for v in known):
-            factors.append((name, CATEGORICAL))
-        else:
-            raise Failure(f"--table {args.table}: factor {name} holds both numbers and strings")
-    bar = EFFECT_SHARE_OF_SPREAD * spread
-    print(f"median spread: {fraction(spread)}; a numeric factor's effect must be at least half of it: {fraction(bar)}")
-    print()
-    table_rows = [{"d": row["d"], **{name: row.get(name) for name in names}} for row in rows]
-    decide(f"{args.table}, {METHODS[args.method][0]}", table_rows, factors, args.method, bar)
-    return 0
 
 
 # ---------------------------------------------------------------------------- Postgres packages
@@ -3772,9 +3734,6 @@ def parse(argv: list[str]) -> argparse.Namespace:
     coverage = commands.add_parser("coverage", help="whether each package a Go job's events show running a test binary has a row")
     coverage.add_argument("--run", type=run_id, required=True, metavar="RUN_ID")
     coverage.add_argument("--root", default=str(DEFAULT_PACKAGES_ROOT), metavar="DIR", help=root_help)
-    rule = commands.add_parser("rule", help="the decision rule over a table in a file")
-    rule.add_argument("--table", required=True, metavar="FILE")
-    rule.add_argument("--method", choices=tuple(METHODS), default="spearman")
     packages = commands.add_parser("postgres-packages", help="the package directories whose tests use Postgres")
     packages.add_argument("--root", default=str(DEFAULT_PACKAGES_ROOT), metavar="DIR")
     return parser.parse_args(argv)
@@ -3789,7 +3748,6 @@ COMMANDS = {
     "bars": bars_command,
     "roundtrips": roundtrips_command,
     "coverage": coverage_command,
-    "rule": rule_command,
     "postgres-packages": packages_command,
 }
 

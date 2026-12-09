@@ -10,24 +10,20 @@ import sys
 import tempfile
 import threading
 import unittest
-import unittest.mock
 from collections import deque
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
 from dispatch_read import SEARCH_USER_AGENT
-from quality_dispatch import ItemReads
-from quality_gate import GATE_RECORD, compare, print_comparison
+from quality_gate import compare, print_comparison
 import quality_judge
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
 from quality_score_test import STAMP, answer, request
-from quality_score import ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
-from score_set import main
 
 SET_MODEL = "claude-opus-5-5"
 OTHER_MODEL = "openai/gpt-6.2-sol"

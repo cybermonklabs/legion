@@ -241,16 +241,6 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
-
 /** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
  *  one such as `@phones`, `x@phone` or `@pr-only`. */

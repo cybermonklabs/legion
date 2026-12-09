@@ -195,7 +195,7 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 // moves those loose objects aside too, still answers every question from the packs the passes
 // kept.
 //
-// Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
+//nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
@@ -563,7 +563,7 @@ func TestClientSendsForwardMergePairs64AtATime(t *testing.T) {
 // refs of the two commits fetched last, whatever their commit dates say: a commit dated 2099 and
 // fetched first loses its ref.
 //
-// Not parallel: it sets the package variables maintainEvery and keepFetchedRefs.
+//nolint:paralleltest // it sets the package variables maintainEvery and keepFetchedRefs.
 func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1)
 	conflicts.SetKeepFetchedRefs(t, 2)
@@ -612,7 +612,7 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 // gives. Once the pass ends, Stats lists it, counting the stop in the time it ran and not in the
 // time it held the questions off.
 //
-// Not parallel: it sets the package variable maintainEvery and the repack pause.
+//nolint:paralleltest // it sets the package variable maintainEvery and the repack pause.
 func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -705,7 +705,7 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 // the handler does not hold and fewer than one unit. Placed one unit ahead, it makes the next
 // request start exactly one pass, which Stats lists once it ends.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -787,7 +787,7 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 // "unable to create temporary file: No such file or directory". A forward-merge answer on p14
 // before the pass fetches a second small pack, so the pass has packs to roll up.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -887,7 +887,7 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 // every question from the maintained clone alone (origin moved away), whose first request moves
 // the loose objects aside, identically to NewUnchangedHandler.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)

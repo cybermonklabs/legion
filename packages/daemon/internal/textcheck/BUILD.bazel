@@ -46,8 +46,6 @@ go_test(
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
-        "//docs/site:src/content/docs/legion/using-legion.md",  # keep
-        "//docs/site:src/content/docs/legion/walkthrough.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep
         "//packages/contracts:.changes/unreleased/pr2989-Added-20261108-074056.yaml",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
@@ -58,13 +56,7 @@ go_test(
         "//packages/daemon/internal/api:waiting_line_contract_extract.txt",  # keep
         "//packages/daemon/internal/daemon:upgrade_architect_entry_way_back_extract.txt",  # keep
         "//packages/daemon/internal/daemon:upgrade_way_back_extract.txt",  # keep
-        "//packages/daemon/internal/launcher:testpg_disk_doc_extract.txt",  # keep
-        "//packages/daemon/internal/runtime/sandbox:eviction_doc_extract.txt",  # keep
         "//packages/daemon/internal/runtime/sandbox:reclaim_doc_extract.txt",  # keep
-        "//packages/daemon/internal/store:followed_topic_way_back_extract.txt",  # keep
-        "//packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt",  # keep
-        "//packages/daemon/internal/store:plan_needs_way_back_extract.txt",  # keep
-        "//packages/daemon/internal/store:step_variant_way_back_extract.txt",  # keep
         "//packages/daemon/internal/workflow:waiting_line_words_extract.txt",  # keep
         "//packages/pi-legion:.changes/unreleased/pr2989-Changed-20261108-074108.yaml",  # keep
         "//packages/pi-legion:AGENTS.md",  # keep

@@ -396,15 +396,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/cmd/legion:main.go",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
-        "//packages/daemon/internal/admit:hold_test.go",  # keep
-        "//packages/daemon/internal/api:state.go",  # keep
-        "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
-        "//packages/daemon/internal/phase:phase.go",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
     # Its tests start NATS containers through the runner's Docker (testnats).

@@ -33,14 +33,12 @@ go_test(
     data = [
         "//:docs/kubernetes.md",  # keep
         "//packages/daemon:tree",  # keep
-        "//packages/daemon/internal/prompts:files_all_any_md",  # keep
         "//packages/daemon/internal/textcheck:visible_markdown_test.go",  # keep
         "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
         "//packages/envoy/infra:tree",  # keep
         "//packages/envoy/internal/cipher/oauth:claims_doc_extract.txt",  # keep
         "//packages/envoy/loadtest:README.md",  # keep
-        "//skills:tree",  # keep
     ],
     embed = [":textcheck"],
     deps = [

@@ -46,11 +46,11 @@
 #            A verdict of this attempt that is listed and not completed (queued, waiting for a
 #            runner, or running) is waited for, to this job's timeout-minutes. A run whose other
 #            CALLER jobs all ended and that lists no verdict of this attempt
-#            (LARGE_PR_HOLD_ENDED_READS reads in a row) fails;
+#            (three reads in a row) fails;
 #          * when CALLER is skipped (`lead` chose to follow), it chooses again by to_follow, waits
 #            for that run's ci-ok and concludes as it did. When no run is open or passed any more,
 #            it fails;
-#          * when neither is listed LARGE_PR_HOLD_START_SECONDS after `lead` ended (or after this
+#          * when neither is listed 300 seconds after `lead` ended (or after this
 #            job began, with no `lead` listed), it fails, naming why: the caller was cancelled, or
 #            it waits behind another approval-time run of this merge commit, which starts it once
 #            it ends.
@@ -65,10 +65,7 @@
 #   lead:  GH_TOKEN, HEAD_SHA (the pull request's head), and GITHUB_REPOSITORY, GITHUB_RUN_ID and
 #          GITHUB_OUTPUT as Actions sets them.
 #   hold:  GH_TOKEN, HEAD_SHA, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (as Actions
-#          sets them), CALLER (the id of large-pr-lanes.yaml's job that calls ci.yaml),
-#          LARGE_PR_HOLD_POLL_SECONDS (optional, 60 by default; the tests set 0),
-#          LARGE_PR_HOLD_ENDED_READS (optional, 3 by default) and LARGE_PR_HOLD_START_SECONDS
-#          (optional, 300 by default).
+#          sets them) and CALLER (the id of large-pr-lanes.yaml's job that calls ci.yaml).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
 # Run from anywhere: large-pr-lanes.sh label|lead|hold.
@@ -86,9 +83,9 @@ WORKFLOW_PATH='.github/workflows/large-pr-lanes.yaml'
 # The hold's three settings, read once: how long it sleeps between reads, how many reads in a row
 # of a run with every job ended and no verdict of this attempt listed fail it, and how long after
 # `lead` ended it waits for the caller to list a job. `lead`'s warning quotes the last.
-HOLD_POLL=${LARGE_PR_HOLD_POLL_SECONDS:-60}
-HOLD_ENDED_READS=${LARGE_PR_HOLD_ENDED_READS:-3}
-HOLD_START_LIMIT=${LARGE_PR_HOLD_START_SECONDS:-300}
+HOLD_POLL=60
+HOLD_ENDED_READS=3
+HOLD_START_LIMIT=300
 
 need() {
   local input

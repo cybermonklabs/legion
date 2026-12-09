@@ -15,8 +15,6 @@ type archiveOpenError struct{ error }
 
 func (e *archiveOpenError) Unwrap() error { return e.error }
 
-var openArtifactArchive = os.Open
-
 // maxDirectoryBytesPerMember sizes an archive's central-directory budget from its member bound.
 // A header is 46 bytes before its name, extra field and comment; a cache object's path is 82
 // bytes after its invocation token (ci-0000/bazel-new/cas/<2 hex>/<64 hex> is 89), so 256 leaves
@@ -34,7 +32,7 @@ const (
 // bytes before archive/zip allocates its index. The returned file owns the reader's lifetime.
 // All member parsing stays in archive/zip.
 func openArchive(src string, maxMembers int) (*zip.Reader, *os.File, error) {
-	in, err := openArtifactArchive(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return nil, nil, &archiveOpenError{err}
 	}

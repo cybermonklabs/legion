@@ -58,7 +58,7 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 // fetches a commit it lacks and merges two commits, and a fresh handler on the maintained clone
 // alone, with the origin moved away, answers as NewUnchangedHandler did before the move.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -198,7 +198,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 // files, what a git stopped while it wrote a pack leaves, keeps those of a pack with no .idx that
 // carries a .keep, as a pack a fetch is writing does, and leaves the clone's packs as they are.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)

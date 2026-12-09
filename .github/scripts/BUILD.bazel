@@ -52,10 +52,8 @@ harness_test(
     ],
 )
 
-# Job test: the browser lane's run reads. Its negative control traces the read with strace
-# (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-# /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-# alone.
+# Job test: the browser lane's run reads. strace traces the immediate-answer control:
+# no-sandbox, so ptrace can observe it.
 harness_test(
     name = "dispatch_browser_run_reads_test",
     src = "dispatch-browser-run-reads.test.sh",
@@ -64,10 +62,7 @@ harness_test(
         "gh-read.sh",
         "test-lib.sh",
     ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-    ],
+    tags = ["no-sandbox"],
 )
 
 # Job test: the release scripts. The fold-notes cases run the changie that the job's
@@ -104,8 +99,7 @@ harness_test(
     ],
 )
 
-# Job test: the harness pool lint and envoy-go-build queue their independent checks through, and
-# its line stamper.
+# Job test: the harness pool lint and envoy-go-build queue their independent checks through.
 harness_test(
     name = "harness_pool_test",
     src = "harness-pool.test.sh",
@@ -177,7 +171,6 @@ harness_test(
         "check-ci-images.sh",
         "ci_images.py",
         "test-lib.sh",
-        "workflow_paths.py",
     ],
 )
 
@@ -394,6 +387,17 @@ harness_test(
     src = "repo-paths.test.sh",
     data = [
         "repo-paths.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the complete native Go-leg lister and its group rebalancer, over fixture modules.
+harness_test(
+    name = "go_legs_test",
+    src = "go-legs.test.sh",
+    data = [
+        "go_legs.py",
+        "go_legs_groups.py",
         "test-lib.sh",
     ],
 )

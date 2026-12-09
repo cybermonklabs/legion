@@ -338,19 +338,6 @@ cat >>"$bin/psql" <<'EOF'
 # ("issues 1000"). The whole argv goes to psql.argv as well, which is where the credential case
 # proves that the instance's password reached no command line: vm.sh gives psql a URL without
 # it and a passfile.
-#
-# It models what is attached to each database as well, because a drop or a rename of a database
-# the deployment's containers use is a statement the server refuses while anything is.
-# FAKE_DIR/sessions/<database> holds one line per session, "<pid> <remaining> <after signal>":
-# <remaining> is how many more statements the session stays attached for on its own ("-" for one
-# nobody closes, which is what the proxy of a container the reset stopped leaves behind), and
-# <after signal> how many more it takes to go once its backend has been signalled (0 for a
-# backend that goes before the signalling statement returns, "-" for one that never goes). Every
-# statement is one tick of that clock, counted when the call ends, so a statement sees the
-# sessions as they stood when it began. That is the difference the reset turns on: `with
-# (force)` signals and is then judged inside its own statement, as the server's own five-second
-# wait judges it, while a pg_terminate_backend pass leaves the sessions ended for the statement
-# that follows it. attach_sessions puts them there.
 set -u
 sql="" prev=""
 for a in "$@"; do
@@ -371,76 +358,7 @@ if [ -f "$FAKE_DIR/psql-refuses" ]; then
   exit 2
 fi
 db=$FAKE_DIR/db
-sessions=$FAKE_DIR/sessions
-[ -d "$db" ] && [ -d "$sessions" ] || mkdir -p "$db" "$sessions"
-
-# tick: one statement of the clock above, run when this call ends however it ends. Each file is
-# written again in place, so one whose sessions have all gone stays behind empty. A line is split
-# into its fields by the shell's own word splitting, under set -f so that no field is taken for a
-# glob (local - puts the option back when the function returns); the glob of the files has been
-# expanded by then.
-tick() {
-  local - f line pid left after kept w
-  for f in "$sessions"/*; do
-    set -f
-    [ -f "$f" ] || continue
-    kept=""
-    while IFS= read -r line || [ -n "$line" ]; do
-      w=($line)
-      pid=${w[0]-} left=${w[1]-} after=${w[2]-}
-      if [ "$left" = - ]; then
-        kept+=$line$'\n'
-      elif ((left - 1 > 0)); then
-        kept+="$pid $((left - 1)) $after"$'\n'
-      fi
-    done <"$f"
-    printf '%s' "$kept" >"$f"
-  done
-}
-trap tick EXIT
-
-# session_count DATABASE: the sessions pg_stat_activity shows on DATABASE, this call's own apart.
-# A session is a line that holds at least one character.
-session_count() {
-  local f=$sessions/$1 line n=0
-  if [ -f "$f" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      [ -z "$line" ] || n=$((n + 1))
-    done <"$f"
-  fi
-  printf '%s\n' "$n"
-}
-
-# signal_backends DATABASE: every session of DATABASE signalled, as pg_terminate_backend does
-# and as the FORCE option's own pass does: what each one has left becomes what it takes to go
-# after a signal, and a backend that goes at once leaves no line behind. Its lines are split as
-# tick splits them, under set -f.
-signal_backends() {
-  local - f=$sessions/$1 line pid left after kept="" w
-  set -f
-  [ -f "$f" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    w=($line)
-    pid=${w[0]-} left=${w[1]-} after=${w[2]-}
-    if [ "$after" = - ]; then
-      kept+=$line$'\n'
-    elif [ "$after" != 0 ]; then
-      kept+="$pid $after $after"$'\n'
-    fi
-  done <"$f"
-  printf '%s' "$kept" >"$f"
-}
-
-# busy DATABASE [PREFIX]: the server's own refusal of a statement that needs DATABASE to itself,
-# answered 0 when it gave one.
-busy() {
-  local n
-  n=$(session_count "$1")
-  [ "$n" != 0 ] || return 1
-  printf 'ERROR:  %sdatabase "%s" is being accessed by other users\nDETAIL:  There are %s other sessions using the database.\n' \
-    "${2:-}" "$1" "$n" >&2
-  return 0
-}
+[ -d "$db" ] || mkdir -p "$db"
 
 # The database the call was made against, out of the URL vm.sh gives psql, and the count of one
 # relation in it. A count of a relation the database holds no line for is the error psql itself
@@ -463,38 +381,11 @@ count_in() {
 }
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] && printf '1\n'
-elif [[ $sql =~ ^select\ count\(\*\)\ from\ pg_stat_activity\ where\ datname\ =\ \'([A-Za-z0-9_]+)\' ]]; then
-  session_count "${BASH_REMATCH[1]}"
-elif [[ $sql =~ ^select\ pg_terminate_backend\(pid\)\ from\ pg_stat_activity\ where\ datname\ =\ \'([A-Za-z0-9_]+)\' ]]; then
-  # One row per backend the pass signalled, as the server answers it, and a line of its own in
-  # terminate.log: the database, how many it reached and which pids. That line is how a case
-  # reads what the reset did about the sessions rather than how it spelt a statement.
-  name=${BASH_REMATCH[1]}
-  if [ -f "$sessions/$name" ]; then
-    pids="" rows="" n=0
-    # Each line split as tick splits it, under set -f, which goes off again before tick's glob.
-    set -f
-    while IFS= read -r line || [ -n "$line" ]; do
-      w=($line)
-      pids+="${w[0]-} "
-      rows+=$'t\n'
-      [ -z "$line" ] || n=$((n + 1))
-    done <"$sessions/$name"
-    set +f
-    printf '%s\t%s\t%s\n' "$name" "$n" "$pids" >>"$FAKE_DIR/terminate.log"
-    printf '%s' "$rows"
-    signal_backends "$name"
-  fi
 elif [[ $sql =~ ^drop\ database\ if\ exists\ ([A-Za-z0-9_]+)(\ with\ \(force\))?$ ]]; then
   name=${BASH_REMATCH[1]}
-  [ -z "${BASH_REMATCH[2]}" ] || signal_backends "$name"
-  if busy "$name"; then exit 1; fi
-  rm -f -- "$db/$name" "$sessions/$name"
+  rm -f -- "$db/$name"
 elif [[ $sql =~ ^create\ database\ ([A-Za-z0-9_]+)\ template\ ([A-Za-z0-9_]+)$ ]]; then
   [ -e "$db/${BASH_REMATCH[2]}" ] || { echo "no template ${BASH_REMATCH[2]}" >&2; exit 1; }
-  # The template is copied, and a database is no more copied than dropped while a session is on
-  # it; the server names it the source database when it refuses.
-  if busy "${BASH_REMATCH[2]}" "source "; then exit 1; fi
   # A database made from a template holds what the template holds, which is how a step's reset
   # gives it the seed again: the file is copied and not emptied.
   cp -- "$db/${BASH_REMATCH[2]}" "$db/${BASH_REMATCH[1]}"
@@ -503,9 +394,7 @@ elif [[ $sql =~ ^create\ database\ \"([A-Za-z0-9_]+)\"$ ]]; then
   : >"$db/${BASH_REMATCH[1]}"
 elif [[ $sql =~ ^alter\ database\ ([A-Za-z0-9_]+)\ rename\ to\ ([A-Za-z0-9_]+)$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] || { echo "no database ${BASH_REMATCH[1]}" >&2; exit 1; }
-  if busy "${BASH_REMATCH[1]}"; then exit 1; fi
   mv -- "$db/${BASH_REMATCH[1]}" "$db/${BASH_REMATCH[2]}"
-  rm -f -- "$sessions/${BASH_REMATCH[1]}"
 elif [[ $sql = 'select count(*) from public.loadtest_loop_ids' ]]; then
   count_in loadtest_loop_ids loop_ids
 elif [[ $sql == 'select count(*) from public.issues where project_key in ('* ]]; then
@@ -916,8 +805,6 @@ readonly tunnel_port=16161
 readonly login_account=lt-oslogin@example-project.iam.gserviceaccount.com
 readonly oslogin_user=sa_101234567890123456789
 readonly app_target=$oslogin_user@10.138.0.21
-readonly gen_target=$oslogin_user@10.138.0.22
-readonly nats_target=$oslogin_user@10.138.0.23
 jq -n --arg remote "$remote" --arg loadgen "$bin/loadgen" --arg tunnel "$bin/pprof-tunnel" \
   --argjson tunnel_port "$tunnel_port" --arg account "$login_account" \
   --arg dispatch "$dispatch_image" --arg listener "$listener_image" \

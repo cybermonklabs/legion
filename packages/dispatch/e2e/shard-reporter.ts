@@ -114,7 +114,7 @@ function projectOf(projectSuite: Suite): string {
  *  placed as: its project, its file and its titles below the file joined by `titleSeparator`,
  *  which together key its time in the table, and whether it runs. `preprocess` places every row
  *  as this builds it, and keys the row's unit by the same project and file. */
-export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Row {
+function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Row {
   return {
     // A file suite's title is its path relative to the config's root, where a report names the
     // same file (playwright/lib/common/index.js:2872 at 1.64.1), so it keys the table.

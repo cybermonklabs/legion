@@ -62,8 +62,7 @@ runs:
         cache: false
 
     # In path mode the caller installed Go already, and this step refuses when its release
-    # differs from the release packages/envoy/go.mod names. The comparison is in check.sh so
-    # it can be tested.
+    # differs from the release packages/envoy/go.mod names. check.sh makes the comparison.
     - name: Check the Go on PATH is the release packages/envoy/go.mod names
       if: inputs.go == 'path'
       shell: bash

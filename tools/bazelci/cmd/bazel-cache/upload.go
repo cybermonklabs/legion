@@ -495,13 +495,6 @@ func (u *uploader) meta(kind bucket.Kind, expire bool) bucket.Meta {
 	return bucket.Meta{Kind: kind, Run: u.o.run, Attempt: u.o.attempt, Expire: expire}
 }
 
-// These disk-read boundaries allow isolated tests of environment failures without damaging the
-// filesystem that holds the test's artifacts.
-var (
-	readArtifact     = bep.ReadArtifact
-	readInvocationID = os.ReadFile
-)
-
 // readResults downloads and extracts a job's results artifact once, validates and judges each
 // invocation directory in it, and removes the artifact from the disk once judged. It refuses the
 // whole artifact, as a problem, where its archive or files pass maxResultsBytes, or its members
@@ -564,7 +557,7 @@ func (u *uploader) readResults(ctx context.Context, j *job) error {
 // job the artifact's name gives and the invocation the directory's name gives. It answers nil,
 // with a problem, for one it cannot trust.
 func (u *uploader) readInvocation(p pair, root, name string) (*invocationFacts, error) {
-	a, err := readArtifact(filepath.Join(root, name))
+	a, err := bep.ReadArtifact(filepath.Join(root, name))
 	if err != nil {
 		if isLocal(err) {
 			return nil, err
@@ -788,7 +781,7 @@ func (u *uploader) takeInvocations(j *job, inCache map[string]bool, members []ar
 // invocation-id.txt of its results partner inv's Bazel UUID, and names it as a problem where it
 // does not. It answers an error only where the runner's disk failed.
 func (u *uploader) sameInvocation(j *job, inv *invocationFacts, child string) (bool, error) {
-	id, err := readInvocationID(filepath.Join(child, "invocation-id.txt"))
+	id, err := os.ReadFile(filepath.Join(child, "invocation-id.txt"))
 	if isLocal(err) {
 		return false, err
 	}

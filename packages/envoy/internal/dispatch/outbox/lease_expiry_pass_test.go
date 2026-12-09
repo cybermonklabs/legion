@@ -316,7 +316,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 // natsLossGrace and the other process alone publishes what was written after the cut. The three
 // rows that hold a read also check that it ends on cancellation or reconnect, not its deadline.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 	for _, call := range expiryPassCalls {
 		t.Run(call.name, func(t *testing.T) {
@@ -354,7 +354,7 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 // starts a probe at probeTimeout, and the failed flush ends the pass so the other holder can
 // publish. The silent holder must probe again before it can take back the free hold.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t *testing.T) {
 	for _, call := range expiryPassCalls {
 		t.Run(call.name, func(t *testing.T) {

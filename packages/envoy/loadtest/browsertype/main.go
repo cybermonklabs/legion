@@ -310,18 +310,8 @@ func word(random *rand.Rand, n int) string {
 	return string(letters)
 }
 
-// paragraphTexts is every text directly inside a paragraph element anywhere in fragment's tree
-// (top level, lists, quotes, cells), in document order. Callers hold the document's transaction.
-func paragraphTexts(fragment *crdt.YXmlFragment) []*crdt.YXmlText {
-	var texts []*crdt.YXmlText
-	for _, paragraph := range paragraphs(fragment) {
-		texts = append(texts, paragraph...)
-	}
-	return texts
-}
-
-// editableTexts is paragraphTexts without the texts of a paragraph whose whole text, read now,
-// holds one of protect. Callers hold the document's transaction.
+// editableTexts is every text in a paragraph whose whole text, read now, holds none of protect.
+// Callers hold the document's transaction.
 func editableTexts(fragment *crdt.YXmlFragment, protect []string) []*crdt.YXmlText {
 	var texts []*crdt.YXmlText
 	for _, paragraph := range paragraphs(fragment) {

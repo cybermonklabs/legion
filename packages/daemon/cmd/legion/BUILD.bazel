@@ -362,7 +362,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/workflow:__pkg__",
     ],
 )
 

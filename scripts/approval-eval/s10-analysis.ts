@@ -159,7 +159,7 @@ const NO_KIND = "none";
  * Point 4's statement, which the record and the text carry beside the count of candidates dropped
  * for an event after the judged moment.
  */
-export const RANKS_STATEMENT =
+const RANKS_STATEMENT =
   "The ranks of the neighbours' search hits come from an index of the run's start, which can " +
   "order candidates by text or records written after the judged moment; the count of candidates " +
   "dropped for an event after that moment is a partial check of that, not a bound on it.";

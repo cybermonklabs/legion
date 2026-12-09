@@ -196,9 +196,8 @@ type pgStatsDB interface {
 	close()
 }
 
-// openPGStats connects to the step's database. It is a variable so a test runs the whole command
-// against a fake server.
-var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
+// openPGStats connects to the step's database.
+func openPGStats(ctx context.Context, url string) (pgStatsDB, error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return nil, err

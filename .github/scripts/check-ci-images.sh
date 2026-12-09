@@ -209,20 +209,6 @@
 # than a whole try, and a name lookup has none. 240 seconds leave room for seven tries that time
 # out before the deadline. A registry that answers nothing at all refuses the pull token after
 # about 91.5 seconds, and no row is read.
-# CI_IMAGES_MANIFEST_HEAD stands in for both reads. The check runs it with `<digest>` for a
-# copied row, or with `<digest> <label> <platform>` for each platform of a built row, once per
-# try of that read, instead of reaching ghcr.io or running crane, and reads what it prints on
-# stdout. Where its first word is an HTTP status code, that is the HEAD's status (200 = the
-# package holds the digest, 404 = it does not, 429 or a 5xx = a transport error), and the word
-# after it is the recipe label for the requested platform. Otherwise its first line names the
-# transport error the try ended in, as `TimeoutError: The read operation timed out` does; a
-# stand-in that prints nothing is refused at its first try. The seam's tries go through the
-# network's own retry, with its three tries, its pauses of half a second and 1 second and its
-# 240-second deadline, so a test counts the tries CI makes, and a row whose every try fails
-# costs a test 1.5 seconds of pauses. The seam reads no pull token. A 200 for a built row must
-# also give the recipe label for the requested platform: rule 10 refuses a status without a
-# label rather than passing over that platform, because a seam that could turn a rule off is a
-# seam that hides what the rule would have said.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
@@ -737,25 +723,6 @@ def ghcr_once(
         return Reply("", "", f"{type(error).__name__}: {one_line(error)}")
 
 
-HTTP_STATUS = re.compile(r"[0-9]{3}")
-
-
-def seam_once(command: str, *args: str) -> Reply:
-    """One try of the read CI_IMAGES_MANIFEST_HEAD stands in for, run with `args` (a row's
-    digest, and for a platform of a built row its label and that platform) and read as the
-    header's seam paragraph says: a status and the label after it, or else a line naming a
-    transport error."""
-    done = subprocess.run([command, *args], capture_output=True, text=True, check=False)
-    words = done.stdout.split()
-    if not words:
-        raise ValueError(
-            f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed nothing"
-        )
-    if HTTP_STATUS.fullmatch(words[0]):
-        return Reply(words[0], words[1] if len(words) > 1 else "", "")
-    return Reply("", "", one_line(done.stdout.strip().splitlines()[0]))
-
-
 def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Reply | None, str]:
     """The reply of the first of `once`'s tries that ghcr.io answered, else None and the clause
     that says why there is none. A try that ends in a transport error, or in an HTTP 429 or 5xx,
@@ -794,45 +761,8 @@ def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Re
 
 
 def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
-    """What the package says about each row, by digest. CI_IMAGES_MANIFEST_HEAD stands in for
-    both reads, so a test drives this mode without the network, and its tries go through
-    read_ghcr as the network's do."""
+    """What the package says about each row, by digest."""
     deadline = time.monotonic() + DEADLINE_SECONDS
-    command = os.environ.get("CI_IMAGES_MANIFEST_HEAD", "")
-    if command:
-        out = {}
-        for row in rows:
-            image = built_image(row.source) if row.kind == BUILT else None
-            reads = {}
-            trouble = ""
-            unread = ""
-            status = ""
-            for platform in image.platforms if image else ("",):
-                args = (row.digest, image.label, platform) if image else (row.digest,)
-                reply, unread = read_ghcr(
-                    "a manifest HEAD", partial(seam_once, command, *args), deadline
-                )
-                if reply is None:
-                    status = ""
-                    break
-                # The stand-in covers both reads. A status alone cannot pass rule 10: this seam
-                # stands in for the whole of the package read, so a half-answer it passed over
-                # would turn rule 10 off and no run would say so.
-                status = reply.status
-                if status != "200" or image is None:
-                    break
-                if not reply.value:
-                    trouble = (
-                        f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
-                        f"status and no {image.label} label after it for {platform}, so it "
-                        f"answered for the manifest and not for the image's label. Have it print "
-                        f"that label after the status, or unset CI_IMAGES_MANIFEST_HEAD and let "
-                        f"this check read the package itself"
-                    )
-                    break
-                reads[platform] = reply.value
-            out[row.digest] = PackageRead(status, reads, trouble, unread=unread)
-        return out
     reply, unread = read_ghcr(
         "the pull token request",
         partial(

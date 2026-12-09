@@ -8,24 +8,15 @@
 # line of the guide from the one holding its start marker through the one its end marker finishes
 # on.
 #
-# The guide still answers for the runtime, in two halves. This package's eviction_doc_test.go
-# reads each region out of this copy through internal/testdoc and holds it to
+# This package's eviction_doc_test.go reads each region through internal/testdoc and holds it to
 # safeToEvictAnnotation, doNotDisruptAnnotation, podShapeAnnotation, endReadingLine,
 # runtime.PodEndNotOurs, runtime.PodEndOurs, clusterEndedReasons and evictedReason and to the
-# facts it must state; packages/daemon/internal/textcheck's
-# TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds each region to the guide's own lines
-# between the same two markers. Splitting it that way keeps the guide out of the product test's
-# Bazel data, so an edit to the guide alone reruns textcheck_test, whose data holds the guide and
-# this copy, and not the product test's target.
-#
-# So this file is changed only when one of those regions changes, in the same commit as the
-# guide. A line changed here and not there, or there and not here, fails the text-check half; a
-# region that no longer states a constant or a fact fails the product half.
+# facts it must state. Keep each copied region in step with the guide; no guide-copy checker reads it.
 #
 # The format: above the first region, a line that opens with # is this header and a blank line is
 # passed over. A region opens with two lines of its own, `from: ` and its start marker, then
-# `to: ` and its end marker: the words its test bounds it by, which the text-check half finds the
-# guide's lines by. Every line under those two, to the next `from: ` line, is the region in the
+# `to: ` and its end marker: the words its test bounds it by. Every line under those two,
+# to the next `from: ` line, is the region in the
 # guide's own bytes, its blank lines included; the blank line that closes it is none of them,
 # since a region ends on the line holding its end marker.
 

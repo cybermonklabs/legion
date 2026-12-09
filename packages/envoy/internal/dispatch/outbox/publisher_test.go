@@ -2269,7 +2269,7 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 // GOMAXPROCS (four on CI's runner) would leave the waits mostly serial.
 //
 // Tests run in parallel unless they change shared process state (for example the
-// default logger), or their "Not parallel:" comment gives another reason.
+// default logger), or their //nolint:paralleltest directive above the function gives another reason.
 //
 // A test's wait for a fact is bounded by the test binary's deadline alone (waitFor,
 // testwait.Until, testwait.Receive, testwait.Context). Publisher renewal, loss,

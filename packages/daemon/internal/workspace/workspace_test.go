@@ -27,7 +27,7 @@ import (
 const testTimeout = 30 * time.Second
 
 // workspaceTestParallelism bounds concurrent tests independently of the host's CPU count.
-// Every default-build test calls t.Parallel first or states why not on its first line.
+// Every default-build test calls t.Parallel first or gives its reason in a //nolint:paralleltest directive above the function.
 // They mostly wait for git and jj children; eight lets those waits overlap on a four-CPU runner.
 // m.Run parses flags afterwards, so an explicit -parallel still wins.
 const workspaceTestParallelism = 8

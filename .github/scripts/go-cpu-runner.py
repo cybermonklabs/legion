@@ -73,19 +73,6 @@ NONE when no --postgres was given. Every seconds figure has two decimals.
 With --no-rows, the envoy-go-checks job's, which runs no go test, `report` prints the usage line
 alone, without new_cache_entries and postgres_cpu, and reads no row and no container.
 
-A third mode, `parse`, kept out of the help as `sample` is, prints what `start` and `report` read
-from files named on its command line rather than from the machine:
-
-    .github/scripts/go-cpu-runner.py parse lscpu <lscpu output>
-    .github/scripts/go-cpu-runner.py parse cpuinfo <copy of /proc/cpuinfo>
-    .github/scripts/go-cpu-runner.py parse stat <stat-start.txt> <stat-end.txt>
-    .github/scripts/go-cpu-runner.py parse cpustat <cpu.stat>...
-
-print `model="<model>"`, `part=<part>`, the usage line's six sums from busy to idle, and the
-`postgres_cpu=<s>` of the containers whose cpu.stat files they are, each spelled as the line that
-prints it spells it. `start` and `report` still read only /proc, lscpu and docker: no argument
-points them at other files, so no CI step can by mistake.
-
 The script only measures, so it never fails the job: each fact it cannot read prints UNKNOWN in
 its place (postgres_cpu too, when any one container's usage_usec cannot be read), a file it cannot
 write is left unwritten, and it exits 0. Only a usage error exits 2: an unknown argument, a
@@ -141,9 +128,6 @@ SCRIPT = os.path.realpath(__file__)
 
 # The six sums of the usage line, in its order and spelling.
 USAGE_SUMS = "busy={} user={} sys={} iowait={} steal={} idle={}"
-
-# What each kind of the `parse` mode reads, and how many files it takes: None for one or more.
-PARSE_FILES = {"lscpu": 1, "cpuinfo": 1, "stat": 2, "cpustat": None}
 
 
 def record_directory() -> str | None:
@@ -635,22 +619,6 @@ def report(rows: bool, postgres: list[tuple[str, str]]) -> int:
     return 0
 
 
-def parse_files(kind: str, paths: list[str]) -> int:
-    """The `parse` mode: print what start or report reads from text of the kind, read here from the
-    files given, as the header gives it."""
-    texts = [read_text(path) for path in paths]
-    if kind == "lscpu":
-        print(f'model="{shown(None if texts[0] is None else model_name(texts[0]))}"')
-    elif kind == "cpuinfo":
-        print(f"part={shown(None if texts[0] is None else cpu_parts(texts[0]))}")
-    elif kind == "stat":
-        print(USAGE_SUMS.format(*usage_sums(*texts)))
-    else:
-        usages = [None if text is None else usage_usec(text) for text in texts]
-        print(f"postgres_cpu={usage_seconds(usages)}")
-    return 0
-
-
 def postgres_pair(text: str) -> tuple[str, str]:
     """A --postgres NAME=CONTAINER."""
     name, equals, container = text.partition("=")
@@ -668,7 +636,6 @@ def main(argv: list[str]) -> int:
         description="Record the runner a CI job ran on and the CPU the whole job used.",
     )
     # `sample` is in the parser but out of the help: `start` starts it, and nothing else should.
-    # `parse` is out of the help too: only the tests run it.
     modes = parser.add_subparsers(dest="mode", required=True, metavar="{start,report}")
     starting = modes.add_parser("start", help="print the runner's facts and start the sampler")
     starting.add_argument("--no-sampler", action="store_true", help="start no sampler")
@@ -684,21 +651,10 @@ def main(argv: list[str]) -> int:
     )
     sampling = modes.add_parser("sample")
     sampling.add_argument("--directory", required=True)
-    parsing = modes.add_parser("parse")
-    parsing.add_argument("kind", choices=tuple(PARSE_FILES))
-    parsing.add_argument("files", nargs="+", metavar="FILE")
 
     args = parser.parse_args(argv)
     if args.mode == "sample":
         return sample(args.directory)
-    if args.mode == "parse":
-        wanted = PARSE_FILES[args.kind]
-        if wanted is not None and len(args.files) != wanted:
-            parser.error(
-                f"parse {args.kind} reads {wanted} file{'s' if wanted > 1 else ''},"
-                f" and {len(args.files)} were given"
-            )
-        return parse_files(args.kind, args.files)
     if record_directory() is None:
         parser.error(
             "RUNNER_TEMP is not set, so there is no $RUNNER_TEMP/go-test-events/cpu to record into"

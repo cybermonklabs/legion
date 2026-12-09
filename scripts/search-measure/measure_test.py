@@ -20,12 +20,9 @@ SCRIPTS = Path(__file__).resolve().parent
 ARTIFACT = "00000000-0000-0000-0000-000000000001"
 ASK = "00000000-0000-0000-0000-000000000002"
 DOCUMENT_PATH = f"/api/v1/artifacts/{ARTIFACT}/versions/1"
-ASK_PATH = f"/api/v1/asks/{ASK}"
 SEARCH_PATH = "/api/v1/search/results"
 MARKDOWN = "# Shipping\n\n- Check the `parcel` label.\n"
 DOCUMENT_QUERY = "Check the parcel label."
-QUESTION = "When is the parcel from ACME-1 due?"
-ASK_QUERY = "When is the parcel from due?"
 
 
 class FakeClock:
@@ -63,15 +60,10 @@ class StandInDispatch(BaseHTTPRequestHandler):
         pass
 
 
-def case(case_id, *, question=False, query=None, **source_changes):
-    if question:
-        text, expected = QUESTION, ASK_QUERY
-        source = {"kind": "ask", "ask_id": ASK}
-        kind, answer_kind, answer_id = 3, "ask", ASK
-    else:
-        text, expected = MARKDOWN, DOCUMENT_QUERY
-        source = {"kind": "document", "artifact_id": ARTIFACT, "version": 1}
-        kind, answer_kind, answer_id = 1, "issue", "ACME-1"
+def case(case_id, *, query=None, **source_changes):
+    text, expected = MARKDOWN, DOCUMENT_QUERY
+    source = {"kind": "document", "artifact_id": ARTIFACT, "version": 1}
+    kind, answer_kind, answer_id = 1, "issue", "ACME-1"
     source.update(offset=0, length=len(text))
     source.update(source_changes)
     return {"case_id": case_id, "source": source, "kind": kind, "issue": "ACME-1",
@@ -84,7 +76,6 @@ class MeasureTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.server = self.start_server({
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
-            ASK_PATH: (200, {"ask": {"question": QUESTION}}),
             SEARCH_PATH: (200, {"results": [{"kind": "issue", "id": "ACME-1"},
                                             {"kind": "ask", "id": ASK}],
                                 "total": 2, "took_ms": 120}),

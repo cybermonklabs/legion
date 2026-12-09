@@ -12,8 +12,8 @@ import (
 )
 
 // storeTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. A test calls t.Parallel as its first statement unless its first line says
-// why it does not, in a `Not parallel:` comment: each opens a database of its own and its own
+// names no -parallel. A test calls t.Parallel as its first statement unless a
+// `//nolint:paralleltest` directive above the function says why it does not: each opens a database of its own and its own
 // pools on it, and none changes anything the whole process shares (the environment, the default
 // logger, a package variable, flags). A pool holds the pool_max_conns LEGION_TEST_PG_DSN names, or
 // testpool.PoolConns

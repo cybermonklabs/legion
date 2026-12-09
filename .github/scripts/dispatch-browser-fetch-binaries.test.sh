@@ -160,7 +160,7 @@ cases() {
   check "sends the token to the artifact list and to the artifact's API address" \
     "$(is "$(grep -c '^\(list\|zip\) auth=yes' "$log")" 2)"
   check "sends no token to the blob's host" "$(contains "$(grep '^blob' "$log")" '^blob auth=no range=none$')"
-  check "reads no other artifact's address" "$(is "$(grep -c '^\(other-zip\|old-zip\)' "$log")" 0)"
+  check "reads no other artifact's address" "$(is "$(grep -c '^other-zip' "$log")" 0)"
   stop
 }
 

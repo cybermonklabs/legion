@@ -97,8 +97,6 @@ type boundaryGuard struct {
 	// expected lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
 	// run in dir, kept to the module's own import paths. It is read first, and on its own.
 	expected func() ([]string, error)
-	// load is packages.Load.
-	load func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error)
 }
 
 // newBoundaryGuard is the guard over dir, with the go list above and packages.Load.
@@ -120,7 +118,6 @@ func newBoundaryGuard(dir string) *boundaryGuard {
 			}
 			return own, nil
 		},
-		load: packages.Load,
 	}
 }
 
@@ -139,7 +136,7 @@ func (g *boundaryGuard) run() ([]string, error) {
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:  g.dir,
 	}
-	loaded, err := g.load(cfg, expected...)
+	loaded, err := packages.Load(cfg, expected...)
 	errored := 0
 	for _, pkg := range loaded {
 		if len(pkg.Errors) > 0 {

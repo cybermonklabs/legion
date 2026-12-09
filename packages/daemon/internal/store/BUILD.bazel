@@ -325,17 +325,3 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "followed_topic_way_back_extract.txt",
-        "owner_does_a_step_way_back_extract.txt",
-        "plan_needs_way_back_extract.txt",
-        "step_variant_way_back_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)

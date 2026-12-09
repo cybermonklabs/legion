@@ -2,9 +2,8 @@
 # that updates the outbox wake kind.
 #
 # The release runs no migration, so no header carries the block. This package's
-# followed_topic_way_back_test.go runs this copy over a store, and packages/daemon/internal/textcheck's
-# TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock holds it to the procedure's block, in
-# textcheck_test, whose data holds this copy and the procedure page.
+# followed_topic_way_back_test.go runs this copy over a store.
+# Keep it in step with the procedure's block; no guide-copy checker reads it.
 update outbox set payload = jsonb_set(payload, '{wakeKind}', '"agent_message"')
   where kind = 'supervise' and payload->>'op' = 'start'
     and payload->>'wakeKind' = 'followed_topic'

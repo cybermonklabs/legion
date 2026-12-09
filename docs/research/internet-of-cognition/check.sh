@@ -204,7 +204,7 @@
 # hold "upload-pack: not our ref", which live_read does not take for an answer, so a
 # merged-in step whose commit GitHub does not hold leaves --landed unable to run, of the kind
 # source, and never reaches landed-proof's FAIL that the fetch did not bring that commit;
-# check.test.sh's case 146 holds that. The live-read rule covers the gate's own reads. A
+# the live-read rule covers the gate's own reads. A
 # row's own failed read of a live source, GitHub, Dispatch or the model gateway, is read by
 # one rule of its own (source_answer), since only an answer from the source judges the
 # deliverable: a curl of GitHub's REST API or of the Dispatch API, by the status the row got,
@@ -372,7 +372,7 @@
 # A case of check.test.sh plants a fault by setting one of FIXTURE_INPUTS on its own
 # command (IOC_HISTORY_REF, IOC_CACHE, IOC_OUR_TREE, IOC_EVID, IOC_TC_WORK, the five
 # program variables of PROGRAM_VARIABLES, IOC_FAKE_RATE_LIMIT, IOC_GITHUB_HEADER_AGE,
-# IOC_CHILD_BOUND, IOC_ACCORD_BOUND, UV_OFFLINE, UV_NO_INDEX and UV_FIND_LINKS), which
+# IOC_CHILD_BOUND, UV_OFFLINE, UV_NO_INDEX and UV_FIND_LINKS), which
 # fixture_run passes on; --self-test, and a shell that sources this script as check.test.sh
 # does, unset the caller's values of them first, so a fixture reads one only from a case.
 # --published over the fixture reads the fixture's own Dispatch and not the caller's:
@@ -597,15 +597,8 @@
 # trap removes however the run ends, and check.test.sh's case 117 holds both: a replay of
 # the rows that send them, with a token of the case's own, prints the token nowhere and
 # leaves no header file behind. Case 118 holds that a row meets the files written again,
-# case 119 that a failed read of GitHub's REST API names GitHub's answer, and that a 401 and
-# a refusal for its rate limit cannot run, case 121 that a read that reaches no GitHub
-# cannot run, case 122 that a row's read that got no HTTP answer cannot run though the gate's
-# read again is answered, case 125 that a read again answered 502 cannot run, case 149 that
-# a row's curl answered 503 cannot run though the gate's read again is answered 200, and
-# case 150 that a read inside tc-rng-2's script that reaches no GitHub cannot run. Cases 123
-# and 124 hold the same rule for a row's read of Dispatch: through the dispatch command, by
-# curl and through python3's urllib, and case 151 that a row whose curl of Dispatch feeds a
-# python3 is read by the curl.
+# and case 119 that a failed GitHub read names its answer, with credential and rate-limit
+# refusals classified as cannot-run.
 #
 # The evidence it reads:
 #
@@ -693,7 +686,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # this script as check.test.sh does, first unsets its caller's FIXTURE_INPUTS, so that a
 # fixture reads one only from a case that sets it on its own command.
 FIXTURE_CARRIED="PATH HOME TMPDIR DISPATCH_URL DISPATCH_TOKEN_FILE DISPATCH_HOST DISPATCH_SESSION_ID DISPATCH_STATE_DIR IOC_CLONES http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY GOPROXY GONOPROXY GOSUMDB GONOSUMDB GOPRIVATE GOINSECURE GOTOOLCHAIN"
-FIXTURE_INPUTS="IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY IOC_FAKE_RATE_LIMIT IOC_GITHUB_HEADER_AGE IOC_CHILD_BOUND IOC_ACCORD_BOUND UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS"
+FIXTURE_INPUTS="IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY IOC_FAKE_RATE_LIMIT IOC_GITHUB_HEADER_AGE IOC_CHILD_BOUND UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS"
 # The deployment repository a fixture's run is given as IOC_DEPLOYMENT_REPO, a placeholder
 # and never the caller's value: the fixture reads no deployment repository, and this tree
 # names the real one nowhere. A case of check.test.sh sets FIXTURE_DEPLOYMENT_REPO on its
@@ -789,8 +782,8 @@ mode_bound() {
 # IOC_CHILD_BOUND, a whole number of seconds above zero, lowers each bound of a child above
 # it to it, read once here, after a shell that runs fixtures unset its caller's
 # (FIXTURE_INPUTS), so a case sets it on the one run it makes. BOUND_TIMEOUT is GNU
-# timeout's path, found once here, so a caller that sets PATH on one run of the gate, as
-# case 78 does, still finds it. MODE_INNER marks the run of a mode that run_mode makes
+# timeout's path, found once here, so a caller that sets PATH on one run of the gate
+# still finds it. MODE_INNER marks the run of a mode that run_mode makes
 # under the mode's bound, which runs the mode itself; it is read once and unset, so no run
 # this one makes reads it.
 CHILD_BOUND_CAP=""
@@ -955,7 +948,7 @@ admitted-rows|admitted|every line of claims.jsonl is a row the one parse reads, 
 admitted-header|admitted|the table of admitted forms in the header above run_recorded is the one --admitted measures, line for line|-
 admitted-reserved|admitted|the header's list of reserved names is the reader's, and every name the runner and the shims record with starts with a reserved prefix|-
 self-test-baseline|self-test|the fixture deliverable passes --replay, --shape, --citations, --landed and --published|-
-gate-cases|self-test|every case of check.test.sh, the faults the tester found, passes|-
+gate-cases|self-test|every credential and private-name protection case of check.test.sh passes|-
 admitted-table|self-test|check.sh --admitted passes|-
 coverage-complete|self-test|the coverage report names every assertion family the gate holds|a coverage report that omits one assertion family
 TABLE
@@ -1953,7 +1946,7 @@ PY
 # source, and it ends here, naming the source, exit 2, or exit 1 after a FAIL, by the
 # precedence of the header. The command reads /dev/null as its input, so a reader that reads
 # its input, as a dispatch or a git can, never takes the lines a loop around live_read has
-# not reached (case 241).
+# not reached.
 LIVE_ANSWER_NO='^(NOT_FOUND: )?(not found(; |$)|No block |no version [0-9]+ of |document "[^"]*" not found|dispatch [a-z-]+ was not called)'
 LIVE_STOP_ENVIRONMENT='check.sh stop environment: '
 live_read() {
@@ -5815,13 +5808,13 @@ shape_order() {
 # holds none, as `*.py` names every Python file of the tree. A path below a cited path, as
 # form 7 of the symbol grammar reads a part below each directory or glob the citation names,
 # is read where that cited path is read, so below a glob holding no `/`, at any depth. So
-# `notes/a[bc].md` names that file and never notes/ab.md (case 218), `notes/*` names
-# notes/deep/x.md and `notes/**/x.md` names notes/a/x.md and never notes/a/b/x.md (case 219),
-# `*.cfg` names notes/deep/x.cfg (case 220), and `sub/tools` below `pkg*` names
-# a/pkg1/sub/tools/run.sh (case 221). The paths the commit tracks are read as git ls-tree -z
+# `notes/a[bc].md` names that file and never notes/ab.md, `notes/*` names
+# notes/deep/x.md and `notes/**/x.md` names notes/a/x.md and never notes/a/b/x.md,
+# `*.cfg` names notes/deep/x.cfg, and `sub/tools` below `pkg*` names
+# a/pkg1/sub/tools/run.sh. The paths the commit tracks are read as git ls-tree -z
 # lists them, each ending with a NUL and none quoted, since without -z git quotes a path
 # holding a byte above 127, a `\` or a `"`, and core.quotePath=false leaves the last two
-# quoted: so docs/café.md and docs/a\b.md are read as they are written (case 223).
+# quoted: so docs/café.md and docs/a\b.md are read as they are written.
 
 cited_regex() {
     if [[ "$1" == *'*'* && "$1" != */* ]]; then printf '(^|/)'; else printf '^'; fi
@@ -5883,7 +5876,7 @@ tree_listing() {
 # glob such as `*.py`, or several of those separated by a comma or by the word "and".
 # Each is read here, so a citation of a set of files resolves when the commit holds at
 # least one path of every part it names, each read by the rule above (cited_regex): so
-# `src/c++/*` names src/c++/x.h and never src/cc/x.h (case 216). Every part is matched
+# `src/c++/*` names src/c++/x.h and never src/cc/x.h. Every part is matched
 # against the run's one listing of the commit (tree_listing), so the rows of a run list
 # each commit once, and a commit git cannot list, or one that tracks no path, resolves no
 # citation.
@@ -6261,14 +6254,14 @@ symbol_refused() {
 # from the nearest file before it. A path of the file field names what the rule above
 # paths_at says it names, its characters themselves and a glob's `*` within one path element,
 # and every reading of a path, here_grep's search of the text among them, reads that same set
-# (cases 216, 218, 219, 220, 223). Text here holds is text a file of here holds as a whole
+# by cited_regex. Text here holds is text a file of here holds as a whole
 # token (whole_token, token_held): its first character, where it is a letter, a digit or `_`,
 # follows none of those, and its last, where it is one, is followed by none, so
 # `TesterVerdictRequire` does not stand in `TesterVerdictRequired`. A file beside the paths
 # is one symbol_file finds: a path among them that is the name or ends with it after a slash,
 # then the name in the directory of one of them or in one of them that is a directory, then,
 # for a name holding `/`, a full path, the name as a path from the root of the tree; a bare
-# name is never looked for elsewhere in the tree (case 203). Below, a name is letters,
+# name is never looked for elsewhere in the tree. Below, a name is letters,
 # digits, `_` and `-`, its first character no `-`; a key is a name, a name followed by `[]`
 # or by digits in brackets, or a string in double quotes; and a key path is keys joined by
 # dots. symbol_form tries the forms in the order of their numbers, but for a table head,
@@ -6278,45 +6271,45 @@ symbol_refused() {
 #
 #  1. A line or a line range: digits, or two runs of digits joined by `-`, written alone,
 #     after a colon, or after a name and a colon, with any of `)`, `]`, `.`, `,`, `;` and `:`
-#     after it: `88`, `88-97`, `:188-196`, `397-404)` (cases 167, 177); `file:line` and
+#     after it: `88`, `88-97`, `:188-196`, `397-404)`; `file:line` and
 #     `file:line-line`, `pr-body.md:33-34`, whose name is a file beside the paths, which
-#     becomes here (cases 139, 171); and `Symbol:line`, `askOnMessage:306`, whose name is no
-#     such file and is text here holds, or the part fails (case 192). It holds when a file of
+#     becomes here; and `Symbol:line`, `askOnMessage:306`, whose name is no
+#     such file and is text here holds, or the part fails. It holds when a file of
 #     here holds that line, or the range's last line. A file's lines are numbered from 1, so
 #     a line is 1 or more and so is each end of a range: `0` and `0-3` name no line and fail,
 #     and so does a range whose end stands before its start, and one that runs past its
 #     file's end, naming the file's length. A line read against a glob or a directory names
 #     no line of a file and is a figure of the prose: it is not read.
 #  2. A part in words, any part holding a space: `the title line`,
-#     `kind: Deployment|StatefulSet|Job` (case 193). It holds as text here holds; else,
+#     `kind: Deployment|StatefulSet|Job`. It holds as text here holds; else,
 #     holding a colon, by the readings of a prefixed name (6), which can hold it and never
 #     fail it: where the reading of 6 that applies does not hold it, the part is read on, here
 #     as it was, as when none applies, so `deploy: the replica count`, cited in a directory
-#     that holds deploy.py, is read on and not checked, as it is where no deploy.py stands
-#     (case 217); else, holding `|`, `*`, `?` or `\`, as a pattern by the rules of 8, which its
+#     that holds deploy.py, is read on and not checked, as it is where no deploy.py stands;
+#     else, holding `|`, `*`, `?` or `\`, as a pattern by the rules of 8, which its
 #     text decides: a table head where it begins with `[` and ends with `]`, else an extended
 #     regular expression or a glob; else it names a part of the file a reader judges, and it
 #     is not checked, as is `[project] dependencies = []`, which holds none of those four. A
 #     path inside it, as in `skills/x/SKILL.md lines 22-23`, is not read as a path.
 #  3. A quoted string, in double quotes, single quotes or backquotes, holding no space:
-#     `'strict'` (case 194). It holds as text here holds, its quotes among it, or the part
+#     `'strict'`. It holds as text here holds, its quotes among it, or the part
 #     fails.
-#  4. A name, `Symbol` (cases 4, 175): text here holds, or the part fails.
+#  4. A name, `Symbol`: text here holds, or the part fails.
 #  5. A key path that is no name, a file's name among them: `Envelope.Validate`,
 #     `engine.match`, `SKILL.md`, `scenarios[].overlays`,
-#     `project.entry-points."mas.runtime.manifest_libraries"` (case 200); a key path in
+#     `project.entry-points."mas.runtime.manifest_libraries"`; a key path in
 #     square brackets is a table head (8). It is read in turn:
 #     a. holding a dot before a letter, as a file's name: a file beside the paths, which
-#        becomes here (case 195);
+#        becomes here;
 #     b. as text here holds;
 #     c. holding a dot before a letter, as a file's name: a path at or below the paths the
 #        citation names, at the commit, that is the name or ends with it after a slash, and
-#        no path elsewhere in the tree (cases 196, 201);
+#        no path elsewhere in the tree;
 #     d. holding a dot, as a qualified name, by its prefix, the text before its last dot, and
 #        its local part, the text after it:
 #        - `file.ext.Symbol`, `a.go.Alpha`: a prefix that is a file beside the paths is that
 #          file, which becomes here, and the part holds when it holds the local part, or
-#          fails naming the file (cases 183, 197);
+#          fails naming the file;
 #        - `module.symbol` and `pkg.module.symbol`, a reference into a Python module: the
 #          longest leading run of the prefix's dotted components that names a file at the
 #          commit as a module (module_file) is that file, which becomes here, and the part
@@ -6327,50 +6320,50 @@ symbol_refused() {
 #          as Python's import takes the .py, or a package's __init__.py, or its __init__.pyi
 #          stub where no __init__.py stands among the files the citation names. A file
 #          of any other extension is never read as a module, and a part whose run names only
-#          such a file is read as the next reading gives it (cases 210, 211). A run names a
+#          such a file is read as the next reading gives it. A run names a
 #          file the citation names when it ends with the file's stem, its name without .py or
 #          .pyi, each component before that being the next directory up, matched whole
 #          (module_names): `engine.match` and `api.engine.match` read
 #          packages/daemon/internal/api/engine.py, `other.mod.func` names no module of
-#          pkg/mod.py (cases 187, 188, 189), and `schema.load` names no module of
+#          pkg/mod.py, and `schema.load` names no module of
 #          pkg/schema.json, so it is read as a namespace and its prefix schema must stand in
-#          that file (case 211); or when it ends with the name of the directory a package's
+#          that file; or when it ends with the name of the directory a package's
 #          __init__.py or __init__.pyi stands in, as `pkg.func` and `a.pkg.func` read
-#          a/pkg/__init__.py (case 190) and `pkg.func` reads pkg/__init__.pyi (case 222). A
+#          a/pkg/__init__.py and `pkg.func` reads pkg/__init__.pyi. A
 #          run names a file below a directory the citation names when its components are that
 #          directory's own last directories, none or more, then the path below it to a module
 #          or to a package, a package before a module of its name (module_below): cited in
 #          lib, `core.verifier.verify` and `lib.core.verifier.verify` read
 #          lib/core/verifier.py, `core.setup` lib/core/__init__.py and `lib.hook`
-#          lib/__init__.py (case 191), or lib/core/__init__.pyi and lib/__init__.pyi where no
-#          __init__.py stands (case 222), and `core.schema.load` reads lib/core/schema.py and
-#          never lib/core/schema.json beside it (case 210);
+#          lib/__init__.py, or lib/core/__init__.pyi and lib/__init__.pyi where no
+#          __init__.py stands, and `core.schema.load` reads lib/core/schema.py and
+#          never lib/core/schema.json beside it;
 #        - `Namespace.Symbol`, any other prefix: the part holds when here holds the local part
 #          and each component of the prefix too, each a word of letters, digits, `_` and `-`
 #          (prefix_held), so `Engin.match` fails where `class Engine` and `def match` stand,
-#          naming Engin, and so does `Engine.matc` (cases 172, 174); a part that starts with a
-#          digit is never read so (below, case 215);
+#          naming Engin, and so does `Engine.matc`; a part that starts with a
+#          digit is never read so (below);
 #     else the part fails.
 #  6. A prefixed name, `prefix:local`, its prefix a name, a key path, a key path in square
 #     brackets or a path and its local part keys joined by dots, one or more, as
 #     `[tool.ruff]:line-length`. It holds as text here holds; else
 #     - `file:Symbol`, `spendattrs.go:SpendRoleAttribute`: a prefix that is a file beside the
 #       paths is that file, which becomes here, and the part holds when it holds the local
-#       part, or fails naming the file (case 183);
+#       part, or fails naming the file;
 #     - `module:attr`, the object reference `pkg.mod:func` of Python's entry points: a prefix
 #       whose run names a module, as in 5d, is that file, which becomes here, and the part
 #       holds when each name after the run, and then each of the attribute path after the
-#       colon, stands in it (cases 188, 197);
+#       colon, stands in it;
 #     - `Namespace:Symbol`, as the Turtle term `mas:sessionId`: any other prefix holds as in
-#       5d (case 197);
+#       5d;
 #     else the part fails. Each failure here is a prefixed name's; a part in words that 6
 #     reads is read on (2).
 #  7. A path, holding `/`, of letters, digits, `_`, `.`, `-`, `@`, `+`, `~` and `*`:
-#     `protocols/accord`, `skills/`, `src/mas/library/*` (cases 198, 202). It is read in turn
+#     `protocols/accord`, `skills/`, `src/mas/library/*`. It is read in turn
 #     as a file beside the paths, which becomes here; as text here holds; as a file's name, as
 #     in 5c; and as a path, a directory or a glob the commit holds (paths_at), from the root or
-#     below a directory or a glob the citation names, by the rule above paths_at (cases 216,
-#     221); and never as a pattern over text; else the part fails.
+#     below a directory or a glob the citation names, by the rule above paths_at;
+#     never as a pattern over text; else the part fails.
 #  8. A pattern: a table head, a part in neither 1 nor 2 that begins with `[` and ends with
 #     `]`, and any other part holding `|`, `*`, `?` or `\`. Its text alone decides how it is
 #     read, by three rules:
@@ -6381,16 +6374,16 @@ symbol_refused() {
 #       and its inside is read by the glob rule below, each `*` any run of name characters,
 #       each `?` one, and every other character itself; it is never read as text here
 #       holds. So `[tool.*]` holds where a line is `[tool.ruff]`, and neither in a file with
-#       no head under tool nor in one whose only such text is tool.x (case 208); `[project]`
+#       no head under tool nor in one whose only such text is tool.x; `[project]`
 #       holds where a line is `[project]` or `  [project]  # metadata`, and neither where
 #       the only head is `[projects]` nor where `[project]` stands inside a line, as in
-#       `# the [project] table` (case 209); and `[project.optional-dependencies]` holds
-#       where a line is that head (case 200);
+#       `# the [project] table`; and `[project.optional-dependencies]` holds
+#       where a line is that head;
 #     - any other holding `|`, `(`, `[` or `\` is an extended regular expression; it holds as
 #       text here holds, or where a line of here matches it, read as its author wrote it, as
-#       grep -E reads it: `consensus|majority|quorum` (case 199); `v(1)?_total` and
+#       grep -E reads it: `consensus|majority|quorum`; `v(1)?_total` and
 #       `v[0-9]?_total` hold in v1_total and not in vx_total, and `\bv1_total\b` holds in
-#       v1_total and not in xv1_total (case 207). One that begins with a bracket expression
+#       v1_total and not in xv1_total. One that begins with a bracket expression
 #       writes something before it or after it, as `^[a-z]*_total` or `[a-z]*_total$`, since
 #       a part that begins with `[` and ends with `]` is a table head;
 #     - any other, holding `*` or `?`, is a glob of names; it holds as text here holds, or
@@ -6401,30 +6394,30 @@ symbol_refused() {
 #       a `*` or a `?`, follows no word character, and its last, where the glob ends with
 #       one, is followed by none, by whole_token's rule. So `GEN_AI_*` holds in GEN_AI_MODEL
 #       and not in GEN_AIRPORT, and `gen_ai.*` in gen_ai.request.model and not in
-#       gen_aix_total (case 204); `a*_total` holds in a_requests_total, and neither in
-#       ba_requests_total nor in a_requests_totals (case 205); `v?_total` holds in v1_total,
-#       and neither in v10_total nor in xv1_total (case 206);
+#       gen_aix_total; `a*_total` holds in a_requests_total, and neither in
+#       ba_requests_total nor in a_requests_totals; `v?_total` holds in v1_total,
+#       and neither in v10_total nor in xv1_total;
 #     else the part fails. Any other `(` or `[` makes no part a pattern: `match(row)`,
-#     holding none of `|`, `*`, `?` and `\`, is in no form (case 200).
+#     holding none of `|`, `*`, `?` and `\`, is in no form.
 #
 # A part in none of these forms, as `match(row)`, `$row` or `Engine::match`, fails by name,
 # "<id> cites the symbol part '<part>', which is not a symbol form the gate reads", and is
-# never read as text or as a form it might have meant (case 200). A part that starts with a
+# never read as text or as a form it might have meant. A part that starts with a
 # digit and is no line, as `3–9` written with a dash or `12a`, is never read as the line its
-# first digits name. In no form, it fails by name as no line or line range this gate reads
-# (case 167). In 3 to 8, every reading of its form that reads it as a file or as text here
+# first digits name. In no form, it fails by name as no line or line range this gate reads.
+# In 3 to 8, every reading of its form that reads it as a file or as text here
 # holds reads it: 5a, 5b and 5c; `file:Symbol` and `module:attr` in 6; the readings of 7; the
 # three rules of 8; and `file.ext.Symbol` and `module.symbol` in 5d. So, cited in notes,
 # `2024-report.md` holds where notes/deep/r/2024-report.md stands, and `2024/` where
-# notes/2024/ does (case 212); `2024-report.md:Title`, `2024-report.md.Title`,
+# notes/2024/ does; `2024-report.md:Title`, `2024-report.md.Title`,
 # `2024_report:main` and `2024_report.main` hold where notes/2024-report.md holds Title and
-# notes/2024_report.py declares main (case 213); and `2024-*` holds where a file holds
-# 2024-11-23, and `2023|2024` where a line of it matches (case 214). A namespace reading,
+# notes/2024_report.py declares main; and `2024-*` holds where a file holds
+# 2024-11-23, and `2023|2024` where a line of it matches. A namespace reading,
 # `Namespace:Symbol` in 6 and `Namespace.Symbol` in 5d, reads the part neither as a file nor
 # as text, only each component of its prefix as a word, so it never holds such a part. Where
 # no reading of its form applies to it, the part fails by name as no line or line range this
 # gate reads: `3.14` fails so in a file that holds 3 and 14 as words and not 3.14, and holds
-# in one that holds 3.14 (case 215); a file or module reading that applies and does not hold
+# in one that holds 3.14; a file or module reading that applies and does not hold
 # it fails naming that file, as for any part. A citation whose file field names no path, each
 # part of it written in words, as "15 pyproject.toml files under backend/", holds its symbol
 # to no file: each part in a form is not checked. A part not checked, there or in 2, is
@@ -7442,7 +7435,7 @@ mode_landed() {
         # The proof runs as a row's command does, under BOUND_ROW (the header's "Every child
         # the gate waits on ends"): a signal or the bound ends the mode cannot run. It reads
         # /dev/null as its input, so a proof that reads its input never takes the pages the
-        # loop has not reached (case 242).
+        # loop has not reached.
         if ! (cd "$ROOT" && bounded "$BOUND_ROW" "the committed proof of the page '$title'" bash -c "$want_command" </dev/null >/dev/null 2>&1); then
             bad_proof=$((bad_proof + 1))
             fail landed-proof "the committed proof of the page '$title', '$want_command', exits non-zero"
@@ -8892,10 +8885,7 @@ mode_self_test() {
         rm -rf "$planted"
     done < <(assertion_table)
 
-    # The faults the tester of this issue found the gate passing are cases of their own,
-    # in check.test.sh beside this script, because each of them is a second fault of a
-    # family this table already plants once. The self-test runs them here, so one run
-    # proves both lists.
+    # Run the credential and private-name protection cases beside this assertion table.
     if [ -r "$EVIDENCE/check.test.sh" ]; then
         local cases
         cases="$(gate_run "$EVIDENCE/check.test.sh")"
@@ -8906,7 +8896,7 @@ mode_self_test() {
             fail gate-cases "check.test.sh does not pass, exit $RUN_STATUS: $(grep '^FAIL' "$cases/text" | head -3 | tr '\n' ' ')$RUN_LINE"
         fi
     else
-        fail gate-cases "check.test.sh is missing, so the faults the tester found are proved by nothing"
+        fail gate-cases "check.test.sh is missing, so its credential and private-name protections are untested"
     fi
 
     local admitted

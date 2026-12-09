@@ -18,7 +18,7 @@ import (
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
-// run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
+// run beside the others, each of which says why in a `//nolint:paralleltest` directive above the function: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
 // holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
 // which). Those run first, one at a time.

@@ -231,8 +231,7 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
   // Refused: a `Rolling back …` or `Rolling out and rolling back …` section of the guide whose text
   // stands under its heading rather than one pointer to its page under docs/rollbacks with the
   // heading's anchor, two such headings of one anchor, a link in the guide to such a heading
-  // rather than to its page, and a ledger of later ways back or a list of migrations whose entries
-  // stand in the guide rather than behind its pointer.
+  // rather than to its page.
   const doc = readKubernetesDoc();
   const sections = sectionsOf(doc).filter(({ heading }) => ROLLBACK_HEADING.test(heading));
   const anchors = sections.map(({ heading }) => anchorOf(heading));

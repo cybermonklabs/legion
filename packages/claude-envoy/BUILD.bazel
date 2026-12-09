@@ -13,7 +13,6 @@ _PACKAGE = glob(
 # plugin is built from, and
 # .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
-    "//:reads_claude_envoy_build",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",

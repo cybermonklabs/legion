@@ -26,8 +26,8 @@ const intakeFailuresVersion = 20261120144241
 
 // intakeGiveUpRelease names the release whose way back the header of intakeFailuresVersion
 // carries, as a failure to read that block names it. docs/kubernetes.md carries the same block
-// under "Rolling back the release that gives up on intake messages", and internal/textcheck holds
-// the two to one text; this file reads the header alone, as plan_ratings_way_back_test.go does.
+// under "Rolling back the release that gives up on intake messages"; keep the two in step.
+// This file reads the header alone, as plan_ratings_way_back_test.go does.
 const intakeGiveUpRelease = "the release that gives up on intake messages"
 
 // The two predicates that scope each delete of the way back to the project that rolls back: the

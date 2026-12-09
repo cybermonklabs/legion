@@ -36,7 +36,7 @@ import { JUDGED_FILE, judgedStageOf } from "./s10-judged-io";
  */
 
 /** The file the analysis writes under its `--out`: its stage record, which holds every figure. */
-export const ANALYSIS_FILE = "s10-analysis.json";
+const ANALYSIS_FILE = "s10-analysis.json";
 
 /** The claim's analysis may not run as the registered text fixes it. */
 class S10AnalysisError extends CannotRunError {

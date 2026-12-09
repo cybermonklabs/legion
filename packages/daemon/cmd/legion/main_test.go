@@ -87,8 +87,8 @@ const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 // cmdTestParallelism is how many of this package's tests run at once when the command line names
 // no -parallel. Every test calls t.Parallel as its first statement but those that change something
 // the whole process shares, hold code to a wall-clock bound that tests beside them could use up,
-// or rewrite a fixture parallel tests read (each says which in a `Not parallel:` comment on its
-// first line); those run first, one at a time. The tests wait far more than they compute — on the
+// or rewrite a fixture parallel tests read (each gives its reason in a `//nolint:paralleltest`
+// directive above the function); those run first, one at a time. The tests wait far more than they compute — on the
 // git, jj and gh they start, on this binary run again as `legion`, and on the wall-clock bounds
 // some of them prove —
 // so one at a time the package kept about half of one of CI's four CPUs busy, and go test's

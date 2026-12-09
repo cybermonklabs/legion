@@ -135,15 +135,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy_build",
-    srcs = [
-        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
     name = "reads_daemon_textcheck",
     # way_back_doc_test.go reads the rollback index and its per-section pages.
     srcs = glob(["docs/rollbacks/**/*.md"]),
@@ -169,15 +160,6 @@ filegroup(
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_shared",
-    srcs = [
-        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 filegroup(
@@ -246,17 +228,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/appauth:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".github/workflows/cache-upload.yaml",
-    ],
-    visibility = [
-        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
     ],
 )
 

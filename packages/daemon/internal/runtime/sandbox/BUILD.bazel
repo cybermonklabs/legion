@@ -309,7 +309,6 @@ go_test(
 # keep
 exports_files(
     [
-        "eviction_doc_extract.txt",
         "reclaim_doc_extract.txt",
     ],
     visibility = [

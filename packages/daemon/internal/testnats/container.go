@@ -86,8 +86,8 @@ func (c *Container) remove() error {
 	return err
 }
 
-// startOptions is what one start of a container takes beyond its image. The zero value is a server
-// with no configuration file, the fixture's labels only, and the wait for readyLine.
+// startOptions is what one start of a container takes beyond its image.
+// The zero value supplies no configuration file.
 type startOptions struct {
 	// config is the server's whole configuration, copied to configPath. Empty is no file.
 	config string

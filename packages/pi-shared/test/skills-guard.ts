@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { linkOmpNatives } from "./omp-natives";
 
-export const SPILL_THRESHOLD_BYTES = 50 * 1024;
+const SPILL_THRESHOLD_BYTES = 50 * 1024;
 /** The repository root, where `skills/` and the prepack script live. */
 export const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PREPACK_SCRIPT = path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh");
@@ -50,7 +50,7 @@ export function files(directory: string): string[] {
 }
 
 /** Every `<skillsRoot>/<name>/SKILL.md`. */
-export function skillFiles(skillsRoot: string): string[] {
+function skillFiles(skillsRoot: string): string[] {
   return readdirSync(skillsRoot)
     .map((name) => path.join(skillsRoot, name, "SKILL.md"))
     .filter((file) => existsSync(file));
@@ -61,7 +61,7 @@ export function skillFiles(skillsRoot: string): string[] {
  * three or more backticks or tildes (up to three spaces in), closes on a line holding only a run of
  * the same character at least as long, and an unclosed fence runs to the end of the file.
  */
-export function outsideFences(markdown: string): string[] {
+function outsideFences(markdown: string): string[] {
   const kept: string[] = [];
   let fence: string | undefined;
   for (const line of markdown.split("\n")) {
@@ -248,7 +248,7 @@ export function brokenRelativeLinks(partitionRoot: string): string[] {
     );
 }
 
-export interface AgentDispatch {
+interface AgentDispatch {
   /** The Markdown file holding the dispatch. */
   readonly source: string;
   readonly name: string;
@@ -259,7 +259,7 @@ export interface AgentDispatch {
  * excluded: the daemon's gate reads a prompt whole, and a dispatch shown in a fence is still what a
  * model copies.
  */
-export function agentDispatches(roots: readonly string[]): AgentDispatch[] {
+function agentDispatches(roots: readonly string[]): AgentDispatch[] {
   return roots
     .flatMap(files)
     .filter((file) => file.endsWith(".md"))

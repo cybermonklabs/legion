@@ -5231,8 +5231,8 @@ func setupTestNATS(t *testing.T) *bus.Client {
 // entries of takeoverUnrecordedWarnings a test asserts on, every goroutine's stack,
 // testing.AllocsPerRun, testnats.Hook) or that hold a wall-clock bound or a quiet window within a
 // second or two of what they wait for (a close, a probe count, a recovery, a relay's receipt wait
-// of 500 ms); those stay serial, run before the rest, and say why on their first line in a
-// `// Not parallel:` comment. A test here spends most of its time waiting on NATS, a listener
+// of 500 ms); those stay serial, run before the rest, and say why in a
+// `//nolint:paralleltest` directive above the function. A test here spends most of its time waiting on NATS, a listener
 // process or Postgres, not on a core, and each has a JetStream account of its own (testnats.URL)
 // or a server of its own. go test's default of GOMAXPROCS is four on CI's arm runner, but hundreds
 // on a dev box, where every test's account, rig and Dispatch database at once would swamp the one

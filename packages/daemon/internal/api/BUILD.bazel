@@ -444,17 +444,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "state.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)
-
 # worker-image's contract_order step reads version.go to detect pre-cutover heads
 # (//.github/ci/jobs:worker-image_steps).
 # keep

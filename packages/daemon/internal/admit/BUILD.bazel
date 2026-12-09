@@ -228,16 +228,3 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "admit.go",
-        "awaiting_person_test.go",
-        "hold_test.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)

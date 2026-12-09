@@ -46,7 +46,7 @@ import (
 // test can read (the shared server and its cleanup, shared and sharedCleanup, or its start,
 // startShared), takes internal/testwait's process-wide clock (testwait.SetUpDone) outside a child
 // test binary, sets the environment, or has a wall-clock bound close to what it waits for. Each
-// exception says why in a `// Not parallel:` comment on its first line.
+// exception says why in a `//nolint:paralleltest` directive above the function.
 //
 // A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
 // check, in the child binary its parent starts, where it is the only test that runs. The tests

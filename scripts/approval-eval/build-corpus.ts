@@ -185,7 +185,7 @@ export interface CaseRow {
 export type CaseSeed = Omit<CaseRow, "confounds">;
 
 /** What the build read, so a later run can tell one corpus from another. */
-export interface Snapshot {
+interface Snapshot {
   person: string;
   throughEventId: number;
   eventsRead: number;
@@ -203,7 +203,7 @@ export interface ReserveList {
   issues: number;
 }
 
-export interface Counts {
+interface Counts {
   total: number;
   byKind: Record<CaseKind, number>;
   approvalByVerdict: Record<CaseVerdict, number>;
@@ -370,10 +370,7 @@ function withConfounds(seeds: readonly CaseSeed[]): CaseRow[] {
  * answer to whoever compares two builds, which the reserve allows no reader. `ended` is the record
  * that ended the reserve (`claim.ts`), which only a test replaces.
  */
-export function countsOf(
-  rows: readonly CaseSeed[],
-  ended: string | null = REGISTRATION.ended
-): Counts {
+function countsOf(rows: readonly CaseSeed[], ended: string | null = REGISTRATION.ended): Counts {
   const counts: Counts = {
     total: 0,
     byKind: { approval: 0, question: 0 },
@@ -394,7 +391,7 @@ export function countsOf(
   return counts;
 }
 
-export type BuildAccess =
+type BuildAccess =
   | Exclude<ReserveAccess, { kind: "refused" | "read" }>
   | { kind: "read"; reference: string; claimRun: string };
 
@@ -410,7 +407,7 @@ export type BuildAccess =
  * which every later read of the file must name (`readCorpus`); once the reserve ended, every case
  * is written and none is held. Returns what `snapshot.json` records of the reserve.
  */
-export async function writeCorpus(
+async function writeCorpus(
   directory: string,
   seeds: readonly CaseSeed[],
   snapshot: Snapshot,
@@ -481,7 +478,7 @@ function report(
   ].join("\n");
 }
 
-export interface TakenList {
+interface TakenList {
   listed: ReadonlySet<string>;
   record: ReserveList;
 }
@@ -491,7 +488,7 @@ export interface TakenList {
  * none after it (`TreeLog.reserveListOf`), and refuses a list whose sha256 is not the registered
  * one: the reserve would then hold other trees than the scorers skip, so no build goes on.
  */
-export function takeReserveList(
+function takeReserveList(
   trees: TreeLog,
   askRoots: ReadonlyMap<string, string | null>,
   registered: string = RESERVE_LIST_SHA256

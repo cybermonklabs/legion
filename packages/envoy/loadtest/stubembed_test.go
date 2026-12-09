@@ -1,52 +1,32 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// syncBuffer collects the stub's log while its server goroutines write it and the test reads it.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
-
 // startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https
 // endpoint Dispatch would be pointed at, and a client that trusts the certificate the stub wrote
 // as PEM, which is what SSL_CERT_FILE gives Dispatch. Nothing here trusts the stub any other way:
 // the client's root pool holds the written file and nothing else.
-func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *syncBuffer) {
+func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
-	logged = &syncBuffer{}
 	stub, err := newStubEmbed(stubEmbedOptions{
-		listen: "127.0.0.1:0", certOut: certOut, key: key, throttleEvery: throttleEvery,
-		lg: log.New(logged, "", 0),
+		listen: "127.0.0.1:0", certOut: certOut, key: key,
+		lg: log.New(io.Discard, "", 0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +53,7 @@ func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint strin
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
 		Timeout:   30 * time.Second,
 	}
-	return "https://" + stub.addr(), client, logged
+	return "https://" + stub.addr(), client
 }
 
 // azureClientFor is Dispatch's own Azure client pointed at the stub, built as cmd/dispatch builds
@@ -96,7 +76,7 @@ func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *em
 // TestStubEmbedRefusesAWrongAPIKey: the stub checks the api-key header Dispatch sends for the key
 // form of credential (internal/dispatch/embed/azure.go:211), and 401 says nothing about the text.
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
-	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
+	endpoint, client := startStubEmbed(t, "stub-key")
 	azure := azureClientFor(t, endpoint, "another-key", client)
 	_, err := azure.Embed(context.Background(), []string{"a text"}, embed.InputDocument)
 	if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "unauthorized") {
