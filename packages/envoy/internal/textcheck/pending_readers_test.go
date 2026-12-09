@@ -336,7 +336,7 @@ func TestEveryPendingReaderHasItsTraversalOrCompleteContractTest(t *testing.T) {
 	}
 	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d pending reader/artifact files", scan.files, len(scan.readers))
 	rows := append(slices.Clone(pendingReaderContracts), pendingRecordingContract())
-	index := newPendingTestIndex(t)
+	index := newTestIndex(t)
 	for _, problem := range pendingInventoryProblems("pending reader", scan.readers, rows, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
 		t.Error(problem)
 	}
@@ -352,7 +352,7 @@ func TestEveryRequestStateWriterHasItsHeldReadWakeBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("scanned %d source/doc/fixture/recording files; discovered %d request state/hold/ownership writer sites", scan.files, len(scan.writers))
-	index := newPendingTestIndex(t)
+	index := newTestIndex(t)
 	for _, problem := range pendingInventoryProblems("request writer", scan.writers, pendingWriterContracts, func(test namedTest) bool { return pendingBehaviorExists(index, test) }) {
 		t.Error(problem)
 	}
@@ -390,20 +390,11 @@ func pendingInventoryProblems(kind string, found map[string][]int, rows []caller
 	return problems
 }
 
-type pendingTestIndex struct {
-	*testIndex
-	cases map[namedTest]map[string]bool
-}
-
-func newPendingTestIndex(t *testing.T) *pendingTestIndex {
-	return &pendingTestIndex{testIndex: newTestIndex(t), cases: map[namedTest]map[string]bool{}}
-}
-
 // has remains the route inventory's lookup. The local adapter adds TSX and
 // quoted shell-case titles through its existing titledIn convention. Standard
 // Go subtest paths additionally require their literal case name inside that
 // named Test function, not in some unrelated function/comment in the package.
-func pendingBehaviorExists(index *pendingTestIndex, test namedTest) bool {
+func pendingBehaviorExists(index *testIndex, test namedTest) bool {
 	if strings.HasSuffix(test.where, ".ts") || strings.HasSuffix(test.where, ".tsx") || strings.HasSuffix(test.where, ".sh") {
 		text, read := index.tsTexts[test.where]
 		if !read {
@@ -419,44 +410,15 @@ func pendingBehaviorExists(index *pendingTestIndex, test namedTest) bool {
 	if !nested {
 		return index.has(test)
 	}
-	if !index.has(goTest(test.where, name)) {
+	tests := index.goTestsIn(test.where)
+	literals, found := tests.functions[name]
+	if !found {
 		return false
 	}
-	function := goTest(test.where, name)
-	if cases, read := index.cases[function]; read {
-		return cases[subtest]
+	if tests.parseErr != nil {
+		index.t.Fatal(tests.parseErr)
 	}
-	cases := map[string]bool{}
-	index.cases[function] = cases
-	files, err := filepath.Glob(filepath.Join(repository, filepath.FromSlash(test.where), "*_test.go"))
-	if err != nil {
-		index.t.Fatal(err)
-	}
-	for _, path := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			index.t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Name.Name != name || fn.Body == nil {
-				continue
-			}
-			// Keep case lookup inside this actual function, not its comments
-			// or some unrelated test in the same package.
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-					value, err := strconv.Unquote(literal.Value)
-					if err == nil {
-						cases[value] = true
-					}
-				}
-				return true
-			})
-			return cases[subtest]
-		}
-	}
-	return false
+	return literals[subtest]
 }
 
 var pendingReference = regexp.MustCompile("PendingForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
@@ -521,17 +483,21 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 		if err != nil {
 			return fmt.Errorf("parse inventoried source %s: %w", rel, err)
 		}
+		isTest := strings.HasSuffix(rel, "_test.go")
 		for _, decl := range file.Decls {
+			label := ""
+			if !isTest {
+				label = declName(decl)
+			}
 			ast.Inspect(decl, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
 					if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Pending" && len(call.Args) == 2 {
 						scan.readers[rel] = append(scan.readers[rel], set.Position(call.Pos()).Line)
 					}
 				}
-				if strings.HasSuffix(rel, "_test.go") {
+				if isTest {
 					return true
 				}
-				label := declName(decl)
 				switch node := node.(type) {
 				case *ast.BasicLit:
 					if node.Kind == token.STRING {
@@ -620,7 +586,7 @@ func testPendingReaderInventoryControls(t *testing.T) {
 		dir := pendingFixtureRelative(t, root)
 		rows := []callerRow{{files: []string{"reader.go"}, tests: []namedTest{goTest(dir, "TestComplete")}, why: "disposable positive lookup fixture, not product behavior"}}
 		check := func(found map[string][]int) []string {
-			index := newPendingTestIndex(t)
+			index := newTestIndex(t)
 			return pendingInventoryProblems("pending reader", found, rows, func(test namedTest) bool { return pendingBehaviorExists(index, test) })
 		}
 		scan, err := scanPendingSources(root)
@@ -653,11 +619,11 @@ func testPendingReaderInventoryControls(t *testing.T) {
 		root := t.TempDir()
 		pendingFixture(t, root, "reader.test.tsx", "test(\"complete relay\", () => expect(rows).toHaveLength(251));\n")
 		file := pendingFixtureRelative(t, filepath.Join(root, "reader.test.tsx"))
-		if !pendingBehaviorExists(newPendingTestIndex(t), tsTest(file, "complete relay")) {
+		if !pendingBehaviorExists(newTestIndex(t), tsTest(file, "complete relay")) {
 			t.Fatal("existing TSX title was not discovered")
 		}
 		pendingFixture(t, root, "reader.test.tsx", "test(\"other\", () => {});\n")
-		if pendingBehaviorExists(newPendingTestIndex(t), tsTest(file, "complete relay")) {
+		if pendingBehaviorExists(newTestIndex(t), tsTest(file, "complete relay")) {
 			t.Fatal("deleted TSX title still satisfied the inventory")
 		}
 		t.Log("TSX named-test positive and deleted-title controls passed")
@@ -692,11 +658,11 @@ func testPendingWriterInventoryControls(t *testing.T) {
 		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc TestWakes(t *testing.T) { t.Run(\"cancel\", func(t *testing.T) {}) }\n")
 		dir := pendingFixtureRelative(t, root)
 		test := goTest(dir, "TestWakes/cancel")
-		if !pendingBehaviorExists(newPendingTestIndex(t), test) {
+		if !pendingBehaviorExists(newTestIndex(t), test) {
 			t.Fatal("positive writer subcase lookup failed")
 		}
 		pendingFixture(t, root, "behavior_test.go", "package probe\nimport \"testing\"\nfunc TestWakes(t *testing.T) { t.Run(\"other\", func(t *testing.T) {}) }\n")
-		if pendingBehaviorExists(newPendingTestIndex(t), test) {
+		if pendingBehaviorExists(newTestIndex(t), test) {
 			t.Fatal("deleted writer subcase still satisfied the inventory")
 		}
 		t.Log("missing named behavior test TestWakes/cancel rejected after deleting its literal case")

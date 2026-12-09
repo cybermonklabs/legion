@@ -226,6 +226,7 @@ packages/envoy:
       - internal/cipher/store                   # 62 s
       - internal/cipher/store/advisory
       - internal/cipher/ciphertest/pgrelay
+      - internal/cipher/requestwake
       - internal/cipherclient                   # 49 s
       - internal/cipherclient/repeatprobe
       - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)

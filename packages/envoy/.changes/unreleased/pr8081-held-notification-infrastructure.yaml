@@ -1,4 +1,6 @@
 kind: Changed
+custom:
+  Issue: pr8081
 body: |-
   The broker sends committed request-ending, active judge hand-over and changed-owner hints
   through its existing PostgreSQL listener. One shared Hub routes request ids directly

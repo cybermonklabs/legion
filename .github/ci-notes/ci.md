@@ -4517,9 +4517,9 @@ The same result writer holds two-command runner A after its acknowledged unlock,
 A's builder backend still alive without the runner class before its connection closes.
 An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
 a missing or skipped runtime entry point.
-The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
-the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
-once for the old-boot control, and runs the scenario again for each of its controls.
+The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes.
+The head judges every property of its mode; each control runs only its declared must-fail and must-pass properties.
+Controls unrelated to the old-boot properties do not repeat the more-than-300-second concurrent-build scenario.
 The head broker, client, control brokers, copied maintenance brokers, archived baseline broker,
 storetest bootstraps and copied-source test targets use `-trimpath`.
 With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.

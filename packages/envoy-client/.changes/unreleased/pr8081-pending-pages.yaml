@@ -1,6 +1,6 @@
 kind: Fixed
 custom:
-  Issue: INFRA-8227
+  Issue: pr8081
 body: |-
   Keep the complete relayed credential list in the Inbox, including more than 100
   requests and every approval URL. Dispatch assembles the broker's explicit pages

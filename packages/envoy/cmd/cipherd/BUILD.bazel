@@ -184,6 +184,7 @@ go_test(
         # :commands_go_srcs leaves out since Gazelle reads its tag as false.
         "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "//packages/envoy/scripts:files",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],

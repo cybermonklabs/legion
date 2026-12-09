@@ -1,4 +1,6 @@
 kind: Fixed
+custom:
+  Issue: pr8081
 body: |-
   Single-secret rereads publish independently of full policy loads, including while a listing,
   recent-name describe or value read is blocked. Immutable CAS publications keep metadata,

@@ -1,4 +1,6 @@
 kind: Added
+custom:
+  Issue: pr8081
 body: |-
   Opt-in pending and mixed-version process proofs now reuse the local broker and Dispatch
   stack with supplied executables. They check complete readers, signed-in browser approval

@@ -3,15 +3,13 @@
 // The broker's boot and its stop are two orders, and each step of each one is where it is
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
-// against collaborators of its own and reads back the order the sequence ran them in. Five of the
-// seven stop rows need nothing real at all; the two about the notification listener's secret
-// reread run that listener as main starts it (startNotifications) on a real Postgres, because
-// what they pin is that the store its reread reads stays open. The seven boot rows bind
-// 127.0.0.1:0 for each port they take, since the binds are among the steps they order, and the
-// one that refuses a boot given no metrics port takes none. The first boot row needs a real
-// Postgres besides, because the race it pins is one Postgres itself decides. Each row's comment
-// names the one edit to boot.go that turns that row red, which is how each of the fourteen is
-// measured.
+// against collaborators of its own and reads back the order the sequence ran them in. The stop
+// rows use stand-ins except where the notification listener's secret reread runs as main starts
+// it (startNotifications) on a real Postgres, to pin that the store its reread reads stays open.
+// Boot rows bind 127.0.0.1:0 for each port they take, since the binds are among the steps they
+// order; a boot refused before binding takes none. The first boot row also needs a real
+// Postgres, because the race it pins is one Postgres itself decides. Each row's comment names
+// the edit to boot.go that turns that row red.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a

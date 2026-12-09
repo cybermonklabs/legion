@@ -20,6 +20,7 @@ filegroup(
             "*.test.sh",
         ],
     ),
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 # Job envoy-go-checks: the required-input and result test

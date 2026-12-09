@@ -72,8 +72,9 @@ func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// Boot validates the whole set before applying its transactional prefix; the explicit runner
+// applies pending non-transactional files. Duplicate versions must be refused before either path
+// can mistake the second file for an already-applied migration.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -192,7 +193,8 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //     after LockTimeoutAttempts waits, and one that ends after the first, as a pg_dump does, lets
 //     the boot go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
-//     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
+//     under ACCESS SHARE, which is not tried again: that transaction applies the pending
+//     transactional prefix. The explicit runner handles pending non-transactional files.
 //
 // A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
 // long as the holder lives, and the error does not read as a refusal of the recorded rows.
