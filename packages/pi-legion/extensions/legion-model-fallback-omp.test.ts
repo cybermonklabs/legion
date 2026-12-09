@@ -165,8 +165,23 @@ function cooldownEndsIn(entries: readonly unknown[], route: string): number[] {
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+// Every step runs, the last registered first, whichever step failed before it: the barrier's
+// teardown (`startBarrier`) throws a failure of its release, and the steps after it kill the real
+// Oh My Pi, stop the stand-in and remove the pane's files. The failures are thrown once every step
+// has run: one as it is, several together.
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
+  }
 }, COLD_PANE_GUARD_MS);
 
 /** The gateway's answer to one turn: the blocks, as an Anthropic event stream. */
