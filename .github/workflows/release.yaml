@@ -746,7 +746,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only the npm publishes use node.
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
