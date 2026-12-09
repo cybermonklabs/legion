@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML key-uniqueness boundary, not its CI path model.
-# YAML mappings require unique keys; aliases refer to the same node. Valid aliases
-# and merge overrides remain controls so the loader does not reject them as duplicates.
-# https://yaml.org/spec/1.2.2/#321-representation-graph
-# https://yaml.org/type/merge.html
-# GitHub's workflow parser refuses a mapping key written as an alias, a merge key's
-# alias among them, at the alias's own line (@actions/workflow-parser 0.3.61:
-# https://registry.npmjs.org/@actions/workflow-parser/0.3.61).
-#
-# The real module is symlinked into the fixture and imported as the checkers import it.
+# Tests for workflow_paths.py's YAML loader; .github/ci-notes/README.md describes the scope.
 # Run from anywhere: .github/scripts/workflow_paths.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -23,16 +13,9 @@ source "$script_dir/test-lib.sh"
 
 ln -s "$script_dir/workflow_paths.py" "$work/workflow_paths.py"
 
-py() {
-  local statements=$1
-  shift
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c "import sys
-import workflow_paths as wp
-$statements" "$@"
-}
-
 unique_load() {
-  py 'import json, yaml
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
+import workflow_paths as wp
 try:
     print(json.dumps(yaml.load(sys.argv[1], Loader=wp.UniqueKeyLoader), sort_keys=True))
 except yaml.YAMLError as error:

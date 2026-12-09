@@ -19,8 +19,7 @@
 #      KeyMarkLoader's per-position marks to report where each offending key is written.
 #      Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair.
 #      Alias-key probes with that version, directly in env, at workflow level, at job level and
-#      in a step's `with:`, each reported "Unexpected value 'undefined'" at the alias key:
-#      https://registry.npmjs.org/@actions/workflow-parser/0.3.61
+#      in a step's `with:`, each reported "Unexpected value 'undefined'" at the alias key.
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
@@ -166,12 +165,12 @@
 # CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml.
 set -euo pipefail
 
-# The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
-# the workflows with, imported from beside this script's own file: a test fixture links only this
-# script in, and the link leads back to the module CI runs. Rule 7 is postgres_service_steps.py,
-# rule 10 is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py, all imported from there
-# the same way, and rule 7 reads its command line from the postgres-service-settings.sh beside
-# this file. Resolved before the cd, which would leave a relative $0 naming nothing.
+# Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
+# Imports come from beside this script's resolved path: a fixture links only this script in,
+# and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
+# is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py; rule 7 also reads the command
+# line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
+# leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
@@ -896,7 +895,7 @@ if census.jobs:
 
 # Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
 # names the file it is about, as every refusal above does. Reuse the already-parsed workflow
-# documents when every workflow file parsed cleanly with no repeated keys.
+# documents only when every workflow parsed and constructed cleanly, with no refused keys.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml
@@ -904,7 +903,10 @@ preloaded = (
     and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
     else None
 )
-router_problems, router_report = ci_workflow_rules.check(documents=preloaded)
+router_problems, router_report = ci_workflow_rules.check(
+    documents=preloaded,
+    reported_inputs={path.as_posix() for path in actions if nodes[path][1] is not None},
+)
 for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
     problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
@@ -931,8 +933,7 @@ print(
     f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, write no "
     f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
     f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
-    f"every Postgres service on "
-    f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
+    f"every Postgres service on {SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
     f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )

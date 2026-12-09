@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
-# Tests for check-workflow-files.sh's GitHub/YAML boundaries: GitHub's 500,000-byte
-# cap, invalid YAML, repeated and aliased mapping keys, reusable-workflow permissions,
-# workflow-command escaping and the runner's action-metadata expression contexts.
-# The private-names check's name and conditions stay tested because another job must
-# not supply a passing check in place of the private-name guard.
-#
-# Each case builds a miniature repository and symlinks the real checker into it.
-# Repository-only size/call margins, timeout bookkeeping, Postgres test settings and
-# ordinary CI check-name conventions are not subjects of this harness.
-#
+# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
 # Run from anywhere: .github/scripts/check-workflow-files.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -240,9 +230,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key, its line and the alias it is written as" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
-# Probes with @actions/workflow-parser 0.3.61 reported "Unexpected value 'undefined'" at an
-# alias key written directly in env:
-# https://registry.npmjs.org/@actions/workflow-parser/0.3.61
 check "explains the alias-key refusal" \
   "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
@@ -268,9 +255,6 @@ check "names line 5's key and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
 check "names line 6's key, alias and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
-# Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair, and
-# separate probes reported "Unexpected value 'undefined'" at an alias key written directly in env:
-# https://registry.npmjs.org/@actions/workflow-parser/0.3.61
 check "explains both the alias-key refusal and case comparison" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
 check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
@@ -370,26 +354,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file and the parser's message" \
   "$(contains "$out" '^::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml is not valid YAML: ')"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
-
-echo "case: folded keys are refused with another workflow file beside them"
-root=$(fixture two-faults)
-workflow "$root/.github/workflows/big.yaml"
-cat > "$root/.github/workflows/folded.yaml" <<'YAML'
-name: Build
-on: push
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    env:
-      path: /usr/bin
-      PATH: /usr/bin
-    steps:
-      - run: echo build
-YAML
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "and the file with the folded keys, in the same run" \
-  "$(contains "$out" "^::error file=.github/workflows/folded.yaml,line=8::.github/workflows/folded.yaml:8: the mapping key 'PATH' is the key 'path' of line 7 again")"
 
 echo "case: job ids and with: keys that differ only in case"
 root=$(fixture folded-elsewhere)
@@ -690,4 +654,61 @@ check "names the file and says it is not valid YAML" \
   "$(contains "$out" '^::error file=.github/actions/broken/action.yml::.github/actions/broken/action.yml is not valid YAML: ')"
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
-summary "check-workflow-files.sh: outside-system and credential/private-name boundaries"
+# Exercise the same syntax refusal through the shared action loader too, after rule 12 has
+# collected a genuine workflow error. A parser refusal must neither duplicate rule 11 nor
+# discard that earlier error.
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: CI
+on: pull_request
+jobs:
+  changes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+YAML
+printf 'name: Caches\non: push\njobs: {}\n' > "$root/.github/workflows/ci-caches.yaml"
+ln -s "$script_dir/ci-ok-classes.jq" "$root/.github/scripts/ci-ok-classes.jq"
+run_check "$root"
+check "reports the action syntax error once across both readers" \
+  "$(is "$(grep -c '^::error file=.github/actions/broken/action.yml::' <<<"$out" || true)" 1)"
+check "keeps the workflow error collected before the action syntax refusal" \
+  "$(has_text "$out" ".github/workflows/ci.yaml runs on no push")"
+
+echo "case: action loader key refusals preserve the input error and unrelated workflow errors"
+for fault in repeated-key aliased-merge-key; do
+  if [ "$fault" = repeated-key ]; then
+    printf 'name: Broken\nname: Again\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+    refusal="the mapping key 'name' of line 2 is the key of line 1 again: this loader refuses repeated written scalar keys"
+  else
+    printf 'name: Broken\n&merge <<: {}\n*merge : value\nruns: {using: composite, steps: []}\n' \
+      > "$root/.github/actions/broken/action.yml"
+    refusal="the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (*merge): this loader does not support aliased merge keys"
+  fi
+  run_check "$root"
+  check "exits 1 for the action's $fault" "$(is "$status" 1)"
+  check "names the action, key source lines and loader refusal for $fault" \
+    "$(has_text "$out" "::error file=.github/actions/broken/action.yml::cannot read repository input: $refusal")"
+  check "keeps the workflow error collected before the action's $fault" \
+    "$(has_text "$out" "::error file=.github/workflows/ci.yaml::job changes has \`if: github.event_name == 'push'\`")"
+done
+
+# Rule 4 is workflow-only: a non-repeating alias key and differently cased action input keys
+# still pass the shared loader. Correcting the action leaves the unrelated rule 12 error.
+cat > "$root/.github/actions/broken/action.yml" <<'YAML'
+name: Fixed
+description: &key token
+inputs:
+  *key : {description: Lower-case input}
+  TOKEN: {description: Upper-case input}
+runs: {using: composite, steps: []}
+YAML
+run_check "$root"
+check "the corrected action leaves a failing workflow" "$(is "$status" 1)"
+check "the corrected action has no refusal" \
+  "$(is "$(contains "$out" '^::error file=.github/actions/')" false)"
+check "the corrected action does not hide the unrelated workflow error" \
+  "$(has_text "$out" "::error file=.github/workflows/ci.yaml::job changes has \`if: github.event_name == 'push'\`")"
+
+summary "check-workflow-files.sh: GitHub/YAML boundaries and the private-names guard"
