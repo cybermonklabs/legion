@@ -1,8 +1,8 @@
 // Package testtmp is a temporary directory for a test or a test binary that binds a unix socket
-// under it, short enough that the socket's path fits what Linux holds. It is an ordinary package
-// rather than a _test.go file because a command is package main and can import no other package's
-// test helpers, the reason packages/envoy/internal/cmdtest gives for itself; cmd/legion's own
-// tests bind sockets too.
+// under it, short enough that the socket's path fits what the system holds. It is an ordinary
+// package rather than a _test.go file because a command is package main and can import no other
+// package's test helpers, the reason packages/envoy/internal/cmdtest gives for itself; cmd/legion's
+// own tests bind sockets too.
 //
 // The envoy module keeps the same file at packages/envoy/internal/testtmp/testtmp.go. The two are
 // copies, not one package imported twice, because Go's internal rule reads a path prefix: nothing
@@ -17,13 +17,29 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-// MaxSocketPath is the longest unix socket path Linux takes. Its sun_path holds 108 bytes with the
-// terminating zero, so Go answers anything longer with `invalid argument` at bind, listen or dial,
-// and a tmux server socket with `Filename too long` (docs/testing.md).
-const MaxSocketPath = 107
+// maxSocketPath is the longest unix socket path this helper holds a test to on goos. A unix
+// socket path must fit its sockaddr_un's sun_path less the terminating zero, or Go answers
+// `invalid argument` at bind, listen or dial (SockaddrUnix.sockaddr in the syscall package's
+// syscall_linux.go and syscall_bsd.go), and a tmux server socket `Filename too long`
+// (docs/testing.md). Linux's sun_path holds 108 bytes (UNIX_PATH_MAX in the kernel's
+// include/uapi/linux/un.h), so linux gets 107; macOS's holds 104 (xnu's bsd/sys/un.h), so macOS
+// gets 103. Any other system also gets 103: a cap that is safe wherever sun_path holds at least
+// 104 bytes, not that system's measured maximum. Place, and Dir through it, holds a path to
+// runtime.GOOS's, as MaxSocketPath.
+func maxSocketPath(goos string) int {
+	if goos == "linux" {
+		return 107
+	}
+	return 103
+}
+
+// MaxSocketPath is maxSocketPath of the system running this, for a test elsewhere in the module
+// that holds a path of its own to the limit Dir holds its directories to.
+var MaxSocketPath = maxSocketPath(runtime.GOOS)
 
 // prefix names every directory this package makes. It is two bytes because each byte it spends is
 // one the caller's own path under the directory cannot have, and nothing has to recognise the
