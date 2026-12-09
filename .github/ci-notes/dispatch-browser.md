@@ -59,7 +59,7 @@ budget cancels the job. So the `if: always()` and `if: failure()` upload steps s
 report, the memory samples and the CPU samples still reach the run, which a cancelled job loses.
 A job budget is the backstop above the sum of its step budgets, so it never fires first.
 
-The alone job provisionally allows 9 minutes per browser step and 26 minutes per job.
+The alone job allows 6 minutes per browser step and 23 minutes per job, from integrated run 48281005114 of the Bazel command.
 [Its budget section](#alone-budget) records the sources and keeps earlier native measurements as history.
 Only this job uses the step-plus-job budget rule above instead of the Bazel fixed-ceiling policy below.
 
@@ -95,26 +95,27 @@ The alone job follows the step-plus-job budget rule above rather than the fixed-
 Every other modelled job keeps its existing `timeout-minutes` ceiling, which no change raises.
 For those jobs, the rule above holds through the browser-step bound rather than a higher job ceiling.
 Their two Bazel steps carry no budget of their own.
-The job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
-A budget on each would cost the rule's two-minute floor twice, where those steps took 2 to 5 s and 43 to 62 s.
+The job counts each at its maximum over a run that restored no Bazel cache.
+A separate budget for each would add the rule's two-minute floor twice.
 For those jobs, the browser-step bound is what the ceiling leaves in whole minutes.
 It must still cover the longest step plus 15 per cent, without exceeding the bound its own section derives:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone            7 s        62 s    291 s, native        6 min      9   1,542 s, 25 min 42 s        26, provisional
+  alone            7 s        60 s    285 s                6 min      6   1,361 s, 22 min 41 s        23
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The alone row uses provisional Bazel limits, not an integrated measurement.
-Its 291-second reading and six-minute calculation describe the native command.
+The alone row is integrated run 48281005114's reading of the Bazel command, with run 48207550988's set-up and data-build maxima.
+Its 285 s is chromium-alone's browser step on the selected-unit branch.
+The native command's earlier 291 s reading is history, not a Bazel measurement.
 Only this job uses the step-plus-job budget rule above:
-`540 + 4*120 + (448+5) + 7 + 62 = 1542 seconds`, rounded up to 26 minutes.
-[Alone budget](#alone-budget) gives the sources and the work included in the nine-minute browser envelope.
+`360 + 4*120 + 454 + 7 + 60 = 1361 seconds`, rounded up to 23 minutes.
+[Alone budget](#alone-budget) gives the sources and the work included in the six-minute browser-step limit.
 
-For the other jobs, setup and data-build maxima come from each job's legs in that run, read through the jobs API.
-That sample contains six shard legs, four alone legs, and one each of multiprocess, embedder and visual.
+The other rows retain the earlier model's per-job setup and data-build inputs; this integrated alone reading does not remeasure them.
+That earlier sample contains six shard legs, four alone legs, and one each of multiprocess, embedder and visual.
 The browser maximum also includes an earlier run and the runs in each job's section.
 An additional main sample has 40 green merge-group runs.
 It contains 72 alone legs at most 64 s, 18 embedder runs at most 94 s and 18 visual runs at most 130 s.
@@ -1097,10 +1098,10 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-Both mutually exclusive Bazel browser branches provisionally use nine minutes.
-The job provisionally uses 26 minutes under the step-plus-job budget rule in this file's head.
+Both mutually exclusive Bazel browser branches allow six minutes.
+The job allows 23 minutes under the step-plus-job budget rule in this file's head.
 This exception changes no other job's fixed-ceiling policy.
-The source accounting below is provisional, not an integrated measurement.
+Integrated run 48281005114 measured the Bazel command, and the end of this section derives both limits from it.
 
 The following readings describe the earlier native command.
 Its initial `timeout-minutes: 3` budget came from full-lane run 42316487530, at the head that sharded this suite.
@@ -1255,30 +1256,55 @@ The native job counted the browser step (360 s), four bounded artifact attempts 
 the retained 448 s: 360 + 4 x 120 + 448 = 1,288 s, or 21 min 28 s, rounded up to the same
 22-minute job limit. These limits described the native command, not the Bazel wrapper.
 
-The provisional Bazel job budget retains that 448 s of overhead.
+The Bazel job budget starts from that 448 s of overhead.
 The completed jobs APIs for native run 48197865098 and Bazel run 48207550988 expose the same two post operations.
 Setup-bun's post maximum rose from one second to six seconds, adding five seconds.
 Checkout's post maximum stayed at one second.
 There is no new distinct post operation.
 
-Bazel setup contributes seven seconds, measured in run 48207550988.
-The 62-second data-build input comes from the Bazel budget model above, without an established run reference.
-That input's cold-cache attribution remains unconfirmed.
 Run 48207550988's four alone legs passed, but the run failed elsewhere and lacked this branch's added clock workload.
-Those legs do not measure this merged command or establish a cold-cache condition.
+Their browser steps do not measure this merged command, and those legs do not establish a cold-cache condition.
+Their two Bazel steps give the job's Bazel maxima.
+Set up Bazel took at most 7 s.
+The data build took 52, 60, 43 and 50 s on chromium-alone, webkit-alone, firefox-alone and chromium-bus, so it counts at webkit-alone's 60 s.
+
+Integrated run 48281005114, attempt 1 of a pull_request run at aa066ccfb9e186bf660f63f7354e6a8d8f3f9e49, measured the merged Bazel command on all four alone legs.
+Each leg passed, but other jobs failed, so the run as a whole did not pass.
+Every leg ran the selected-unit branch, and every target-by-name branch skipped.
+The jobs API gives each leg's whole browser step and whole job, in seconds:
+
+  leg              job id          browser step   job
+  chromium-alone   148225424092             285   415
+  firefox-alone    148225424114              41   191
+  webkit-alone     148225424095              60   213
+  chromium-bus     148225424069              30   175
+
+The browser-step maximum is chromium-alone's 285 s.
+The rule gives 285 x 1.15 = 327.75 s, rounded up to a 6-minute limit for both browser branches.
+Neither run 48207550988 nor run 48281005114 measured the target-by-name branch: it skipped on every leg of both.
+Its 6 minutes rest on the source comparison in [Alone browser budget](#alone-browser-budget): it runs the same suite script over the same rows.
+The 291 s above is the native command's reading, not a Bazel measurement, and stays as history.
+
+For steps without a budget, each step keeps the larger of its retained maximum and the integrated measurement.
+Only "What the run left behind" rose, from 0 to 1 s.
+Every other step without a budget stayed at or under its retained maximum, the two Bazel steps among them.
+Set up Bazel took at most 7 s, the retained maximum.
+The data build took at most 52 s, so the larger 60 s from run 48207550988 stays.
+The first binaries download took at most 4 s and the first dashboard download 2 s, inside their 2-minute budgets.
+The steps without a budget, other than the two Bazel steps, sum to 448 + 5 + 1 = 454 s.
 
 The selected-unit action downloads its target list, runs Bazel, copies BEP/testlog output and uploads that output inside the browser step.
-That work counts inside the provisional 540-second browser envelope, not again at job level.
+That work counts inside the 6-minute browser-step limit, not again at job level.
 The two setup-bazel cache actions restore only and add no cache-save post-step.
 Only one browser branch runs in a job.
-The sum therefore counts one browser envelope and four 120-second artifact attempts.
+The sum therefore counts one browser-step limit and four 120-second artifact attempts.
 
-The provisional arithmetic is `540 + 4*120 + (448+5) + 7 + 62 = 1542 seconds`.
-That is 25 minutes 42 seconds, rounded up to 26 minutes.
-The sources are the historical readings above, the two runs' completed jobs APIs, and the merged actions:
+The job's arithmetic is `360 + 4*120 + 454 + 7 + 60 = 1361 seconds`.
+That is 22 minutes 41 seconds, rounded up to 23 minutes.
+These limits replace the provisional 9-minute browser-step and 26-minute job limits that stood before run 48281005114.
+The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988 and 48281005114, and the merged actions:
 `.github/actions/bazel-test/action.yml` and `.github/actions/setup-bazel/action.yml`.
-Replace these provisional limits after a complete integrated CI reading, using the existing 15-percent margin, whole-minute rounding and two-minute floor.
-The job derivation must retain the maximum for each unbudgeted step and count only its executable path.
+The job derivation retains the maximum for each unbudgeted step and counts only its executable path.
 
 ## Bus leg
 
@@ -1337,8 +1363,9 @@ box's row, a walk of the writing list's box with a question back and an answer, 
 each for the first two and 30 to 60 s for the third was the expectation, with natsd's start of
 well under a second added to the stack's. Its first full-lane run, 47604994284, took less: the
 jobs API's time for the browser step of `alone (chromium-bus)`, which passed, was 20 s, and for
-the job 117 s. The leg now shares the provisional 9-minute browser-step limit and 26-minute job limit.
-[The job's budget section](#alone-budget) preserves that measurement and gives the provisional Bazel accounting.
+the job 117 s. The leg now shares the 6-minute browser-step limit and 23-minute job limit.
+In integrated run 48281005114, its Bazel browser step took 30 s and its job 175 s.
+[The job's budget section](#alone-budget) preserves both measurements and gives the Bazel accounting.
 Its measured step was well under one shard leg, whose browser step took a median 428 s
 over the legs its budget was read from.
 
@@ -1388,7 +1415,8 @@ Both branches use `bazel test --config=ci` and forward the same environment:
 `DISPATCH_E2E_PG_CONNECTIONS`, `GITHUB_WORKSPACE`, `RUNNER_TEMP`, `PLAYWRIGHT_BROWSERS_PATH`, `LC_ALL` and `LANG`.
 The action additionally records BEP/test output and uploads it within the browser step.
 Both branches run the same suite script, project argument and connection argument.
-This source comparison establishes the same row selection, not a measured duration for either merged branch.
+This source comparison establishes the same row selection, not a measured duration.
+Integrated run 48281005114 measured the selected-unit branch only, and the target-by-name branch's limit rests on this comparison.
 
 One stack here, not four: it is one per Playwright worker, and this leg runs one
 worker, which the command of .github/scripts/dispatch-browser-alone-suite.sh says in
@@ -1425,9 +1453,9 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-Both browser branches provisionally allow 9 minutes, and the job provisionally allows 26 minutes.
-[The job's budget section](#alone-budget) separates this estimate from run 48100526008's historical native measurement.
-The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the nine-minute envelope.
+Both browser branches allow 6 minutes, and the job allows 23 minutes.
+[The job's budget section](#alone-budget) derives both limits from integrated run 48281005114 and keeps run 48100526008's native measurement as history.
+The `e2e_chromium_alone` target uses Bazel's `long` timeout class so its own limit cannot expire before the six-minute browser-step limit.
 The other three alone targets stay `moderate`.
 No Playwright row guard changes.
 
