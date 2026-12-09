@@ -1324,9 +1324,12 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
 
   try {
     await user.click(await view.findByRole("radio", { name: "Approve" }));
-    const note = view.getByLabelText("Your answer");
+    // With Approve picked the box holds an optional note, and its name says so as its
+    // placeholder does.
+    const note = view.getByLabelText("Note (optional)");
     expect(note).toHaveAttribute("placeholder", "Note (optional)");
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
+    expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
     await user.click(note);
     await user.paste("Ready to ship.");
     await user.click(view.getByRole("button", { name: "Answer" }));
@@ -1652,7 +1655,7 @@ test("a form refusal keeps focus on the answer box when the reader moves there w
     const card = within(view.getByTestId("ask-ask-1"));
     await user.click(await card.findByRole("radio", { name: "Approve" }));
     const submit = card.getByRole("button", { name: "Answer" });
-    const reason = card.getByRole("textbox", { name: "Your answer" });
+    const reason = card.getByRole("textbox", { name: "Note (optional)" });
     await user.click(submit);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(submit).toHaveAttribute("aria-disabled", "true");
@@ -2098,7 +2101,7 @@ test("a form refusal of Approve puts Dispatch's reason before the note that the 
     const first = within(view.getByTestId("first")).getByTestId("ask-ask-1");
     const second = within(view.getByTestId("second")).getByTestId("ask-ask-1");
     await user.click(await within(first).findByRole("radio", { name: "Approve" }));
-    await user.click(within(first).getByLabelText("Your answer"));
+    await user.click(within(first).getByLabelText("Note (optional)"));
     await user.paste(note);
     await user.click(within(second).getByRole("radio", { name: "Approve" }));
     await user.click(within(second).getByRole("button", { name: "Answer" }));
@@ -2250,7 +2253,7 @@ test("the compact card focuses the reason field when Request changes is picked, 
     const card = view.getByTestId("ask-ask-1");
     await user.click(await within(card).findByRole("radio", { name: "Approve" }));
     // The answer box stands in place, and picking Approve leaves the reader on the option.
-    expect(within(card).getByLabelText("Your answer")).not.toHaveFocus();
+    expect(within(card).getByLabelText("Note (optional)")).not.toHaveFocus();
     const sendable = within(card).getByRole("button", { name: "Answer" });
     expect(sendable).not.toHaveAttribute("aria-disabled");
     expect(sendable).not.toHaveAttribute("disabled");

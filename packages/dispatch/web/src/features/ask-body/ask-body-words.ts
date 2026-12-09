@@ -106,6 +106,7 @@ export const ASK_FORM_WORDS = Object.freeze({
     /** The box's placeholder, and its name, while the action asks a question back: the menu's
      *  or `b`'s Ask back, and an ask that offers options while none is picked. */
     ask_back: "Ask a question back",
+    /** The box's placeholder, and its name, on an approval with Approve picked. */
     note: "Note (optional)",
     own_words: "Answer in your own words",
     why: "Why?",

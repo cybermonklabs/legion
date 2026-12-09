@@ -539,15 +539,17 @@ export function AskBody({
           className={`font-normal ${growingField}`}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
-          // The box is named for what it holds now, as its placeholder says: a question back
-          // while the action asks one, a reason while Request changes asks for one, else the
-          // answer.
+          // The box is named for what it holds now: a question back while the action asks one,
+          // a reason while Request changes asks for one, an approval's note by its placeholder
+          // (Approve's "Note (optional)"), else the answer.
           label={
             menu.asksBack
               ? ASK_FORM_WORDS.placeholder.ask_back
               : reasonRequired
                 ? ASK_FORM_WORDS.reason_required
-                : ASK_FORM_WORDS.your_answer
+                : isApproval
+                  ? answerPlaceholder
+                  : ASK_FORM_WORDS.your_answer
           }
           labelHidden={menu.asksBack || !reasonRequired}
           onKeyDown={(event) => {
