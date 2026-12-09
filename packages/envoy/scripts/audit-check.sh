@@ -142,6 +142,18 @@ control_verdict() { # <evidence> <label> <test verdict> <declaration JSON>
 		then "PASS" else "FAIL" end' "$1"
 }
 
+# The properties a control's child requests. c-one-writer runs the same writer scenario for each
+# build it judges, so a writer control runs the head's whole writer scenario, a seed with its
+# seed-fault-observed too: its declaration judges the outcome through control_verdict and never
+# narrows the flows. A control of any other mode requests only its declared properties.
+control_properties() { # <mode> <head properties> <control declaration JSON>
+	if [[ "$1" == writer ]]; then
+		jq -r --arg head "$2" '(($head | split(",")) + .must_fail + .must_pass | unique) | join(",")' <<<"$3"
+	else
+		jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$3"
+	fi
+}
+
 absolute() { [[ "$2" == /* ]] || { printf 'audit-check: %s must be absolute\n' "$1" >&2; return 2; }; }
 need() { command -v "$1" >/dev/null 2>&1 || { printf 'audit-check: needs %s on PATH\n' "$1" >&2; return 2; }; }
 
@@ -526,9 +538,10 @@ failure_sites() { # <test2json events>
 			(.Output | capture("^ +(?<at>[A-Za-z0-9_]+\\.go:[0-9]+): ")? // empty) | {test: $test, at: .at}] | unique | .[:200]' "$1"
 }
 
-# All scenario and control runs use this same event/property runner. A control
-# requests only its declared causal/must-pass properties, avoiding repeated 305s
-# old-boot runs for unrelated mutants. Head must judge every property of its mode.
+# All scenario and control runs use this same event/property runner. Head must judge every
+# property of its mode. Outside writer, a control requests only its declared causal/must-pass
+# properties, avoiding repeated 305s old-boot runs for unrelated mutants; a writer control runs
+# the head's whole writer scenario (control_properties).
 # Each child's hang guard is its mode's child_timeout (scenario_mode), 15 minutes unless
 # the mode's own work needs longer.
 run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous> <source identity> [seed] [capacity broker]
@@ -828,7 +841,7 @@ scenario_mode() {
 			label="$(jq -r .label <<<"$control")"
 			control_broker="$(jq -r .binary.path <<<"$control")"
 			source="$(jq -r .binary.source_root <<<"$control")"
-			selected="$(jq -r '(.must_fail + .must_pass | unique) | join(",")' <<<"$control")"
+			selected="$(control_properties "$mode" "$properties" "$control")"
 			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || ! -d "$source/packages/envoy" || "$head_ok" != true ]] || ! binary_matches "$(jq -c .binary <<<"$control")"; then printf 'UNKNOWN: control %s (head unjudged or target missing)\n' "$label"; unknown=1; continue; fi
 			control_capacity="$(control_capacity_broker "$control" "$head_manifest")" ||
 				{ printf 'UNKNOWN: control %s capacity variant missing, inapplicable or mismatched\n' "$label"; unknown=1; continue; }
