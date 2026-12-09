@@ -637,8 +637,11 @@ test("P12: a version moves the same open thread, preserving reply content, draft
   const { client, view } = renderPane(issueThread({ unread: false }));
   try {
     const doc = await drawnDocument();
-    const thread = doc.querySelector<HTMLElement>('[data-inbox-thread="comment-1"]');
-    if (thread === null) throw new Error("The thread has no slot");
+    const thread = await waitFor(() => {
+      const element = doc.querySelector<HTMLElement>('[data-inbox-thread="comment-1"]');
+      if (element === null) throw new Error("The thread has no slot");
+      return element;
+    });
     await user.click(within(thread).getByRole("button", { name: "Show 1 earlier reply" }));
     const reply = within(thread).getByRole<HTMLTextAreaElement>("textbox");
     await user.type(reply, "draft words");

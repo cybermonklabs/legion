@@ -551,6 +551,13 @@ function readLayout(program: Program): Layout {
         const init = decl.initializer;
         if (init !== undefined && ts.isStringLiteralLike(init) && /width/.test(init.text)) {
           queries.set(name, init.text);
+        } else if (
+          init !== undefined &&
+          ts.isTemplateExpression(init) &&
+          (/width/.test(init.head.text) ||
+            init.templateSpans.some((span) => /width/.test(span.literal.text)))
+        ) {
+          queries.set(name, text(init));
         }
       }
       if (!/^use[A-Z]/.test(name)) continue;
