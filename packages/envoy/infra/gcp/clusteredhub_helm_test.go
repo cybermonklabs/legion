@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// helmTool is the Helm pulumi-kubernetes v4.34.2's provider renders charts with
+// helmTool is the Helm pulumi-kubernetes v4.35.0's provider renders charts with
 // (its provider/go.mod).
 const helmTool = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 
