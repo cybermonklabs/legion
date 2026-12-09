@@ -794,22 +794,22 @@ func TestCanonicalReceiptAndContextViewKeepSourceAccess(t *testing.T) {
 	t.Parallel()
 	rig := newCanonicalRig(t, true)
 	op := rig.activate(t)
-	// Project access is read through the same rule as other graph reads. A public
-	// contextual view cannot expose an original after its source becomes private.
-	otherProject := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUBLIC", "name": "Public views"}, "alice")
+	// Project access is read through the same rule as other graph reads. A contextual view
+	// cannot expose an original to another project's reader after its source becomes private.
+	otherProject := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUBLIC", "name": "Public readers"}, "alice")
 	canonicalStatus(t, otherProject, http.StatusCreated)
-	publicView := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUBLIC", "title": "Public context"}, "alice")
-	canonicalStatus(t, publicView, http.StatusCreated)
-	publicKey := decodeBody[model.Issue](t, publicView).Key
-	// A second real selection binds another original into the cross-project view.
+	contextView := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ACME", "title": "Second context"}, "alice")
+	canonicalStatus(t, contextView, http.StatusCreated)
+	viewKey := decodeBody[model.Issue](t, contextView).Key
+	// A second real selection binds another original into a view of the work's own source.
 	subject := rig.subject
 	subject.Block = "test"
-	selection := rig.selection("cross-project-view")
+	selection := rig.selection("second-context-view")
 	selection.ExpectedCompositionRevision = 1
-	selection.Bindings[0].Source, selection.Bindings[0].ViewIssue = subject, publicKey
+	selection.Bindings[0].Source, selection.Bindings[0].ViewIssue = subject, viewKey
 	selection.ExpectedManagementRevisions = map[string]int64{subject.workID(): 0}
 	selection.Reservations = nil
-	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "cross-project-view"), http.StatusOK)
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "second-context-view"), http.StatusOK)
 	// Project visibility has a store writer rather than a public patch field.
 	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
@@ -821,9 +821,235 @@ func TestCanonicalReceiptAndContextViewKeepSourceAccess(t *testing.T) {
 	reader.Session, reader.Projects = "public-reader", []string{"PUBLIC"}
 	reader.Person = "bob"
 	rig.broker.Says("public-reader", reader)
-	canonicalCode(t, rig.send(t, "public-reader", http.MethodGet, "/api/v2/issues/"+publicKey+"/work", nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
+	canonicalCode(t, rig.send(t, "public-reader", http.MethodGet, "/api/v2/issues/"+viewKey+"/work", nil, ""), http.StatusNotFound, "WORK_NOT_FOUND")
 	canonicalCode(t, rig.send(t, "public-reader", http.MethodGet, "/api/v2/work-operations/"+op.OperationID, nil, ""), http.StatusForbidden, "WORK_UNAUTHORIZED")
 	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodGet, "/api/v2/issues/"+rig.view+"/work?as_of=2020-01-01T00:00:00Z", nil, ""), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+}
+
+// TestABindingIntoAnotherSourcesIssueIsRefused: a binding's view is an issue whose recorded source
+// writer the selection's actor is. ACME's source writer binding its own original into an issue of
+// OTHER's source is refused 403 WORK_UNAUTHORIZED and changes nothing, so that issue's one view slot
+// stays free: OTHER's own source writer then binds a work of its own there.
+func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	rig.activate(t)
+	foreign := createTestIssue(t, rig.handler, "OTHER", "Another source's issue")
+	subject := rig.subject
+	subject.Block = "test"
+	selection := rig.selection("foreign-view")
+	selection.ExpectedCompositionRevision = 1
+	selection.Bindings[0].Source, selection.Bindings[0].ViewIssue = subject, foreign
+	selection.ExpectedManagementRevisions = map[string]int64{subject.workID(): 0}
+	selection.Reservations = nil
+	before := rig.structuralState(t)
+	canonicalCode(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selection, "foreign-view"), http.StatusForbidden, "WORK_UNAUTHORIZED")
+	rig.unchanged(t, before)
+
+	writer := liveNamedToken(rig.caller.jkt)
+	writer.Session, writer.Projects, writer.Scope = "legion-daemon:OTHER", []string{"OTHER"}, ciphertoken.ScopeLegionStatus
+	rig.broker.Says("other-writer", writer)
+	own := canonicalWorkSource{Kind: "workflow", Issue: foreign}
+	bound := canonicalSelectionInput{OperationID: "own-view", PreparedState: json.RawMessage(`{"reference":"other-source-prepare-1"}`),
+		Composition: own, CompositionIssue: foreign, SelectedVersions: []workgraph.CanonicalSourceVersion{},
+		ExpectedManagementRevisions: map[string]int64{own.workID(): 0},
+		Bindings:                    []canonicalBindingInput{{Source: own, ViewIssue: foreign, SourceWriter: writer.Session}}}
+	committed := rig.send(t, "other-writer", http.MethodPost, "/api/v2/work-selections", bound, "own-view")
+	canonicalStatus(t, committed, http.StatusOK)
+	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+		t.Fatalf("OTHER's binding into its own issue did not commit: %+v", receipt)
+	}
+	read := rig.send(t, "other-writer", http.MethodGet, "/api/v2/issues/"+foreign+"/work", nil, "")
+	canonicalStatus(t, read, http.StatusOK)
+	if view := decodeBody[model.IssueWorkView](t, read); len(view.Bindings) != 1 || view.Bindings[0].WorkID != own.workID() || view.Bindings[0].ViewIssue != foreign {
+		t.Fatalf("%s does not view OTHER's own work: %+v", foreign, view)
+	}
+}
+
+// TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee: a selection on a public composition
+// cancels a work of OTHER and drops OTHER's version, and OTHER becomes private. The composition's
+// work view leaves out the selection's disposition of that work, and each agreed check naming
+// OTHER's issue, for a reader who cannot see OTHER, and answers both to a reader who can.
+func TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	foreign := createTestIssue(t, rig.handler, "OTHER", "Foreign original")
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPut, "/api/v2/issues/"+foreign+"/plans/"+uuid.NewString(),
+		map[string]any{"generation": 1, "source": "default", "tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}}}}, "foreign-source-plan"), http.StatusOK)
+	work := canonicalWorkSource{Kind: "task", Issue: foreign, Block: "build", Generation: 1}
+	selected := rig.selection("select-foreign-version")
+	selected.SelectedVersions = []workgraph.CanonicalSourceVersion{{Issue: rig.source, Generation: 1}, {Issue: foreign, Generation: 1}}
+	selected.AgreedVerification = json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":"build","version":1},{"issue":%q,"check":"build","version":1}]`, rig.source, foreign))
+	selected.ExpectedManagementRevisions = map[string]int64{work.workID(): 0}
+	selected.Bindings = []canonicalBindingInput{{Source: work, ViewIssue: rig.view, SourceWriter: "legion-daemon:ACME"}}
+	selected.Reservations = nil
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", selected, "select-foreign-version"), http.StatusOK)
+	// The agreed checks of each selection accumulate, so OTHER's check outlives its version.
+	cancelled := rig.selection("cancel-foreign-work")
+	cancelled.ExpectedCompositionRevision = 1
+	cancelled.AgreedVerification = nil
+	cancelled.ExpectedManagementRevisions = map[string]int64{work.workID(): 0}
+	cancelled.Bindings, cancelled.Reservations = nil, nil
+	cancelled.Dispositions = []canonicalDispositionInput{{WorkID: work.workID(), Kind: "cancel", Reason: "The composition no longer needs this work",
+		ArchivalRefs: json.RawMessage(`[{"repository":"other/widget","head":"retained-head","tag":"archive/cancelled"}]`)}}
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", cancelled, "cancel-foreign-work"), http.StatusOK)
+	// The inside reader's person owns OTHER, so its token, which names OTHER, still sees it.
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: brokerTestPerson}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "OTHER", brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "OTHER", model.ProjectPrivate, by)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inside := liveNamedToken(rig.caller.jkt)
+	inside.Session, inside.Projects = "inside-reader", []string{"OTHER"}
+	rig.broker.Says("inside-reader", inside)
+	outside := liveNamedToken(rig.caller.jkt)
+	outside.Session, outside.Projects, outside.Person = "outside-reader", []string{"ACME"}, "bob"
+	rig.broker.Says("outside-reader", outside)
+	// selectionAs is the work each disposition of the composition's selection names, and the sorted
+	// issues its agreed checks name, as session reads them.
+	selectionAs := func(session string) (disposed, checked []string) {
+		t.Helper()
+		response := rig.send(t, session, http.MethodGet, "/api/v2/issues/"+rig.composition+"/work", nil, "")
+		canonicalStatus(t, response, http.StatusOK)
+		selection := decodeBody[model.IssueWorkView](t, response).Selection
+		if selection == nil {
+			t.Fatalf("%s reads no selection on %s: %s", session, rig.composition, response.Body.String())
+		}
+		for _, disposition := range selection.Dispositions {
+			disposed = append(disposed, disposition.WorkID)
+		}
+		var checks []struct {
+			Issue string `json:"issue"`
+		}
+		if err := json.Unmarshal(selection.AgreedVerification, &checks); err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range checks {
+			checked = append(checked, check.Issue)
+		}
+		slices.Sort(checked)
+		return disposed, checked
+	}
+	both := []string{rig.source, foreign}
+	slices.Sort(both)
+	if disposed, checked := selectionAs("inside-reader"); !reflect.DeepEqual(disposed, []string{work.workID()}) || !reflect.DeepEqual(checked, both) {
+		t.Fatalf("a reader who sees OTHER received dispositions of %q and checks on %q, want %q and %q", disposed, checked, work.workID(), both)
+	}
+	if disposed, checked := selectionAs("outside-reader"); len(disposed) != 0 || !reflect.DeepEqual(checked, []string{rig.source}) {
+		t.Fatalf("a reader who cannot see OTHER received dispositions of %q and checks on %q, want none and %q", disposed, checked, rig.source)
+	}
+}
+
+// TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee: an activation's agreed checks name
+// OTHER's issue, and a later selection's receipt carries them. Once OTHER is private, manager-a,
+// whose consent the later selection took and who cannot see OTHER, reads both operations without
+// that check, in their receipts and in the activation's intent; the actor, through a credential that
+// sees OTHER, reads it in each, and reads the later selection exactly as stored.
+func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := newCanonicalRig(t, true)
+	foreign := createTestIssue(t, rig.handler, "OTHER", "Foreign check")
+	activation := rig.selection("checked-activation")
+	activation.AgreedVerification = json.RawMessage(fmt.Sprintf(`[{"issue":%q,"check":"build","version":1},{"issue":%q,"check":"build","version":1}]`, rig.source, foreign))
+	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", activation, "checked-activation"), http.StatusOK)
+	// The later selection releases manager-a's management reservation, so it waits for manager-a.
+	release := rig.selection("release-management")
+	release.ExpectedCompositionRevision = 1
+	release.ExpectedManagementRevisions[rig.subject.workID()] = 1
+	release.AgreedVerification, release.Bindings = nil, nil
+	release.Reservations = []canonicalReservationChange{{WorkID: rig.subject.workID(), Kind: "management", Action: "release", ExpectedRevision: 1}}
+	pending := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", release, "release-pending")
+	canonicalStatus(t, pending, http.StatusAccepted)
+	operation := decodeBody[model.WorkOperationReceipt](t, pending)
+	canonicalStatus(t, rig.send(t, "manager-a", http.MethodPost, "/api/v2/work/"+rig.subject.workID()+"/reservations",
+		canonicalReservationInput{OperationID: operation.OperationID, Digest: operation.PayloadSHA256, Kind: "management",
+			Action: "acknowledge", HolderClaim: rig.managerClaim, HolderClaimIssue: rig.source}, "release-holder-consent"), http.StatusAccepted)
+	committed := rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", release, "release-commit")
+	canonicalStatus(t, committed, http.StatusOK)
+	if receipt := decodeBody[model.WorkOperationReceipt](t, committed); receipt.Status != "committed" {
+		t.Fatalf("the consented release did not commit: %+v", receipt)
+	}
+	// read is the operation id as token reads it.
+	read := func(token, id string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.send(t, token, http.MethodGet, "/api/v2/work-operations/"+id, nil, "")
+		canonicalStatus(t, response, http.StatusOK)
+		return response
+	}
+	stored := read("legion-daemon:ACME", operation.OperationID)
+	// The actor's person owns OTHER, so the actor's credential that names OTHER still sees it.
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: brokerTestPerson}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "OTHER", brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "OTHER", model.ProjectPrivate, by)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	actor := liveNamedToken(rig.caller.jkt)
+	actor.Session, actor.Projects = "legion-daemon:ACME", []string{"OTHER"}
+	rig.broker.Says("actor-naming-other", actor)
+	// checksIn is the sorted issues the agreed checks name in response's receipt and in its intent's
+	// decision.
+	checksIn := func(response *httptest.ResponseRecorder) (receipt, intent []string) {
+		t.Helper()
+		answered := decodeBody[model.WorkOperationReceipt](t, response)
+		var selection struct {
+			AgreedVerification json.RawMessage `json:"agreed_verification"`
+		}
+		var decided struct {
+			Decision struct {
+				AgreedVerification json.RawMessage `json:"agreed_verification"`
+			} `json:"decision"`
+		}
+		if err := json.Unmarshal(answered.Receipt, &selection); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(answered.Intent, &decided); err != nil {
+			t.Fatal(err)
+		}
+		issues := func(agreed json.RawMessage) []string {
+			var checks []struct {
+				Issue string `json:"issue"`
+			}
+			if len(agreed) != 0 {
+				if err := json.Unmarshal(agreed, &checks); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var named []string
+			for _, check := range checks {
+				named = append(named, check.Issue)
+			}
+			slices.Sort(named)
+			return named
+		}
+		return issues(selection.AgreedVerification), issues(decided.Decision.AgreedVerification)
+	}
+	both := []string{rig.source, foreign}
+	slices.Sort(both)
+	if answer := read("actor-naming-other", operation.OperationID); !bytes.Equal(answer.Body.Bytes(), stored.Body.Bytes()) {
+		t.Fatalf("the actor's answer, which leaves nothing out, is not the release as stored:\n%s\nwant\n%s", answer.Body.String(), stored.Body.String())
+	}
+	if receipt, intent := checksIn(read("actor-naming-other", "checked-activation")); !reflect.DeepEqual(receipt, both) || !reflect.DeepEqual(intent, both) {
+		t.Fatalf("the actor, who sees OTHER, read the activation's checks on %q in its receipt and %q in its intent, want %q in both", receipt, intent, both)
+	}
+	if receipt, _ := checksIn(read("actor-naming-other", operation.OperationID)); !reflect.DeepEqual(receipt, both) {
+		t.Fatalf("the actor, who sees OTHER, read checks on %q in the release's receipt, want %q", receipt, both)
+	}
+	if receipt, intent := checksIn(read("manager-a", "checked-activation")); !reflect.DeepEqual(receipt, []string{rig.source}) || !reflect.DeepEqual(intent, []string{rig.source}) {
+		t.Fatalf("manager-a, who cannot see OTHER, read the activation's checks on %q in its receipt and %q in its intent, want %q in both", receipt, intent, rig.source)
+	}
+	if receipt, _ := checksIn(read("manager-a", operation.OperationID)); !reflect.DeepEqual(receipt, []string{rig.source}) {
+		t.Fatalf("manager-a, who cannot see OTHER, read checks on %q in the release's receipt, want %q", receipt, rig.source)
+	}
 }
 
 func TestCanonicalSilentOrUnavailableHolderNeverSuppliesConsent(t *testing.T) {

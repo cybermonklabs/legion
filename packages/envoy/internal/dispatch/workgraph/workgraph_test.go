@@ -295,7 +295,8 @@ func TestWorkSelectionCASIsAtomic(t *testing.T) {
 		request := SelectionInput{Operation: operation("unregistered-source"), CompositionIssue: composition.OriginIssue,
 			CompositionWorkID: composition.WorkID, Registrations: []WorkRegistration{composition, source},
 			SelectedVersions: []CanonicalSourceVersion{}}
-		request.Operation.Actor.Sources = []string{composition.OriginIssue}
+		// The actor writes the composition and the view; another writer owns the source.
+		request.Operation.Actor.Sources = []string{composition.OriginIssue, "ACME-2"}
 		binding := bindingFor(source.Work(), "ACME-2")
 		binding.SourceWriter = source.SourceWriter
 		request.Bindings = []BindWorkInput{binding}

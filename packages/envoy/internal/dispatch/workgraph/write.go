@@ -105,6 +105,9 @@ func bindWork(ctx context.Context, tx pgx.Tx, in BindWorkInput, facts *factBatch
 	if err := lockKeys(ctx, tx, "view", []string{in.ViewIssue}); err != nil {
 		return model.WorkBindingRecord{}, err
 	}
+	if err := authorizeView(in); err != nil {
+		return model.WorkBindingRecord{}, err
+	}
 	held, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
 		return model.WorkBindingRecord{}, err
@@ -220,6 +223,15 @@ func authorizeSource(actor Actor, work model.WorkRecord, binding *model.WorkBind
 	}
 	if binding == nil || binding.ManagerSession != actor.Session || binding.ManagerClaim == "" || binding.ManagerClaimIssue == "" ||
 		!slices.Contains(actor.Claims, ClaimReference{Issue: binding.ManagerClaimIssue, Reference: binding.ManagerClaim}) {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+// authorizeView refuses a binding whose view is not an issue the actor is a recorded source writer
+// of (Actor.Sources), as the composition's issue is: a view takes that issue's one view slot.
+func authorizeView(in BindWorkInput) error {
+	if !slices.Contains(in.Actor.Sources, in.ViewIssue) {
 		return ErrUnauthorized
 	}
 	return nil
@@ -415,6 +427,8 @@ func writeCanonicalGraph(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node
 
 // commitBinding lets selection replace definition provenance, but not manager,
 // parent, view or progress writer. Those changes require a prepared transition.
+// Each path checks the view's authority under the selection's locks: bindWork for
+// a new binding, and this function for a held one.
 func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected int64, works map[string]model.WorkRecord, facts *factBatch) error {
 	held, err := activeBinding(ctx, tx, in.WorkID)
 	if err != nil {
@@ -428,6 +442,9 @@ func commitBinding(ctx context.Context, tx pgx.Tx, in BindWorkInput, expected in
 		return err
 	}
 	if err := authorizeSource(in.Actor, works[in.WorkID], held); err != nil {
+		return err
+	}
+	if err := authorizeView(in); err != nil {
 		return err
 	}
 	if err := checkRevision(expected, held.ManagementRevision); err != nil {
