@@ -174,11 +174,11 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 	}
 }
 
-// The rule of who approved reads Dispatch's record of the review, never its reason (R2 of
-// dispatch://INFRA-6845): a review is Dispatch's carry of an earlier approval where its
-// `carries_version` is set, whatever its reason says, so the words of a carry's reason with the key
-// present and null, or with no key at all (a review stored before INFRA-6844), are no carry, and a
-// carry whose reason says anything else is one. An approval opens a gate where its actor is a
+// The rule of who approved reads Dispatch's record of the review, never its reason: a review is
+// Dispatch's carry of an earlier approval where its `carries_version` is set, whatever its reason
+// says, so the words of a carry's reason with the key present and null, or with no key at all (a
+// review stored before Dispatch recorded carries), are no carry, and a carry whose reason says
+// anything else is one. An approval opens a gate where its actor is a
 // `user` that names an id and its kind is `person` or absent, the default of Dispatch's column;
 // any other kind, the empty one a null or no string reads as among them, opens nothing, and so does
 // a `user` with no id, which names no person. A person's own approval (PersonApproval), the one

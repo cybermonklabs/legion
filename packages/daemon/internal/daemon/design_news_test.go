@@ -716,7 +716,7 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 	}
 
 	// The told row that knows no version is a member's, not the root's: the reconcile logs each
-	// approval that is no person's that the history read passed over (dispatch://INFRA-6845 R2),
+	// approval that is no person's that the history read passed over,
 	// naming the tree and the document and no issue, since neither the question nor Dispatch's
 	// review list names one, and the member's row takes the person's version.
 	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {

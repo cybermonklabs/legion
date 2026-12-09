@@ -31,13 +31,13 @@ import (
 )
 
 // busRig is one whole daemon (run, through startDaemonLogging) on the package's test bus against
-// a fake Dispatch (liveProof's liveDispatch), for the tests of dispatch://INFRA-6845: the
-// read-back of each Dispatch event by its id before the daemon applies it (R1, R3), and the rule
-// of who approved (R2). A test seeds its roots through the store, boots, waits for the seeds the
-// boot queued, and then publishes Dispatch envelopes as Dispatch's outbox publishes them, each
-// under `dispatch-<id>`: an event the fake stores under that id first (store), or one it does not
-// (a forgery). It reads what each delivery left from the store, the fake's record of what the
-// daemon read and wrote, and the daemon's own JSON log (logs).
+// a fake Dispatch (liveProof's liveDispatch), for the tests of the read-back of each Dispatch
+// event by its id before the daemon applies it and of the rule of who approved. A test seeds its
+// roots through the store, boots, waits for the seeds the boot queued, and then publishes Dispatch
+// envelopes as Dispatch's outbox publishes them, each under `dispatch-<id>`: an event the fake
+// stores under that id first (store), or one it does not (a forgery). It reads what each delivery
+// left from the store, the fake's record of what the daemon read and wrote, and the daemon's own
+// JSON log (logs).
 //
 // A test asserts that a delivery left nothing only once the consumer has finished handling it:
 // once the Dispatch consumer's acknowledgement floor is at or past the delivery's stream sequence

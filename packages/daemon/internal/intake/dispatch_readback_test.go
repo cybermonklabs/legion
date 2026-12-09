@@ -16,14 +16,13 @@ import (
 
 // A delivered Dispatch fact applies as Dispatch stores the event of its envelope's id, decoded as a
 // delivered event is, with its stored type, actor, sequence and payload, and none of the delivered
-// payload's (R1 of dispatch://INFRA-6845), recorded under that id. The preparers take the stored
-// fact, after the one read, and the stored type decides which preparer runs: the consumer picks
-// each by the fact's concrete type. The rig's PrepareRepository hands the issue on with
-// PreparedAgainst set to a repository neither the envelope nor the stored event holds, so the fact
-// applied is shown to be the one the preparer handed on. Not stored, nothing is prepared. A stored
-// event that decodes to no fact is acknowledged with nothing prepared, applied or recorded; one that
-// does not decode is a failed handling, naked, with its open failure, and read again when it comes
-// again.
+// payload's, recorded under that id. The preparers take the stored fact, after the one read, and
+// the stored type decides which preparer runs: the consumer picks each by the fact's concrete
+// type. The rig's PrepareRepository hands the issue on with PreparedAgainst set to a repository
+// neither the envelope nor the stored event holds, so the fact applied is shown to be the one the
+// preparer handed on. Not stored, nothing is prepared. A stored event that decodes to no fact is
+// acknowledged with nothing prepared, applied or recorded; one that does not decode is a failed
+// handling, naked, with its open failure, and read again when it comes again.
 func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) {
 	t.Parallel()
 	const marker = "acme/prepared-against"
@@ -179,7 +178,7 @@ func preparerOf(t *testing.T, fact Fact) string {
 }
 
 // A Dispatch fact whose event Dispatch does not store yet is recorded nowhere and applies nothing,
-// so the real envelope of that id, once Dispatch stores the event, applies once (R1).
+// so the real envelope of that id, once Dispatch stores the event, applies once.
 func TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, pair string }{
@@ -208,7 +207,7 @@ func TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes(t 
 
 // An envelope whose event_id is not dispatch-<n>, n exactly the form Dispatch writes an event's id
 // in (an integer from 1 to the largest int64, with no sign and no leading zero), names no event
-// Dispatch stores (D-3): its fact is dropped as not stored with no read, with the warn line, and
+// Dispatch stores: its fact is dropped as not stored with no read, with the warn line, and
 // acknowledged, recording nothing.
 func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	t.Parallel()
@@ -231,12 +230,12 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	}
 }
 
-// A Dispatch fact already recorded is not read again (R1's cost, D-2): a second delivery of one
-// stored event makes no read and runs no handler, not even its ReadFact, and its line, its stream
-// position and a replay of it keep the bookkeeping of a duplicate. Another project's event and an
-// event that decodes to no fact make no read either. A recorded id is a duplicate on any subject
-// (D-16): the same event delivered again on another issue's subject makes no read, prepares and
-// applies nothing, and writes the duplicate line, naming that subject, and no not-stored line.
+// A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
+// no read and runs no handler, not even its ReadFact, and its line, its stream position and a
+// replay of it keep the bookkeeping of a duplicate. Another project's event and an event that
+// decodes to no fact make no read either. A recorded id is a duplicate on any subject: the same
+// event delivered again on another issue's subject makes no read, prepares and applies nothing,
+// and writes the duplicate line, naming that subject, and no not-stored line.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {

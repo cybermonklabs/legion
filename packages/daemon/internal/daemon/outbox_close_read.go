@@ -214,8 +214,8 @@ func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 // readCheckApproval reads the Verification document artifactID of issue: its newest version a
 // person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
 // where no person approved a version. Each approval Dispatch does not record as a person's, which
-// the read passed over (R2 of dispatch://INFRA-6845), is logged right after the read
-// (intake.NotAPersonsApprovalLine), with read `close_checks`.
+// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
+// `close_checks`.
 func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {

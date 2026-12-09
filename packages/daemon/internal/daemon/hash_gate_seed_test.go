@@ -355,7 +355,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		r.client.answer(seedDoc, body)
 		r.seed(seedRoot, 1)
 		if gate := r.gate(seedRoot); record.GateOpen(gate) {
-			t.Fatalf("the gate after the seed = %+v, want it closed: Dispatch records the approval as a session's (dispatch://INFRA-6845 R2)", gate)
+			t.Fatalf("the gate after the seed = %+v, want it closed: Dispatch records the approval as a session's", gate)
 		}
 		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
 		if len(lines) != 1 || lines[0]["issue"] != seedRoot || lines[0]["artifact"] != seedDoc || lines[0]["actor"] != "session:session-architect" ||

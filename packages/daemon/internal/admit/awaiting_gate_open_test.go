@@ -261,7 +261,7 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 		fact := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
 			Mark: record.EventMark{Seq: seq, At: at.Add(time.Duration(seq) * time.Second)}}
 		if kind == intake.DispatchArtifactApproved {
-			// Only a person's approval answers (dispatch://INFRA-6845 R2).
+			// Only a person's approval answers.
 			fact.Actor = alice
 		}
 		return fact

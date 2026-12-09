@@ -83,8 +83,8 @@ func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
 // clearFailure deletes, in a transaction of its own, the open failure of p's message where it may
 // have one, the statement record runs in a fact's transaction. It is for a message acknowledged
 // with no fact's transaction whose open failure must be gone before the acknowledgement: a
-// Dispatch fact Dispatch does not store (dropNotStored, D-17 of dispatch://INFRA-6845). No
-// position (a replay, or a delivery whose metadata did not parse) deletes nothing.
+// Dispatch fact Dispatch does not store (dropNotStored). No position (a replay, or a delivery
+// whose metadata did not parse) deletes nothing.
 func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) error {
 	if p == nil || !p.openFailure {
 		return nil

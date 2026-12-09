@@ -203,16 +203,16 @@ func approvalShown(approval dispatch.Approval) string {
 // approval of the root's own document that Dispatch reports standing for the version the call
 // names (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065) opens the step as today: that
 // registration records none (R1). A person's approval is one Dispatch records as a person's
-// (dispatch.Approval.ByPerson, R2 of dispatch://INFRA-6845). Each refusal writes its own code,
-// records nothing, and names what Dispatch shows.
+// (dispatch.Approval.ByPerson). Each refusal writes its own code, records nothing, and names what
+// Dispatch shows.
 //
 // Each of its own four reads logs an approval it shows that is no person's, once, right after the
 // read and before any branch decides on it (intake.NotAPersonsApprovalLine), with a `read` field
 // that names the read: the newest review of the root's own document (`reviews`), whatever the
-// approval read before it showed, since the two reads share no review id (D-23); a nearer
-// ancestor's approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop
-// over the ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own
-// approval (own) is documentOfIssue's read, which logged it.
+// approval read before it showed, since the two reads share no review id; a nearer ancestor's
+// approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop over the
+// ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own approval
+// (own) is documentOfIssue's read, which logged it.
 //
 // The reads come in a fixed order: the root's own document's reviews; the basis document; the
 // root's child_of chain up to the basis's issue, then the step's document of each ancestor below

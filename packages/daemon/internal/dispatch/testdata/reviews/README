@@ -1,8 +1,7 @@
-The reviews of a Dispatch document as the daemon's client reads them (dispatch://INFRA-6845, plan
-W1): for each shape, Dispatch's answer to GET /api/v1/artifacts/<id>/reviews (<shape>-reviews.json,
-newest first) and to GET /api/v1/artifacts/<id> (<shape>-artifact.json, whose `approval` the client
-decodes), each read from a real scratch Dispatch on 2026-12-01 under the agent token, as the daemon
-reads them:
+The reviews of a Dispatch document as the daemon's client reads them: for each shape, Dispatch's
+answer to GET /api/v1/artifacts/<id>/reviews (<shape>-reviews.json, newest first) and to GET
+/api/v1/artifacts/<id> (<shape>-artifact.json, whose `approval` the client decodes), each read
+from a real scratch Dispatch on 2026-12-01 under the agent token, as the daemon reads them:
   printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/artifacts/<id>/reviews"
   printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/artifacts/<id>"
 The builds, the servers' environment, the databases and every write numbered below are recorded in
@@ -68,7 +67,7 @@ checkout.
                     review and on the approval.
   precarry          535f64ce, ACME-1's spec of that build's database, writes 67 and 69: the person
                     approved version 1 at the browser. `kind` person and no `carries_version` key,
-                    the shape of a review stored before INFRA-6844.
+                    the shape of a review stored before Dispatch recorded carries.
 
 The head's carry reason reads "Carried forward from the approval of version 1: the server-owned
 attributes of its ask blocks, which hold no answer, were the whole change since it." where

@@ -551,13 +551,12 @@ type ApprovalRead struct {
 // The review is approval.version where Dispatch shows a person's approval (the one rule of who
 // approved, dispatch.Approval.ByPerson): in hash mode (Dispatch sends digest_owed) wherever state
 // is approved, of whatever version, with its reviewer (approval.By), since a read records
-// approval.version as the approved version and never records the latest version as approved (R3
-// of dispatch://INFRA-6065, "A read"), also while a digest is owed; in version mode only an
-// approval of the latest version (dispatch.Approval.Stands), as before. Otherwise it is a changes
-// request of the latest version, with its reason, else none, at the latest version. The review is
-// marked where Dispatch recorded it (approval.Seq, approval.At). An approval that is no person's
-// (by a session, an App, Dispatch itself, nobody, or a plan review) reads as none, and the read
-// says it refused it (Refused).
+// approval.version as the approved version and never records the latest version as approved, also
+// while a digest is owed; in version mode only an approval of the latest version
+// (dispatch.Approval.Stands), as before. Otherwise it is a changes request of the latest version,
+// with its reason, else none, at the latest version. The review is marked where Dispatch recorded
+// it (approval.Seq, approval.At). An approval that is no person's (by a session, an App, Dispatch
+// itself, nobody, or a plan review) reads as none, and the read says it refused it (Refused).
 //
 // Where Dispatch sends digest_owed false, the read gives its verdict at its latest version: whether
 // a person's approval stands (dispatch.Approval.Stands and ByPerson), marked at a sequence floor
@@ -3581,8 +3580,8 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 
 // recordDuplicate does for a fact of source's eventID that Applied read as applied what ApplyFact
 // does for a duplicate, and runs no handler: no Reader reads the fact and no Apply applies it, so
-// a delivered Dispatch fact already recorded is not read back (readDispatchFact, D-2 of
-// dispatch://INFRA-6845). It takes the pool's turn as ApplyFact does and, in one transaction under
+// a delivered Dispatch fact already recorded is not read back (readDispatchFact). It takes the
+// pool's turn as ApplyFact does and, in one transaction under
 // the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
 // records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
 // as already applied (closeReplayed). It answers whether it found the id marked. A committed

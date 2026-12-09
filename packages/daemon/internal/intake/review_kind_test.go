@@ -59,9 +59,9 @@ func withPayloadKey(t *testing.T, event []byte, key string, value json.RawMessag
 // stands, nil only where the payload holds no `kind` key, which reads as `person`, the default of
 // Dispatch's column (the shape of a Dispatch before review kinds, captured from a real one, and the
 // envelope of testdata/dispatch captured before `kind`); `carries_version` null as no carry with
-// the key sent, absent as no carry with no key (a review stored before INFRA-6844), and a version
-// as the carry of the person's approval of it. A person's approval, through a session of theirs
-// too, and its carry open a gate; a plan review and a changes request do not.
+// the key sent, absent as no carry with no key (a review stored before Dispatch recorded carries),
+// and a version as the carry of the person's approval of it. A person's approval, through a
+// session of theirs too, and its carry open a gate; a plan review and a changes request do not.
 //
 // The synthetic rows are the person's captured approval with one key of its payload changed, which
 // no Dispatch writes: a `kind` that is present and empty, null or no string decodes to the empty

@@ -5769,8 +5769,8 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// whose last_seq is no place in that log, so it stays out of the floor.
 	carried := approval.IssueKey != "" && approval.IssueKey != row.Issue
 	read := intake.ReadApproval(approval, since, readAt, carried)
-	// An approval Dispatch does not record as a person's reads as none (R2 of
-	// dispatch://INFRA-6845): the seed logs it, once for this read, before it decides anything.
+	// An approval Dispatch does not record as a person's reads as none: the seed logs it, once for
+	// this read, before it decides anything.
 	shown := approval
 	shown.IssueKey = cmp.Or(approval.IssueKey, row.Issue)
 	intake.LogRefusedApproval(r.log, payload.ArtifactID, shown)
@@ -5927,21 +5927,20 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 // were read either side of a reopen that restored it, so that read is an error, and the seed's
 // next run reads all three again.
 //
-// Only a person's approval, or Dispatch's carry of one, opens the step (R2 of
-// dispatch://INFRA-6845). An approval the read shows that is no person's
-// (intake.RefusedApproval) is logged with log right after the approval read, before the next read
-// (intake.NotAPersonsApprovalLine), so the line is written whatever follows: a later read that
-// fails, or a fact the workflow drops. Where the approval is a person's standing carry at a
-// version above the basis version that carries a version below it (dispatch.CarryReadsReviews),
-// it reads the document's reviews once (intake.BasisRead.Reviews), for dispatch.CarryOpens to find
-// whether Dispatch carried the same approval onto the basis version (D-18). The two reads are two
-// requests, so a review committed between them can stand before the carry: where the list's
-// newest review is not the approval read's carry (dispatch.Approval.Shows, D-24), that newest
-// review is logged where it is an approval that is no person's, and the read is an error, so the
-// seed applies nothing and its next run reads again. Otherwise each approval that is no person's
-// which the scan passes over is logged, naming that review. It answers, beside the read, whether
-// the carry opens the step (dispatch.CarryOpens, asked once of the read), for the fact's id
-// (carryFound).
+// Only a person's approval, or Dispatch's carry of one, opens the step. An approval the read shows
+// that is no person's (intake.RefusedApproval) is logged with log right after the approval read,
+// before the next read (intake.NotAPersonsApprovalLine), so the line is written whatever follows:
+// a later read that fails, or a fact the workflow drops. Where the approval is a person's standing
+// carry at a version above the basis version that carries a version below it
+// (dispatch.CarryReadsReviews), it reads the document's reviews once (intake.BasisRead.Reviews),
+// for dispatch.CarryOpens to find whether Dispatch carried the same approval onto the basis
+// version. The two reads are two requests, so a review committed between them can stand before
+// the carry: where the list's newest review is not the approval read's carry
+// (dispatch.Approval.Shows), that newest review is logged where it is an approval that is no
+// person's, and the read is an error, so the seed applies nothing and its next run reads again.
+// Otherwise each approval that is no person's which the scan passes over is logged, naming that
+// review. It answers, beside the read, whether the carry opens the step (dispatch.CarryOpens,
+// asked once of the read), for the fact's id (carryFound).
 func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed, log *slog.Logger) (intake.BasisRead, bool, error) {
 	approval, err := client.Approval(ctx, seed.BasisArtifactID)
 	if err != nil {
@@ -6045,12 +6044,11 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 // reparentBasisVersion is the version of parent's primary document that R1's path can rest a
 // child root on, 0 where the path is closed: parent carries the legion label, Dispatch shows it
 // not accepted (record.AcceptedStatus), a person's approval of its primary document
-// (dispatch.Approval.ByPerson, R2 of dispatch://INFRA-6845) stands for its latest version
-// (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), whatever version that person approved,
-// and that latest version marks a requirement block that names an id, as register_gate reads one
-// (dispatchblocks.RequirementIDs). The version is that latest one, the version a basis names
-// (api's registrationBasis). An approval that is no person's closes the path, and is logged
-// (intake.NotAPersonsApprovalLine) before the read answers 0.
+// (dispatch.Approval.ByPerson) stands for its latest version (dispatch.Approval.Stands), whatever
+// version that person approved, and that latest version marks a requirement block that names an
+// id, as register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one,
+// the version a basis names (api's registrationBasis). An approval that is no person's closes the
+// path, and is logged (intake.NotAPersonsApprovalLine) before the read answers 0.
 func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
 	issue, err := r.dispatch.IssueRow(ctx, parent)
 	if err != nil {

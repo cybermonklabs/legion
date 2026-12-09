@@ -288,7 +288,7 @@ func TestAPersonsReviewOfTheSpecAnswersAQuestionWait(t *testing.T) {
 			review := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
 				Reason: "say more", Mark: tc.mark}
 			if tc.kind == intake.DispatchArtifactApproved {
-				// Only a person's approval answers (dispatch://INFRA-6845 R2).
+				// Only a person's approval answers.
 				review.Actor = askPerson
 			}
 			apply("review", review)

@@ -599,8 +599,8 @@ type Actor struct {
 
 func (a Actor) Person() bool { return a.Kind == "user" }
 
-// ByPerson is the one rule of who approved (R2 of dispatch://INFRA-6845): whether a review that
-// actor made, of kind, is a person's. kind is the review's kind as Dispatch records it, nil only
+// ByPerson is the one rule of who approved: whether a review that actor made, of kind, is a
+// person's. kind is the review's kind as Dispatch records it, nil only
 // where the record holds no `kind` key. It is a person's where actor is of kind `user` and names
 // an id, and kind is absent, which reads as `person`, the default of Dispatch's column, or is the
 // string `person`. A `user` with no id names no person, as record.PersonActor holds, and a kind

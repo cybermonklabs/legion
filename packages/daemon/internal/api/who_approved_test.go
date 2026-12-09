@@ -86,8 +86,8 @@ func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]strin
 // VERSION_NOT_IN_DISPATCH with that one line. A registration on a basis that a person's standing
 // approval of the ancestor satisfies goes on to read the root's reviews, whose newest review is the
 // same session's approval: that read logs it too, with read reviews, since the two reads share no
-// review id (D-23), so two lines name it, one for each read. A person's approval of the root's
-// document opens the step and logs no such line.
+// review id, so two lines name it, one for each read. A person's approval of the root's document
+// opens the step and logs no such line.
 func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 	outsider := dispatch.Actor{Kind: "session", ID: "ses-outsider"}
 	// approvedBy is the root's document at its latest version 4 approved by by, of kind, as both

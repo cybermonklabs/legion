@@ -1430,18 +1430,17 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
-// before its transaction (R1 of dispatch://INFRA-6845, whose plan's decisions the D-<n> below
-// name), so the fact applies only as Dispatch stores the event its envelope's event_id names, read
-// by the subject's issue key (decodedMessage.IssueKey) or project (decodedMessage.ProjectKey),
-// never by the envelope's topic or payload. It answers the message to handle in decoded's place,
-// or the outcome that ends the handling, and done:
+// before its transaction, so the fact applies only as Dispatch stores the event its envelope's
+// event_id names, read by the subject's issue key (decodedMessage.IssueKey) or project
+// (decodedMessage.ProjectKey), never by the envelope's topic or payload. It answers the message to
+// handle in decoded's place, or the outcome that ends the handling, and done:
 //
-//  1. An event_id that is not dispatch-<n> (dispatchEventNumber) names no event Dispatch stores
-//     (D-3): the fact is dropped as not stored (dropNotStored), with no read.
-//  2. A fact already recorded (Applied) is a duplicate on whichever issue's subject it came
-//     (D-16): recordDuplicate keeps a duplicate's bookkeeping, and the handling ends on
-//     duplicateOutcome with no read, no preparation and no handler, not even a Reader (D-2). An
-//     id recordDuplicate finds unmarked goes on to the read.
+//  1. An event_id that is not dispatch-<n> (dispatchEventNumber) names no event Dispatch stores:
+//     the fact is dropped as not stored (dropNotStored), with no read.
+//  2. A fact already recorded (Applied) is a duplicate on whichever issue's subject it came:
+//     recordDuplicate keeps a duplicate's bookkeeping, and the handling ends on duplicateOutcome
+//     with no read, no preparation and no handler, not even a Reader. An id recordDuplicate finds
+//     unmarked goes on to the read.
 //  3. The read, within AckWait, by ReadDispatchEvent or ReadDispatchProjectEvent. A failed read
 //     naks the message. An empty project-log page is inconclusive and retries to the give-up bound.
 //  4. Not stored: an empty issue-feed answer or a higher first project-log id drops the fact
@@ -1524,12 +1523,12 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 // or whose event_id names none (readDispatchFact): the fact is recorded nowhere and applies
 // nothing, so the real event of that id applies when it comes. A message that may have an open
 // failure (the position's openFailure: a redelivery, or one of a consumer made again) has it
-// deleted first, in a transaction of its own (D-17 of dispatch://INFRA-6845), so no fact a read
-// showed missing is acknowledged with a failure left for the sweep to give up; a delete that fails
-// is a failed handling, naked, and given up at the thresholds of any failed handling
-// (consumerRun.failed, D-20). Once nothing is left of it, the line DispatchEventNotStoredLine names
-// it at warn with its raw envelope id, subject owner and delivered sequence (D-11), then attributes.
-// The message is acknowledged (notStoredOutcome).
+// deleted first, in a transaction of its own, so no fact a read showed missing is acknowledged
+// with a failure left for the sweep to give up; a delete that fails is a failed handling, naked,
+// and given up at the thresholds of any failed handling (consumerRun.failed). Once nothing is left
+// of it, the line DispatchEventNotStoredLine names it at warn with its raw envelope id, subject
+// owner and the sequence its payload claims, then attributes. The message is acknowledged
+// (notStoredOutcome).
 func dropNotStored(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, attributes ...any) messageOutcome {
 	if err := position.clearFailure(work, pool); err != nil {
 		return nakOutcome("delete the open failure of a Dispatch fact Dispatch does not store", "nak the Dispatch fact Dispatch does not store", err)
@@ -1540,10 +1539,10 @@ func dropNotStored(work context.Context, log messageLog, position *streamPositio
 }
 
 // dispatchEventNumber is the id of the event in Dispatch's feed that eventID, an envelope's
-// event_id, names, and whether it names one (D-3 of dispatch://INFRA-6845): eventID is exactly the
-// form Dispatch's publisher writes, dispatch-<id> (DispatchEventID), with an id from 1 to the
-// largest int64, the bound Dispatch reads ids= with and its events.id bigserial holds, written
-// with no sign and no leading zero. Any other event_id names no event Dispatch stores.
+// event_id, names, and whether it names one: eventID is exactly the form Dispatch's publisher
+// writes, dispatch-<id> (DispatchEventID), with an id from 1 to the largest int64, the bound
+// Dispatch reads ids= with and its events.id bigserial holds, written with no sign and no leading
+// zero. Any other event_id names no event Dispatch stores.
 func dispatchEventNumber(eventID string) (int64, bool) {
 	digits, ok := strings.CutPrefix(eventID, "dispatch-")
 	if !ok {

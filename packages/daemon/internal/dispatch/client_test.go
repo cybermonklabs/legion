@@ -989,9 +989,9 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 // A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
 // actor, time, the reason it gave (none for an approval given with nothing beside it, whether
 // Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
-// no `carries_version`, so CarryKnown is false on each, as on a review stored before INFRA-6844.
-// The approval request Dispatch sends beside them is read by nothing, so it is not decoded. A
-// document Dispatch does not know is its 404 (Missing).
+// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
+// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
+// not decoded. A document Dispatch does not know is its 404 (Missing).
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)

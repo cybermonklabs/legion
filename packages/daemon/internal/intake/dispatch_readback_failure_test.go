@@ -21,15 +21,15 @@ import (
 // errFeedUnanswered is the failure of a read of Dispatch's event feed: neither a hit nor a miss.
 var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 
-// A read of a Dispatch event that fails is no evidence either way (D-4): the message is naked to
-// come again, nothing is recorded of its fact, and the next delivery applies once the read
-// answers. A redelivery whose read answers that Dispatch stores no event of the id deletes the open
-// failure the earlier read left, in a transaction of its own, before it acknowledges (D-17); a
-// delete that is refused is a failed handling, naked below the give-up bound and given up at it
-// (D-20), and the give-up's replay reads the event back. Reads that fail until the bound are given
-// up there, and those that fail where the stream would delete the message before its next
-// delivery are given up for the retention, as a failed preparation is; in each case the real
-// envelope of that id, a stream message of its own, applies once Dispatch stores the event.
+// A read of a Dispatch event that fails is no evidence either way: the message is naked to come
+// again, nothing is recorded of its fact, and the next delivery applies once the read answers. A
+// redelivery whose read answers that Dispatch stores no event of the id deletes the open failure
+// the earlier read left, in a transaction of its own, before it acknowledges; a delete that is
+// refused is a failed handling, naked below the give-up bound and given up at it, and the
+// give-up's replay reads the event back. Reads that fail until the bound are given up there, and
+// those that fail where the stream would delete the message before its next delivery are given up
+// for the retention, as a failed preparation is; in each case the real envelope of that id, a
+// stream message of its own, applies once Dispatch stores the event.
 //
 // The row of a status that is not 2xx takes it through the real client
 // (dispatch.HTTPClient.IssueEvent) against an httptest server, so the consumer meets the error the
@@ -304,7 +304,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	})
 }
 
-// A give-up's replay of a Dispatch fact is read back as a live delivery is (D-2): not stored, it
+// A give-up's replay of a Dispatch fact is read back as a live delivery is: not stored, it
 // closes as no fact; stored, the stored event's fact applies; a read that fails keeps the record
 // open with its error; and a fact already recorded answers already applied with no read, no
 // preparation and no handler, not even its ReadFact.

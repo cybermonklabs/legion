@@ -665,7 +665,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// kind and carries_version are Dispatch's record of the review, each read as the raw value
 		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,
 		// dispatch.DecodeCarriesVersion): a payload written before review kinds holds no kind, and
-		// one written before INFRA-6844 no carries_version.
+		// one written before Dispatch recorded carries holds no carries_version.
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
 			Version        int             `json:"version"`

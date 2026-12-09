@@ -1,10 +1,10 @@
-Dispatch events as the daemon's read-back meets them (dispatch://INFRA-6845, plan W1): for each
-variant, the Envoy envelope as Dispatch's outbox published it on the bus (<variant>.envelope.json)
-and Dispatch's answer to GET /api/v1/issues/<KEY>/events?ids=<id> for the same event
-(<variant>.ids.json), the read the daemon makes before it applies a Dispatch fact. Every event was
-written and published by a real scratch Dispatch: on 2026-12-01, but for the four of a check's
-result, its retraction, a pull request's attribution and a deploy, on 2026-12-06 (the d1066d6d run
-below), and for the four rank-cue captures, on 2026-12-08 (the rank-cue run at the end).
+Dispatch events as the daemon's read-back meets them: for each variant, the Envoy envelope as
+Dispatch's outbox published it on the bus (<variant>.envelope.json) and Dispatch's answer to GET
+/api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json), the read the daemon
+makes before it applies a Dispatch fact. Every event was written and published by a real scratch
+Dispatch: on 2026-12-01, but for the four of a check's result, its retraction, a pull request's
+attribution and a deploy, on 2026-12-06 (the d1066d6d run below), and for the four rank-cue
+captures, on 2026-12-08 (the rank-cue run at the end).
 No file is written by hand but the synthetic pair named below. internal/dispatch's
 testdata/reviews holds the reviews lists and the artifact reads captured in the 2026-12-01 runs;
 its README names them.
@@ -103,7 +103,7 @@ capture's own):
                                 The envelope is the one 535f64ce published; the feed's answer was
                                 read from the head binary started afterwards on the same database
                                 (`kind` person and no `carries_version` key, the shape of a review
-                                event stored before INFRA-6844).
+                                event stored before Dispatch recorded carries).
   From the d1066d6d run, on a database of its own, whose event ids are its own:
   result-recorded               ACME-1, event 5, result.recorded: session ...0001's fail of the
                                 check `unit` at 1111111111111111111111111111111111111111 (write 77)
@@ -125,9 +125,8 @@ in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through ha
 (hash_gate_test.go), and serves that event as both the envelope and the feed's answer; that row is
 no capture.
 
-The key each divergent stored row changes (plan W1, "The inventory of Dispatch facts"): the stored
-event is the captured feed answer with its `seq` changed and with this one key changed, which
-decodes to one more field of the fact:
+The key each divergent stored row changes: the stored event is the captured feed answer with its
+`seq` changed and with this one key changed, which decodes to one more field of the fact:
   issue.created, issue.updated, issue.closed   payload.status         DispatchIssue.Status
   artifact.approved                            actor                  DispatchArtifact.Actor
   artifact.changes_requested                   payload.reason         DispatchArtifact.Reason

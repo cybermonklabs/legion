@@ -2228,10 +2228,10 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 // still admitted. A durable consumer created now delivers only what is published after it exists,
 // so boot creates the consumers before it lists: what the listing missed, the consumer delivers.
 // The admitted issue's branch is then created under the GitHub root the daemon was given. The
-// delivery is read back once by its id (GET /api/v1/issues/{key}/events?ids=<id>,
-// dispatch://INFRA-6845 R1) before it is prepared, and the preparation reads the issue's view, a
-// read of the daemon's own that takes no read-back: the admitted record takes the view's title,
-// which neither the envelope nor the stored event holds.
+// delivery is read back once by its id (GET /api/v1/issues/{key}/events?ids=<id>) before it is
+// prepared, and the preparation reads the issue's view, a read of the daemon's own that takes no
+// read-back: the admitted record takes the view's title, which neither the envelope nor the stored
+// event holds.
 func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -2248,8 +2248,8 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	const viewTitle = "The title Dispatch shows now"
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
 		// The event is this daemon's project's, under an id of the test's own, dispatch-9015, as
-		// Dispatch names an event by its global id (D-3 of dispatch://INFRA-6845). The captured
-		// issue carries no labels; this one is handed to Legion.
+		// Dispatch names an event by its global id. The captured issue carries no labels; this one
+		// is handed to Legion.
 		moved = strings.ReplaceAll(strings.ReplaceAll(string(captured), "CAPTURE", project), `"dispatch-15"`, `"dispatch-9015"`)
 		moved = strings.Replace(moved, `"source_event_id": "15"`, `"source_event_id": "9015"`, 1)
 		moved = strings.Replace(moved, `{\"id\":15,`, `{\"id\":9015,`, 1)

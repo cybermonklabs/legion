@@ -75,7 +75,7 @@ func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
 }
 
 // A live delivery of an event that the boot's catch-up already applied is a duplicate, with no
-// read of Dispatch (dispatch://INFRA-6845 D-19): the catch-up marks the event's Dispatch id beside
+// read of Dispatch: the catch-up marks the event's Dispatch id beside
 // its own mark, for a fact the live path applies with no preparation. On the test bus, against the
 // fake Dispatch's event log: the catch-up applies a person's answer of the ask a root waits on and
 // marks both `awaiting-catch-up:event:<key>:<generation>:<seq>` and `dispatch-<id>`; the answer's

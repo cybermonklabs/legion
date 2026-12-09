@@ -161,7 +161,7 @@ type resolvedBaselines struct {
 // unread, or is returned beside what was read, as giveUpReason answers, and a failure is never
 // written as a version.
 //
-// Each approved review that is no person's which the read passed over (R2 of dispatch://INFRA-6845)
+// Each approved review that is no person's which the read passed over
 // is logged once, right after the read (intake.NotAPersonsApprovalLine), with read `design_news`,
 // the question's document and the tree whose news it is (the row's issue, the tree's root), and no
 // issue and no sequence: a question names only a document and a version, a review of Dispatch's

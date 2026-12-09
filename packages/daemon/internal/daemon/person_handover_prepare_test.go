@@ -159,8 +159,8 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 // id, a `plan_review`), a carry (`carries_version` set, whatever its reason), a changes request and
 // a version event read nothing and carry no view, while a person's approval whose reason holds the
 // words Dispatch's carry once wrote, with `carries_version` null, is the person's own and reads
-// the listing (dispatch://INFRA-6845 R2); and a read that fails fails the preparation, so the
-// event is delivered again. The view is the issue's
+// the listing; and a read that fails fails the preparation, so the event is delivered again. The
+// view is the issue's
 // own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
 // in todo, or one that carries no label. The listing always holds another parked labelled root,
 // listed first, so a view taken from any row but the issue's own fails each case. The issue's

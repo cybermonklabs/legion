@@ -123,17 +123,17 @@ func requireOneRead(t *testing.T, feed *feedServer, key string, id int64) {
 	}
 }
 
-// The daemon reads one stored Dispatch event back by its issue and its id (R1 of
-// dispatch://INFRA-6845): GET /api/v1/issues/{key}/events?ids={id} and nothing more, which Dispatch
+// The daemon reads one stored Dispatch event back by its issue and its id:
+// GET /api/v1/issues/{key}/events?ids={id} and nothing more, which Dispatch
 // answers with a bare array of the issue's events of that id, `[]` for an id it does not store, an
 // id of another issue and an issue nobody holds (the captures not-stored-id and not-stored-issue).
 // One event of the id and the issue asked is a hit; `[]` is a miss; every other answer is a failed
-// read, an error that is neither, since it is no evidence either way (D-4): one event of another id
+// read, an error that is neither, since it is no evidence either way: one event of another id
 // or of another issue, two events, `null`, a body that is no array, an event that names no id or no
 // issue, a status that is not 2xx, and a redirect, which the read does not follow, so a redirect to
 // an answer of `[]` reads as no miss. An id below 1 names no event Dispatch stores and is refused
 // with no request. The read through the signing transport the daemon's broker path wraps is one
-// IssueEvent call (D-21): Dispatch's `use_dpop_nonce` challenge and the retry with its nonce are
+// IssueEvent call: Dispatch's `use_dpop_nonce` challenge and the retry with its nonce are
 // two attempts at the server, and the read is a hit.
 func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	ctx := context.Background()

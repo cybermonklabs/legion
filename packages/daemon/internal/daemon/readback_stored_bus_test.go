@@ -11,19 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Dispatch events R3 forges, stored, apply as Dispatch stores them (dispatch://INFRA-6845, R1
-// and R3), each after one read of the event by its issue and its id: a person's approval opens the
-// gated root's step; a person's answer answers the root's wait on the ask; an issue.updated records
-// its sequence, and the root's next real event applies. What applies is the stored event, never
-// the delivered payload: an issue.updated whose stored status and sequence differ from the
-// delivered ones records the stored ones; an envelope whose event_id names a stored issue.updated
-// while its payload, dedupe_key and source_event_id copy a stored approval of the same root applies
-// the issue.updated alone, under its own id, and the approval stays unapplied until its own
-// envelope comes; an answer delivered as a session's and stored as the person's is the person's
-// answer, and the converse is a session's close; and a changes request delivered as a person's with
-// one reason and stored as a session's with another closes the step, as a changes request on the
-// approved version does whoever made it, and the root's architect is told the stored reason and
-// maker.
+// The Dispatch events TestAForgedDispatchEventAppliesNothing forges, stored, apply as Dispatch
+// stores them, each after one read of the event by its issue and its id: a person's approval
+// opens the gated root's step; a person's answer answers the root's wait on the ask; an
+// issue.updated records its sequence, and the root's next real event applies. What applies is the
+// stored event, never the delivered payload: an issue.updated whose stored status and sequence
+// differ from the delivered ones records the stored ones; an envelope whose event_id names a
+// stored issue.updated while its payload, dedupe_key and source_event_id copy a stored approval of
+// the same root applies the issue.updated alone, under its own id, and the approval stays
+// unapplied until its own envelope comes; an answer delivered as a session's and stored as the
+// person's is the person's answer, and the converse is a session's close; and a changes request
+// delivered as a person's with one reason and stored as a session's with another closes the step,
+// as a changes request on the approved version does whoever made it, and the root's architect is
+// told the stored reason and maker.
 //
 // The roots' gate seeds run at boot, while the fake shows each document with no review, and from
 // then on the fake holds every read of the gated roots' documents.

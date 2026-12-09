@@ -110,9 +110,10 @@ func registerBody(doc string, version int, basis string, basisVersion int) map[s
 // registerGateRows are the rows of register_gate's reads of who approved, for the readers table:
 // the read of the root's document (documentOfIssue), with its early refusals and a registration
 // that goes on to a basis, and registrationBasis's own four reads, with the refusal codes and the
-// pending basis each cell names, for each maker, and the D-23 rows of a review two reads show. One
-// daemon on the test bus serves every row, against the fake Dispatch, and each call is the root
-// architect's own, under a grant its registered session buys, as the plugin makes it.
+// pending basis each cell names, for each maker, and the rows of a review two reads show, which
+// each of them logs. One daemon on the test bus serves every row, against the fake Dispatch, and
+// each call is the root architect's own, under a grant its registered session buys, as the plugin
+// makes it.
 func registerGateRows(t *testing.T, makers []whoMaker) {
 	r := newBusRig(t)
 	// Every basis marks a requirement block, which a registration on it serves; every root lists
@@ -228,7 +229,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		scenarios[11].cells = append(scenarios[11].cells, registerCell{root: throughNearer, body: registerBody("own-nearer-"+n, 1, "spec-ok", 1),
 			docs: []string{"own-nearer-" + n, "near-" + n}, want: "BASIS_NOT_NEAREST", lines: lines(m, "nearer"), actor: actor})
 	}
-	// The D-23 rows: each read of register_gate logs what it shows, so a review both reads show is
+	// Each read of register_gate logs what it shows, so a review both reads show is
 	// named twice and each read names the review it showed; and the reviews read under an open
 	// request logs every review it visits that is no person's.
 	sessionStale := session.shown("stale", 3, 4)

@@ -31,7 +31,7 @@ func reviewShown(state string, version, latest int, by map[string]any, kind any,
 }
 
 // An approval ends or opens a step's wait on an ancestor's approval request only where it is a
-// person's or Dispatch's carry of one (dispatch://INFRA-6845 R2), through the bus. Each row is a
+// person's or Dispatch's carry of one, through the bus. Each row is a
 // root of its own whose spec step waits, pending, on an open approval request of version 4 of its
 // own ancestor's primary document, an issue the daemon does not record. The seeds that the
 // registration and the boot queue read the request while it is open and finish; from then on the

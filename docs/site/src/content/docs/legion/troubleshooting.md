@@ -559,8 +559,8 @@ opens no gate, ends no step's wait on an ancestor's approval and queues no parke
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
 reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, and the design news. The line
-has these fields:
+pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
+of an issue's Verification document that the judge of its close makes. The line has these fields:
 
 - `issue` and `artifact`: the issue and the document that the review is on.
 - `version`: the version of the document that the review is of.
@@ -576,11 +576,13 @@ has these fields:
   at all: it is `false` from a Dispatch that does not serve it.
 - `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
   review from a document's list of reviews has no `seq`.
-- `read`, on the lines of `register_gate` and of the design news only: the read that showed the
-  review. `register_gate` writes `approval` (the root's own document), `reviews` (the newest
-  review of that document), and `ancestor`, `nearer` and `ancestor_reviews` (the reads of a
-  registration on an ancestor's approval). The design news writes `design_news`, with `tree`, the
-  root of the tree whose news it is, and with no `issue` and no `seq`.
+- `read`, on the lines of `register_gate`, of the design news and of the close's read only: the
+  read that showed the review. `register_gate` writes `approval` (the root's own document),
+  `reviews` (the newest review of that document), and `ancestor`, `nearer` and `ancestor_reviews`
+  (the reads of a registration on an ancestor's approval). The design news writes `design_news`,
+  with `tree`, the root of the tree whose news it is, and with no `issue` and no `seq`. The close's
+  read writes `close_checks`, for the approvals of the issue's Verification document that it passed
+  over when it read the newest version a person approved.
 
 To open the gate, a person approves the current version, from the document's header or from the
 approval question in their Dispatch Inbox.

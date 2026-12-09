@@ -1650,9 +1650,9 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// envelope of an artifact.approved in the shape the person's approval of a parked labelled
 	// root's primary document will have (the root's subject, its document and version, the person
 	// as the actor, kind person, carries_version null), under an id no Dispatch stores, the
-	// largest an int64 holds (dispatch://INFRA-6845 R1, D-3). Its handling ends before the real
-	// event exists: the daemon reads it back, the scratch Dispatch answers [], and the copy is
-	// dropped, so the root is not queued; then the person approves and the root is queued once.
+	// largest an int64 holds. Its handling ends before the real event exists: the daemon reads it
+	// back, the scratch Dispatch answers [], and the copy is dropped, so the root is not queued;
+	// then the person approves and the root is queued once.
 	forged := r.create(asSession, "A root whose approval is forged first", labelled)
 	parkedForged := r.setStatus(forged.Key, "backlog")
 	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))

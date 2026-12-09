@@ -49,9 +49,9 @@ func gateShown(gate record.DesignGate) string {
 	return fmt.Sprintf("{open %t, latest version %d, approval %s, pending on %s}", record.GateOpen(gate), gate.LatestVersion, approved, pending)
 }
 
-// Only an approval Dispatch records as a person's (R2 of dispatch://INFRA-6845) opens the root's
-// gate: an actor of kind `user` that names an id, with the review's kind `person` or no kind key
-// at all, which reads as `person`, the default of Dispatch's column. A person's approval made
+// Only an approval Dispatch records as a person's opens the root's gate: an actor of kind `user`
+// that names an id, with the review's kind `person` or no kind key at all, which reads as
+// `person`, the default of Dispatch's column. A person's approval made
 // through a session of theirs is one too: Dispatch names the person as its actor (the session is
 // only the actor's `act`, which the fact does not keep). So is Dispatch's carry of a person's
 // approval (carries_version set), which keeps the actor and the kind of the approval it carries.

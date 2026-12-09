@@ -57,9 +57,9 @@ func (r *busRig) waitDelivered(keys ...string) {
 	}
 }
 
-// An approval opens a gate only where Dispatch's record shows a person's approval (dispatch://
-// INFRA-6845 R2: actor `user` naming an id, also with a session acting, and kind `person` or no
-// kind), and the daemon reads that record from the event Dispatch stores, not from the envelope.
+// An approval opens a gate only where Dispatch's record shows a person's approval (actor `user`
+// naming an id, also with a session acting, and kind `person` or no kind), and the daemon reads
+// that record from the event Dispatch stores, not from the envelope.
 // On the test bus, each on a fresh gated root: a stored approval by a session, by an App
 // (`github_app`), of kind `plan_review`, and Dispatch's carry of a `plan_review` leaves the step
 // closed and logs the rule's line naming that review. A person's approval with a session acting
@@ -207,7 +207,7 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 }
 
 // A person's approval is told apart from Dispatch's carry of one by Dispatch's record of the
-// review (`carries_version`), never by its reason (dispatch://INFRA-6845 R2). A carry opens a gate
+// review (`carries_version`), never by its reason. A carry opens a gate
 // as the approval it carries did: on a gated root, after its gate seed ran while the document
 // showed no review and with every read of the document held from then on, the person's approval
 // of version 1 opens the step, version 2 closes it, and the carry of the approval to version 2

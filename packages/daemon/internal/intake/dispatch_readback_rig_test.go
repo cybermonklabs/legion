@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The rig of the read-back tests (dispatch://INFRA-6845, R1): the daemon reads each delivered
+// The rig of the read-back tests: the daemon reads each delivered
 // Dispatch fact back from Dispatch by the subject's owner and the raw envelope id
 // (ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent) before it prepares or applies it.
 // It applies only the stored event. Rows use project ACME, or another daemon project for foreign

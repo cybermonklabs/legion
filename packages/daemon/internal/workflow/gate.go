@@ -955,8 +955,8 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // so the gate's quiet record is what leaves refuseHandover's relay the one parked-decision of the
 // approval.
 //
-// Only an approval Dispatch records as a person's opens anything (intake.DispatchArtifact.OpensGate,
-// R2 of dispatch://INFRA-6845): a person's own or Dispatch's carry of it. An approval that is no
+// Only an approval Dispatch records as a person's opens anything: a person's own or Dispatch's
+// carry of it (intake.DispatchArtifact.OpensGate). An approval that is no
 // person's — a session's, an App's, Dispatch's own, one naming nobody or a `user` with no id, a
 // plan review, or a carry of any of these — changes nothing at all: it is no cue of a basis read,
 // no handover, no change of any gate, the root's own or a carried copy, no answer of a root's wait
@@ -1185,10 +1185,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // the server-owned attributes of the ask's block, and Dispatch's carry of the approval across it
 // is a carry like any other, so it queues nothing either.
 //
-// The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
-// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
-// with no parent or with a parent of another project: a change to what queues changes that step
-// too.
+// The controller's parked-root walk (skill://legion-controller/references/parked-decisions-walk.md,
+// step 3) repeats this decision in prose to skip the approvals it queues, on an issue with no
+// parent or with a parent of another project: a change to what queues changes that step too.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own
@@ -1504,7 +1503,7 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 // the fact that moved it (fact.Mark.Seq, the issue sequence of Dispatch's event, 0 for a fact that
 // gives none), which ties an opening to the one approval that made it. In hash mode the line says
 // as well whether a digest is owed and what is told, since a gate that reads closed while a digest
-// is owed tells nobody (dispatch://INFRA-6065 R3).
+// is owed tells nobody.
 func gateMovedArgs(key string, fact intake.DispatchArtifact, updated record.DesignGate) []any {
 	args := []any{"issue", key, "artifact", fact.ArtifactID, "event", fact.Kind, "version", fact.Version, "seq", fact.Mark.Seq}
 	if updated.Verdict != nil {

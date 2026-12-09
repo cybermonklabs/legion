@@ -36,13 +36,12 @@ type inventoryRow struct {
 	failures bool
 }
 
-// Every Dispatch fact is read back from Dispatch before it is prepared or applied (R1 of
-// dispatch://INFRA-6845): one read of the event by the subject's issue key and the envelope's id
-// for each delivery, and then the event Dispatch stores applies, or nothing. The table holds one
-// row of each pair of an event type that dispatchFactTypes lists and the fact variant it decodes
-// to, each of a pair captured from a real Dispatch (testdata/dispatch-readback; the digest's is the
-// contract fixture), and it fails for a type the list holds that no row reads back and for a row
-// with no pair of fixtures.
+// Every Dispatch fact is read back from Dispatch before it is prepared or applied: one read of the
+// event by the subject's issue key and the envelope's id for each delivery, and then the event
+// Dispatch stores applies, or nothing. The table holds one row of each pair of an event type that
+// dispatchFactTypes lists and the fact variant it decodes to, each of a pair captured from a real
+// Dispatch (testdata/dispatch-readback; the digest's is the contract fixture), and it fails for a
+// type the list holds that no row reads back and for a row with no pair of fixtures.
 //
 // For each row: not stored, the reader is asked once and nothing is prepared, applied or recorded,
 // the warn line names the delivery, and the message is acknowledged once, with no termination and
@@ -50,7 +49,7 @@ type inventoryRow struct {
 // the fact the delivered envelope decodes to, which proves that the decoder reads the feed's
 // answer as it reads the envelope; and stored with its sequence and one more field changed, the
 // fact applied is the stored event's, not the delivery's. A person's approval also takes the
-// not-stored deliveries that may have an open failure (D-17): a redelivery, and the first delivery
+// not-stored deliveries that may have an open failure: a redelivery, and the first delivery
 // of a consumer made again, whose delete of the open failure, refused, is a nak and, answered, comes
 // before the acknowledgement. The read is by the subject's key, not the envelope's topic, and the
 // subject's project form is read back as its key-alone form is. A variant that decodes to no fact

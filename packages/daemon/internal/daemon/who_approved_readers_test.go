@@ -43,7 +43,7 @@ type whoMaker struct {
 	person  bool
 }
 
-// whoMakers is the table's columns (dispatch://INFRA-6845, "The readers of who approved").
+// whoMakers is the readers table's columns.
 func whoMakers() []whoMaker {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	return []whoMaker{
@@ -142,8 +142,8 @@ type whoSite struct {
 	version int
 }
 
-// Each site that reads who approved takes only a person's approval or Dispatch's carry of one
-// (dispatch://INFRA-6845 R2), whoever else made it: a session, an App, `system`, the empty kind of
+// Each site that reads who approved takes only a person's approval or Dispatch's carry of one,
+// whoever else made it: a session, an App, `system`, the empty kind of
 // a shared token, an approval naming nobody, a `user` with an empty id, a `plan_review`, or a carry
 // of a `plan_review`. Each row drives its site through its entry point, one cell for each maker,
 // and each cell asserts the site's outcome and the rule's line (intake.NotAPersonsApprovalLine):
@@ -157,14 +157,14 @@ type whoSite struct {
 // its latest version, which names R1's path only for a person's; the pending-basis seed's reviews
 // read of a person's carry, where the maker's approval of the basis version is a review the scan
 // passes over, by another person for the person's columns; the same seed's check that the reviews'
-// newest is the approval read's carry (D-24), where that newest review agrees with the carry in
+// newest is the approval read's carry, where that newest review agrees with the carry in
 // everything but its maker and kind, so it is the carry for a person's columns alone and the seed
 // reads again for every other; the design news's baseline (ApprovedVersionBefore through
 // resolveBaselines, over the real client), whose history holds the maker's approval of 4 above a
 // person's approval of 3; and register_gate's reads, through the daemon's own API as the root's
 // architect calls it (registerGateRows): its read of the root's document (documentOfIssue) and
-// registrationBasis's four reads, each with the refusal or the basis its cell names, and the D-23
-// rows of a review two reads show.
+// registrationBasis's four reads, each with the refusal or the basis its cell names, and the rows
+// of a review two reads show, which each of them logs.
 func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T) {
 	t.Parallel()
 	opensFor := func(open, closed string) func(whoMaker) string {
@@ -357,8 +357,8 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 	})
 }
 
-// headAgrees says whether the head the D-24 row builds for maker is the approval read's carry:
-// the person's own actor of kind person.
+// headAgrees says whether the head the pending-basis seed's head-check row builds for maker is the
+// approval read's carry: the person's own actor of kind person.
 func headAgrees(m whoMaker) bool {
 	return m.actor.Kind == "user" && m.actor.ID != "" && m.kind != nil && *m.kind == "person"
 }

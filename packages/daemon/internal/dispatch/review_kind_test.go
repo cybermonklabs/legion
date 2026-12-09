@@ -173,9 +173,10 @@ func shownInt(value *int) string {
 // Dispatch served (testdata/reviews/README): a review with no `kind` key, the shape of a Dispatch
 // before review kinds, reads a nil kind and is a person's where its maker is a person, since
 // Dispatch's column defaults to `person`; a review with no `carries_version` key, the shape of a
-// review stored before INFRA-6844, reads CarryKnown false and is no carry; a present null is no
-// carry, with the key sent; and a carry reads the version the person approved, which every carry of
-// a carry names, the back-filled ones included. A plan review, whatever its maker, is no person's.
+// review stored before Dispatch recorded carries, reads CarryKnown false and is no carry; a
+// present null is no carry, with the key sent; and a carry reads the version the person approved,
+// which every carry of a carry names, the back-filled ones included. A plan review, whatever its
+// maker, is no person's.
 //
 // The synthetic rows are a captured shape with one key changed, which no Dispatch writes: a `kind`
 // that is present and empty, null or no string reads as the empty kind, which is no person's, and

@@ -165,17 +165,17 @@ func assertBasisLines(t *testing.T, got, want []string) {
 
 // The pending-basis seed reads the document's reviews (dispatch.Client.Reviews) only for a
 // person's standing carry whose `carries_version` is below the version the step waits on, once,
-// for dispatch.CarryOpens to find whether Dispatch carried the same approval onto that version
-// (dispatch://INFRA-6845 R2, D-18). A carry of the basis version opens the step with no reviews
-// read; a carry of a version above it ends the wait as a newer version with none; a carry of an
-// approval of 4 read for a step that waits on 5 opens it where the person's newest approved review
-// of 5 is a carry of 4, and ends the wait as a newer version where a restore skipped 5 or the
-// person's own approval of 5 stands above the older carry. A list whose newest review is newer
-// than the approval read's carry (here a changes request) fails the seed's run, which applies
-// nothing, and its retry gives that changes request today's verdict. A stale carry takes no read
-// and ends the wait as a newer version. In hash mode a carry stands below the latest version where
-// Dispatch owes no digest, so the seed reads the reviews and opens the step; with the digest owed,
-// it reads none and the step stays pending.
+// for dispatch.CarryOpens to find whether Dispatch carried the same approval onto that version.
+// A carry of the basis version opens the step with no reviews read; a carry of a version above it
+// ends the wait as a newer version with none; a carry of an approval of 4 read for a step that
+// waits on 5 opens it where the person's newest approved review of 5 is a carry of 4, and ends the
+// wait as a newer version where a restore skipped 5 or the person's own approval of 5 stands above
+// the older carry. A list whose newest review is newer than the approval read's carry (here a
+// changes request) fails the seed's run, which applies nothing, and its retry gives that changes
+// request today's verdict. A stale carry takes no read and ends the wait as a newer version. In
+// hash mode a carry stands below the latest version where Dispatch owes no digest, so the seed
+// reads the reviews and opens the step; with the digest owed, it reads none and the step stays
+// pending.
 func TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry(t *testing.T) {
 	t.Parallel()
 	carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
@@ -218,7 +218,7 @@ func TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry(t *testing.T) {
 }
 
 // The pending-basis seed logs the approval its read passes over that is no person's
-// (intake.NotAPersonsApprovalLine, dispatch://INFRA-6845 R2), right after the read that showed it,
+// (intake.NotAPersonsApprovalLine), right after the read that showed it,
 // naming that review (the ancestor's issue, its document, its version, its actor and its kind),
 // whatever the workflow then does with the read. With the ancestor at work, a session's, an App's
 // and a `plan_review` approval of the basis version each leave the step pending. With the ancestor

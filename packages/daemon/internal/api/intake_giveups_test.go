@@ -327,7 +327,7 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 				read := calls.reads.Load()
 				answer := replayAnswer(t, door.replay(IntakeSelection{GiveUp: row.given.ID}))
 				// A second record of a fact applied already is a duplicate, which makes no read of
-				// Dispatch and no preparation (D-2 of dispatch://INFRA-6845).
+				// Dispatch and no preparation.
 				if reads := calls.reads.Load() - read; row.outcome == intake.ReplayAlreadyApplied && reads != 0 {
 					t.Errorf("%s: the replay read Dispatch %d times, want none", row.name, reads)
 				}
@@ -355,7 +355,7 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			}
 			// The decoded event is prepared once, by the replay of its first record, as a live
 			// delivery would prepare it: its second record is a duplicate, found applied before any
-			// read or preparation (D-2 of dispatch://INFRA-6845).
+			// read or preparation.
 			if prepared := calls.prepared.Load(); prepared != 1 {
 				t.Errorf("the replays prepared an issue %d times, want once, by the replay of the decoded event's first record", prepared)
 			}

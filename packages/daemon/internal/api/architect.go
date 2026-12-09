@@ -644,9 +644,9 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 // For register_gate this is the one read of the root's document's approval, which
 // intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
 // and before any check refuses the call, an approval it shows that Dispatch does not record as a
-// person's (intake.RefusedApproval), with read `approval` (D-23 of dispatch://INFRA-6845). A
-// document Dispatch does not have shows no review and logs nothing. register_plan decides nothing
-// on who approved, so its read logs nothing.
+// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
+// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
+// nothing.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")

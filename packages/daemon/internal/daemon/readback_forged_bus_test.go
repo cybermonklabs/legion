@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A Dispatch envelope whose event Dispatch does not store applies nothing (dispatch://INFRA-6845,
-// R1 and R3): the daemon reads the event back by the subject's issue and the envelope's id
+// A Dispatch envelope whose event Dispatch does not store applies nothing: the daemon reads the
+// event back by the subject's issue and the envelope's id
 // (GET /api/v1/issues/{key}/events?ids=<id>), finds none, logs the drop at WARN naming the
 // delivery's subject and event id, acknowledges the message and records it nowhere. On the test
 // bus, against the fake Dispatch, each forged envelope names a person: an artifact.approved of a
@@ -17,7 +17,7 @@ import (
 // sequence where it was, and the root then takes its next real event; and an envelope that copies
 // a stored event's payload under an id not stored yet applies nothing, after which the fake
 // stores that id and the real envelope of it opens the gate. Dispatch's feed filters by the issue
-// and the id together (D-22): an id the fake stores for one root, delivered on another root's
+// and the id together: an id the fake stores for one root, delivered on another root's
 // subject, is read under that other root, answered [], and moves nothing, and the first root's
 // own envelope of the id still applies.
 //
