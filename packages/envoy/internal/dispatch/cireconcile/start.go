@@ -12,7 +12,15 @@ import (
 // most UnreadPerPass, from the CI bucket alone (cistore's ReadHead), within the pass's bound, and
 // logs at INFO what the bucket holds of them, so the log shows what a new process starts with
 // before any read of GitHub changes it. It sends GitHub nothing, and it runs once, whatever it
-// found; the pass then takes the heads up as every pass does.
+// found.
+//
+// It answers the heads in the order the pass then takes them up: first those it found the bucket
+// holds no record of at all, the heads of its start lines, newest first as the batch holds them,
+// then the rest of the batch in the batch's own order, newest first, a head it left unjudged among
+// them. A head with no record is one whose CI the record lacks whole, and the newest-first order
+// alone reaches it only where it is newer than the heads the process before held, so the first
+// pass reads it first, whatever its age. The order adds no request: it orders reads the pass makes
+// anyway. Every later pass takes the heads up in the batch's own order.
 //
 // Each head the bucket holds no record of is named on a line of its own, `ci reconcile start: no
 // record for head`, with repository, pr and sha, the head as its row names it, as the repair line
@@ -39,11 +47,13 @@ import (
 // carry the head. A head left unjudged, one with a read that failed and no record found that
 // carries it, one whose repository name GitHub does not allow and one the pass's end left unread
 // each leave the read incomplete; the first read that failed is the summary's error.
-func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unreadHead, c *counts, marks bucketMarks) {
+func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unreadHead, c *counts, marks bucketMarks) []unreadHead {
 	r.startRead = true
 	var inspected, missing, uncarried int
 	var failure error
-	for _, head := range heads {
+	// missed is the index in heads of each head found with no record, in the batch's order.
+	var missed []int
+	for i, head := range heads {
 		if r.cutShort(ctx, c) {
 			break
 		}
@@ -90,6 +100,7 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 			inspected++
 			missing++
 			r.Logger.Info("ci reconcile start: no record for head", "repository", head.repo, "pr", head.number, "sha", head.sha)
+			missed = append(missed, i)
 		}
 	}
 	attrs := []any{
@@ -102,4 +113,20 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 		attrs = append(attrs, "error", failure)
 	}
 	r.Logger.Info("ci reconcile start: records read", attrs...)
+	if len(missed) == 0 {
+		return heads
+	}
+	ordered := make([]unreadHead, 0, len(heads))
+	for _, i := range missed {
+		ordered = append(ordered, heads[i])
+	}
+	next := 0
+	for i, head := range heads {
+		if next < len(missed) && missed[next] == i {
+			next++
+			continue
+		}
+		ordered = append(ordered, head)
+	}
+	return ordered
 }

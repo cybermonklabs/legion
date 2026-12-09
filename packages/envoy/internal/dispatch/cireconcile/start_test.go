@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
@@ -39,12 +40,37 @@ func (c pacedPassClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+// readByAnEarlierProcess records a read of attempt 1 of each of runs of the harness's repository,
+// as the reads of a process before the one under test left them: refused, which a later listing
+// finds recorded, so it reads nothing of the run. No read looks at the project of a read it finds.
+func (h *harness) readByAnEarlierProcess(runs ...int64) {
+	h.t.Helper()
+	for _, id := range runs {
+		if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
+			RunKey:       specresults.RunKey{Repository: rowRepository, RunID: id, Attempt: 1},
+			Project:      "CIR1",
+			WorkflowPath: contracts.CIResultsPath,
+			Event:        "schedule",
+			HeadSHA:      runsHead,
+		}, "READ_BEFORE", "a process before this one read the run"); err != nil {
+			h.t.Fatalf("record a read of CI-results run %d: %v", id, err)
+		}
+	}
+}
+
 // A process that starts with no waits repairs a completed head's missing CI record and records a
-// completed CI-results run in its first pass, even behind more held heads than its bound fits.
-// The preceding process reads completed fork heads no webhook marked, leaving each unread and
-// waiting; a restart forgets those waits, and a completed head pushed after them is the witness.
-// A pass that takes the oldest event first and spends its whole bound on those heads leaves the
-// witness unread and lists no CI-results run; that is the control.
+// completed CI-results run in its first pass, even behind more held heads than its bound fits and
+// a 72-day sweep of more CI-results runs than its share of the bound lists. The preceding process
+// reads completed fork heads no webhook marked, leaving each unread and waiting; a restart forgets
+// those waits. The witness is a completed head with no record whose event is older than every held
+// head's, and the run is the newest CI-results run, completed in the hour before the restart with
+// no read recorded; the sweep's older windows hold a run with no read in its oldest window and 150
+// runs whose reads an earlier process recorded, which at ten runs a window take more pages than
+// the dozen the runs' share fits (a fifth of the bound, a minute, at a page each five seconds).
+// The first pass writes the witness's record and the run's result, and a later pass still records
+// the oldest window's run. A pass that takes the newest event first with no start read, or that
+// lists a new process's runs as a sweep alone, oldest window first, leaves the witness unread or
+// the run unlisted; that is the control.
 func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIResultsRunInItsFirstPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -72,15 +98,27 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	h.reconciler.PassTimeout = Interval
 	h.pacedBound()
 
-	h.seedHead(gitHubRepository, 7, headSHA, "open", h.databaseTime(UnreadGrace+time.Minute))
+	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
 	if state := h.stateAt(gitHubRepository, 7, headSHA); state != nil {
 		t.Fatalf("the completed witness already has a CI record before the new process's first pass: %+v", state)
 	}
-	runs.add(8001, "completed")
-	if stored, found := h.readOf(8001); found {
-		t.Fatalf("CI-results run 8001 already has a read before the new process's first pass: %+v", stored)
+	// The sweep's older windows: run 6000 completed with no read, the oldest of them, then 150 runs
+	// an earlier process read, one each 11 hours from 71 days before the restart.
+	now := runs.now()
+	const oldest, swept = int64(6000), 150
+	runs.addAt(oldest, "completed", now.Add(-71*24*time.Hour-12*time.Hour))
+	for i := range swept {
+		id := int64(6001 + i)
+		runs.addAt(id, "completed", now.Add(-71*24*time.Hour+time.Duration(i)*11*time.Hour))
+		h.readByAnEarlierProcess(id)
+	}
+	runs.addAt(8001, "completed", now.Add(-30*time.Minute))
+	for _, id := range []int64{oldest, 8001} {
+		if stored, found := h.readOf(id); found {
+			t.Fatalf("CI-results run %d already has a read before the new process's first pass: %+v", id, stored)
+		}
 	}
 	settlements := h.subscribe()
 
@@ -131,6 +169,10 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	}
 	if summaries := h.lines(startSummaryLine); len(summaries) != 1 {
 		t.Errorf("after the second pass the new process logged %d start summaries, want still one", len(summaries))
+	}
+	if stored, found := h.readOf(oldest); !found || stored.Outcome != specresults.ReadRecorded {
+		t.Errorf("by the new process's second pass CI-results run %d, in the sweep's oldest window, has outcome %q, found %t; want %q",
+			oldest, stored.Outcome, found, specresults.ReadRecorded)
 	}
 
 	if t.Failed() {

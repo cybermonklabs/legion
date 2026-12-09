@@ -79,14 +79,18 @@
 // re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
 // sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
 // recorded of with the reader of CI-results runs (delivery.CIResults), at most
-// CIResultsReadsPerPass of them, under the same bound, pace and limits. The heads leave the runs a
-// fifth of the pass's bound (CIResultsShare), and the heads they left are taken up in what the runs
-// leave of it, so heads that outlast a bound never keep the runs from being read.
+// CIResultsReadsPerPass of them, under the same bound, pace and limits. Ahead of any sweep, a
+// process's first listing of each workflow reads the runs created in the hour before it
+// (CIResultsRecentReach, readRecentRuns), and moves neither a watermark nor a sweep's position. The
+// heads leave the runs a fifth of the pass's bound (CIResultsShare), and the heads they left are
+// taken up in what the runs leave of it, so heads that outlast a bound never keep the runs from
+// being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
-// before it takes up any, and logs what the bucket holds of them (readStart); every pass logs each
-// head whose read repaired its record (noteRepair). So the log shows what a new process started
-// with and what its passes mended, which the pass line's counts do not.
+// before it takes up any, logs what the bucket holds of them, and takes up first the heads with no
+// record at all (readStart); every pass logs each head whose read repaired its record
+// (noteRepair). So the log shows what a new process started with and what its passes mended,
+// which the pass line's counts do not.
 //
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
 // ends before the pass after it is due and always logs its one line. The pass is a read of

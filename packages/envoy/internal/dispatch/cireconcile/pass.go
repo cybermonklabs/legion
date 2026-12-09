@@ -155,7 +155,8 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // the rest. A read whose writes made the head's record where the bucket held none, or moved the
 // record's snapshot, is named at INFO (noteRepair). A process's first pass that reads the heads it
 // takes up first reads their records alone, before it takes up any, and names at INFO what the
-// bucket holds of them (readStart).
+// bucket holds of them (readStart); that pass takes up first the heads it found with no record at
+// all, newest first among them, and then the rest, newest first.
 //
 // A head whose record a webhook marked is stamped after its read. A head whose record no webhook
 // has marked is stamped while that lasts only where its record overflowed, which no read mends, or
@@ -195,12 +196,17 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // longest a run can hold a fresh report, resumed from the sweep's own position where a pass cut it
 // short (readRunsOf), whose latest attempt no read is recorded of, at most CIResultsReadsPerPass
 // of them, each read with the reader of CI-results runs (CIResults) under the same bound, pace and
-// limits as the heads. A bound pass with a reader of the runs (CIResults) leaves them a share of
-// its bound (CIResultsShare): it stops taking up heads once only that share is left, reads the
-// runs, and takes up the heads it left in what remains, so heads a pass cannot read within its
-// bound, as a new process's first passes hold, never keep the runs from being read. A rate limit
-// ends the heads and the runs alike, and its caller's end and its bound end the pass where it
-// stands. Its counts are on the pass's one line (report).
+// limits as the heads. A process's first listing of each workflow of each repository reads the
+// runs created in the CIResultsRecentReach before the pass ahead of any sweep's older windows
+// (readRecentRuns), and moves neither a watermark nor a sweep's resume position, so a run that
+// completed just before the process started is read in its first pass, the listings from the
+// watermark miss no run, the sweep still lists every run of CIResultsSweepReach in later passes,
+// and no pass reads more than CIResultsReadsPerPass runs. A bound pass with a reader of the runs
+// (CIResults) leaves them a share of its bound (CIResultsShare): it stops taking up heads once only
+// that share is left, reads the runs, and takes up the heads it left in what remains, so heads a
+// pass cannot read within its bound, as a new process's first passes hold, never keep the runs
+// from being read. A rate limit ends the heads and the runs alike, and its caller's end and its
+// bound end the pass where it stands. Its counts are on the pass's one line (report).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
@@ -292,7 +298,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // process that does not know takes up the unread heads by the older listener's rule, which stamps
 // none that a marked record carries, and no stamped head. A read of them that fails is named at
 // WARN and takes up nothing. The process's first read of them that succeeds is followed by the
-// start read of their records (readStart), with what this pass's read of the marks answered.
+// start read of their records (readStart), with what this pass's read of the marks answered, and
+// that pass takes the heads up in the order the start read answers: those with no record at all
+// first.
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
 	c.held = held
@@ -303,7 +311,7 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 		return nil
 	}
 	if !r.startRead {
-		r.readStart(ctx, writer, heads, c, marks)
+		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
 	return heads
 }
