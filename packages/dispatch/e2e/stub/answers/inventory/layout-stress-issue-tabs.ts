@@ -26,6 +26,7 @@ import {
   issueCollaborators,
   issueCoverage,
   issueDecisions,
+  issueMap,
   issueReferenceSummary,
   issueResults,
   issueSteps,
@@ -48,6 +49,7 @@ import {
   seedSession,
   signIn,
   stress,
+  stressIssueAnswer,
   trees,
 } from "./layout-stress";
 import { TABLE_ANSWERED } from "./layout-stress-issue";
@@ -884,6 +886,37 @@ export const layoutStressIssueCoverage = defineGetEntry(layoutStressState, {
   path: "/api/v1/issues/CORE-1/coverage",
 });
 
+const issueMapAnswer = (ids: IdMap) => {
+  const children = stressIssueAnswer(ids).body.children;
+  if (!children?.length) throw new Error("layout-stress: the stress issue has no children");
+  const cards = children.map(({ key, title, status, subtree_done, subtree_total, active_at }) => ({
+    key,
+    title,
+    status,
+    priority: null,
+    resolved_priority: 1,
+    priority_from: "CORE-1",
+    subtree_done,
+    subtree_total,
+    active_at,
+    column: 0,
+  }));
+  return issueMap({ lanes: [{ head: null, cards }], arrows: [], outside: [] });
+};
+
+/** The issue's tree as the Children tab reads it (`issueMapQuery`), its cards made from the
+ *  detail answer's children in their order so the two answers cannot differ. No child has a child
+ *  of its own, so all of them sit in the first lane, which has no head. Each has no priority of
+ *  its own and takes the stress issue's priority 1. None waits on another, so each sits in
+ *  column 0 and the map holds no arrow and no outside issue. */
+export const layoutStressIssueMap = defineGetEntry(layoutStressState, {
+  id: "layout-stress-issue-map",
+  answer: issueMapAnswer,
+  compare: [{ kind: "value", pointer: "" }],
+  minted: places(issueMapAnswer(FIXED).body, "/lanes/*/cards/*/active_at"),
+  path: "/api/v1/issues/CORE-1/map",
+});
+
 /** Who worked on the issue: the reader, the lane that asked the table question and the claimant. */
 const collaboratorsAnswer = () =>
   issueCollaborators({
@@ -1292,6 +1325,7 @@ export const layoutStressIssueTabsInventory: readonly InventoryEntry[] = [
   layoutStressIssueResults,
   layoutStressIssueSteps,
   layoutStressIssueCoverage,
+  layoutStressIssueMap,
   layoutStressIssueCollaborators,
   layoutStressIssueDecisionComments,
   layoutStressIssueUnreadReplies,

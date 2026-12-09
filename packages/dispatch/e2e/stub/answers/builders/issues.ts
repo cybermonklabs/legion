@@ -223,6 +223,17 @@ export const issueSteps = defineBuilder(
   { issue: "CORE-1", tasks: [] }
 );
 
+/** `GET /api/v1/issues/{key}/map`: the issue's tree as cards in lanes; by default none. */
+export const issueMap = defineBuilder(
+  {
+    name: "issueMap",
+    route: "/api/v1/issues/{key}/map",
+    method: "GET",
+    status: 200,
+  },
+  { lanes: [], arrows: [], outside: [] }
+);
+
 /** `GET /api/v1/issues/{key}/decisions`: the Decisions read, by default that of an issue that
  *  holds no ask and no decision: no entry, no open question of its spec, no decision of the
  *  release before's `decisions` member, and no decisions document (`api/decisions.go`). */

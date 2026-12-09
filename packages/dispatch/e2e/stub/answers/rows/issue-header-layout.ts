@@ -71,6 +71,7 @@ export const LAYOUT_STRESS_ISSUE_TABS: readonly string[] = [
   "layout-stress-issue-results",
   "layout-stress-issue-steps",
   "layout-stress-issue-coverage",
+  "layout-stress-issue-map",
   "layout-stress-issue-collaborators",
   "layout-stress-issue-unread-replies",
   "layout-stress-issue-references",
