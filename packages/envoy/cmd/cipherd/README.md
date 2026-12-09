@@ -127,6 +127,13 @@ that bucket once, at start and then every 60 seconds, on its work pool, and repo
 oldest committed row not yet exported, on its metrics port; unset, it reports
 `cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
 
+The exporter and `audit-export verify` give each Cloud Storage request its own 60-second
+deadline: each create, metadata GET and media download, including reading the downloaded
+object's body until it is closed.
+An earlier caller deadline still applies.
+A stalled request fails the export round so the next round can retry; the verifier reports
+UNKNOWN and exits 1.
+
 Ordinary rows are read in runs: one work-pool connection, one READ COMMITTED READ ONLY
 transaction and one forward-only NO SCROLL cursor over the span helper
 `audit_projection_spans_v1` serve up to 1,000 rows in export order, and the run ends at a row

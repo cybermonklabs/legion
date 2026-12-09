@@ -1494,6 +1494,9 @@ and `envoy-broker` with no argument serves. Every one of them but `audit-export 
 listener.
 `audit-export verify` binds no listener and opens no database.
 It reads the archive from Cloud Storage with Application Default Credentials, by GET requests alone.
+Each GET has its own 60-second deadline, which includes reading a media response's body until it is closed; an earlier caller deadline still applies.
+A stalled request reports UNKNOWN and exits 1.
+The serving exporter's creates and reads have the same per-request deadline, so a stalled request fails its round and the next round can retry.
 For a development stand-in, it reads `BROKER_AUDIT_TEST_GCS_URL` and checks that `BROKER_SECRETS_STORE` names a development store.
 `end-sessions` and `versions` read the broker's
 settings, so either runs in any one-off process of the image that has what the serving broker

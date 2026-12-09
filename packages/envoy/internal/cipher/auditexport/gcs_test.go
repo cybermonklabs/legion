@@ -11,9 +11,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/gcstest"
@@ -23,6 +25,9 @@ import (
 )
 
 const testBucket = "example-audit-bucket"
+
+// Real HTTP connections cannot run on synctest's clock, so only these clients use a shorter bound.
+const shortGCSRequestTimeout = time.Second
 
 func archiveBucket(t *testing.T) (*auditexport.GCS, *gcstest.GCS) {
 	t.Helper()
@@ -189,6 +194,44 @@ func TestGCSHeldUploadAllowsOtherRequestsAndHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestGCSHeldUploadEndsAtItsRequestDeadline(t *testing.T) {
+	t.Parallel()
+	client, bucket := archiveBucket(t)
+	auditexport.SetGCSRequestTimeoutForTest(client, shortGCSRequestTimeout)
+	hold := bucket.HoldNextUpload()
+	t.Cleanup(hold.Release)
+	result := make(chan error, 1)
+	started := time.Now()
+	go func() {
+		_, err := client.Create(t.Context(), "held", "text/plain", nil, []byte("held upload"))
+		result <- err
+	}()
+	testwait.Receive(t, "the upload entering the barrier", hold.Entered())
+	err := testwait.Receive(t, "the upload's request deadline", result)
+	if !errors.Is(err, context.DeadlineExceeded) || t.Context().Err() != nil {
+		t.Fatalf("held upload = %v, caller = %v; want its own request deadline", err, t.Context().Err())
+	}
+	requireGCSDeadlineElapsed(t, started)
+	testwait.Receive(t, "the server abandoning the timed-out upload", hold.Done())
+	if !hold.Abandoned() {
+		t.Fatal("the timed-out upload was not abandoned")
+	}
+	if _, _, held := bucket.Object("held"); held {
+		t.Fatal("the timed-out upload created an object")
+	}
+	hold.Release()
+	if _, err := client.Create(t.Context(), "held", "text/plain", nil, []byte("retry")); err != nil {
+		t.Fatalf("the caller could not retry after the request deadline: %v", err)
+	}
+}
+
+func requireGCSDeadlineElapsed(t *testing.T, started time.Time) {
+	t.Helper()
+	if elapsed := time.Since(started); elapsed < shortGCSRequestTimeout || elapsed > 5*shortGCSRequestTimeout {
+		t.Fatalf("storage request ended after %s; want about %s", elapsed, shortGCSRequestTimeout)
+	}
+}
+
 func TestGCSReleasedBarrierCreatesTheHeldObject(t *testing.T) {
 	t.Parallel()
 	client, bucket := archiveBucket(t)
@@ -242,13 +285,20 @@ func TestGCSCreateAcceptsTheExactSizeBound(t *testing.T) {
 // observingTransport wraps the real SDK transport. It does not supply responses:
 // reads and closure are observed on the actual HTTP body from the shared stand.
 type observingTransport struct {
-	base   http.RoundTripper
-	reads  atomic.Int64
-	closed atomic.Bool
-	pinned atomic.Bool
+	base        http.RoundTripper
+	reads       atomic.Int64
+	closed      atomic.Bool
+	pinned      atomic.Bool
+	metadataCtx context.Context
+	mediaCtx    context.Context
 }
 
 func (t *observingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Query().Get("alt") == "media" {
+		t.mediaCtx = request.Context()
+	} else {
+		t.metadataCtx = request.Context()
+	}
 	response, err := t.base.RoundTrip(request)
 	if err == nil && request.URL.Query().Get("alt") == "media" {
 		t.pinned.Store(request.URL.Query().Get("generation") != "")
@@ -270,6 +320,25 @@ func (b *observingBody) Read(p []byte) (int, error) {
 func (b *observingBody) Close() error {
 	b.transport.closed.Store(true)
 	return b.ReadCloser.Close()
+}
+
+// stalledMediaWriter sends one byte of the stand's real response and holds the rest until
+// the request ends. Flushing lets Open return before the object's body stalls.
+type stalledMediaWriter struct {
+	http.ResponseWriter
+	ctx     context.Context
+	entered chan struct{}
+}
+
+func (w stalledMediaWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p[:1])
+	if err != nil {
+		return n, err
+	}
+	w.ResponseWriter.(http.Flusher).Flush()
+	close(w.entered)
+	<-w.ctx.Done()
+	return n, w.ctx.Err()
 }
 
 func TestGCSOpenDoesNotReadTheBodyAndCallerOwnsClosure(t *testing.T) {
@@ -294,12 +363,140 @@ func TestGCSOpenDoesNotReadTheBodyAndCallerOwnsClosure(t *testing.T) {
 	if transport.reads.Load() != 0 || transport.closed.Load() || !transport.pinned.Load() {
 		t.Fatal("Open consumed or closed media, or did not pin it to the described generation")
 	}
+	if !errors.Is(transport.metadataCtx.Err(), context.Canceled) || transport.mediaCtx.Err() != nil {
+		t.Fatalf("after Open: metadata context = %v, media context = %v; want only metadata released", transport.metadataCtx.Err(), transport.mediaCtx.Err())
+	}
+	metadataDeadline, metadataBounded := transport.metadataCtx.Deadline()
+	mediaDeadline, mediaBounded := transport.mediaCtx.Deadline()
+	if !metadataBounded || !mediaBounded || !mediaDeadline.After(metadataDeadline) || time.Until(mediaDeadline) > 60*time.Second {
+		t.Fatalf("metadata deadline = %v (%t), media deadline = %v (%t); want independent 60-second deadlines", metadataDeadline, metadataBounded, mediaDeadline, mediaBounded)
+	}
 	got, err := io.ReadAll(object.Body)
 	if err != nil || string(got) != "not an archive" || object.Metadata["projection"] != "unknown" {
 		t.Fatalf("streamed malformed object = %q, metadata=%v, error=%v", got, object.Metadata, err)
 	}
 	if err := object.Body.Close(); err != nil || !transport.closed.Load() {
 		t.Fatalf("caller closing stream: %v, closed=%v", err, transport.closed.Load())
+	}
+	if !errors.Is(transport.mediaCtx.Err(), context.Canceled) {
+		t.Fatalf("closing the body left its request context at %v", transport.mediaCtx.Err())
+	}
+}
+
+func TestGCSReadPastTheBodyDeadlineNeverReturnsEOF(t *testing.T) {
+	t.Parallel()
+	bucket := gcstest.ServeGCS(t, testBucket)
+	bucket.SetObject("complete", "text/plain", []byte("complete"))
+	base := &http.Transport{}
+	t.Cleanup(base.CloseIdleConnections)
+	transport := &observingTransport{base: base}
+	opts := append(bucket.ClientOptions(), option.WithHTTPClient(&http.Client{Transport: transport}))
+	client, err := auditexport.NewGCS(t.Context(), testBucket, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditexport.SetGCSRequestTimeoutForTest(client, shortGCSRequestTimeout)
+	object, err := client.Open(t.Context(), "complete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer object.Body.Close()
+	if body, err := io.ReadAll(object.Body); err != nil || string(body) != "complete" {
+		t.Fatalf("reading before the deadline = %q, %v", body, err)
+	}
+	testwait.Receive(t, "the fully read body's deadline", transport.mediaCtx.Done())
+	var extra [1]byte
+	if _, err := object.Body.Read(extra[:]); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) {
+		t.Fatalf("reading a complete body past its deadline = %v; want the deadline, never EOF", err)
+	}
+}
+
+func TestGCSOpenBodyStallEndsAtItsRequestDeadline(t *testing.T) {
+	t.Parallel()
+	bucket := gcstest.ServeGCS(t, testBucket)
+	bucket.SetObject("stalled", "text/plain", []byte("the rest never arrives"))
+	entered := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("alt") == "media" {
+			bucket.ServeHTTP(stalledMediaWriter{ResponseWriter: w, ctx: r.Context(), entered: entered}, r)
+			return
+		}
+		bucket.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	client, err := auditexport.NewGCS(ctx, testBucket, option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditexport.SetGCSRequestTimeoutForTest(client, shortGCSRequestTimeout)
+	started := time.Now()
+	object, err := client.Open(ctx, "stalled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer object.Body.Close()
+	testwait.Receive(t, "the media response stalling after its first byte", entered)
+	var first [1]byte
+	if _, err := io.ReadFull(object.Body, first[:]); err != nil || first[0] != 't' {
+		t.Fatalf("the response's first byte = %q, %v", first, err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, object.Body)
+		result <- err
+	}()
+	err = testwait.Receive(t, "the stalled body's request deadline", result)
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || ctx.Err() != nil {
+		t.Fatalf("stalled body read = %v, caller = %v; want its own non-EOF deadline error", err, ctx.Err())
+	}
+	requireGCSDeadlineElapsed(t, started)
+	if _, err := object.Body.Read(first[:]); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a read past the body's deadline = %v; want the deadline, never EOF", err)
+	}
+}
+
+func TestGCSOpenRequestStallsEndAtTheirDeadlines(t *testing.T) {
+	t.Parallel()
+	for _, media := range []bool{false, true} {
+		t.Run(map[bool]string{false: "metadata", true: "media headers"}[media], func(t *testing.T) {
+			t.Parallel()
+			bucket := gcstest.ServeGCS(t, testBucket)
+			bucket.SetObject("stalled", "text/plain", []byte("object"))
+			entered := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if (r.URL.Query().Get("alt") == "media") == media {
+					close(entered)
+					<-r.Context().Done()
+					return
+				}
+				bucket.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			client, err := auditexport.NewGCS(ctx, testBucket, option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+			auditexport.SetGCSRequestTimeoutForTest(client, shortGCSRequestTimeout)
+			result := make(chan error, 1)
+			started := time.Now()
+			go func() {
+				object, err := client.Open(ctx, "stalled")
+				if object != nil {
+					object.Body.Close()
+				}
+				result <- err
+			}()
+			testwait.Receive(t, "the read request stalling", entered)
+			err = testwait.Receive(t, "the stalled read request's deadline", result)
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Fatalf("stalled Open = %v, caller = %v; want its own request deadline", err, ctx.Err())
+			}
+			requireGCSDeadlineElapsed(t, started)
+		})
 	}
 }
 

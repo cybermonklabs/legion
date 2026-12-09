@@ -384,6 +384,52 @@ func TestAnExporterThatStopsAfterItsWriteCopiesNoRowTwice(t *testing.T) {
 	}
 }
 
+// A storage deadline ends the failed round without ending the process context or advancing
+// progress. The same exporter must release its round lock and export every row on its next Drain.
+func TestAStorageDeadlineReleasesTheRoundForRetry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, pool := exportDB(t)
+	client, bucket := archiveBucket(t)
+	auditexport.SetGCSRequestTimeoutForTest(client, shortGCSRequestTimeout)
+	archive := auditexport.NewArchive(client)
+	exporter := newExporter(t, st, pool, archive)
+	generation := activeGeneration(t, st)
+	release(t, st, "before")
+	before := localRow(t, st, "before")
+	testwait.Eventually(t, "the first row below the snapshot's xmin", func() bool {
+		found, err := store.DiscoverAuditExport(ctx, pool, generation, 1, nil)
+		return err == nil && len(found.Candidates) == 1
+	})
+	hold := bucket.HoldNextUpload()
+	t.Cleanup(hold.Release)
+	result := make(chan error, 1)
+	go func() { result <- exporter.Drain(ctx) }()
+	testwait.Receive(t, "the round's stalled storage request", hold.Entered())
+	release(t, st, "during")
+	during := localRow(t, st, "during")
+	if err := testwait.Receive(t, "the stalled round ending at its storage deadline", result); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("the stalled round = %v, caller = %v; want the storage deadline alone", err, ctx.Err())
+	}
+	if c, object := committed(t, st, generation); c != audit.GenerationStart(generation) || object != "" {
+		t.Fatalf("the timed-out round moved the cursor to %s naming %q", position(c), object)
+	}
+	testwait.Receive(t, "the server abandoning the stalled upload", hold.Done())
+	if !hold.Abandoned() {
+		t.Fatal("the stalled upload was not abandoned")
+	}
+	hold.Release()
+	testwait.Eventually(t, "both rows below the next snapshot's xmin", func() bool {
+		found, err := store.DiscoverAuditExport(ctx, pool, generation, 2, nil)
+		return err == nil && len(found.Candidates) == 2
+	})
+	go func() { result <- exporter.Drain(ctx) }()
+	if err := testwait.Receive(t, "the next Drain acquiring the round and exporting the rows", result); err != nil {
+		t.Fatalf("the next round = %v", err)
+	}
+	requireArchivedOnce(t, st, archive, bucket, generation, before, during)
+}
+
 func mustGCS(t *testing.T, bucket *gcstest.GCS) *auditexport.GCS {
 	t.Helper()
 	client, err := auditexport.NewGCS(t.Context(), testBucket, bucket.ClientOptions()...)
