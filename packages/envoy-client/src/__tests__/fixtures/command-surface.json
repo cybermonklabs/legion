@@ -1,5 +1,5 @@
 {
-  "commands": 62,
+  "commands": 63,
   "refusals": 38,
   "runs": [
     {
@@ -1652,6 +1652,31 @@
         "CI runs the bot started: 0",
         "",
         "The day stands as a print-only day."
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_staging",
+      "call": "valid",
+      "args": {
+        "day": "2026-12-07",
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/merge-bot/staging?day=2026-12-07&repo=acme/widgets",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Merge bot staging: acme/widgets on 2026-12-07",
+        "No staging started on this day."
       ]
     },
     {

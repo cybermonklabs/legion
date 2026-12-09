@@ -1,0 +1,205 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type mergeBotStagingsV2 struct {
+	Stagings []mergeBotStagingV2 `json:"stagings" nullable:"false"`
+}
+
+type mergeBotStagingV2 struct {
+	ID        string                    `json:"id"`
+	GroupID   string                    `json:"group_id"`
+	HalfOf    *string                   `json:"half_of"`
+	BaseSHA   string                    `json:"base_sha"`
+	SHA       string                    `json:"sha"`
+	Tree      string                    `json:"tree"`
+	StartedAt time.Time                 `json:"started_at"`
+	EndedAt   *time.Time                `json:"ended_at"`
+	Verdict   string                    `json:"verdict"`
+	Members   []mergeBotMemberV2        `json:"members" nullable:"false"`
+	Pushes    []mergeBotStagingPushV2   `json:"pushes" nullable:"false"`
+	Cancels   []mergeBotStagingCancelV2 `json:"cancels" nullable:"false"`
+	Retried   []string                  `json:"retried" nullable:"false"`
+	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
+}
+
+type mergeBotStagingPushV2 struct {
+	N          int                   `json:"n"`
+	Ref        string                `json:"ref"`
+	Reason     string                `json:"reason" enum:"first,outside_cancel,runs_again,retry"`
+	IntendedAt time.Time             `json:"intended_at"`
+	SentAt     *time.Time            `json:"sent_at"`
+	Run        int64                 `json:"run"`
+	RunURL     string                `json:"run_url"`
+	Retry      []mergeBotRetryPairV2 `json:"retry" nullable:"false"`
+}
+
+type mergeBotRetryPairV2 struct {
+	Target string `json:"target"`
+	Key    string `json:"key"`
+}
+
+type mergeBotStagingCancelV2 struct {
+	Work  string `json:"work"`
+	Count int    `json:"count"`
+}
+
+type mergeBotStagingLeftV2 struct {
+	Number  int    `json:"number"`
+	Head    string `json:"head"`
+	Reason  string `json:"reason" enum:"own_failure,cancelled_three_times,conflict"`
+	Run     int64  `json:"run"`
+	Test    string `json:"test"`
+	Told    bool   `json:"told"`
+	Comment string `json:"comment"`
+}
+
+type mergeBotStagingReads interface {
+	DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
+	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
+}
+
+// mergeBotDayViewer applies the day reads' common authentication and project visibility.
+func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, viewer model.Viewer, ok bool) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	if s.deps.MergeBot == nil {
+		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+		return
+	}
+	repo, day, ok = parseMergeBotDay(w, r)
+	if !ok {
+		return
+	}
+	ok = false
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err = access.Resolve(r.Context(), pool, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	ok = true
+	return
+}
+
+func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
+	repo, day, viewer, ok := s.mergeBotDayViewer(w, r)
+	if !ok {
+		return
+	}
+	answer, err := mergeBotStagingDay(r.Context(), s.deps.MergeBot, viewer, repo, day)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time) (mergeBotStagingsV2, error) {
+	stagings, err := reads.DayStagings(ctx, repo, day)
+	if err != nil {
+		return mergeBotStagingsV2{}, err
+	}
+	left, err := reads.DayStagingLeft(ctx, repo, day)
+	if err != nil {
+		return mergeBotStagingsV2{}, err
+	}
+	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
+	for _, l := range left {
+		byStaging[l.Staging] = append(byStaging[l.Staging], l)
+	}
+	answer := mergeBotStagingsV2{Stagings: make([]mergeBotStagingV2, len(stagings))}
+	for i, staging := range stagings {
+		row := mergeBotStagingV2{
+			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
+			BaseSHA: staging.BaseSHA, SHA: staging.SHA, Tree: staging.Tree,
+			StartedAt: staging.StartedAt.UTC(), EndedAt: mergeBotTime(staging.EndedAt), Verdict: string(staging.Verdict),
+			Members: make([]mergeBotMemberV2, len(staging.Members)),
+			Pushes:  make([]mergeBotStagingPushV2, len(staging.Pushes)),
+			Cancels: make([]mergeBotStagingCancelV2, 0, len(staging.Cancels)),
+			Retried: staging.Retried,
+			Left:    make([]mergeBotStagingLeftV2, 0, len(byStaging[staging.ID])),
+		}
+		if row.Retried == nil {
+			row.Retried = []string{}
+		}
+		for j, member := range staging.Members {
+			row.Members[j] = mergeBotMemberV2Of(member, viewer)
+		}
+		for j, push := range staging.Pushes {
+			p := mergeBotStagingPushV2{N: push.N, Ref: push.Ref, Reason: push.Reason, IntendedAt: push.IntendedAt.UTC(), SentAt: mergeBotTime(push.SentAt), Run: push.Run, Retry: make([]mergeBotRetryPairV2, len(push.Retry))}
+			if push.Run != 0 {
+				p.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, push.Run)
+			}
+			for k, pair := range push.Retry {
+				p.Retry[k] = mergeBotRetryPairV2{Target: pair.Target, Key: pair.Key}
+			}
+			row.Pushes[j] = p
+		}
+		for work, count := range staging.Cancels {
+			row.Cancels = append(row.Cancels, mergeBotStagingCancelV2{Work: work, Count: count})
+		}
+		slices.SortFunc(row.Cancels, func(a, b mergeBotStagingCancelV2) int {
+			return cmp.Compare(a.Work, b.Work)
+		})
+		for _, l := range byStaging[staging.ID] {
+			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
+			// A missing member/rank is no authority to reveal an issue's test or comment.
+			visible := l.IssueKey == ""
+			for _, member := range staging.Members {
+				if member.Number == l.Number && member.Head == l.Head && member.Rank.IssueKey == l.IssueKey {
+					visible = mergeBotSees(viewer, member.Rank)
+					break
+				}
+			}
+			if visible {
+				entry.Test = l.Test
+				if l.IssueKey != "" && l.CommentID != "" {
+					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
+				}
+			}
+			row.Left = append(row.Left, entry)
+		}
+		answer.Stagings[i] = row
+	}
+	return answer, nil
+}
+
+func mergeBotTime(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	utc := at.UTC()
+	return &utc
+}
+
+func mergeBotID(id uuid.UUID) *string {
+	if id == uuid.Nil {
+		return nil
+	}
+	value := id.String()
+	return &value
+}

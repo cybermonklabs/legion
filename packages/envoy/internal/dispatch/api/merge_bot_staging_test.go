@@ -1,0 +1,227 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func stagingDayRow(t *testing.T, db *store.Store, repo string, at time.Time, members []mergebot.Member) uuid.UUID {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	body, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, db, "staging day row", `insert into merge_bot_stagings
+ (repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,verdict,retried)
+ values ($1,$2,$3,'base',$4,'staging-sha','tree','[]',$5::timestamptz,$5::timestamptz + interval '1 hour','leaves','["//pkg:retry"]')`, repo, id, uuid.Must(uuid.NewV7()), body, at)
+	return id
+}
+
+func botDayJSON(t *testing.T, handler http.Handler, route, login, query string) map[string]any {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+query, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s = %d %s; want 200", route, login, response.Code, response.Body.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice", "bob")
+	createTestProject(t, handler, "PRIV")
+	seedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
+	id := stagingDayRow(t, db, "acme/widgets", day, members)
+	seedExec(t, db, "left member", `insert into merge_bot_staging_left values ('acme/widgets',$1,7,'head-seven','PRIV-7','own_failure',41,'//private:test')`, id)
+	seedExec(t, db, "told member", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	for _, login := range []string{"alice", "bob"} {
+		report := botDayJSON(t, handler, "staging", login, "repo=Acme/Widgets&day=2026-12-07")
+		staging := report["stagings"].([]any)[0].(map[string]any)
+		rank := staging["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
+		left := staging["left"].([]any)[0].(map[string]any)
+		if left["told"] != true || left["reason"] != "own_failure" || left["run"] != float64(41) {
+			t.Fatalf("departure lost: %+v", left)
+		}
+		if login == "alice" {
+			if rank["issue_key"] != "PRIV-7" || left["test"] != "//private:test" || left["comment"] != "dispatch://PRIV-7/comment/comment-seven" {
+				t.Fatalf("visible project redacted: rank=%+v left=%+v", rank, left)
+			}
+		} else if rank["issue_key"] != "" || rank["project"] != "" || rank["board_rank"] != "" || left["test"] != "" || left["comment"] != "" {
+			t.Fatalf("unseen project leaked: rank=%+v left=%+v", rank, left)
+		}
+	}
+}
+
+func TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	rows, ok := report["stagings"].([]any)
+	if !ok || len(rows) != 0 {
+		t.Fatalf("empty staging day = %#v; want []", report)
+	}
+}
+
+func TestMergeBotStagingRouteShowsAnIntendedPushNotYetSent(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, nil)
+	ref := "automation/merge-bot/" + id.String() + "/1"
+	seedExec(t, db, "intended push", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,intended_at) values ('acme/widgets',$1,1,$2,'first',$3)`, id, ref, day.Add(time.Minute))
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	staging := report["stagings"].([]any)[0].(map[string]any)
+	push := staging["pushes"].([]any)[0].(map[string]any)
+	if push["n"] != float64(1) || push["ref"] != ref || push["reason"] != "first" || push["sent_at"] != nil || push["run"] != float64(0) || push["run_url"] != "" || push["intended_at"] != "2026-12-07T00:01:00Z" {
+		t.Fatalf("intended push = %+v; want unsent intent without a run", push)
+	}
+	for _, key := range []string{"members", "cancels", "left"} {
+		if _, ok := staging[key].([]any); !ok {
+			t.Errorf("%s is not an array: %#v", key, staging[key])
+		}
+	}
+}
+
+func TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	first, later := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for _, row := range []struct {
+		id   uuid.UUID
+		repo string
+		at   time.Time
+	}{
+		{later, "acme/widgets", day.Add(time.Hour)}, {first, "acme/widgets", day},
+		{uuid.Must(uuid.NewV7()), "acme/widgets", day.Add(-time.Microsecond)},
+		{uuid.Must(uuid.NewV7()), "acme/widgets", day.Add(24 * time.Hour)},
+		{uuid.Must(uuid.NewV7()), "acme/other", day.Add(time.Hour)},
+	} {
+		seedExec(t, db, "tree check", `insert into merge_bot_tree_checks
+   (repo,id,kind,head_sha,head_ref,base_sha,members,verdict,state,check_run,ci_run,ci_sends,intended_at,sending_at)
+   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"Number":7,"Head":"head-seven","Position":1}]','runs_ci','ci_running',501,601,2,$3,$3)`, row.repo, row.id, row.at)
+	}
+	report := botDayJSON(t, handler, "tree-checks", "alice", "repo=ACME/Widgets&day=2026-12-07")
+	rows := report["tree_checks"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("day rows = %+v; want exactly 2", rows)
+	}
+	for i, id := range []uuid.UUID{first, later} {
+		row := rows[i].(map[string]any)
+		if row["id"] != id.String() || row["head_sha"] != id.String() || row["state"] != "ci_running" || row["check_run"] != float64(501) || row["ci_run"] != float64(601) || row["ci_sends"] != float64(2) {
+			t.Fatalf("row %d = %+v", i, row)
+		}
+		body, _ := json.Marshal(row)
+		if strings.Contains(string(body), "IssueKey") || !strings.Contains(string(body), `"number":7`) {
+			t.Fatalf("bad member encoding: %s", body)
+		}
+	}
+	empty := botDayJSON(t, handler, "tree-checks", "alice", "repo=acme/widgets&day=2026-12-09")
+	if rows, ok := empty["tree_checks"].([]any); !ok || len(rows) != 0 {
+		t.Fatalf("empty tree checks = %+v", empty)
+	}
+}
+
+func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
+		groups := []mergeBotGroupV2{{Mode: mode, Members: []mergeBotMemberV2{{Number: 7}}}}
+		failures := shadowFailures("acme/widgets", shadowDay, shadowAt(23, 59), shadowAt(30, 0), groups, nil, nil)
+		got := slices.ContainsFunc(failures, func(f mergeBotShadowFailureV2) bool { return f.Kind == "stage_day" })
+		if got != (mode != mergebot.ModePrint) {
+			t.Errorf("mode %s: stage_day=%t, failures=%+v", mode, got, failures)
+		}
+	}
+}
+
+func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{noMergeBot: true})
+	for _, route := range []string{"staging", "tree-checks"} {
+		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
+	}
+	handler, _ = newTestHandlerWithStore(t)
+	for _, route := range []string{"staging", "tree-checks"} {
+		for _, bad := range []struct {
+			query, login, code string
+			status             int
+		}{
+			{"repo=acme/widgets&day=no-date", "", "NO_IDENTITY", 401},
+			{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
+			{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
+		} {
+			assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
+		}
+	}
+}
+
+func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	later := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	first := stagingDayRow(t, db, "acme/widgets", day, members)
+	stagingDayRow(t, db, "acme/widgets", day.Add(-time.Microsecond), members)
+	stagingDayRow(t, db, "acme/widgets", day.Add(24*time.Hour), members)
+	stagingDayRow(t, db, "acme/other", day, members)
+	group, half := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	seedExec(t, db, "split staging", `update merge_bot_stagings set group_id=$2,half_of=$3 where id=$1`, first, group, half)
+	ref := "automation/merge-bot/" + first.String()
+	seedExec(t, db, "retry push", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,retry,intended_at) values
+		('acme/widgets',$1,2,$2,'retry','[{"Target":"//pkg:retry","Key":"input-key","Members":[9]}]',$3)`, first, ref+"/2", day.Add(2*time.Minute))
+	seedExec(t, db, "sent push", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,intended_at,sent_at,run) values
+		('acme/widgets',$1,1,$2,'first',$3,$3,41)`, first, ref+"/1", day.Add(time.Minute))
+	seedExec(t, db, "cancels", `insert into merge_bot_staging_cancels (repo,staging,n,run,work) values
+		('acme/widgets',$1,1,41,'z-work'),('acme/widgets',$1,2,42,'z-work'),('acme/widgets',$1,1,41,'a-work')`, first)
+	seedExec(t, db, "departure with no issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,9,'head-nine','','conflict',0,'file.go')`, first)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("staging day = %d %s", response.Code, response.Body.String())
+	}
+	var report mergeBotStagingsV2
+	if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Stagings) != 2 || report.Stagings[0].ID != first.String() || report.Stagings[1].ID != later.String() {
+		t.Fatalf("day bounds/order/repository = %+v", report.Stagings)
+	}
+	row := report.Stagings[0]
+	if row.GroupID != group.String() || row.HalfOf == nil || *row.HalfOf != half.String() ||
+		row.BaseSHA != "base" || row.SHA != "staging-sha" || row.Tree != "tree" ||
+		!row.StartedAt.Equal(day) || row.EndedAt == nil || !row.EndedAt.Equal(day.Add(time.Hour)) || row.Verdict != "leaves" ||
+		len(row.Members) != 1 || row.Members[0].Number != 9 || row.Members[0].Head != "head-nine" ||
+		!slices.Equal(row.Retried, []string{"//pkg:retry"}) {
+		t.Fatalf("staging fields lost: %+v", row)
+	}
+	if len(row.Pushes) != 2 || row.Pushes[0].N != 1 || row.Pushes[0].SentAt == nil ||
+		row.Pushes[0].Run != 41 || row.Pushes[0].RunURL != "https://github.com/acme/widgets/actions/runs/41" ||
+		row.Pushes[1].N != 2 || row.Pushes[1].SentAt != nil ||
+		!slices.Equal(row.Pushes[1].Retry, []mergeBotRetryPairV2{{Target: "//pkg:retry", Key: "input-key"}}) {
+		t.Fatalf("push states lost: %+v", row.Pushes)
+	}
+	if !slices.Equal(row.Cancels, []mergeBotStagingCancelV2{{Work: "a-work", Count: 1}, {Work: "z-work", Count: 2}}) ||
+		!slices.Equal(row.Left, []mergeBotStagingLeftV2{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
+		t.Fatalf("cancel/departure states lost: cancels=%+v left=%+v", row.Cancels, row.Left)
+	}
+}

@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_sha": {
+      "type": "string"
+    },
+    "check_run": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ci_run": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ci_sends": {
+      "type": "integer"
+    },
+    "conclusion": {
+      "type": "string"
+    },
+    "head_ref": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "intended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "head",
+        "merge_group"
+      ],
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotQueueEntryV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sending_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "staging": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "head_sha",
+    "head_ref",
+    "base_sha",
+    "members",
+    "verdict",
+    "staging",
+    "state",
+    "check_run",
+    "ci_run",
+    "ci_sends",
+    "conclusion",
+    "intended_at",
+    "sending_at"
+  ],
+  "type": "object"
+}
