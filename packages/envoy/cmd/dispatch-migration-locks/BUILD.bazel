@@ -1,0 +1,90 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "dispatch-migration-locks_lib",
+    srcs = [
+        "catalog.go",
+        "change.go",
+        "check.go",
+        "database.go",
+        "list.go",
+        "main.go",
+        "observe.go",
+        "report.go",
+        "scenario.go",
+        "selection.go",
+    ],
+    embedsrcs = ["every_page_tables.json"],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-migration-locks",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+    ],
+)
+
+go_binary(
+    name = "dispatch-migration-locks",
+    embed = [":dispatch-migration-locks_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-migration-locks_test",
+    srcs = [
+        "base_test.go",
+        "change_test.go",
+        "command_privacy_test.go",
+        "controls_test.go",
+        "drop_audit_test.go",
+        "fixture_test.go",
+        "format_alternatives_test.go",
+        "hold_test.go",
+        "holders_test.go",
+        "partial_names_test.go",
+        "probe_rollback_test.go",
+        "probe_test.go",
+        "report_test.go",
+        "retry_test.go",
+        "scenario_test.go",
+        "selector_test.go",
+        "sequence_retry_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/scripts:build-dispatch-build.sh",  # keep
+    ],
+    embed = [":dispatch-migration-locks_lib"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# This rule supplies local source and embedded files for the test's host Go build.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        ":dispatch-migration-locks",
+    ],
+)
