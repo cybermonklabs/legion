@@ -389,7 +389,7 @@ For a different plugin build, use `--plugins-from REV`; the default full head ch
 [`live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts) installs the already packed `<dirname(rig.manifest)>/codex-market` with native marketplace/plugin commands.
 It passes only the private config file path `<rig.cc.home>/config/envoy.json` as `ENVOY_CONFIG_FILE`, without reading or reporting its credentials.
 Each installation has its own `HOME`, `CODEX_HOME` and sibling process `TMPDIR` beneath the caller's scratch volume.
-Native `hooks/list` must return all five plugin hooks, and native `config/batchWrite` trusts each hook's `currentHash`; no hook-trust bypass is used.
+Native `hooks/list` must return as many codex-envoy hooks as the installed plugin's own `hooks/hooks.json` declares command hooks, and native `config/batchWrite` trusts each hook's `currentHash`; no hook-trust bypass is used.
 The first native prompt must produce the real SessionStart record and exactly one listener and Dispatch registration before the browser opens that native thread id.
 
 [`live-conversation-native-sender.ts`](../lib/live-conversation-native-sender.ts) drives these cases:

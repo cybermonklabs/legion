@@ -573,6 +573,27 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     );
     const marketName = text(marketplace.name);
     if (!marketName) throw new Error("The stack's native marketplace has no name");
+    // The count of hooks Codex must list comes from the hooks file of the plugin the stack packed,
+    // so it holds whichever build that is: the head's, or an older `--plugins-from` revision's.
+    // Codex lists each command hook of each event as one hook.
+    const listing = blocks(marketplace.plugins).find((plugin) => plugin.name === "codex-envoy");
+    const pluginPath = text(fields(listing?.source).path);
+    if (!pluginPath) throw new Error("The stack's native marketplace names no codex-envoy path");
+    const hooksFile = resolve(market, pluginPath, "hooks/hooks.json");
+    let pluginHooks: Fields;
+    try {
+      pluginHooks = fields(fields(JSON.parse(await readFile(hooksFile, "utf8"))).hooks);
+    } catch (error) {
+      throw new Error(
+        `Cannot read the installed codex-envoy plugin's hooks in ${hooksFile}: ${error}`
+      );
+    }
+    const expectedHooks = Object.values(pluginHooks)
+      .flatMap((entries) => blocks(entries))
+      .flatMap((entry) => blocks(entry.hooks))
+      .filter((hook) => hook.type === "command").length;
+    if (expectedHooks === 0)
+      throw new Error(`The installed codex-envoy plugin declares no command hook in ${hooksFile}`);
     await command(["plugin", "marketplace", "add", market], "native-marketplace");
     await command(["plugin", "add", `codex-envoy@${marketName}`], "native-plugin");
     const pluginData = join(codexHome, "plugins/data", `codex-envoy-${marketName}`);
@@ -613,8 +634,11 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         .flatMap((entry) => blocks(entry.hooks))
         .filter((hook) => text(hook.pluginId).includes("codex-envoy"));
     const declared = await hooks();
-    if (declared.length !== 5 || declared.some((hook) => !hook.key || !hook.currentHash)) {
-      throw new Error("Native Codex did not list all five installed codex-envoy hooks");
+    const keyed = declared.filter((hook) => hook.key && hook.currentHash).length;
+    if (declared.length !== expectedHooks || keyed !== expectedHooks) {
+      throw new Error(
+        `Native Codex listed ${declared.length} codex-envoy hooks, ${keyed} with a key and a currentHash, of the ${expectedHooks} the installed plugin declares`
+      );
     }
     await call("config/batchWrite", {
       edits: declared.map((hook) => ({
@@ -624,8 +648,11 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       })),
     });
     const trusted = await hooks();
-    if (trusted.length !== 5 || trusted.some((hook) => hook.trustStatus !== "trusted")) {
-      throw new Error("Native Codex did not trust all five installed plugin hooks");
+    const trustedCount = trusted.filter((hook) => hook.trustStatus === "trusted").length;
+    if (trusted.length !== expectedHooks || trustedCount !== expectedHooks) {
+      throw new Error(
+        `Native Codex listed ${trusted.length} codex-envoy hooks after the trust write, ${trustedCount} trusted, of the ${expectedHooks} the installed plugin declares`
+      );
     }
     const receipt = {
       binary,
@@ -633,6 +660,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       sha256,
       marketplace: market,
       pluginData,
+      expectedHooks,
       hooks: trusted,
       noRealtimeModel: true,
     };
