@@ -25,6 +25,7 @@ import (
 // answers accepted-answer; the fenced read is answered uncached (uncachedLocked), at the current
 // time, and is not found. Neither replaces cached-higher or lowers its fence.
 func TestARefreshDuringAStaleEpisodeKeepsAcceptedAndFencedAnswersDistinct(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	start := time.Now()
 	registryNow, watcherNow := clocktest.New(start), clocktest.New(start)
