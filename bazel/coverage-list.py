@@ -882,7 +882,7 @@ def load_units(checkout):
         raise Failed(str(error)) from error
     units = {}
     for job, unit, patterns, pattern_set, configuration in found:
-        # Tagged sets select binaries; untagged build sets still own compile-only tests.
+        # Native tagged sets select binaries; held_by_units credits only test configurations.
         if pattern_set.get("target_tag"):
             continue
         units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration))
