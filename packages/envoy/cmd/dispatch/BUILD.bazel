@@ -303,6 +303,7 @@ go_test(
         "stream_replicas_test.go",
         "subcommand_schema_test.go",
         "supertag_nodes_test.go",
+        "transaction_observer_e2e_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
         "twobuild_documents_test.go",

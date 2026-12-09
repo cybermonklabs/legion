@@ -1,0 +1,205 @@
+# dispatch-transaction-observer.sh
+
+- `dispatch-transaction-observer.sh`
+
+  Dispatch's transaction log (R3) in a real `envoy-dispatch`, on real PostgreSQL connections as a login that is no superuser, read by the actual reader, `envoy-dispatch long-transactions`, over the process's own stderr log, live Cloud Logging exports and the full captured Cloud Logging fixture
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [DISPATCH_BIN=<envoy-dispatch>] [TRANSACTION_OBSERVER_EVIDENCE_DIR=<directory>] \
+  bash scripts/e2e/dispatch-transaction-observer.sh
+# → "dispatch transaction observer e2e: PASS in <n>s: <n> subtests passed", exit 0
+```
+
+Runs on any Linux host with `go` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), with no Docker.
+CI runs it on a GitHub-hosted runner: `gh workflow run e2e.yaml --ref <branch> -f script=dispatch-transaction-observer`, the `e2e` label on a pull request, or the nightly.
+It builds `./cmd/dispatch` and runs `TestTransactionObserverLive` of `packages/envoy/cmd/dispatch/transaction_observer_e2e_test.go` (build tag `e2e`), each of whose subtests is one case or one negative control and is named after it.
+
+Each item below names an input and its default, then what it means.
+
+- `LEGION_TEST_PG_DSN` — required
+
+  a PostgreSQL server on `127.0.0.1`, `localhost` or `::1`, named as a login that may create a login and a database, with pgvector available.
+  The test makes a login of its own (`txobs_<hex>`, no superuser and no member of `pg_read_all_stats`), an empty database that login owns with the `vector` and `btree_gin` extensions, and starts the process as that login, which migrates the database at boot.
+  It drops both when it ends.
+  The server must allow production's pool sizes for each process.
+  CI sets `max_connections=1030`.
+  Fixtures run concurrently, and the test refuses a scaled connection budget.
+
+- `DISPATCH_BIN` — unset
+
+  the `envoy-dispatch` that serves and that reads the log; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+
+- `TRANSACTION_OBSERVER_EVIDENCE_DIR` — unset
+
+  the directory that keeps the evidence: the process's log (`dispatch.log`), its Cloud Logging export (`dispatch.export.json`), the log as it stood 6.2 s into the 7 s case, each log a negative control feeds the reader, every answer of the reader (`reader-<n>-<label>.json`), `classifications.json` and go test's output (`go-test.log`).
+  Unset, it is the work directory's `evidence`
+
+## How it drives the process
+
+The process is started by `startDispatchProcessWith`, with nothing of the caller's environment or home and with `DISPATCH_TEST_HOOKS=1`.
+Every fixture is a call of the test hook `POST /api/v1/transactions/_test/fixture` as the test's signed-in person, `{way, hold_ms, fail, keep_ms}`, which `store.(*Pool).RunTransactionFixture` serves on the process's own connections.
+Each way is a function of `internal/dispatch/store/transaction_fixture.go` that every record's path names first, and each fixture that can reads its transaction's identity (backend pid, backend start, virtual transaction id) from inside the transaction and answers it, so the test holds every record to the identity the database gave it, never to `xact_start` or a client's span.
+A fixture held 4 s or more lifts the whole-transaction deadline for its own transaction alone, with `store.liftTransactionDeadline`.
+The explicit fixtures start their hold after `BEGIN` and the identity read.
+COPY sends its row immediately, and that row's trigger lifts the deadline when needed and waits on the server.
+The client does not wait before submitting the row.
+No pool, session or other transaction loses the deadline, and `TestATransactionFixtureLiftsOnlyItsOwnTransactionsDeadline` in package store proves it.
+The registry's fixture takes the registry's existing connection through `processes.(*Registration).AcquireForTestHook`, which only a process with test hooks hands the API, and the lease fixture takes a connection of the existing lease pool with no reservation of its own.
+Before judging any window, the harness checks every authenticated fixture's result, including the exempt migration runner: unexpected errors fail, deliberately failing implicit work must return its expected final error, identity counts and backend/vxid identities must match, and each request must last at least its controlled hold.
+Live exports use only the four genuinely captured transport entries plus the process's lines.
+The hand-added `r3-test-*` records, including an intentionally unended transaction, remain in the separate full fixture for exact-span checks and never enter a live export.
+
+The windows run one after another, each judged with the actual reader as the process's local log and as the export, which must read the same records and verdict:
+
+- idle, from the first acknowledgement after the process is healthy to the third
+
+- every way of the inventory and the migration runner's, held 4.9 s and committed
+
+- every way and every other source of connections (leases, outbox, compaction, text trees, horizon, health probe, registry), held 5.1 s and committed;
+  at 3 s the test reads the process's backends from `pg_stat_activity`, and after it waits for the registry's heartbeat to stamp the row again and for `/healthz`
+
+- every way held 5.1 s and failed
+
+- every way held 7 s, with the process's log read 6.2 s in
+
+- every way held 16.2 s
+
+- an unread response of 0.2 s left unread 5.7 s, two transactions in one simple-protocol message (5.3 s and 7.5 s), a batch that commits and goes on (5.2 s each), a pooled connection given back with its transaction open and a connection of `Dedicated` closed with its transaction open (5.3 s each), side by side
+
+- an unread response whose transaction ends at 4.8 s, left unread 6.5 s
+
+- a 1.5 s probe and a 9 s idle transaction on the transaction observer's own connection
+
+- a 5.3 s transaction beside the observer's connection held 5.8 s, then a 7 s transaction beside it held 7.5 s
+
+After an acknowledgement follows the last window, the test kills the process with SIGKILL.
+
+## The cases
+
+Each item below names a subtest, then what it requires.
+
+- `the process runs as a login with no statistics grant`
+
+  the login is neither a superuser nor a member of `pg_read_all_stats`, and the process's backends log in as it, so every long-transaction record below is the observer reading its own login's backends
+
+- `the hook refuses a caller with no credential and a way it does not know`
+
+  401 or 403 with no credential, and 400 for an unknown way
+
+- `the observer's connection is counted in the process's connection budget`
+
+  with every fixture of the 5.1 s window open, the process holds one `dispatch-transaction-observer` connection, at most one health probe's, and no more than `store.ConnectionsPerTestProcess` in all
+
+- `an idle process has full coverage, no record and makes no read`
+
+  the reader passes the idle window with no record of the transaction log, and each acknowledgement that covers the window alone counts no read of Postgres's view, no failure and nothing incomplete, so the observer's own reads never ask for more
+
+- `4.9 s commit logs nothing on every way, and the window passes`
+
+  no way writes a record, and the reader passes the window: a known short transaction is no long transaction and no coverage record
+
+- `5.1 s commit logs its line and its end on every way and every source`
+
+  each way and each source, the registry's among them, writes exactly an open line at 5 s or past and an end line of 5.1 to 6.1 s, `end=commit` (`rollback` at a cut) and `seen=ready`, under the identity the fixture read, on its own `application_name`;
+  the migration runner's writes nothing, and no other record is in the window
+
+- `the registry's heartbeat and the health probe resume after their fixtures`
+
+  the registry's row is stamped live after the fixture, within `processes.LiveWindow`, and `/healthz` answers 200
+
+- `5.1 s rollback logs its line and its end=rollback on every way`
+
+- `6.2 s into a 7 s transaction its line is in the log before it ends`
+
+  the log as it stood 6.2 s in reads one open line of each way and no end, and the reader holds each as a long transaction with no end record;
+  the whole log then reads its open line and its end of 7 to 8 s
+
+- `16.2 s logs a line each 5 s under one id, and the middle span holds the 10 s line alone`
+
+  three open lines within a second past 5, 10 and 15 s and an end line, under one identity;
+  the span from 9 s after the last send to 14.5 s after the first, which starts after each transaction's first line and ends before its end, reads its 10 s line alone
+
+- `unread response, one message, commit and go on, and closed connections`
+
+  the unread response of 0.2 s writes nothing;
+  of the two transactions of one message, the first, dated only by the message's `xact_start`, is an unresolved coverage record under its own identity whose bounds straddle 5 s, and the second is long under another, ended by its `COMMIT`;
+  the batch's first transaction ends `unknown`, `seen=observed`, and its second `commit`, `seen=ready`, each under its own identity;
+  each closed connection's transaction ends `closed=true end=rollback` at 5.3 to 6.3 s
+
+- `an end that straddles 5 s is incomplete coverage, never long and never a pass`
+
+  the response unread past its transaction's end at 4.8 s is one unresolved coverage record, its length's bounds on both sides of 5 s, naming the transaction the fixture read, with no long transaction, and the window does not pass
+
+- `the observer's reads are bounded at the server and it never reads its own backend`
+
+  the probe held past the observer's `statement_timeout` is ended by the server (SQLSTATE 57014);
+  the 9 s idle transaction on the observer's own connection is one `own read` coverage record on that connection, and each acknowledgement written wholly inside it counts no read.
+  Only its transaction deadline is lifted: the observer's normal `statement_timeout` stays in force, also checked by `TestTheObserverFixtureKeepsStatementBoundsWhileHoldingATransaction` in package store
+
+- `a late observation and a failed one are coverage records, never a pass`
+
+  the transaction the held observer reads late is one unresolved record from 0 to about 5.3 s naming no transaction;
+  the one it cannot read is a `failed` record with its error, then an unresolved record of about 7 s;
+  neither window passes or holds a long transaction
+
+- `a killed process is an interrupted gap`
+
+  the span of the kill reads an `interrupted` gap of the process, and the log holds no stop record
+
+- `the reader reads the captured Cloud Logging fixture's exact spans`
+
+  over every span of `internal/dispatch/longtx/testdata/cloud-logging-export.json.spans.json`, the reader of the full captured export answers exactly the records written for it and, for a judged span, its verdict.
+  The export's first four entries were captured with the `gcloud logging read` command `internal/dispatch/longtx/testdata/README.md` names
+
+`classifications.json` records a separate entry for each transaction identity, from the actual reader verdict, beside the class that window's check expects.
+The two transactions of one message remain separate `coverage` and `long` entries; the actually short 4.8 s edge keeps its `coverage` class and fixture hold.
+The migration runner is `exempt`, never `short`.
+Short implicit fixtures that return no identity are explicitly unnamed, rather than assigned a fabricated id.
+Every entry keeps its identity source, fixture hold, reader transaction and records, and a class different from the expected one fails the test.
+
+## Negative controls
+
+Each control changes one input taken from the running, authenticated transactions of the windows above, never from a process that failed to start, and its subtest fails unless the check it names fails on that input.
+The reader's controls change the captured log, not the code.
+
+- `control: logging removed from one opening path fails the long case`
+
+  the watched `pool-begin` fixture must first pass the positive 5.1 s assertion; removing its path's records from the captured input must then fail the same assertion
+
+- `control: suppressing the pre-end and repeated records fails the 6 s and middle cases`
+
+  the 6.2 s log with its open lines removed fails each way's pre-end check, and the whole log with the open lines of the middle span removed fails each way's middle check
+
+- `control: a short transaction logged as long fails the 4.9 s case`
+
+  a long-transaction record added for each 4.9 s fixture fails the window's pass and each way's check
+
+- `control: removed coverage records fail the idle window`
+
+- `control: a dropped failure, late or straddling record still fails the reader`
+
+  with every coverage record removed, the failed, late and straddling windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held
+
+- `control: merging the two transactions' identities fails their cases`
+
+  the one-message and the commit-and-go-on transactions written under one identity fail their checks
+
+- `control: a long transaction with no end record stays open in every later span`
+
+  with the 7 s transactions' end records removed, the span after their ends reads each as a long transaction with no end record and does not pass, where the whole log reads none of them there
+
+- `control: a reader of the local log alone fails the Cloud Logging spans`
+
+  the captured export's spans read from the local log alone miss every record written for them
+
+- `control: fixture checks reject early errors and missing work`
+
+  copies of completed authenticated fixture results with an opening error, missing identity, early return or wrong deliberate error must fail the fixture-completion guard
+
+The inventory's own negative control at `main` `8684184e` (`TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound`) is not run here.
+
+## What it does not prove
+
+It runs on a server without TLS: `TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing` in package store proves the watch under TLS with SCRAM channel binding, given `DISPATCH_TEST_TLS_DATABASE_URL`.
+It proves the bound of production's load in no way: `c-short-transactions-production` reads production's log for that.

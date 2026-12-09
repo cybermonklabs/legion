@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `scripts/e2e/dispatch-transaction-observer.sh` proves the transaction log on a real
+  `envoy-dispatch` that runs as a login that is no superuser: a controlled transaction on every
+  way and every source of connections the transaction inventory names, through the new test hook
+  `POST /api/v1/transactions/_test/fixture` (mounted only with `DISPATCH_TEST_HOOKS=1`), is judged
+  by `envoy-dispatch long-transactions` over the process's own log and live Cloud Logging exports,
+  with separate exact-span checks of the full captured Cloud Logging fixture and a negative
+  control for each check. Every fixture must complete its controlled work before its log is
+  judged. Classifications are checked and recorded per transaction identity, with the migration
+  runner marked exempt and unresolved short-edge evidence kept as coverage, never short.
+  A fixture held 4 s or more lifts only its own transaction deadline; observer statement deadlines
+  remain unchanged, including during the idle transaction that checks own-read coverage.
+time: 2026-12-09T05:41:11Z
+custom:
+    Issue: LINUX-2878

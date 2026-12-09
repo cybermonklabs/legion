@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "type": "string"
+    },
+    "probe_code": {
+      "type": "string"
+    },
+    "transactions": {
+      "items": {
+        "$ref": "#/components/schemas/TransactionFixtureTransaction"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "transactions",
+    "probe_code",
+    "error"
+  ],
+  "type": "object"
+}

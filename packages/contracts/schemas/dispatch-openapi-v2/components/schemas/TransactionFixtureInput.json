@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "fail": {
+      "type": "boolean"
+    },
+    "hold_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "keep_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "way": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "way",
+    "hold_ms"
+  ],
+  "type": "object"
+}

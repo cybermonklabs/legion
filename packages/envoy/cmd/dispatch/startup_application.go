@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,6 +49,15 @@ func (startup *startupState) buildAppContext() bool {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	if boot.TestHooksEnabled {
+		built.TestRegistryConnection = func(ctx context.Context) (*pgxpool.Conn, error) {
+			registration := startup.registered.Load()
+			if registration == nil {
+				return nil, errors.New("the test process has not registered yet")
+			}
+			return registration.AcquireForTestHook(ctx)
+		}
+	}
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

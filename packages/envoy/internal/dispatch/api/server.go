@@ -206,6 +206,9 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRegistryConnection takes the existing registry connection for the transaction fixture.
+	// It is populated and read only with TestHooksEnabled.
+	TestRegistryConnection TestRegistryConnection
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -459,6 +462,8 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestRegistryConnection is the transaction fixture's registry connection; see Deps.
+	TestRegistryConnection TestRegistryConnection
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -610,6 +615,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
+	}
+	if input.TestHooksEnabled {
+		deps.TestRegistryConnection = input.TestRegistryConnection
 	}
 	return deps, nil
 }

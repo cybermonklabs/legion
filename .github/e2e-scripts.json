@@ -121,6 +121,17 @@
       "jj": false
     },
     {
+      "script": "dispatch-transaction-observer.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "TRANSACTION_OBSERVER_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "LEGION_TEST_PG_DSN is required and must name a loopback host as a login that may create a login and a database; the job's PostgreSQL service carries pgvector and max_connections=1030, which production's pool sizes need. Its prerequisite loop takes go and python3, it builds envoy-dispatch and runs one e2e-tagged Go test, and it starts no container",
+      "jj": false
+    },
+    {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["postgresql-client"],

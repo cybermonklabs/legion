@@ -7689,6 +7689,10 @@ envoy-dispatch long-transactions --from 2026-12-06T12:00:00Z --to 2026-12-06T13:
   --process <pod> --process <pod> dispatch-log.json
 ```
 
+`scripts/e2e/dispatch-transaction-observer.sh` proves the log and the reader on a real process: it starts `envoy-dispatch` as a login that is no superuser, opens a controlled transaction on every way and every source of connections the transaction inventory names through the test hook `POST /api/v1/transactions/_test/fixture` (below), and reads the process's stderr log and live exports wrapped in captured Cloud Logging transport entries with `envoy-dispatch long-transactions`.
+Separate exact-span checks read the full captured Cloud Logging fixture, including its deliberately unended transaction, without adding that transaction to live exports.
+A fixture held 4 s or more lifts the whole-transaction deadline for its own transaction alone (`store.liftTransactionDeadline`), the one exemption beside the migration runner's.
+
 ## Reads at a past time
 
 A read route of kind *answers* takes `as_of`, a past time, and answers what existed at that time, the cut, from the records that Dispatch keeps.
@@ -8430,6 +8434,12 @@ Each item below names a path with its method and identity, then its purpose.
   `{method, path, delay_ms}` arms or replaces a delay for that method and exact request path, and `delay_ms: 0` removes it:
   every keyed run of it waits `delay_ms` on its handler's context once its key is claimed, and a context that ends during the wait answers `503 SLOW_WRITE_CUT_OFF` with the handler never run; a bad body is `400`.
   It arms the process the call reached, not every process.
+  Not mounted otherwise.
+
+- `/api/v1/transactions/_test/fixture` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{way, hold_ms, fail, keep_ms}` opens one transaction on the process the call reached, the named way or source of connections of `store.(*Pool).RunTransactionFixture`, holds it `hold_ms`, ends it, and answers `{transactions: [{pid, backend_start, vxid, tx}], probe_code, error}`: the identities it read from inside its transactions, and its own error where it was asked to fail.
+  An unknown way or a hold outside 1 to 30000 ms (under 10000 ms for the registry's connection) is `400`.
   Not mounted otherwise.
 
 - `/api/v1/settings/new-issue/_test` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
