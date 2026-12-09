@@ -3,7 +3,8 @@
 Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
-The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
+Only jobs whose recorded steps start a round-trip probe keep Postgres timing in `pg/`: `roundtrips-<service>.tsv` has one service's measurements, `services.tsv` declares invocation-to-service mappings, and `mode.txt` names the mode.
+The service TSV must exist, but can be empty.
 The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
@@ -39,7 +40,19 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
-`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
+The CPU readers use all nine `envoy-go` jobs in `GO_JOBS`.
+`python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` checks that inventory, then reads only that run's probe jobs.
+A probe job has a recorded step whose name starts with `Time round trips to the idle service`.
+That step must succeed, and its artifact must contain `pg/`, the mode file, and the service TSV.
+Probe jobs can differ from CPU jobs, but must match across runs and comparison arms.
+
+A package's Postgres dependency does not prove that its tests use the job's server.
+For an undeclared `bazel-` invocation, the reader joins its events header and filename to the job log's Bazel leg and BEP `targetConfigured` record.
+Targets tagged `block-network` or `no-test-services` cannot use that server.
+A `service_test` whose events show its own Postgres startup also does not use the job's server.
+Those targets contribute no invocation rows to `roundtrips`, but the job's probe still reports its whole-load measurements.
+Explicit service declarations must not contradict available target evidence.
+The second server, `pg-stat-statements`, requires a declaration and CPU row only when recorded steps or probe declarations identify it.
 The docstring in [`.github/scripts/go_cpu_record.py`](../../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.
 
 The rows hold each binary's arguments, directory, times and exit status, and not its output.

@@ -201,12 +201,25 @@ A failed-jobs rerun also lists copies of jobs that already passed under new ids.
 end match, the smallest id owns the log and artifact. The selected job's id and attempt are
 reported together.
 
-`roundtrips` reads the nine envoy-go jobs. Each Postgres package's CPU row is matched as
-`cpu --by-invocation` matches it: first to a top-level events file by package and start time,
-then to the skip counter's control step if no events match. The row gives its CPU window, package
-wall, CPU seconds, service and whether another package used that service for at least a tenth of
-its window. The service's `pg/` file gives idle and delayed bursts, load percentiles and the hop
-between `localhost` and `container`.
+`roundtrips` checks all nine CPU jobs in GO_JOBS, then reads only the probe jobs of each run.
+A probe job has a recorded step starting IDLE_ROUNDTRIPS_STEP_PREFIX, which must succeed.
+Missing jobs, successful jobs without steps, and runs without probe jobs are refused.
+Each probe job must keep pg/, mode.txt and services.tsv, even when the TSV is empty.
+All runs and arms must have the same probe jobs.
+Each Postgres-dependent CPU row is matched as `cpu --by-invocation` matches it.
+Dependency alone does not mean that a target uses the job's server.
+An undeclared bazel- invocation joins its events header and filename to the job log's leg and
+BEP targetConfigured kind/tags. block-network, no-test-services and service_test events showing
+owned Postgres startup exclude that target from the job-server rows.
+Explicit declarations must not contradict available target evidence.
+Other historical invocations default to postgres. A second probed service needs a declaration
+for each Bazel invocation that uses the job's server.
+Recorded steps, probe files or declarations activate the pg-stat-statements requirement,
+which needs its declared invocation and CPU row, not a particular job name.
+An attributed row gives its CPU window, package wall, CPU seconds, service and whether another
+package used that service for at least a tenth of its window.
+The service's pg/ file gives idle and delayed bursts, load percentiles and the hop between
+localhost and container. Whole-load probe measurements remain even when no row uses the job server.
 A window with no sample uses the last sample before it and the first after it if either is
 within 10 s. The `alone` job is ordinarily not sampled; `--alone-runs` gives its loaded timings
 from the `sample-alone` mode.
@@ -3107,20 +3120,131 @@ class TripJob:
 def declared_services(pg: Path) -> dict[str, str]:
     services = {}
     file = pg / "services.tsv"
-    if file.is_file():
-        for line in file.read_text(encoding="utf-8").splitlines():
-            cols = line.split("\t")
-            if (len(cols) != 2 or not re.fullmatch(r"[\w.#-]+", cols[0])
-                    or not re.fullmatch(r"[\w-]+", cols[1]) or cols[0] in services):
-                raise MissingEvidence("bad or duplicate invocation in pg/services.tsv")
-            services[cols[0]] = cols[1]
+    if not file.is_file():
+        raise MissingEvidence("no pg/services.tsv")
+    for line in file.read_text(encoding="utf-8").splitlines():
+        cols = line.split("\t")
+        if (len(cols) != 2 or not re.fullmatch(r"[\w.#-]+", cols[0])
+                or not re.fullmatch(r"[\w-]+", cols[1]) or cols[0] in services):
+            raise MissingEvidence("bad or duplicate invocation in pg/services.tsv")
+        services[cols[0]] = cols[1]
     return services
 
 
-def verify_netem(job_id: int, services, delay: int) -> None:
-    log, error = read_log(job_id)
-    if error:
-        raise MissingEvidence(error)
+ANSI_CSI = re.compile(r"\x1b\[[0-9;]*m")
+EXECUTING_TESTS_HEADER = re.compile(r"Executing tests from (?:@@?)?(//[^\s:]+:[^\s]+)")
+OWNED_POSTGRES_OUTPUT = re.compile(
+    r"(?:Starting |Assigning port \d+ to )(?:@@?)?//bazel/postgres:server(?:_pg_stat)?(?:\b|[^A-Za-z0-9_])"
+)
+
+
+class TripTargetEvidence:
+    """Resolve job-server reach from this execution's events, log and BEP artifacts."""
+
+    def __init__(self, artifact: Path, entry: dict):
+        self.artifact = artifact
+        self.entry = entry
+        self.configured = {}
+        self.targets = {}
+
+    @functools.cached_property
+    def log(self) -> tuple[str | None, str | None]:
+        return read_log(self.entry["id"])
+
+    def target(self, invocation: str) -> tuple[str, frozenset[str]]:
+        labels, _ = self.events(invocation)
+        if len(labels) != 1:
+            raise MissingEvidence("no unique Executing tests from header")
+        log, error = self.log
+        if error:
+            raise MissingEvidence(error)
+        label, = labels
+        package, name = label[2:].split(":", 1)
+        matches = {
+            f"bazel-bep-{job}-{unit}-{leg}"
+            for line in log_lines(log)
+            if (match := BAZEL_LEG.fullmatch(line))
+            for job, unit, leg, _ in [match.groups()]
+            if invocation == f"bazel-{unit}-{leg}-{package.replace('/', '-')}-{name}"
+        }
+        if len(matches) != 1:
+            raise MissingEvidence("no unique matching bazel-test: log line for the events label and invocation stem")
+        artifact, = matches
+        if artifact not in self.configured:
+            into = self.artifact.parent / f"{artifact}-{self.entry['id']}"
+            code, _, err = gh(["run", "download", str(self.entry["run"]["id"]),
+                              "-R", REPO, "-n", artifact, "-D", str(into)])
+            try:
+                if code != 0:
+                    raise MissingEvidence(f"cannot read {artifact}: {last_line(err)}")
+                bep = into / "bep.json"
+                if not bep.is_file():
+                    raise MissingEvidence(f"{artifact}: no bep.json")
+                targets = defaultdict(set)
+                for event in json_events(bep):
+                    configured_id = event.get("id", {}).get("targetConfigured")
+                    if not isinstance(configured_id, dict) or configured_id.get("aspect"):
+                        continue
+                    target = configured_id.get("label")
+                    configured = event.get("configured", {})
+                    kind, tags = configured.get("targetKind"), configured.get("tag", [])
+                    if not isinstance(target, str):
+                        continue
+                    if not isinstance(kind, str) or not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                        raise MissingEvidence(f"{artifact}: invalid targetConfigured record for {target}")
+                    targets[target.removeprefix("@@").removeprefix("@")].add((kind, frozenset(tags)))
+                self.configured[artifact] = targets
+            finally:
+                shutil.rmtree(into, ignore_errors=True)
+        records = self.configured[artifact].get(label, set())
+        if len(records) != 1:
+            raise MissingEvidence(f"{artifact}: missing or conflicting targetConfigured records for {label}")
+        return next(iter(records))
+
+    def events(self, invocation: str) -> tuple[set[str], bool]:
+        if invocation not in self.targets:
+            labels, owned = set(), False
+            file = self.artifact / f"{invocation}.jsonl"
+            if file.is_file():
+                for event in json_events(file):
+                    output = event.get("Output")
+                    if event.get("Action") != "output" or not isinstance(output, str):
+                        continue
+                    clean = ANSI_CSI.sub("", output)
+                    labels.update(EXECUTING_TESTS_HEADER.findall(clean))
+                    owned |= bool(OWNED_POSTGRES_OUTPUT.search(clean))
+            self.targets[invocation] = labels, owned
+        return self.targets[invocation]
+
+    def service(self, row: InvocationRow, mapping: dict[str, str], probes) -> str | None:
+        declared = mapping.get(row.raw_invocation, mapping.get(row.invocation))
+        if not row.raw_invocation.startswith("bazel-"):
+            return declared if declared is not None else "postgres"
+        where = f"{self.entry['name']}: {row.raw_invocation}"
+        labels, owned = self.events(row.raw_invocation)
+        try:
+            kind, tags = self.target(row.raw_invocation)
+        except (OSError, MissingEvidence) as error:
+            # Historical explicit declarations can lack the events header or BEP.
+            # Owned-server output is still evidence against such a declaration.
+            if declared is None:
+                raise MissingEvidence(f"{where}: {error}") from error
+            kind, tags = "", frozenset()
+        excluded = bool(tags & {"block-network", "no-test-services"}) or (owned and (declared is not None or kind == "service_test rule"))
+        if excluded:
+            if declared is not None:
+                raise MissingEvidence(f"{where}: service declaration contradicts target service ownership or network tags")
+            return None
+        if declared is not None:
+            return declared
+        if kind not in ("go_test rule", "service_test rule"):
+            raise MissingEvidence(f"{where}: unsupported target kind {kind}")
+        if len(probes) > 1:
+            raise MissingEvidence(f"{where}: multiple probed services without a pg/services.tsv declaration")
+        return "postgres"
+
+
+def verify_netem(log: str, services, delay: int) -> None:
     delayed = set()
     for line in log_lines(log):
         match = NETEM_LINE.match(line)
@@ -3147,11 +3271,18 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
     pg = artifact / "pg"
     if not pg.is_dir():
         raise MissingEvidence("no pg/ directory")
-    mode = (pg / "mode.txt").read_text(encoding="utf-8").strip()
+    mode_file = pg / "mode.txt"
+    if not mode_file.is_file():
+        raise MissingEvidence("no pg/mode.txt")
+    mode = mode_file.read_text(encoding="utf-8").strip()
     mapping = declared_services(pg)
-    race = entry["name"] == RACE_IMPOSSIBLE_JOB
+    evidence = TripTargetEvidence(artifact, entry)
+    stat_active = (any(step.get("name", "").startswith("Start a Postgres that preloads")
+                       for step in entry["job"].get("steps", []))
+                   or (pg / "roundtrips-pg-stat-statements.tsv").is_file()
+                   or "pg-stat-statements" in mapping.values())
     stat_invocation = next((inv for inv in PG_STAT_INVOCATIONS if mapping.get(inv) == "pg-stat-statements"), None)
-    if race and stat_invocation is None:
+    if stat_active and stat_invocation is None:
         raise MissingEvidence(f"{' or '.join(PG_STAT_INVOCATIONS)}: no pg-stat-statements declaration in pg/services.tsv")
     services = {"postgres", *mapping.values()}
     services.update(path.stem.removeprefix("roundtrips-") for path in pg.glob("roundtrips-*.tsv"))
@@ -3159,7 +3290,10 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
     alone = entry["name"] == ALONE_JOB
     unsampled = alone and mode != "sample-alone"
     if mode in DELAY_US:
-        verify_netem(entry["id"], probes, DELAY_US[mode])
+        log, error = evidence.log
+        if error:
+            raise MissingEvidence(error)
+        verify_netem(log, probes, DELAY_US[mode])
         if alone:
             for service, probe in probes.items():
                 if not any(kind == "delayed" for kind, _, _ in probe.bursts):
@@ -3181,12 +3315,13 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
             directory = packages.local.get(package)
             if (inv.raw_name, package) not in seen and directory is not None and packages.uses_postgres(directory):
                 raise MissingEvidence(f"{inv.name}:{directory}: no CPU row (UNKNOWN)")
-    if race and (stat_invocation, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
+    if stat_active and (stat_invocation, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
         raise MissingEvidence(f"{stat_invocation}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
     by_service = defaultdict(list)
     for row in binaries:
-        service = mapping.get(row.raw_invocation, mapping.get(row.invocation, "postgres"))
-        by_service[service].append(row)
+        service = evidence.service(row, mapping, probes)
+        if service is not None:
+            by_service[service].append(row)
     cpu_s = sum(row["user_s"] + row["sys_s"] for kind, row in cpu_rows if kind in IN_TOTAL)
     trip = TripJob(mode, {service: probe.bursts for service, probe in probes.items()}, {}, cpu_s)
     for service, binaries_here in by_service.items():
@@ -3251,8 +3386,24 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
         for entry in entries:
             if not entry["id"] or entry["conclusion"] == "skipped":
                 raise MissingEvidence(f"run {entry['run']['id']}: missing {entry['name']} ({entry['conclusion']})")
-        first = None
+            steps = entry["job"].get("steps")
+            if entry["conclusion"] == "success" and not steps:
+                raise MissingEvidence(f"run {entry['run']['id']}: {entry['name']}: no recorded steps")
+        probes = []
         for entry in entries:
+            steps = entry["job"].get("steps") or []
+            probe_steps = [step for step in steps if step.get("name", "").startswith(IDLE_ROUNDTRIPS_STEP_PREFIX)]
+            for step in probe_steps:
+                if step.get("conclusion") != "success" or step.get("status", "completed") != "completed":
+                    raise MissingEvidence(f"run {entry['run']['id']}: {entry['name']}: "
+                                          f"{step['name']}: conclusion {step.get('conclusion')}, status {step.get('status')}")
+            if probe_steps:
+                probes.append(entry)
+        for run in arm_runs:
+            if not any(entry["run"]["id"] == run["id"] for entry in probes):
+                raise MissingEvidence(f"run {run['id']}: no round-trip probe jobs")
+        first = None
+        for entry in probes:
             label = f"run {entry['run']['id']}, {entry['name']} ({entry['id']})"
             try:
                 found = fetch(entry["run"]["id"], entry["id"], scratch,
@@ -3272,7 +3423,7 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
         mode, label = first
         if mode not in PG_ARMS[arm]:
             raise MissingEvidence(f"{label}: mode {mode} not allowed in {arm_flag(arm)}")
-        arms[arm] = entries
+        arms[arm] = probes
     return arms
 
 
@@ -3284,9 +3435,18 @@ def arm_trip_jobs(entries: list[dict]) -> dict[str, list[dict]]:
 
 
 def check_trip_inventory(arms: dict[str, list[dict]]) -> None:
-    """Every comparable job-run must contribute the same set of stable row keys."""
+    """Comparable runs need the same probe jobs and each job's stable row keys."""
     reference = {entry["name"]: entry for entry in arms["runs"]
                  if entry["run"] == arms["runs"][0]["run"]}
+    for arm, entries in arms.items():
+        inventories = defaultdict(set)
+        for entry in entries:
+            inventories[entry["run"]["id"]].add(entry["name"])
+        for run, jobs in inventories.items():
+            missing, extra = sorted(reference.keys() - jobs), sorted(jobs - reference.keys())
+            if missing or extra:
+                raise MissingEvidence(f"{arm_flag(arm)} run {run}: probe job inventory differs: "
+                                      f"missing {', '.join(missing) or '-'}; extra {', '.join(extra) or '-'}")
     for arm, entries in arms.items():
         for entry in entries:
             job, trip = entry["name"], entry["trip"]

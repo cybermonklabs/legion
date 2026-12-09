@@ -16,11 +16,11 @@
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
 # the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
 # this file names; manual.txt lists those tagged manual), and logs each query, so a row can say
-# that no query ran. wrapped.bazel-diff.txt, wrapped.query.txt and wrapped.reached.txt hold
-# bazel/affected.sh's own row: the raw answer it reads, the query it builds of it and the real
-# Bazel's answer, which its stand-ins replay; bazel/testdata/wrapped holds the captured test.log
-# files of a go_test with services that the action's conversion row reads. Each file's header
-# says how it was captured.
+# that no query ran. wrapped.bazel-diff.txt and wrapped.reached.txt hold bazel/affected.sh's own
+# row: the raw answer it reads and the real Bazel's answer, checked against the semantic stand-in
+# over that target universe; bazel/testdata/wrapped holds the captured test.log files of a go_test
+# with services that the action's conversion row reads. Each file's header says how it was
+# captured.
 #
 # No case reaches the network, starts a server or runs Bazel.
 #
@@ -38,12 +38,14 @@ work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# The stand-in Bazel: `query --output=label --query_file=<file>` over the universe below, with
-# the target patterns the units write (//a/..., //a:all, //a:b) and the operators the script
-# builds a query of (+, -, except, tests(...), parentheses, and attr(tags, ...) with the pattern
-# of a manual tag, which it answers from manual.txt beside tests.txt). STUB_FAIL makes every
-# query fail. It logs every call to STUB_LOG, a query's text or any other command's words (which
-# it refuses), so an empty log is a run that called no Bazel at all.
+# The stand-in Bazel: `[<startup flags>...] query [--output=...] (--query_file=<file> | <expr>)`
+# over a target universe (either STUB_KINDS tab-separated `<label>\t<kind>` plus optional
+# STUB_MANUAL, or STUB_TESTS plus manual.txt beside it). Evaluates target patterns (//...,
+# //a/..., //a:all, //a:b) and query operators (`let <var> = <expr> in <expr>`, `set(...)`,
+# `kind("<regex>", <expr>)`, `siblings(<expr>)`, `tests(<expr>)`, `attr(tags, "<manual>", ...)`,
+# `+`, `-`, `except`, parentheses). STUB_FAIL makes every query fail. It logs every query's text
+# to STUB_LOG (and startup flags to STUB_STARTUP_LOG when set), or any other command's words
+# (which it refuses), so an empty log is a run that called no Bazel at all.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env python3
 import os
@@ -53,27 +55,98 @@ from pathlib import Path
 
 args = sys.argv[1:]
 log = Path(os.environ["STUB_LOG"])
+startup = []
+while args and args[0].startswith("-"):
+    startup.append(args.pop(0))
 if not args or args[0] != "query":
     with log.open("a") as handle:
-        handle.write(f"bazel {' '.join(args)}\n")
-    sys.exit(f"stand-in bazel: {args} is no query")
-text = Path(next(a for a in args if a.startswith("--query_file="))[len("--query_file="):]).read_text().strip()
+        handle.write(f"bazel {' '.join([*startup, *args])}\n")
+    sys.exit(f"stand-in bazel: {[*startup, *args]} is no query")
+
+query_args = args[1:]
+query_file = None
+positional = []
+for arg in query_args:
+    if arg.startswith("--query_file="):
+        query_file = Path(arg[len("--query_file="):])
+    elif arg.startswith("-"):
+        continue
+    else:
+        positional.append(arg)
+if query_file is not None:
+    text = query_file.read_text().strip()
+elif len(positional) == 1:
+    text = positional[0].strip()
+else:
+    sys.exit(f"stand-in bazel: query needs --query_file or one expression: {query_args}")
+
 with log.open("a") as handle:
     handle.write(text + "\n")
+if os.environ.get("STUB_STARTUP_LOG"):
+    with Path(os.environ["STUB_STARTUP_LOG"]).open("a") as handle:
+        handle.write(" ".join(startup) + "\n")
 if os.environ.get("STUB_FAIL"):
     sys.stderr.write("ERROR: the stand-in fails every query\n")
     sys.exit(7)
-tests = {l for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines() if l and not l.startswith("#")}
-manual = {l for l in Path(os.environ["STUB_TESTS"]).with_name("manual.txt").read_text().splitlines()
-          if l and not l.startswith("#")}
-universe = tests | {"//packages/daemon/cmd/legion:legion", "//packages/envoy/cmd/dispatch:dispatch"}
+
+kinds = {}
+if os.environ.get("STUB_KINDS"):
+    for line in Path(os.environ["STUB_KINDS"]).read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        label, kind = line.split("\t", 1)
+        kinds[label] = kind
+    tests = {label for label, kind in kinds.items() if re.search(r"_test\b", kind)}
+    universe = set(kinds)
+else:
+    tests = {l for l in Path(os.environ["STUB_TESTS"]).read_text().splitlines() if l and not l.startswith("#")}
+    universe = tests | {"//packages/daemon/cmd/legion:legion", "//packages/envoy/cmd/dispatch:dispatch"}
+    kinds = {label: "test rule" if label in tests else "binary rule" for label in universe}
+
+if os.environ.get("STUB_MANUAL"):
+    manual = {l for l in Path(os.environ["STUB_MANUAL"]).read_text().splitlines() if l and not l.startswith("#")}
+elif os.environ.get("STUB_TESTS"):
+    manual = {l for l in Path(os.environ["STUB_TESTS"]).with_name("manual.txt").read_text().splitlines()
+              if l and not l.startswith("#")}
+else:
+    manual = set()
+
 MANUAL_TAG = r"[\[ ]manual[,\]]"
-tokens = re.findall(r'attr\(tags, "[^"]*", |"[^"]*"|tests\(|\(|\)|\+|-|\bexcept\b', text)
+TOKEN = re.compile(
+    r'\s*(?:'
+    r'"([^"]*)"'
+    r"|'([^']*)'"
+    r'|(\$[A-Za-z_][A-Za-z0-9_]*)'
+    r'|([(),=+-])'
+    r'|([^\s(),=+]+)'
+    r')'
+)
+tokens = []
+pos = 0
+while pos < len(text):
+    if text[pos].isspace():
+        pos += 1
+        continue
+    match = TOKEN.match(text, pos)
+    if not match:
+        sys.exit(f"stand-in bazel: cannot tokenize {text[pos:]!r}")
+    pos = match.end()
+    if match.group(1) is not None:
+        tokens.append(("str", match.group(1)))
+    elif match.group(2) is not None:
+        tokens.append(("str", match.group(2)))
+    elif match.group(3) is not None:
+        tokens.append(("var", match.group(3)[1:]))
+    elif match.group(4) is not None:
+        tokens.append(("sym", match.group(4)))
+    else:
+        tokens.append(("word", match.group(5)))
 
 def package(label):
     return label[2:].split(":", 1)[0]
 
 def pattern(word):
+    word = word.removeprefix("@@").removeprefix("@")
     if word == "//...":
         return set(universe)
     if word.endswith("/..."):
@@ -84,30 +157,83 @@ def pattern(word):
     label = word if ":" in word else f"{word}:{word.rsplit('/', 1)[-1]}"
     return {label} & universe
 
-def parse(at):
-    left, at = term(at)
-    while at < len(tokens) and tokens[at] in ("+", "-", "except"):
-        operator = tokens[at]
-        right, at = term(at + 1)
+def expect(at, kind, value=None):
+    if at >= len(tokens) or tokens[at][0] != kind or (value is not None and tokens[at][1] != value):
+        sys.exit(f"stand-in bazel: unexpected token at {at} in {text!r}: {tokens[at:at+3]!r}")
+    return tokens[at][1], at + 1
+
+def expect_text(at):
+    if at >= len(tokens) or tokens[at][0] not in ("str", "word"):
+        sys.exit(f"stand-in bazel: expected string at {at} in {text!r}: {tokens[at:at+3]!r}")
+    return tokens[at][1], at + 1
+
+def parse(at, env):
+    if at < len(tokens) and tokens[at] == ("word", "let"):
+        name, at = expect(at + 1, "word")
+        _, at = expect(at, "sym", "=")
+        bound, at = parse(at, env)
+        _, at = expect(at, "word", "in")
+        return parse(at, {**env, name: bound})
+    left, at = term(at, env)
+    while at < len(tokens) and tokens[at] in (("sym", "+"), ("sym", "-"), ("word", "except")):
+        operator = tokens[at][1]
+        right, at = term(at + 1, env)
         left = left | right if operator == "+" else left - right
     return left, at
 
-def term(at):
-    token = tokens[at]
-    if token == "tests(":
-        inner, at = parse(at + 1)
-        return inner & tests, at + 1
-    if token.startswith("attr(tags, "):
-        if token != f'attr(tags, "{MANUAL_TAG}", ':
-            sys.exit(f"stand-in bazel: {token!r} is no tag pattern it answers")
-        inner, at = parse(at + 1)
-        return inner & manual, at + 1
-    if token == "(":
-        inner, at = parse(at + 1)
-        return inner, at + 1
-    return pattern(token.strip('"')), at + 1
+def term(at, env):
+    if at >= len(tokens):
+        sys.exit(f"stand-in bazel: unexpected end of {text!r}")
+    tok_kind, val = tokens[at]
+    if tok_kind == "var":
+        if val not in env:
+            sys.exit(f"stand-in bazel: unbound variable ${val} in {text!r}")
+        return set(env[val]), at + 1
+    if tok_kind == "sym" and val == "(":
+        inner, at = parse(at + 1, env)
+        _, at = expect(at, "sym", ")")
+        return inner, at
+    if tok_kind == "word" and at + 1 < len(tokens) and tokens[at + 1] == ("sym", "("):
+        if val == "tests":
+            inner, at = parse(at + 2, env)
+            _, at = expect(at, "sym", ")")
+            return inner & tests, at
+        if val == "siblings":
+            inner, at = parse(at + 2, env)
+            _, at = expect(at, "sym", ")")
+            pkgs = {package(label) for label in inner}
+            return {label for label in universe if package(label) in pkgs}, at
+        if val == "set":
+            at += 2
+            items = set()
+            while at < len(tokens) and tokens[at] != ("sym", ")"):
+                item_val, at = expect_text(at)
+                items |= pattern(item_val)
+            _, at = expect(at, "sym", ")")
+            return items, at
+        if val == "kind":
+            pat, at = expect_text(at + 2)
+            _, at = expect(at, "sym", ",")
+            inner, at = parse(at, env)
+            _, at = expect(at, "sym", ")")
+            regex = re.compile(pat)
+            return {label for label in inner if regex.search(kinds.get(label, ""))}, at
+        if val == "attr":
+            attr_name, at = expect(at + 2, "word")
+            _, at = expect(at, "sym", ",")
+            pat, at = expect_text(at)
+            _, at = expect(at, "sym", ",")
+            inner, at = parse(at, env)
+            _, at = expect(at, "sym", ")")
+            if attr_name != "tags" or pat != MANUAL_TAG:
+                sys.exit(f"stand-in bazel: attr({attr_name}, {pat!r}, ...) is not supported")
+            return inner & manual, at
+        sys.exit(f"stand-in bazel: unknown function {val!r}")
+    if tok_kind in ("str", "word"):
+        return pattern(val), at + 1
+    sys.exit(f"stand-in bazel: unexpected token {tokens[at]!r} in {text!r}")
 
-result, end = parse(0)
+result, end = parse(0, {})
 if end != len(tokens):
     sys.exit(f"stand-in bazel: cannot read {text!r}")
 print("\n".join(sorted(result)))
@@ -1028,8 +1154,6 @@ check "a whole unit of //bazel/postgres:all runs its two service_tests and neith
   "$(is "$wrapped_leg" $'//bazel/postgres:part_test\n//bazel/postgres:server_test')"
 check "  which the stand-in's tests() alone holds beside them, as the real one does" \
   "$(is "$(grep -c '^//bazel/postgres:.*_\(inner\|run\)$' "$testdata/tests.txt")/$(grep -c '^//' "$testdata/manual.txt")" 4/4)"
-check "  as the query of its tests less those tagged manual" \
-  "$(is "$(cat "$leg_dir/wrapped.log")" 'tests("//bazel/postgres:all") except attr(tags, "[\[ ]manual[,\]]", tests("//bazel/postgres:all"))')"
 
 echo "case: the units verb: each unit as the answer reads it, with the runner, setup-bazel and bazel-test steps that run it"
 root=$(repo units)
@@ -1274,9 +1398,8 @@ echo "case: bazel/affected.sh prints the reached tests not tagged manual: a go_t
 # bazel/affected.sh itself, in a repository the rows above build, with a stand-in bazel-diff whose
 # answer is testdata/select/wrapped.bazel-diff.txt (what a change to tools/testservices/server_test.go
 # reaches: //bazel/postgres:server_test and its part part_test, each a service_test with its manual
-# _inner and _run, and a manual sh_test beside them) and a stand-in Bazel that answers the query
-# wrapped.query.txt as the real one did (wrapped.reached.txt) and refuses any other. Each file's
-# header says how it was captured.
+# _inner and _run, and a manual sh_test beside them) and the semantic stand-in Bazel evaluating
+# affected.sh's query over that target universe (kinds and manual tags).
 affected_root=$(repo affected)
 change "$affected_root" packages/daemon/internal/lookpath/lookpath.go
 affected_bin="$work/affected-bin"
@@ -1297,29 +1420,44 @@ case $1 in
   *) exit 2 ;;
 esac
 STUB
-cat > "$affected_bin/bazel" <<'STUB'
-#!/usr/bin/env bash
-# query --output=label --query_file=<file>: the captured answer, when <file> is the captured query.
-[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
-for word; do
-  case $word in --query_file=*) file=${word#--query_file=} ;; esac
-done
-cp "$file" "$AFFECTED_SEEN"
-if ! cmp -s "$file" <(grep -v '^#' "$AFFECTED_QUERY"); then
-  echo "stand-in bazel: the query is not the captured one" >&2
-  exit 7
-fi
-grep -v '^#' "$AFFECTED_ANSWER"
-STUB
-chmod +x "$affected_bin/bazel-diff" "$affected_bin/bazel"
+chmod +x "$affected_bin/bazel-diff"
+cat > "$work/affected-kinds.tsv" <<'TSV'
+//:tree	filegroup rule
+//.github/scripts:check_go_work_sum	sh_test rule
+//.github/scripts:ci_citations_test	sh_test rule
+//bazel/postgres:manual_probe_test	sh_test rule
+//bazel/postgres:part_test	service_test rule
+//bazel/postgres:part_test_inner	go_test rule
+//bazel/postgres:part_test_run	sh_test rule
+//bazel/postgres:server_test	service_test rule
+//bazel/postgres:server_test_inner	go_test rule
+//bazel/postgres:server_test_run	sh_test rule
+//packages/daemon/internal/api:api_census_test	go_test rule
+//packages/daemon/internal/textcheck:textcheck_repository_walk_test	go_test rule
+//packages/envoy/internal/dispatch/api:api_repository_walk_test	go_test rule
+//packages/envoy/internal/textcheck:textcheck_go_list_test	go_test rule
+//packages/envoy/internal/textcheck:textcheck_packages_walk_test	go_test rule
+//scripts/e2e/lib:bun_test_nats_image	sh_test rule
+//scripts/e2e/lib:bun_test_worker_tar	sh_test rule
+//tools:tree	filegroup rule
+//tools/models/internal/runner:runner_nested_command_test	go_test rule
+//tools/testservices:all_files	filegroup rule
+//tools/testservices:server_test.go	source file
+TSV
+cat > "$work/affected-manual.txt" <<'TXT'
+//bazel/postgres:manual_probe_test
+//bazel/postgres:part_test_inner
+//bazel/postgres:part_test_run
+//bazel/postgres:server_test_inner
+//bazel/postgres:server_test_run
+TXT
+: > "$work/affected-queries.log"
 affected_status=0
-affected_out=$(cd "$affected_root" && env BAZEL="$affected_bin/bazel" BAZEL_DIFF="$affected_bin/bazel-diff" \
-  AFFECTED_RAW="$testdata/wrapped.bazel-diff.txt" AFFECTED_QUERY="$testdata/wrapped.query.txt" \
-  AFFECTED_ANSWER="$testdata/wrapped.reached.txt" AFFECTED_SEEN="$work/affected-query.txt" \
+affected_out=$(cd "$affected_root" && env BAZEL="$work/bazel" BAZEL_DIFF="$affected_bin/bazel-diff" \
+  AFFECTED_RAW="$testdata/wrapped.bazel-diff.txt" \
+  STUB_LOG="$work/affected-queries.log" STUB_KINDS="$work/affected-kinds.tsv" STUB_MANUAL="$work/affected-manual.txt" \
   "$script_dir/affected.sh" base head 2> "$work/affected.err") || affected_status=$?
 check "bazel/affected.sh exits 0" "$(is "$affected_status" 0)"
-check "  having handed Bazel the captured query" \
-  "$(cmp -s "$work/affected-query.txt" <(grep -v '^#' "$testdata/wrapped.query.txt") && echo true || echo false)"
 check "  and prints the captured answer" "$(is "$affected_out" "$(grep -v '^#' "$testdata/wrapped.reached.txt")")"
 check "  which names both service_tests" \
   "$(is "$(grep -c '^//bazel/postgres:\(server_test\|part_test\)$' <<<"$affected_out")" 2)"
@@ -1329,14 +1467,14 @@ check "  and no _inner, no _run and not the manual sh_test, all of which bazel-d
 echo "case: the bazel-test action's conversion turns a go_test with services' test.log into its tests' events"
 # .github/actions/bazel-test's step "Keep each Go test target's events beside the CPU record", as
 # the runner runs it, over a leg's BEP file and testlogs: a go_test, two service_tests whose
-# <name>_inner is a go_test (go_test with services, bazel/go/defs.bzl) and a service_test with no
-# _inner. The two wrapped targets' test.log files are bazel/testdata/wrapped/part_test.skip.txt
-# and part_test.fail.txt, captures of //bazel/postgres:part_test (their headers say how),
-# filed under labels of a package of a Go module (packages/envoy/internal/holdrecord), since the
-# step converts the targets of a module's packages alone and bazel/postgres is in none. The BEP
-# lines are the targetConfigured events the step reads, in the form the capture's bep.json wrote
-# them. The stand-in Bazel answers the step's query with the go_test targets of the two packages,
-# and logs its words.
+# <name>_inner is a go_test (go_test with services, bazel/go/defs.bzl) and a service_test whose
+# <name>_inner is a non-Go sh_test. The two wrapped targets' test.log files are
+# bazel/testdata/wrapped/part_test.skip.txt and part_test.fail.txt, captures of
+# //bazel/postgres:part_test (their headers say how), filed under labels of a package of a Go
+# module (packages/envoy/internal/holdrecord), since the step converts the targets of a module's
+# packages alone and bazel/postgres is in none. The BEP lines are the targetConfigured events the
+# step reads, in the form the capture's bep.json wrote them. The semantic stand-in Bazel evaluates
+# the step's query over the target universe and records its startup flags.
 convert_step="$work/bazel-test-convert.sh"
 python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$convert_step" <<'PY'
 import sys
@@ -1361,16 +1499,25 @@ printf 'the log of a test that is no Go test\n' > "$logs/fold/fold_hygiene_test/
     //packages/envoy/internal/fold:fold_hygiene_test
   printf '{"id":{"targetConfigured":{"label":"//packages/envoy/internal/fold:fold_test"}},"configured":{"targetKind":"go_test rule","testSize":"SMALL"}}\n'
 } > "$leg_out/bep.json"
+cat > "$convert/kinds.tsv" <<'TSV'
+//packages/envoy/internal/fold:fold_test	go_test rule
+//packages/envoy/internal/fold:fold_hygiene_test	service_test rule
+//packages/envoy/internal/fold:fold_hygiene_test_inner	sh_test rule
+//packages/envoy/internal/holdrecord:holdrecord_test	service_test rule
+//packages/envoy/internal/holdrecord:holdrecord_test_inner	go_test rule
+//packages/envoy/internal/holdrecord:holdrecord_fail_test	service_test rule
+//packages/envoy/internal/holdrecord:holdrecord_fail_test_inner	go_test rule
+TSV
 cat > "$convert/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$CONVERT_LOG"
-printf '%s\n' //packages/envoy/internal/fold:fold_test //packages/envoy/internal/holdrecord:holdrecord_fail_test_inner \
-  //packages/envoy/internal/holdrecord:holdrecord_test_inner
+exec "$STAND_IN" "$@"
 STUB
 chmod +x "$convert/bin/bazel"
 : > "$convert/bazel.log"
+: > "$convert/startup.log"
 convert_status=0
-convert_out=$(cd "$convert/ws" && env PATH="$convert/bin:$PATH" GOWORK=off GOFLAGS= CONVERT_LOG="$convert/bazel.log" \
+convert_out=$(cd "$convert/ws" && env PATH="$convert/bin:$PATH" GOWORK=off GOFLAGS= \
+  STAND_IN="$work/bazel" STUB_LOG="$convert/bazel.log" STUB_STARTUP_LOG="$convert/startup.log" STUB_KINDS="$convert/kinds.tsv" \
   OUT="$leg_out" UNIT=legs LEG=1 STARTUP_FLAGS="--host_jvm_args=-Xmx1g" RUNNER_TEMP="$convert" GITHUB_WORKSPACE="$convert/ws" \
   bash --noprofile --norc -eo pipefail "$convert_step" 2>&1) || convert_status=$?
 events="$convert/go-test-events"
@@ -1378,8 +1525,8 @@ holdrecord=github.com/sjawhar/envoy/internal/holdrecord
 # ended <file>: each pass, fail and skip event of the file, as `<action> <package> <test>`.
 ended() { jq -r 'select(.Action == "pass" or .Action == "fail" or .Action == "skip") | "\(.Action) \(.Package) \(.Test // "")"' "$1"; }
 check "the conversion exits 0" "$(is "$convert_status" 0)"
-check "  asking Bazel once, with the leg's startup flags, for the go_test targets beside the two service_tests" \
-  "$(is "$(cat "$convert/bazel.log")" '--host_jvm_args=-Xmx1g query --output=label kind("go_test rule", siblings(set("//packages/envoy/internal/fold:fold_hygiene_test" "//packages/envoy/internal/holdrecord:holdrecord_fail_test" "//packages/envoy/internal/holdrecord:holdrecord_test" )))')"
+check "  asking Bazel once, with the leg's startup flags" \
+  "$(is "$(wc -l < "$convert/startup.log"):$(cat "$convert/startup.log")" '1:--host_jvm_args=-Xmx1g')"
 check "  and writes the events of the go_test and of the two service_tests with an _inner, and no other" \
   "$(is "$(ls "$events")" $'bazel-legs-1-packages-envoy-internal-fold-fold_test.jsonl\nbazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_fail_test.jsonl\nbazel-legs-1-packages-envoy-internal-holdrecord-holdrecord_test.jsonl')"
 check "a wrapped target's test.log gives its test's pass and its skip, and the package's pass" \

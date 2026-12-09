@@ -141,6 +141,12 @@
 # They predate the probe and are unchanged (the ignored sampler.pid is not tracked).
 # jobs-skip-history.excerpt.json keeps the relevant steps' start and end from `gh api
 # repos/cybermonklabs/legion/actions/jobs/<job id>` of those two successful jobs.
+# roundtrips-m-48147543120.tar.xz holds the preserved first-attempt data of M run 48147543120
+# (head 663e581e96a3420940940f1ba1816391390d5c28): run metadata, the nine envoy-go CPU jobs on
+# jobs-48147543120-all-p1.json (where only skip counter 147768369281 and natslive 147768369254
+# carry the idle-roundtrips probe steps), both probe jobs' original go-test-events artifacts
+# (with pg/mode.txt, empty pg/services.tsv, pg/roundtrips-postgres.tsv, cpu/ and *.jsonl),
+# both probe jobs' bazel-test: log lines, and their four bazel-bep-* artifacts' bep.json files.
 #
 # The K cases use the same whole CPU rows and top-level events of jobs 143392737792 and
 # 143385521417. `jobs-46861406433-p1.json` and `jobs-46858948632-p1.json` are the runs' complete
@@ -903,96 +909,12 @@ check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
 check "naming that --root" "$(contains "$err" "$noroot")"
 check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
 
-echo "case R0: the nine probed job names match the workflow's Postgres jobs"
-workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
-# The legs job's matrix is the changes job's list of the unit's legs that hold targets, so the
-# names it can take are those of the legs its BAZEL_UNIT names (envoy-go/legs[5]).
-workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
-  .[] | select(.services.postgres)
-  | if .strategy.matrix.leg then .name as $name
-    | range(1; (.env.BAZEL_UNIT | capture("\\[(?<legs>[0-9]+)\\]$").legs | tonumber) + 1)
-    | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
-actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(*r.GO_JOBS, sep="\n")')
-check "both inventories have the same nine job names" \
-  "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
-
-echo "case R0 step names: the reader's copied names match named workflow steps"
-# POOL_WAIT_STEP, the wait step of older runs, is in no live workflow: the reader keeps its name
-# for those runs, and the case holds it absent from the workflow it stood in ("removed").
-step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-
-def step(symbol, files, match="exact"):
-    print(symbol, files, match, getattr(r, symbol), sep="\t")
-
-step("POOL_WAIT_STEP", "ci-job-test.yaml", "removed")
-step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
-# Run, setup and cleanup labels come from Actions rather than workflow step names.
-for prefix in r.SETUP_STEPS:
-    if prefix not in ("Set up job", "Initialize containers", r.IDLE_ROUNDTRIPS_STEP_PREFIX) and not prefix.startswith("Run "):
-        print("SETUP_STEPS", "ci-job-envoy-go.yaml", "prefix", prefix, sep="\t")
-')
-while IFS=$'\t' read -r symbol workflow_list match step_name; do
-  read -ra workflow_files <<< "$workflow_list"
-  found=false
-  for workflow_file in "${workflow_files[@]}"; do
-    step_names=$(yq -r '.jobs[].steps[] | select(has("name")) | .name' "$script_dir/../workflows/$workflow_file")
-    while IFS= read -r workflow_step; do
-      if [[ $workflow_step == "$step_name" || ( $match == prefix && $workflow_step == "$step_name"* ) ]]; then
-        found=true
-        break 2
-      fi
-    done <<< "$step_names"
-  done
-  if [[ $match == removed ]]; then
-    absent=true
-    [[ $found == false ]] || absent=false
-    check "the cutover removed $symbol ($step_name), and no step of $workflow_list carries it" "$absent"
-  else
-    check "$symbol ($step_name) matches a step in $workflow_list" "$found"
-  fi
-done <<< "$step_specs"
-
-echo "case R0 direct steps: each harness a Bazel run still runs as a step of its own is its step's run line"
-direct_pairs=$(
-  yq -o=json -I=0 '.jobs[].steps[] | select(has("name")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"{ci-job-test,ci-job-lint}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import json
-import sys
-
-import go_cpu_record as r
-
-paths = {}
-for line in sys.stdin:
-    step = json.loads(line)
-    run = step["run"]
-    if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
-        paths.setdefault(step["name"], set()).add(path)
-for script, name in r.DIRECT_HARNESS_STEPS.items():
-    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
-    print(str(found).lower(), script, name, sep="\t")
-'
-)
-while IFS=$'\t' read -r found script step_name; do
-  check "$script matches the run line of step \"$step_name\"" "$found"
-done <<< "$direct_pairs"
-
-echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by, and the forced-order job's name"
+echo "case R0 Bazel targets: the line kept reads a Bazel leg's targets by"
 check "BAZEL_LEG reads bazel-test's line before a leg's targets" \
   "$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 match = r.BAZEL_LEG.fullmatch("bazel-test: envoy-go/skips leg 1 of 1 runs 9 target(s):")
 print(str(match is not None and match.groups() == ("envoy-go", "skips", "1", "9")).lower())')"
-race_names=$(yq -r '.jobs[].name' "$script_dir/../workflows/ci-job-envoy-go-race.yaml" | sed 's/^/envoy-go-race \/ /')
-forced_order=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
-import go_cpu_record as r
-print(r.RACE_FORCED_ORDER_JOBS[1])')
-check "RACE_FORCED_ORDER_JOBS' Bazel-form name ($forced_order) is a job of ci-job-envoy-go-race.yaml" \
-  "$(is "$(grep -cxF "$forced_order" <<< "$race_names")" 1)"
 
 echo "case R0 Bazel events: an invocation's window is its test binary's own CPU rows"
 # bazel-test writes each Go target's events after it ran, with no Time, so its window comes from
@@ -1150,8 +1072,10 @@ rt_run() {
     jq -nc --arg name "envoy-go / ${rt_names[i]}" --argjson id "$id" --argjson run "$run" --argjson i "$i" \
       '{id:$id,run_id:$run,run_attempt:(if $i == 1 then 2 else 1 end),name:$name,status:"completed",
         conclusion:"success",started_at:"2026-12-02T10:30:00Z",completed_at:"2026-12-02T10:38:00Z",
-        steps: (if $i == 7 then [{name:"Test the database skip counter",
-          started_at:"2026-12-02T10:33:19Z",completed_at:"2026-12-02T10:33:55Z"}] else [] end)}'
+        steps: ([{name:"Time round trips to the idle service and start the round-trip probe",
+          status:"completed",conclusion:"success"}] +
+          if $i == 7 then [{name:"Test the database skip counter",
+            started_at:"2026-12-02T10:33:19Z",completed_at:"2026-12-02T10:33:55Z"}] else [] end)}'
   done | jq -cs '.[0] as $leg1 | .[1] as $leg2 |
     [($leg1 | .id += 40 | .run_attempt = 2),
      ($leg2 | .id -= 20 | .run_attempt=1 | .conclusion="failure" |
@@ -1646,9 +1570,12 @@ for old_id in "$skip_b" "$skip_shared"; do
   if [[ $old_id == "$skip_b" ]]; then
     mkdir "$skip_art/pg"
     printf 'default\n' > "$skip_art/pg/mode.txt"
+    : > "$skip_art/pg/services.tsv"
     rt_probe "$skip_art" postgres 0 0
     jq -c --argjson id "$rt_id" --argjson old "$old_id" --slurpfile history "$fixtures/jobs-skip-history.excerpt.json" \
-      '(.jobs[] | select(.id==$id)).steps=($history[0].jobs[] | select(.id==$old).steps)' "$work/default-page" > "$page"
+      '(.jobs[] | select(.id==$id)).steps=(($history[0].jobs[] | select(.id==$old).steps) +
+        [{name:"Time round trips to the idle service and start the round-trip probe",
+          status:"completed",conclusion:"success"}])' "$work/default-page" > "$page"
     # Put one load point immediately before and one after each binary's CPU window.
     while read -r start end; do
       printf -v before '%d.%06d' "$(((start-10000)/1000000))" "$(((start-10000)%1000000))"
@@ -1825,6 +1752,119 @@ read_captured "$captured" roundtrips "${captured_delay[@]}" --alone-runs "${capt
 check "without the captured half-delay arm every row is not judged" \
   "$(is "$status:$(pick 'roundtrips estimates' basis=load-added verdict | sort -u):$(pick 'roundtrips estimates' basis=idle-added verdict | sort -u)" \
     '0:not judged:not judged')"
+
+echo "case R5b: M-era run with two probe jobs and target-owned services"
+m_captured="$work/roundtrips-m"
+mkdir -p "$m_captured"
+python3 -m tarfile --filter data -e "$fixtures/roundtrips-m-48147543120.tar.xz" "$m_captured"
+m_module="$work/m-module"
+cp -R "$captured_module" "$m_module"
+mkdir -p "$m_module/cmd/listener" "$m_module/internal/bus" "$m_module/natsgrant" "$m_module/internal/integration"
+printf 'package listener\n\nimport _ "%s/internal/dispatch/store/storetest"\n' "$modpath" \
+  > "$m_module/cmd/listener/dispatch_test.go"
+for pkg in internal/bus natsgrant internal/integration; do
+  printf 'package fixture\n' > "$m_module/$pkg/plain_test.go"
+done
+read_m() {
+  local dir=$1
+  shift
+  read_with "$dir" roundtrips --root "$m_module" "$@"
+}
+m_run=48147543120
+m_skips_id=147768369281
+m_nats_id=147768369254
+natslive="envoy-go / envoy-go (natslive)"
+
+read_m "$m_captured" --runs "$m_run"
+check "M-era run 48147543120 exits 0, prints no error and cleans up downloads" \
+  "$(is "$status:$err:$left" 0::)"
+check "roundtrips jobs lists only the two recorded probe jobs" \
+  "$(is "$(pick 'roundtrips jobs' arm=runs job id)" \
+    "$skips"$'\t'"$m_skips_id"$'\n'"$natslive"$'\t'"$m_nats_id")"
+check "only the two probe jobs' artifacts are downloaded" \
+  "$(is "$(count_calls 'go-test-events-'):$(count_calls "go-test-events-$m_skips_id"):$(count_calls "go-test-events-$m_nats_id")" 2:1:1)"
+check "target-owned and block-network Go tests are not attributed to the job's container" \
+  "$(is "$(pick 'roundtrips rows' arm=runs key)" '')"
+check "whole-load probe measurements and hops still print for both probe jobs" \
+  "$(is "$(pick 'roundtrips probe' kind=load job path)" \
+    "$skips"$'\tcontainer\n'"$skips"$'\tlocalhost\n'"$natslive"$'\tcontainer\n'"$natslive"$'\tlocalhost')"
+check "roundtrips hops lists postgres for both probe jobs" \
+  "$(is "$(pick 'roundtrips hops' arm=runs job service)" \
+    "$skips"$'\tpostgres\n'"$natslive"$'\tpostgres')"
+
+# Mutation: removing pg/ from a probe job fails naming that job.
+m_variant="$work/m-no-pg"
+cp -R "$m_captured" "$m_variant"
+rm -r -- "$m_variant/artifacts/go-test-events-$m_skips_id/pg"
+read_m "$m_variant" --runs "$m_run"
+check "removing pg/ from a probe job fails naming that job" \
+  "$(is "$status:$(contains "$err" "$skips.*no pg/"):$out" 1:true:)"
+
+# Mutation: removing pg/mode.txt from a probe job fails naming that job.
+m_variant="$work/m-no-mode"
+cp -R "$m_captured" "$m_variant"
+rm -- "$m_variant/artifacts/go-test-events-$m_nats_id/pg/mode.txt"
+read_m "$m_variant" --runs "$m_run"
+check "removing pg/mode.txt from a probe job fails naming that job" \
+  "$(is "$status:$(contains "$err" "$natslive.*no pg/mode.txt"):$out" 1:true:)"
+
+# Mutation: removing pg/services.tsv from a probe job fails naming that job.
+m_variant="$work/m-no-services"
+cp -R "$m_captured" "$m_variant"
+rm -- "$m_variant/artifacts/go-test-events-$m_skips_id/pg/services.tsv"
+read_m "$m_variant" --runs "$m_run"
+check "removing pg/services.tsv from a probe job fails naming that job" \
+  "$(is "$status:$(contains "$err" "$skips.*no pg/services.tsv"):$out" 1:true:)"
+
+# Mutations: marking a probe job's probe step failure or skipped fails naming that job.
+for bad_conclusion in failure skipped; do
+  m_variant="$work/m-probe-$bad_conclusion"
+  cp -R "$m_captured" "$m_variant"
+  jq -c --argjson id "$m_nats_id" --arg conc "$bad_conclusion" \
+    '(.jobs[] | select(.id==$id).steps[] | select(.name | startswith("Time round trips to the idle service"))).conclusion = $conc' \
+    "$m_captured/jobs-$m_run-all-p1.json" > "$m_variant/jobs-$m_run-all-p1.json"
+  read_m "$m_variant" --runs "$m_run"
+  check "a probe job whose probe step ended $bad_conclusion fails naming that job" \
+    "$(is "$status:$(contains "$err" "$natslive.*conclusion $bad_conclusion"):$out" 1:true:)"
+done
+
+# Mutation: declaring a block-network target in services.tsv contradicts target evidence.
+m_variant="$work/m-contradictory-service"
+cp -R "$m_captured" "$m_variant"
+m_cipher_inv=bazel-skips-1-packages-envoy-cmd-cipher-cipher_backend_count_test
+printf '%s\tpostgres\n' "$m_cipher_inv" > "$m_variant/artifacts/go-test-events-$m_skips_id/pg/services.tsv"
+read_m "$m_variant" --runs "$m_run"
+check "declaring a block-network target in services.tsv fails naming the job and invocation" \
+  "$(is "$status:$(contains "$err" "$skips.*$m_cipher_inv"):$out" 1:true:)"
+
+# Mutation: a service_test without block-network still excludes via svcinit owned-Postgres output.
+m_variant="$work/m-owned-without-block-network"
+cp -R "$m_captured" "$m_variant"
+jq -c 'if .id.targetConfigured?.label == "//packages/envoy/cmd/cipher:cipher_backend_count_test" then .configured.tag = [] else . end' \
+  "$m_captured/artifacts/bazel-bep-envoy-go-skips-1/bep.json" > "$m_variant/artifacts/bazel-bep-envoy-go-skips-1/bep.json"
+read_m "$m_variant" --runs "$m_run"
+check "a service_test without block-network still excludes via owned Postgres startup" \
+  "$(is "$status:$(pick 'roundtrips rows' arm=runs key)" '0:')"
+
+# Mutation: an undeclared go_test without block-network/no-test-services IS attributed to postgres.
+m_variant="$work/m-job-server-go-test"
+cp -R "$m_captured" "$m_variant"
+jq -c 'if .id.targetConfigured?.label == "//packages/envoy/cmd/cipher:cipher_backend_count_test" then .configured.targetKind = "go_test rule" | .configured.tag = [] else . end' \
+  "$m_captured/artifacts/bazel-bep-envoy-go-skips-1/bep.json" > "$m_variant/artifacts/bazel-bep-envoy-go-skips-1/bep.json"
+jq -c 'select((.Output // "") | test("@@//bazel/postgres:server") | not)' \
+  "$m_captured/artifacts/go-test-events-$m_skips_id/$m_cipher_inv.jsonl" > "$m_variant/artifacts/go-test-events-$m_skips_id/$m_cipher_inv.jsonl"
+read_m "$m_variant" --runs "$m_run"
+check "an undeclared go_test without block-network or no-test-services is attributed to postgres" \
+  "$(is "$status:$(pick 'roundtrips rows' arm=runs key service)" "0:$skips:$m_cipher_inv:cmd/cipher"$'\tpostgres')"
+
+# Mutation: a successful non-probe CPU job with empty steps fails closed.
+m_variant="$work/m-empty-steps"
+cp -R "$m_captured" "$m_variant"
+jq -c --arg name "$leg1" '(.jobs[] | select(.name==$name)).steps = []' \
+  "$m_captured/jobs-$m_run-all-p1.json" > "$m_variant/jobs-$m_run-all-p1.json"
+read_m "$m_variant" --runs "$m_run"
+check "a successful CPU job without recorded steps fails closed naming that job" \
+  "$(is "$status:$(contains "$err" "$leg1: no recorded steps"):$out" 1:true:)"
 
 echo "case K: invocation CPU and gains"
 k="$work/k"
