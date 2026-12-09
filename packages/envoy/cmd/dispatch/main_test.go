@@ -1891,8 +1891,8 @@ var dispatchTestParallelism = 8
 // enters main here.
 // It sets the package's default -parallel (dispatchTestParallelism) before it parses the command
 // line, so an explicit -parallel still wins, and it starts the selected builds
-// (startDispatchEarlyBuilds), and makes Open's template under storetest.MainEager, before
-// the tests run, so no test pays for the template.
+// (startDispatchEarlyBuilds), and makes Open's template and the boot test's filled template under
+// storetest.MainEager, before the tests run, so no test pays for them.
 // Without TestMain, a server copy would run the tests and could start more copies. dispatchCopy
 // refuses to start a copy from that process, and TestACopyStartedAsTheServerRunsMain checks that
 // the server copy enters main.
@@ -1909,7 +1909,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m)
+		code := storetest.MainEager(m, issueSessionsBootTemplate)
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

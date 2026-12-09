@@ -137,7 +137,7 @@ func newGoingGrantRig(t *testing.T) goingGrantRig {
 func (rig goingGrantRig) signedIn(t *testing.T, login string) *http.Cookie {
 	t.Helper()
 	ctx := context.Background()
-	if err := rig.people.SignIn(ctx, login, "a-refresh-token-of-"+login); err != nil {
+	if err := rig.people.SignIn(ctx, login, "a-refresh-token-of-"+login, ""); err != nil {
 		t.Fatalf("record %s's sign-in: %v", login, err)
 	}
 	generation, err := rig.sessions.EnsureSession(ctx, login)

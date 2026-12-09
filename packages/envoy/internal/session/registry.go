@@ -941,13 +941,13 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // bus.ErrReconnecting with nothing sent, so it never lands after this answer. Several live
 // processes can hold the same session (shared on-disk state) - a harness can keep a session's
 // state on shared disk - and each heartbeats a claim of its own. The route follows whichever wrote
-// last: the write stamps the entry with the moment it was made (stampClaim), so a reader weighing
-// the route's freshness (ClaimStaleAfter) reads the latest heartbeat, and it is written by
-// compare-and-set (write), so the registration it ran on is the one replaced. The entry written
-// carries the gap mark of the registration it replaces (SessionEntry.RepositoryGap), whatever
-// entry's own field says (write), and the fields this build does not know of a registration bound
-// to sessionID (stampClaim). Every other field is entry's, so against another listener's write it
-// is last-writer-wins, as it always was.
+// last: the write stamps the entry with the moment it was made (stampClaim), so StateOf judges
+// the latest heartbeat on the registry's live/gone windows, whose defaults are LiveWindow and
+// GoneHorizon. It is written by compare-and-set (write), so the registration it ran on is the one
+// replaced. The entry written carries the gap mark of the registration it replaces
+// (SessionEntry.RepositoryGap), whatever entry's own field says (write), and the fields this build
+// does not know of a registration bound to sessionID (stampClaim). Every other field is entry's,
+// so against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an

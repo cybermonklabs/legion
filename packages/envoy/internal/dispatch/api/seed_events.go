@@ -58,9 +58,14 @@ func SeedIssueUpdatedPayload(ctx context.Context, tx pgx.Tx, key string, before,
 
 // SeedIssueClaimedPayload is the payload of the issue.claimed event of a first claim of the issue
 // key, as the claim route builds it (claimEvent): the issue as the claim left it, which is the row
-// tx holds with claimed applied to it, holding the claim.
+// tx holds with claimed applied to it, holding the claim, and the issue's ancestors as tx holds
+// them before the claim (issueAncestors), which a claim does not move.
 func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed func(*model.Issue)) (any, error) {
 	issue, err := seededIssue(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	ancestors, err := issueAncestors(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +73,7 @@ func SeedIssueClaimedPayload(ctx context.Context, tx pgx.Tx, key string, claimed
 	if issue.Claim == nil {
 		return nil, fmt.Errorf("issue %s holds no claim", key)
 	}
-	return claimEvent("issue.claimed", key, issue.Claim.Actor, issue, nil, "claimed").Payload, nil
+	return claimEvent("issue.claimed", key, issue.Claim.Actor, issue, nil, "claimed", ancestors).Payload, nil
 }
 
 // SeedArtifactCreatedPayload is the payload of the artifact.created event of the artifact id, as

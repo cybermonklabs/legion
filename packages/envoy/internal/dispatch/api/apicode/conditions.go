@@ -125,6 +125,8 @@ var (
 
 // The conditions of the state the object a request's path names stands in.
 var (
+	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.

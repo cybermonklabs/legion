@@ -2100,10 +2100,8 @@ words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds wor
 member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
 test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
 for no member.
-It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
-leaves out, so that the readers already deployed can read its answers.
-The test lists those four keys and fails once `AbsentFields` names one of them, until that key
-leaves the list.
+It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
+The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
@@ -2264,7 +2262,7 @@ requests.
 
 The proxy sends two kinds of request, and refuses every other one:
 
-- a GET whose path starts with `/api/`
+- a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
