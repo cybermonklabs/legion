@@ -117,9 +117,17 @@ func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 // and /deny, which refuse every secret request, refuse one the model judge holds by saying so —
 // 403 JUDGE_DECIDES — and never with the approval page they name for a request a person decides,
 // which a card on a broker with no judge still gets. Nothing is written.
+//
+// One broker answers both. Once the held request has been refused and read, the test takes the
+// judge off the broker's machine (requests.Machine.Judge, which Create reads at each request) and
+// keeps its tags. A second session then asks, on an enrollment of its own: Create joins a request
+// only to a pending one of the same enrollment, so the card is written afresh and owes nothing to
+// the first.
 func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, withJudge(t))
+	// The page stays: it is what the card's refusal names, so that check can fail. Nothing here
+	// reaches the OAuth provider, so the broker builds none.
+	ts := newLeanTestServer(t, serverParts{provider: noProvider}, withJudge(t))
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
 	status, held, body := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
 	if status != http.StatusOK || held.RecordID == nil {
@@ -137,10 +145,10 @@ func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
 		t.Fatalf("after the refused decisions the request reads %d %s; want pending", code, body)
 	}
 
-	plain := newTestServer(t)
-	enrollmentID, sessionKey = plain.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
-	_, card, _ := plain.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
-	status, body = plain.ui(t, http.MethodPost, "/v1/credential-requests/"+*card.RecordID+"/approve", map[string]any{"approver": testApprover})
+	ts.machine.Judge = nil
+	enrollmentID, sessionKey = ts.newSessionEnrollment(t, "session-"+t.Name()+"-plain", testApprover)
+	_, card, _ := ts.createFor(t, sessionKey, enrollmentID, "export the payroll", 600, "DEEL_API_KEY")
+	status, body = ts.ui(t, http.MethodPost, "/v1/credential-requests/"+*card.RecordID+"/approve", map[string]any{"approver": testApprover})
 	if refusal := decode[wirePageRefusal](t, body); status != http.StatusForbidden || refusal.Code != "DECIDE_ON_BROKER_PAGE" || refusal.ApproveURL == "" {
 		t.Fatalf("approve of a card = %d %s; want 403 DECIDE_ON_BROKER_PAGE naming its page", status, body)
 	}

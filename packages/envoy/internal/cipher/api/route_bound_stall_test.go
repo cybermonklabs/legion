@@ -512,7 +512,9 @@ func stalledPendingList(t *testing.T) stalledCall {
 // client relays it, with the grants table locked for the row's whole run.
 func stalledGrantRevoke(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	// The grant, Dispatch's call and the revoke reach neither the OAuth provider nor the page, so
+	// the broker builds neither; the issuer still signs the listed caller's token.
+	ts := newTestServerFrom(t, "", clk, serverParts{noPage: true, provider: noProvider}, func(*api.Deps) {})
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
@@ -548,7 +550,9 @@ var formHeader = http.Header{"Content-Type": {"application/x-www-form-urlencoded
 // the device login, so the one signed request object serves both.
 func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	// The route is the provider's device grant alone: no external token is traded and nobody
+	// signs in on a page, so the broker builds the provider with no identity registry and no page.
+	ts := newTestServerFrom(t, "", clk, serverParts{noPage: true, provider: deviceProvider}, func(*api.Deps) {})
 	form := signedDeviceForm(t, ts).Encode()
 	probe := newLockProbe(t, ts, "oauth_device_codes")
 	tr := newStartedTransport(nil)
@@ -570,7 +574,10 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 // from, locked for the row's whole run.
 func stalledTokenRequest(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	// The machine login and the poll are the provider's device grant alone: no external token is
+	// traded and nobody signs in on a page, so the broker builds the provider with no identity
+	// registry and no page.
+	ts := newTestServerFrom(t, "", clk, serverParts{noPage: true, provider: deviceProvider}, func(*api.Deps) {})
 	key := newSigningKey(t)
 	status, body := ts.deviceLogin(t, key, testApprover, "example-host-devbox", "")
 	code, _ := body["device_code"].(string)
@@ -599,10 +606,14 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 func stalledOAuthRevocation(t *testing.T) stalledCall {
 	form := url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
+	// Both servers serve the provider's revocation, which trades no external token, and nobody
+	// signs in on a page, so each builds the provider with no identity registry and no page.
+	parts := serverParts{noPage: true, provider: deviceProvider}
+
 	// Hold POST /v1/oauth/revoke's real bound against being mistyped short (e.g. 8 instead of
 	// 8*time.Second): on a real-clock server with nothing locked, the same revocation must answer
 	// 200.
-	realTS := newTestServerWith(t, func(*api.Deps) {})
+	realTS := newLeanTestServer(t, parts, nil)
 	realHeader := formHeader.Clone()
 	realHeader.Set("Authorization", "Bearer "+realTS.uiToken)
 	realClient := &http.Client{Timeout: oauthCallerTimeout()}
@@ -612,7 +623,7 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 	}
 
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerFrom(t, "", clk, parts, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "oauth_access_tokens")
 	header := formHeader.Clone()
 	header.Set("Authorization", "Bearer "+ts.uiToken)

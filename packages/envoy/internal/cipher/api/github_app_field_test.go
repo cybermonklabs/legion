@@ -511,7 +511,10 @@ func TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName(t *testing.T
 // each grant still releases as it did, behind the airlock, afterwards.
 func TestAGitHubAppFieldReleasesNoTargetGrant(t *testing.T) {
 	t.Parallel()
-	s := newGitHubAppFieldServer(t, false)
+	// The page stays: the person-approved grant is approved on it, signed in at the server's
+	// issuer. Nothing here trades an external token, so the provider has no identity registry of
+	// its own.
+	s := newGitHubAppFieldServerOf(t, false, serverParts{provider: deviceProvider})
 	pod := s.legionPod(t, "claim-no-steal", "")
 	automatic := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
 
@@ -893,7 +896,9 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		`{"name": "TAGGED_READ", "source": "TAGGED_APP", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": ` + readPermissions + `, "value": "installations"}}`,
 	)
 	s := &gitHubAppFieldServer{}
-	s.testServer = newTestServerWith(t, func(d *api.Deps) {
+	// The pod is written straight into the store and every call is its own, so no page, OAuth
+	// provider or token of the server's issuer is reached, and the broker builds none of them.
+	s.testServer = newLeanTestServer(t, serverParts{noPage: true, provider: noProvider, noSigningKey: true}, func(d *api.Deps) {
 		local := d.Machine.Secrets.(*memory.Store)
 		app := policytest.TypeSecret("TAGGED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagProject] = "PUB"

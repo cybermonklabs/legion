@@ -534,7 +534,10 @@ func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 // credential, which enrolls again. A person's own machine list never shows it.
 func TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	// The daemon logs in with its token (POST /v1/launcher-credentials/token), not through the
+	// device grant, and nobody signs in on a page, so nothing here reaches the OAuth provider or
+	// the page and the broker builds neither.
+	ts := newLeanTestServer(t, serverParts{noPage: true, provider: noProvider}, nil)
 	credentialID, key := ts.mintServiceLauncherCredential(t)
 	status, body := ts.enrollPodWith(t, key, credentialID)
 	if status != http.StatusCreated {
