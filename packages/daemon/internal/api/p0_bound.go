@@ -1,12 +1,7 @@
 package api
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -39,29 +34,12 @@ type P0BoundLiveView struct {
 	Reason string         `json:"reason"`
 }
 
-// LegacyP0BoundLiveTx is, through tx, the live value the project's newest stored change of the
-// retired P0 bound left standing, as a daemon below retiredP0BoundContract read it: a set to a
-// number or to none stands, with who made it, when and why; a clear stands for nothing, and neither
-// does a project that made no change, so both answer nil. project is the Dispatch key. It reads
-// `project_p0_bound_changes`, which nothing writes any more, and writes nothing: the state serves
-// what it answers to a caller below that entry alone (withRetiredP0Bound), never as a bound in
-// force.
-func LegacyP0BoundLiveTx(ctx context.Context, tx pgx.Tx, project string) (*P0BoundLiveView, error) {
-	var mode, kind, session, reason string
-	var bound *int
-	var at time.Time
-	err := tx.QueryRow(ctx, `select mode, bound, by_kind, by_session, reason, changed_at from project_p0_bound_changes
-		where project = $1 order by id desc limit 1`, project).Scan(&mode, &bound, &kind, &session, &reason, &at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+// LegacyP0BoundLiveViewOf maps the store's historical P0-bound value for an older reader.
+// No stored set means no live value; this view never controls admission.
+func LegacyP0BoundLiveViewOf(live store.LegacyP0BoundLive, found bool) *P0BoundLiveView {
+	if !found {
+		return nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read the newest stored change of the retired P0 bound of %s: %w", project, err)
-	}
-	if mode != "bound" && mode != "unbounded" {
-		return nil, nil
-	}
-	live := &P0BoundLiveView{SetBy: pauseActorViewOf(store.PauseActor{Kind: store.PauseActorKind(kind), Session: session}),
-		Bound: bound, SetAt: at.UTC(), Reason: reason}
-	return live, nil
+	return &P0BoundLiveView{Bound: live.Bound, SetBy: pauseActorViewOf(live.By),
+		SetAt: live.At, Reason: live.Reason}
 }

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 )
 
+const gatewayClassKey = "legion.dev/gateway-class"
+
 // This case replaces only the runtime factory, with the idle-wake rig's real Sandbox factory.
 // It observes production-rendered Sandbox templates and the pods the controller stand-in makes
 // from those templates. No pod manifest is assembled by this proof and no invented priority is
@@ -88,10 +90,44 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 		baseTune(o)
 		o.runtime, o.clock = pods.newRuntime, clock
 	}
+	readSandboxPod := func(name string) (corev1.PodTemplateSpec, corev1.Pod, map[string]any) {
+		seen, found := kube.controllerSandboxPodOf(name)
+		if !found || seen.pod.Name == "" {
+			t.Fatalf("no actual rendered pod %s", name)
+		}
+		// Keep the actual Sandbox template too: pod annotations are the controller's concern,
+		// whereas scheduling metadata is first written by the runtime on this template.
+		kube.mu.Lock()
+		object := kubeClone(kube.objects["sandboxes"][name])
+		kube.mu.Unlock()
+		templateBytes, err := json.Marshal(object["spec"].(map[string]any)["podTemplate"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var template corev1.PodTemplateSpec
+		if err := json.Unmarshal(templateBytes, &template); err != nil {
+			t.Fatal(err)
+		}
+		return template, seen.pod, object
+	}
+	type gatewayClassMark struct {
+		present bool
+		value   string
+	}
+	gatewayClassesOf := func(template corev1.PodTemplateSpec, pod corev1.Pod) [4]gatewayClassMark {
+		var marks [4]gatewayClassMark
+		for i, metadata := range []map[string]string{template.Labels, pod.Labels, template.Annotations, pod.Annotations} {
+			marks[i].value, marks[i].present = metadata[gatewayClassKey]
+		}
+		return marks
+	}
+	metadataNames := [...]string{"Sandbox template labels", "rendered pod labels", "Sandbox template annotations", "rendered pod annotations"}
 	r.bootProof()
 	defer r.d.stop()
 	controller := sandbox.SandboxName(claim.ControllerToken(r.project))
 	admissionWait(t, "the real controller Sandbox", func() bool { return kube.pod(controller) })
+	controllerTemplate, controllerPod, _ := readSandboxPod(controller)
+	controllerMarks := gatewayClassesOf(controllerTemplate, controllerPod)
 
 	// Controllers are unpaced. Exhaust the ordinary burst with a real P3 issue before
 	// queueing the three contenders, so none can launch before their FIFO order is read.
@@ -103,6 +139,8 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 	admissionWait(t, "the ordinary burst consumer's architect launcher and role process", func() bool {
 		return pods.pods.starts(warmupPod) == 1 && pods.agents.role(warmup.Key, string(claim.RoleArchitect)).Registered > 0
 	})
+	warmupTemplate, renderedWarmup, _ := readSandboxPod(warmupPod)
+	issueMarks := gatewayClassesOf(warmupTemplate, renderedWarmup)
 
 	older, lower, urgent := r.file("Older ordinary wake", ""), r.file("Lower level queued wake", ""), r.file("Urgent classification queued wake", "")
 	r.patch(older.Key, map[string]any{"priority": 3})
@@ -148,11 +186,7 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 	}
 
 	for _, name := range admissionSandboxCreations(kube) {
-		seen, found := kube.controllerSandboxPodOf(name)
-		pod := seen.pod
-		if !found || pod.Name == "" {
-			t.Fatalf("no actual rendered pod %s", name)
-		}
+		template, pod, object := readSandboxPod(name)
 		if pod.Spec.PriorityClassName != "legion" || pod.Spec.Priority != nil {
 			t.Fatalf("priority-only pod exception: %s has class %q, priority %v; want the configured class legion and no numeric override", name, pod.Spec.PriorityClassName, pod.Spec.Priority)
 		}
@@ -161,18 +195,22 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 				t.Fatalf("priority-bearing pod metadata: %s %s=%s", name, key, value)
 			}
 		}
-		// Keep the actual Sandbox template too: pod annotations are the controller's concern,
-		// whereas scheduling metadata is first written by the runtime on this template.
-		kube.mu.Lock()
-		object := kubeClone(kube.objects["sandboxes"][name])
-		kube.mu.Unlock()
-		templateBytes, err := json.Marshal(object["spec"].(map[string]any)["podTemplate"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		var template corev1.PodTemplateSpec
-		if err := json.Unmarshal(templateBytes, &template); err != nil {
-			t.Fatal(err)
+		marks := gatewayClassesOf(template, pod)
+		if name == controller {
+			for i, mark := range marks {
+				if mark != controllerMarks[i] {
+					t.Fatalf("controller gateway-class mismatch on %s: %s is %+v, want its own captured mark %+v", metadataNames[i], gatewayClassKey, mark, controllerMarks[i])
+				}
+			}
+		} else {
+			if marks[0] != marks[1] {
+				t.Fatalf("issue gateway-class mismatch: %s has %s in Sandbox template labels %+v, rendered pod labels %+v", name, gatewayClassKey, marks[0], marks[1])
+			}
+			for i, mark := range marks {
+				if mark != issueMarks[i] {
+					t.Fatalf("P0-vs-P3 gateway-class mismatch: %s has %s on %s %+v, want P3 issue baseline %+v from %s", name, gatewayClassKey, metadataNames[i], mark, issueMarks[i], warmupPod)
+				}
+			}
 		}
 		for _, metadata := range []map[string]string{template.Labels, template.Annotations} {
 			for key, value := range metadata {

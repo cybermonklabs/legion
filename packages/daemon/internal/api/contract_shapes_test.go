@@ -305,8 +305,8 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		// numbers of the key and every record describes them.
 		Contract: &ContractView{Daemon: DaemonAPIVersion(), Caller: DaemonAPIVersion()},
 		// LegacyP0BoundLive is a stored change of the retired P0 bound, a set by the controller's
-		// session, as the state source reads it (LegacyP0BoundLiveTx): a caller below
-		// retiredP0BoundContract is served it as `admission.p0Bound.live` (withRetiredP0Bound), so
+		// session, read by store.LegacyP0BoundLiveTx and mapped by LegacyP0BoundLiveViewOf: a
+		// caller below retiredP0BoundContract is served it as `admission.p0Bound.live` (withRetiredP0Bound), so
 		// the bodies served such a caller carry every key path of the live value.
 		Admission: Admission{Cap: 1, Active: []string{"SHAPES-1"}, Trees: []string{"SHAPES-1", "SHAPES-2"}, Slots: &slotsReading,
 			LegacyP0BoundLive: &P0BoundLiveView{Bound: new(3), SetBy: PauseActorView{Kind: "controller", Session: "ses_controller"},

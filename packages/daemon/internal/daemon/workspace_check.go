@@ -289,7 +289,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 			if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
 				return err
 			}
-			closed, err := r.trees.ReleaseIdleIssue(ctx, r.project, row.Issue, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work)))
+			closed, err := r.trees.ReleaseIdleIssue(ctx, r.project, row.Issue, record.OutOfWorkflowStatuses, leftPodStopsAfterCheck(now, payload.TurnStart, readPod(payload, work)))
 			if err != nil {
 				return err
 			}

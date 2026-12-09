@@ -104,11 +104,11 @@ with `dispatch request-approval --include-verification`. A view on an approved a
 holds no `requirement` block and registers on its approval instead
 (register_gate's `basis`, `skill://legion-architect/references/design-gate.md`).
 A question you ask a person with `dispatch ask` goes on the root issue, and once you have handed it
-to them, end your turn: that hand-back moves the root to `awaiting_person`, which keeps its
-admission slot, while you stay live to
+to them, end your turn: that hand-back moves the root to `awaiting_person`, while you stay live to
 read the person's comments and replies — when nothing else of the tree is at work: no other issue
-of the tree in a phase, the `legion` label still on, and no person or outside session holding the
-root's Dispatch claim. The root stays at `admitted` otherwise, and you run on. An approval request is the same:
+of the tree in a phase, and no person or outside session holding the root's Dispatch claim.
+The root stays at `admitted` otherwise, and you run on.
+An approval request is the same:
 `dispatch request-approval`, then `register_gate` of that version, hands the spec to the human, so
 end your turn after the registration; so is a reply in the request's thread that leaves the turn
 with the human. The person's answer, resolution or reply on any ask of the root, their review of

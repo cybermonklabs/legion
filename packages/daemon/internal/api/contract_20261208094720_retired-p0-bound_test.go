@@ -23,7 +23,7 @@ func withRetiredP0BoundStandIns(admission map[string]any) {
 // every build from shapedAnswersContract on does (podContracts leaves their claims out), and is
 // served both, as it requires: `p0Holders` 0, a null bound in force and configured, and as `live`
 // the value the project's newest stored change left standing, which the state source read
-// (LegacyP0BoundLiveTx) and which no body of this daemon's own carries.
+// (store.LegacyP0BoundLiveTx and LegacyP0BoundLiveViewOf) and which no body of this daemon's own carries.
 func TestACallerBelowTheRetiringEntryIsServedTheP0StandIns(t *testing.T) {
 	state := populatedState(t)
 	stored := &P0BoundLiveView{Bound: new(3), SetBy: PauseActorView{Kind: "controller", Session: "ses_controller"},

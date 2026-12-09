@@ -123,17 +123,17 @@ func TestRetiredP0BoundOperationsAreNotFound(t *testing.T) {
 }
 
 // The stand-in a caller below retiredP0BoundContract is served carries as `live` exactly what that
-// caller's daemon read from the stored changes (LegacyP0BoundLiveTx): the newest change, where it
-// set a number or none, with who made it, when and why, and nothing where the project made no
-// change or its newest change was a clear. It reads the table and writes nothing to it.
+// caller's daemon read from the stored changes (store.LegacyP0BoundLiveTx), mapped by
+// LegacyP0BoundLiveViewOf: the newest change that set a number or none, with who made it, when
+// and why, and nothing for no change or a newest clear. It reads the table and writes nothing.
 func TestTheRetiredP0BoundsStandInLiveIsTheNewestStoredSet(t *testing.T) {
 	h := newHarness(t)
 	live := func() *P0BoundLiveView {
 		t.Helper()
 		var view *P0BoundLiveView
 		if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			view, err = LegacyP0BoundLiveTx(ctx, tx, testDispatchProject)
+			legacy, found, err := store.LegacyP0BoundLiveTx(ctx, tx, testDispatchProject)
+			view = LegacyP0BoundLiveViewOf(legacy, found)
 			return err
 		}); err != nil {
 			t.Fatalf("read the stored live value of the retired P0 bound: %v", err)

@@ -20,6 +20,7 @@ go_library(
         "left_sessions.go",
         "merge_read_slot.go",
         "merged_heads.go",
+        "p0_bound.go",
         "pause.go",
         "pause_pod_holds.go",
         "pause_stops.go",
