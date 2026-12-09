@@ -47,6 +47,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",

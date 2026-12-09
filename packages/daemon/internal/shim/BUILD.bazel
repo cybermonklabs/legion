@@ -65,6 +65,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",

@@ -118,6 +118,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",

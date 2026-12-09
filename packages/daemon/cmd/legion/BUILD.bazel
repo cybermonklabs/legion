@@ -313,6 +313,7 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testkernel",
