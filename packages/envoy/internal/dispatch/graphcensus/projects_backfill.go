@@ -28,13 +28,17 @@ import (
 type objectKind struct {
 	// kind is the node's kind, and start the id the walk over its rows starts after.
 	kind, start string
-	// read is one batch of its rows its marker does not mark (unmarked), after the id $1 and at
-	// most $2 of them, in the order of the index that keys them, as (id, created_at, author,
-	// project, session, root author, root target, own event, row identity). session is a conversation's, for a
-	// document or an ask on one; the root columns are a message's on no issue alone: the author and
-	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
-	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it.
+	// read is one window of its rows (windowRead): the rows after the key $1, at most $2 of them,
+	// in the order of the index that keys them, of which it answers those its marker does not mark
+	// (unmarked), in that order, as (id, created_at, author, project, session, root author, root
+	// target, own event, row identity, reached, examined), and one row whose first nine columns are
+	// null where it answers none. session is a conversation's, for a document or an ask on one; the
+	// root columns are a message's on no issue alone: the author and the target of its thread's
+	// root, its parties (graphstore.ThreadParties). own event is a document's own create event
+	// (ownCreateEvent), null for the other kinds and for a row that has none; the row's node is
+	// stated under it. reached is the last key of the window, as text, where the next window
+	// starts, null for an empty one, and examined is how many rows the window holds, each on every
+	// row the read answers.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -80,9 +84,10 @@ func unmarkedDocument(a string) string {
 // payload names the row, or null for a row that has none: a document no create recorded an event
 // of (an issue's spec, which issue.created records, a conversation's file, whose owner records no
 // event) and one made before Dispatch recorded artifact.created. An issue's document's event is its
-// issue's, and a project's document's is its own (events.artifact_id), each read by the index that
-// keys that owner's events (the events table's unique (issue_key, seq) and (artifact_id, seq)),
-// whose rows hold every event, published or not.
+// issue's, read by one probe of events_artifact_created (migration 20261209040244), whose predicate
+// and key the read writes word for word, and a project's document's is its own
+// (events.artifact_id), read by the index that keys that owner's events (the events table's unique
+// (artifact_id, seq)); the rows of both hold every event, published or not.
 func ownCreateEvent(a string) string {
 	return `(case when ` + a + `.issue_key is not null then (
 			select e.id from events e
@@ -95,47 +100,91 @@ func ownCreateEvent(a string) string {
 		end)`
 }
 
+// windowRead is an objectKind's read from its parts. with is the statement's WITH list, whose first
+// member, win, is the window: the rows of the kind's table after the key $1, at most $2 of them, in
+// the order of the index that keys them, materialized, so the statement reads them once, and no
+// more of them than that, whatever the marker marks. key is win's key column. owed is the select
+// over the window of the rows its marker does not mark, naming its columns key (the key in its own
+// type, which the rows are answered in the order of), id, created_at, author, project, session,
+// root_author, root_target, own_event and identity. A walk over rows its marker marks reads them
+// one window a statement, where a read limited to the rows it answers would read on to the end of
+// the table in one statement when it found none.
+func windowRead(with, key, owed string) string {
+	return with + `,
+		reach (reached, examined) as (
+			select (select w.` + key + `::text from win w order by w.` + key + ` desc limit 1), (select count(*) from win)
+		)
+		select owed.id, owed.created_at, owed.author, owed.project, owed.session, owed.root_author, owed.root_target,
+		       owed.own_event, owed.identity, reach.reached, reach.examined
+		from reach left join (` + owed + `) owed on true
+		order by owed.key`
+}
+
 // objectKinds are the kinds the backfill writes a node for from their rows.
 var objectKinds = []objectKind{
-	{kind: graphstore.KindIssue, read: `
-		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key
-		from issues i
-		where i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
-		order by i.key limit $2`,
+	{kind: graphstore.KindIssue, read: windowRead(`
+		with win as materialized (
+			select i.key, i.created_at, i.created_by, i.project_key
+			from issues i
+			where i.key > $1
+			order by i.key limit $2
+		)`, "key", `
+		select i.key as key, i.key as id, i.created_at, i.created_by as author, i.project_key as project, null::text as session,
+		       null::jsonb as root_author, null::text as root_target, null::bigint as own_event, i.key as identity
+		from win i
+		where `+unmarked(graphstore.KindIssue, "i.key")),
 		rows: `select key, key from issues where key = any($1::text[])`},
-	{kind: graphstore.KindArtifact, read: `
-		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
-		from artifacts a
-		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
-		  and ` + unmarkedDocument("a") + `
-		order by a.ref_key limit $2`,
+	{kind: graphstore.KindArtifact, read: windowRead(`
+		with win as materialized (
+			select a.ref_key, a.id, a.issue_key, a.is_primary, a.role, a.kind, a.created_at, a.created_by, a.project_key, a.session_id
+			from artifacts a
+			where a.ref_key > $1
+			order by a.ref_key limit $2
+		)`, "ref_key", `
+		select a.ref_key as key, a.ref_key as id, a.created_at, a.created_by as author, a.project_key as project,
+		       a.session_id as session, null::jsonb as root_author, null::text as root_target,
+		       `+ownCreateEvent("a")+` as own_event, a.id::text as identity
+		from win a
+		where octet_length(a.ref_key) <= `+strconv.Itoa(graphstore.MaxAddressBytes)+`
+		  and `+unmarkedDocument("a")),
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
 		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
-	{kind: graphstore.KindAsk, start: zeroUUID, read: `
-		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
-		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
-		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
-		where k.id > $1::uuid and ` + unmarked(graphstore.KindAsk, "k.id::text") + `
-		order by k.id limit $2`,
+	{kind: graphstore.KindAsk, start: zeroUUID, read: windowRead(`
+		with win as materialized (
+			select k.id, k.created_at, k.author, k.issue_key, k.artifact_id
+			from asks k
+			where k.id > $1::uuid
+			order by k.id limit $2
+		)`, "id", `
+		select k.id as key, k.id::text as id, k.created_at, k.author, coalesce(i.project_key, a.project_key) as project,
+		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end as session,
+		       null::jsonb as root_author, null::text as root_target, null::bigint as own_event, k.id::text as identity
+		from win k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
+		where `+unmarked(graphstore.KindAsk, "k.id::text")),
 		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
-	{kind: graphstore.KindMessage, start: zeroUUID, read: `
-		with recursive batch as (
+	{kind: graphstore.KindMessage, start: zeroUUID, read: windowRead(`
+		with recursive win as materialized (
 			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
 			from messages m
-			where m.id > $1::uuid and ` + unmarked(graphstore.KindMessage, "m.id::text") + `
+			where m.id > $1::uuid
 			order by m.id limit $2
+		),
+		batch as (
+			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
+			from win m
+			where `+unmarked(graphstore.KindMessage, "m.id::text")+`
 		),
 		walk (message, at, in_reply_to) as (
 			select batch.id, batch.id, batch.in_reply_to from batch where batch.issue_key is null
 			union all
 			select walk.message, parent.id, parent.in_reply_to from walk join messages parent on parent.id = walk.in_reply_to
-		)
-		select batch.id::text, batch.created_at, batch.author, i.project_key, null::text, root.author, root.target, null::bigint, batch.id::text
+		)`, "id", `
+		select batch.id as key, batch.id::text as id, batch.created_at, batch.author, i.project_key as project, null::text as session,
+		       root.author as root_author, root.target as root_target, null::bigint as own_event, batch.id::text as identity
 		from batch
 		left join issues i on i.key = batch.issue_key
 		left join walk on walk.message = batch.id and walk.in_reply_to is null
-		left join messages root on root.id = walk.at
-		order by batch.id`,
+		left join messages root on root.id = walk.at`),
 		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`},
 }
 
@@ -213,8 +262,8 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 			return done, err
 		}
 		moved = append(moved, refused...)
-		var remaining int64
-		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
+		remaining, err := countUnmarkedRows(ctx, database, kind)
+		if err != nil {
 			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
 		}
 		report.Remaining = remaining
@@ -274,10 +323,10 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 }
 
 // writeObjectKind walks kind's rows its marker does not mark, one batch at a time from the
-// start of its key, and writes each batch's nodes (writeObjectBatch), answering what it wrote.
-// Each batch that writes a node spends one of budget's batches, nil being no bound; once budget is
-// spent the walk reads whether a row a pass can write is left for the next run (more) and writes
-// nothing more.
+// start of its key (readObjectNodes, which reads them a window of keys a statement), and writes
+// each batch's nodes (writeObjectBatch), answering what it wrote. Each batch that writes a node
+// spends one of budget's batches, nil being no bound; once budget is spent the walk reads whether
+// a row a pass can write is left for the next run (more) and writes nothing more.
 //
 // A row no pass can write - between a party the store refuses, or whose node the store holds in
 // another project, live or gone - stays unmarked, so every run reads it again from the start of
@@ -287,11 +336,12 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 // past the budget skips such rows (writableRowLeft). Otherwise those rows would take the budget
 // every run, hold back the rows after them, keep more, and with it the tick's debt, for ever, and
 // each would cost a transaction, its owner's lock and a transaction id on every run. What such
-// rows still cost each run is the read of their batches and of the projects the store holds their
-// nodes in: two index reads, with no lock and no transaction, for each backfillBatch of them. A
-// batch the store still refuses because a node of it was made in another project after that read
-// (graphstore.ErrProjectMoved) is written again one row at a time, so that row alone is left,
-// answered in moved, and every other row of the batch is written.
+// rows still cost each run is the read of the windows that hold them and of the projects the store
+// holds their nodes in, with no lock and no transaction: one index read for each backfillBatch keys
+// of their kind, and one for each backfillBatch of them. A batch the store still refuses because a
+// node of it was made in another project after that read (graphstore.ErrProjectMoved) is written
+// again one row at a time, so that row alone is left, answered in moved, and every other row of
+// the batch is written.
 func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind, budget *int) (report KindBackfill, more bool, moved []error, err error) {
 	report = KindBackfill{Kind: kind.kind}
 	after := kind.start
@@ -306,14 +356,14 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
-		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
+		nodes, next, exhausted, err := readObjectNodes(ctx, database, kind, after, backfillBatch)
 		if err != nil {
 			return report, false, moved, err
 		}
 		if len(nodes) == 0 {
 			return report, false, moved, nil
 		}
-		after = nodes[len(nodes)-1].ID
+		after = next
 		before := report.Rows
 		writable, skipped, unmoved, err := writableRows(ctx, database, kind, nodes)
 		if err != nil {
@@ -345,7 +395,7 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 		if budget != nil && report.Rows > before {
 			*budget--
 		}
-		if len(nodes) < backfillBatch {
+		if exhausted {
 			return report, false, moved, nil
 		}
 	}
@@ -353,11 +403,11 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 
 // writableRowLeft answers whether a row of kind after the id after is one a pass can write: a row
 // its marker does not mark whose parties the store takes and whose node, if the store holds one,
-// names no other project (writableRows). It reads the kind's rows one batch at a time until it
-// finds one or none is left.
+// names no other project (writableRows). It reads the kind's rows one batch at a time
+// (readObjectNodes) until it finds one or none is left.
 func writableRowLeft(ctx context.Context, database *store.Store, kind objectKind, after string) (bool, error) {
 	for {
-		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
+		nodes, next, exhausted, err := readObjectNodes(ctx, database, kind, after, backfillBatch)
 		if err != nil || len(nodes) == 0 {
 			return false, err
 		}
@@ -368,10 +418,28 @@ func writableRowLeft(ctx context.Context, database *store.Store, kind objectKind
 		if len(writable) > 0 {
 			return true, nil
 		}
-		if len(nodes) < backfillBatch {
+		if exhausted {
 			return false, nil
 		}
-		after = nodes[len(nodes)-1].ID
+		after = next
+	}
+}
+
+// countUnmarkedRows counts kind's rows their marker does not mark, one window at a time
+// (readObjectWindow), so no statement of the count examines more than backfillBatch of the kind's
+// rows, however many of them the marker marks.
+func countUnmarkedRows(ctx context.Context, database *store.Store, kind objectKind) (int64, error) {
+	var remaining int64
+	for after := kind.start; ; {
+		window, err := readObjectWindow(ctx, database, kind, after, backfillBatch)
+		if err != nil {
+			return 0, err
+		}
+		remaining += int64(len(window.rows))
+		if window.exhausted {
+			return remaining, nil
+		}
+		after = window.reached
 	}
 }
 
@@ -445,54 +513,105 @@ type objectRow struct {
 	identity string
 }
 
-// readObjectNodes reads one batch of a kind's rows their marker does not mark, and answers the node its
-// kind's writer writes for each (graphstore.IssueNode and its siblings), caused by the row's own
-// create event where the read found one, and at the sentinel otherwise.
-func readObjectNodes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]objectRow, error) {
-	rows, err := database.Pool.Query(ctx, read, after, limit)
+// readObjectNodes reads one batch of kind's rows their marker does not mark: the first limit of
+// them after the key after, in key order, read one window of limit keys a statement
+// (readObjectWindow), so no statement examines more than limit of the kind's rows however many of
+// them the marker marks, and the batch holds the rows a read of the first limit unmarked rows
+// answers. It answers too the key the next batch starts after - the last key its last window
+// examined, or the batch's last row where that window held more unmarked rows than the batch had
+// room for - and whether no row of the kind is left after the batch (exhausted), the one case in
+// which it answers fewer than limit rows.
+func readObjectNodes(ctx context.Context, database *store.Store, kind objectKind, after string, limit int) (batch []objectRow, next string, exhausted bool, err error) {
+	next = after
+	for {
+		window, err := readObjectWindow(ctx, database, kind, next, limit)
+		if err != nil {
+			return nil, after, false, err
+		}
+		if room := limit - len(batch); len(window.rows) > room {
+			batch = append(batch, window.rows[:room]...)
+			return batch, batch[len(batch)-1].ID, false, nil
+		}
+		batch = append(batch, window.rows...)
+		next = window.reached
+		if window.exhausted || len(batch) == limit {
+			return batch, next, window.exhausted, nil
+		}
+	}
+}
+
+// objectWindow is what one read of a kind's rows answered (objectKind.read): the rows of the window
+// its marker does not mark, each with the node its kind's writer writes for it; reached, the last
+// key the window examined, where the next window starts; and exhausted, whether the window held
+// fewer rows than it could, so no row of the kind is after it.
+type objectWindow struct {
+	rows      []objectRow
+	reached   string
+	exhausted bool
+}
+
+// readObjectWindow reads the window of at most limit of kind's rows after the key after
+// (objectKind.read), and answers the node its kind's writer writes for each row of it its marker
+// does not mark (graphstore.IssueNode and its siblings), caused by the row's own create event where
+// the read found one, and at the sentinel otherwise. An empty window reaches no key, and answers
+// after as its reached.
+func readObjectWindow(ctx context.Context, database *store.Store, kind objectKind, after string, limit int) (objectWindow, error) {
+	rows, err := database.Pool.Query(ctx, kind.read, after, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read the %s rows their marker does not mark: %w", kind, err)
+		return objectWindow{}, fmt.Errorf("read the %s rows their marker does not mark: %w", kind.kind, err)
 	}
 	defer rows.Close()
-	var nodes []objectRow
+	window := objectWindow{reached: after}
+	var examined int64
 	for rows.Next() {
-		var id, identity string
-		var createdAt time.Time
+		var id, identity, project, session, rootTarget, reached *string
+		var createdAt *time.Time
 		var authorJSON, rootAuthorJSON []byte
-		var project, session, rootTarget *string
 		var ownEvent *int64
-		if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
-			return nil, fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
+		if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity,
+			&reached, &examined); err != nil {
+			return objectWindow{}, fmt.Errorf("read a %s row its marker does not mark: %w", kind.kind, err)
+		}
+		if reached != nil {
+			window.reached = *reached
+		}
+		// The window's one row where it holds no row the marker leaves unmarked.
+		if id == nil || createdAt == nil || identity == nil {
+			continue
 		}
 		var author model.Actor
 		if err := json.Unmarshal(authorJSON, &author); err != nil {
-			return nil, fmt.Errorf("read the author of %s %s: %w", kind, id, err)
+			return objectWindow{}, fmt.Errorf("read the author of %s %s: %w", kind.kind, *id, err)
 		}
 		_, parties := graphstore.SessionScope(derefText(project), derefText(session))
 		var node graphstore.Node
-		switch kind {
+		switch kind.kind {
 		case graphstore.KindIssue:
-			node = graphstore.IssueNode(id, derefText(project), author, createdAt)
+			node = graphstore.IssueNode(*id, derefText(project), author, *createdAt)
 		case graphstore.KindArtifact:
-			node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
+			node = graphstore.ArtifactNode(*id, derefText(project), derefText(session), author, *createdAt)
 		case graphstore.KindAsk:
-			node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
+			node = graphstore.AskNode(*id, derefText(project), parties, author, *createdAt)
 		case graphstore.KindMessage:
 			if project == nil {
-				if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
-					return nil, err
+				if parties, err = threadParties(*id, rootAuthorJSON, rootTarget); err != nil {
+					return objectWindow{}, err
 				}
 			}
-			node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
+			node = graphstore.MessageNode(*id, derefText(project), parties, author, *createdAt)
 		default:
-			return nil, fmt.Errorf("the backfill writes no node of kind %q", kind)
+			return objectWindow{}, fmt.Errorf("the backfill writes no node of kind %q", kind.kind)
 		}
 		if ownEvent != nil {
 			node.SourceEvent = *ownEvent
 		}
-		nodes = append(nodes, objectRow{Node: node, identity: identity})
+		window.rows = append(window.rows, objectRow{Node: node, identity: *identity})
 	}
-	return nodes, rows.Err()
+	if err := rows.Err(); err != nil {
+		return objectWindow{}, fmt.Errorf("read the %s rows their marker does not mark: %w", kind.kind, err)
+	}
+	window.exhausted = examined < int64(limit)
+	return window, nil
 }
 
 // threadParties is the parties of message id on no issue: those of its thread's root, whose author

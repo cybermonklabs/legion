@@ -1,0 +1,49 @@
+-- pgmigrate:non-transactional
+-- 20261209040244_events_artifact_created.up.sql: the index on events through which the object
+-- pass finds an issue's document's own create event, built concurrently.
+--
+-- Why it exists. The backfill's object pass (graphcensus) reads, for each document of an issue a
+-- removal can take, whether the node at its address stands for that row: ownLiveStatement walks the
+-- node's state statements newest first, and for each one at the sentinel asks whether the row has
+-- an artifact.created event of its own (its noCreateEvent). The pass's read of each document also
+-- reads that event to cause the node's statements by it (ownCreateEvent, the branch of a document
+-- of an issue). Both read
+--     events where issue_key = <the row's issue> and type = 'artifact.created'
+--                and payload->'artifact'->>'id' = <the row's id>
+-- and before this index the only index that narrowed the read was the unique (issue_key, seq), so
+-- each read read every event of the issue from the table and tested its type and payload. The
+-- cost is the issue's event count, for each sentinel statement of each of its documents, and the
+-- pass reads an issue's documents one after the other in ref_key order, so the cost of one issue
+-- with a long event log lands in one statement. This index holds the artifact.created events
+-- alone, keyed by the issue and the document's id, so each of those reads is one probe of it.
+--
+-- The predicate and the second key must stay the reads' own word for word: Postgres uses a partial
+-- index only where the query's conditions imply its predicate, and an expression index only where
+-- the query names the same expression (graphcensus's ownLiveStatement and ownCreateEvent).
+-- graphcensus.TestOwnLiveStatementReadsAnIssuesCreateEventsThroughItsIndex holds the read to a
+-- probe of this index. A build before this one sends the same two reads, so it reads through this
+-- index too.
+--
+-- What it costs at boot. The build reads all of events two times, and a start applies it before it
+-- serves. It adds nothing and drops nothing, so the release before reads and writes events beside
+-- it unchanged while a roll runs. Each artifact.created event a writer appends adds one entry.
+--
+-- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a migration
+-- may touch (pgmigrate.CensusTableLimit). A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. The pass's reads stay correct, and as slow as before, until
+-- the index is built. The runner records the version only after a build that finished. At the next
+-- boot it drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists events_artifact_created
+    on events (issue_key, (payload->'artifact'->>'id'))
+    where type = 'artifact.created';
