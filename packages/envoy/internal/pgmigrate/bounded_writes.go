@@ -357,8 +357,11 @@ type boundedTable struct {
 }
 
 // boundedTableQuery, Catalog read 8, reads a table's boundedTable by its oid. It resolves no name.
-// It calls pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
-// unqualified call over the smallint key arrays ambiguous.
+// It calls pg_catalog.unnest and pg_catalog.array_agg, since a visible user overload breaks an
+// unqualified call in two ways: one that the call's argument can be cast to, such as
+// public.unnest(int[]) for the smallint key arrays, makes the call ambiguous beside the
+// polymorphic built-in, and one of the argument's exact type, such as public.array_agg(text) for
+// the column and trigger names, takes the call from the built-in.
 const boundedTableQuery = `with key as (
 		select a.attname::text as name, a.atttypid as type, k.ord
 		from pg_constraint p
@@ -390,7 +393,8 @@ func (w *writeReading) boundedTableOf(oid uint32) (facts boundedTable, found boo
 // primaryKeyQuery, Catalog read 9, names the columns of the primary key of the table the name $1
 // resolves to, '{}' where it resolves to none, has no primary key, or has one whose index is not
 // valid, as Catalog read 8 reads the key. It resolves the name, so it reads only in the
-// migration's catalog. It calls pg_catalog.unnest, as Catalog read 8 does.
+// migration's catalog. It calls pg_catalog.unnest and pg_catalog.array_agg, as Catalog read 8
+// does.
 const primaryKeyQuery = `select coalesce(pg_catalog.array_agg(a.attname::text), '{}')
 	from pg_constraint p
 	join pg_index i on i.indexrelid = p.conindid and i.indisvalid

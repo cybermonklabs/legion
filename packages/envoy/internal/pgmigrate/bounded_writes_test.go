@@ -250,18 +250,12 @@ func TestCensusAdmitsABoundedWriteAfterAPendingForeignKeyToItsPrimaryKey(t *test
 	t.Parallel()
 	ctx := context.Background()
 	conn := boundedWritesDatabase(t, ctx)
-	// The census's catalog reads must call pg_catalog.unnest beside visible user overloads.
+	// The census's key-column reads must call pg_catalog.unnest beside a visible user overload.
 	if _, err := conn.Exec(ctx, "create function public.unnest(int[]) returns setof int language sql as $$ select 1 $$"); err != nil {
 		t.Fatalf("create public.unnest(int[]): %v", err)
 	}
-	// These overloads return no rows, so a catalog read that called one would read nothing.
-	if _, err := conn.Exec(ctx, `
-		create function public.unnest(text[]) returns setof text language sql as $$ select null::text where false $$;
-		create function public.unnest(name[]) returns setof name language sql as $$ select null::name where false $$`); err != nil {
-		t.Fatalf("create public.unnest(text[]) and public.unnest(name[]): %v", err)
-	}
-	// An unqualified array_agg over text would call this exact match, not the polymorphic
-	// pg_catalog.array_agg, and read an empty array.
+	// An unqualified array_agg of the primary key's column names would call this exact match, not
+	// the polymorphic pg_catalog.array_agg, and read an empty array.
 	if _, err := conn.Exec(ctx, `
 		create function public.array_agg_keeps_nothing(text[], text) returns text[] language sql as $$ select $1 $$;
 		create aggregate public.array_agg(text) (sfunc = public.array_agg_keeps_nothing, stype = text[], initcond = '{}')`); err != nil {
@@ -806,6 +800,14 @@ func TestCensusAdmitsTheAskWaitsOnPersonTupleBesideTheQuestionTriggers(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	store := productionCatalog(t, ctx)
+	// The census's read of the question triggers' names and definitions must call
+	// pg_catalog.array_agg beside this exact match over text, which keeps one wrong entry for each
+	// row, so a read that called it would hold arrays of the right length and the wrong values.
+	if _, err := store.conn.Exec(ctx, `
+		create function public.array_agg_wrong_values(text[], text) returns text[] language sql as $$ select pg_catalog.array_append($1, 'catalog-overload') $$;
+		create aggregate public.array_agg(text) (sfunc = public.array_agg_wrong_values, stype = text[], initcond = '{}')`); err != nil {
+		t.Fatalf("create public.array_agg(text): %v", err)
+	}
 	report := store.census(t, ctx, store.askWaitsOnPerson)
 	entry := admittedTuples(t, report, 1)
 	nodes, ok := tableNamed(entry, "graph_nodes")
