@@ -1154,6 +1154,7 @@ go_test(
         "inbox_read_test.go",
         "inbox_rows_test.go",
         "inbox_test.go",
+        "inbox_thread_type_test.go",
         "insert_in_typed_block_test.go",
         "integer_column_body_bounds_test.go",
         "interaction_credential_test.go",

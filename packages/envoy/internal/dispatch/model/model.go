@@ -3359,7 +3359,12 @@ type ApprovalGateLine struct {
 type MyReplyRow struct {
 	ThreadID string `json:"thread_id"`
 	// Kind is ask | comment | message for a Reply row, or agent for an Agent row.
-	Kind     string           `json:"kind"`
+	Kind string `json:"kind"`
+	// AskType is the type of the ask an ask's thread starts from, as the Inbox types the ask's
+	// own row: decision for an ask written as a document's ask block (its block and the block's
+	// document both named), else approval for an approval request, else question. Only a row of
+	// kind ask carries it.
+	AskType  string           `json:"ask_type,omitempty" enum:"question,decision,approval"`
 	Ref      string           `json:"ref"`
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
 	Document *OpenAskDocument `json:"document,omitempty"`

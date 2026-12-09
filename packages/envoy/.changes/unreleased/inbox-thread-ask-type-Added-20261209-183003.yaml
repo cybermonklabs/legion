@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A thread row of `GET /api/v1/me/replies` and `GET /api/v2/me/threads` whose thread starts from
+  an ask carries `ask_type`, the type the Inbox draws that ask as: `decision` for an ask written
+  as a document's ask block, `approval` for an approval request, else `question`. The Inbox's
+  Mark all read (`POST /api/v1/me/inbox/read`), its dismissal by the list's narrowing
+  (`POST /api/v1/me/inbox/dismiss` with `dismiss_through`) and `PATCH /api/v2/me/marks` with a
+  `filter` take `type`, the thread types the Inbox's Type filter names (`question`, `decision`,
+  `approval`, `comment`, `message`, `agent`), so a list narrowed to Comment and Message marks and
+  dismisses no ask's thread. `kind` keeps its meaning, and a body that names both `kind` and
+  `type` is refused with `400 INVALID_QUERY`.
+time: 2026-12-09T18:30:03Z
+custom:
+    Issue: inbox-thread-ask-type

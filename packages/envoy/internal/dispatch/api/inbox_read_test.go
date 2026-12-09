@@ -378,8 +378,9 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 // second past the minute the product allows (agentStateCutoffSkew) on that clock, a fake that
 // stands still an hour behind the wall clock, so it stays past it however late the request reaches
 // the server - the two owner narrowings together, an unknown value in any list - the empty kind
-// among them, which only the list route's own split of an absent ?kind= stands for - a document id
-// that is not one, and a session, for whom the Inbox is nobody's.
+// among them, which only the list route's own split of an absent ?kind= stands for - a kind and a
+// type together, which can disagree about a row, a document id that is not one, and a session, for
+// whom the Inbox is nobody's.
 func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	t.Parallel()
 	// The fake stands an hour behind the wall clock, so a route that judged a mark on the wall
@@ -408,6 +409,9 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 		"both owners":      {map[string]any{"read_through": now, "issue": issue.Key, "artifact": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}, "INVALID_QUERY"},
 		"unknown kind":     {map[string]any{"read_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
 		"empty kind":       {map[string]any{"read_through": now, "kind": []string{""}}, "INVALID_QUERY"},
+		"kind and type":    {map[string]any{"read_through": now, "kind": []string{"reply"}, "type": []string{"comment"}}, "INVALID_QUERY"},
+		"unknown type":     {map[string]any{"read_through": now, "type": []string{"reply"}}, "INVALID_QUERY"},
+		"empty type":       {map[string]any{"read_through": now, "type": []string{""}}, "INVALID_QUERY"},
 		"unknown priority": {map[string]any{"read_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
 		"unknown urgency":  {map[string]any{"read_through": now, "urgency": []string{"urgent"}}, "INVALID_QUERY"},
 		"unreadable owner": {map[string]any{"read_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
