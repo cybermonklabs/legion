@@ -1417,10 +1417,11 @@ describe("separatePod's literal shell inputs", () => {
 
   test("finds a credential invocation that an arithmetic expansion runs as a command substitution", () => {
     const command = "echo $((agent-secrets whoami; $(case x in x) echo 1;; esac) ))\nlater";
-    // The flat reader reports the unbalanced body, so only the invocation's start is fixed.
+    // The flat reader reports the unbalanced body, so the description carries the body's redacted
+    // words; exactly one invocation is found, and it is a prefixed one.
     const verdicts = [...scanCredentialInvocations(command)];
-    const descriptions = verdicts.map(({ description }) => description);
-    expect(descriptions.some((text) => text.startsWith("agent-secrets whoami"))).toBe(true);
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]?.description).toMatch(/^agent-secrets whoami .*\(prefixed invocation\)$/);
   });
 
   test.each([
