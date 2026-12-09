@@ -1,4 +1,5 @@
 /** @stack real two editors crossing in one `/ws/doc` room */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   createIssue,
@@ -247,23 +248,15 @@ for (const [arrangement, position, expectedCode] of [
   test(`an unchanged upload keeps a malformed open ask ${position}`, async ({ browser }) => {
     // A short punctuation-led line costs about ten read units. These two spans spend the
     // 186,925-unit bound, but each ask's question and options stay below 32,000 UTF-16 units.
-    const code = `b${"\n-x".repeat(10_000)}`;
-    const spendingBlocks = [1, 2].map((index) => {
-      const paragraph = `Code ${index}: \`${code}\`.\n`;
-      const block =
-        arrangement === "paragraphs-first"
-          ? paragraph
-          : `:::ask{#budget-${index} urgency="med" multiple="false"}\n${paragraph}\nSpend this code?\n\n- Keep\n- Change\n:::\n`;
-      // Even the whole block, including its markup, fits the bound on an ask's wording.
-      expect(block.length).toBeLessThan(32_000);
-      return block;
-    });
-    const spending = spendingBlocks.join("\n");
-    // The code belongs to an earlier question paragraph: crossOptionLists must still find
-    // "Which one?" in the last question paragraph to put each option list after it.
-    const decision = SPEC.replace("Which one?", "`b\n#not-a-heading`\n\nWhich one?");
-    const spec =
-      arrangement === "ask-first" ? `${decision}\n${spending}` : `${spending}\n${decision}`;
+    // The corpus seed fixes the code/ask layout, with "Which one?" in the last question
+    // paragraph so crossOptionLists puts each option list after it. Only the spending lines grow.
+    const seed = fixture(`ask-code-budget-${arrangement}`).markdown;
+    const codeLine = "\n-x";
+    const repetitions = 10_000;
+    const spec = seed.replaceAll(codeLine, codeLine.repeat(repetitions));
+    // Each spending block holds one seed line. Even counting the rest of the seed in that
+    // block keeps its wording and markup under the ask bound.
+    expect(seed.length + codeLine.length * (repetitions - 1)).toBeLessThan(32_000);
     expect(Buffer.byteLength(spec, "utf8")).toBeLessThanOrEqual(1_048_576);
 
     await withTwoLists(

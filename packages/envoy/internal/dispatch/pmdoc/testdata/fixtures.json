@@ -987,6 +987,896 @@
     }
   },
   {
+    "name": "ask-code-budget-ask-first",
+    "markdown": "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b\n#not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n\n:::ask{#budget-1 urgency=\"med\" multiple=\"false\"}\nCode 1: `b\n-x`.\n\nSpend this code?\n\n- Keep\n- Change\n:::\n\n:::ask{#budget-2 urgency=\"med\" multiple=\"false\"}\nCode 2: `b\n-x`.\n\nSpend this code?\n\n- Keep\n- Change\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "a1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n#not-a-heading"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which one?"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "budget-1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Code 1: "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n-x"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Spend this code?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000009"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Keep"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000011"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Change"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "budget-2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000012"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Code 2: "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n-x"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000013"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Spend this code?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000014"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000015"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000016"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Keep"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000017"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000018"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Change"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AXgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEGSW50cm8uKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADA2FzawcAAQkDCXBhcmFncmFwaAcAAQoGBgABCwppbmxpbmVDb2RlAnt9hAEMEGIKI25vdC1hLWhlYWRpbmeGARwKaW5saW5lQ29kZQRudWxsKAABCgdibG9ja0lkAXcIYi0wMDAwMDKHAQoDCXBhcmFncmFwaAcAAR8GBAABIApXaGljaCBvbmU/KAABHwdibG9ja0lkAXcIYi0wMDAwMDMoAAEJB3VyZ2VuY3kBdwNtZWQoAAEJCG11bHRpcGxlAXkoAAEJBXN0YXRlAX8oAAEJC2Fuc3dlcmVkX2J5AX8oAAEJC2Fuc3dlcmVkX2F0AX8oAAEJCHNlbGVjdGVkAX8oAAEJBmFuc3dlcgF/KAABCQdpbnZhbGlkAX8oAAEJC2NvcGllZF9mcm9tAX8oAAEJFGNvcGllZF9mcm9tX2RvY3VtZW50AX8oAAEJB2Jsb2NrSWQBdwJhMYcBCQMJcGFyYWdyYXBoBwABNwYEAAE4BkFmdGVyLigAATcHYmxvY2tJZAF3CGItMDAwMDA0hwE3AwNhc2sHAAFAAwlwYXJhZ3JhcGgHAAFBBgQAAUIIQ29kZSAxOiCGAUoKaW5saW5lQ29kZQJ7fYQBSwRiCi14hgFPCmlubGluZUNvZGUEbnVsbIQBUAEuKAABQQdibG9ja0lkAXcIYi0wMDAwMDWHAUEDCXBhcmFncmFwaAcAAVMGBAABVBBTcGVuZCB0aGlzIGNvZGU/KAABUwdibG9ja0lkAXcIYi0wMDAwMDaHAVMDC2J1bGxldF9saXN0BwABZgMJbGlzdF9pdGVtBwABZwMJcGFyYWdyYXBoBwABaAYEAAFpBEtlZXAoAAFoB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAWcFbGFiZWwBdwPigKIoAAFnCGxpc3RUeXBlAXcGYnVsbGV0KAABZwZzcHJlYWQBeSgAAWcHYmxvY2tJZAF3CGItMDAwMDA4hwFnAwlsaXN0X2l0ZW0HAAFzAwlwYXJhZ3JhcGgHAAF0BgQAAXUGQ2hhbmdlKAABdAdibG9ja0lkAXcIYi0wMDAwMTEoAAFzBWxhYmVsAXcD4oCiKAABcwhsaXN0VHlwZQF3BmJ1bGxldCgAAXMGc3ByZWFkAXkoAAFzB2Jsb2NrSWQBdwhiLTAwMDAxMCgAAWYGc3ByZWFkAXkoAAFmB2Jsb2NrSWQBdwhiLTAwMDAwNygAAUAHdXJnZW5jeQF3A21lZCgAAUAIbXVsdGlwbGUBeSgAAUAFc3RhdGUBfygAAUALYW5zd2VyZWRfYnkBfygAAUALYW5zd2VyZWRfYXQBfygAAUAIc2VsZWN0ZWQBfygAAUAGYW5zd2VyAX8oAAFAB2ludmFsaWQBfygAAUALY29waWVkX2Zyb20BfygAAUAUY29waWVkX2Zyb21fZG9jdW1lbnQBfygAAUAHYmxvY2tJZAF3CGJ1ZGdldC0xhwFAAwNhc2sHAAGOAQMJcGFyYWdyYXBoBwABjwEGBAABkAEIQ29kZSAyOiCGAZgBCmlubGluZUNvZGUCe32EAZkBBGIKLXiGAZ0BCmlubGluZUNvZGUEbnVsbIQBngEBLigAAY8BB2Jsb2NrSWQBdwhiLTAwMDAxMocBjwEDCXBhcmFncmFwaAcAAaEBBgQAAaIBEFNwZW5kIHRoaXMgY29kZT8oAAGhAQdibG9ja0lkAXcIYi0wMDAwMTOHAaEBAwtidWxsZXRfbGlzdAcAAbQBAwlsaXN0X2l0ZW0HAAG1AQMJcGFyYWdyYXBoBwABtgEGBAABtwEES2VlcCgAAbYBB2Jsb2NrSWQBdwhiLTAwMDAxNigAAbUBBWxhYmVsAXcD4oCiKAABtQEIbGlzdFR5cGUBdwZidWxsZXQoAAG1AQZzcHJlYWQBeSgAAbUBB2Jsb2NrSWQBdwhiLTAwMDAxNYcBtQEDCWxpc3RfaXRlbQcAAcEBAwlwYXJhZ3JhcGgHAAHCAQYEAAHDAQZDaGFuZ2UoAAHCAQdibG9ja0lkAXcIYi0wMDAwMTgoAAHBAQVsYWJlbAF3A+KAoigAAcEBCGxpc3RUeXBlAXcGYnVsbGV0KAABwQEGc3ByZWFkAXkoAAHBAQdibG9ja0lkAXcIYi0wMDAwMTcoAAG0AQZzcHJlYWQBeSgAAbQBB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAY4BB3VyZ2VuY3kBdwNtZWQoAAGOAQhtdWx0aXBsZQF5KAABjgEFc3RhdGUBfygAAY4BC2Fuc3dlcmVkX2J5AX8oAAGOAQthbnN3ZXJlZF9hdAF/KAABjgEIc2VsZWN0ZWQBfygAAY4BBmFuc3dlcgF/KAABjgEHaW52YWxpZAF/KAABjgELY29waWVkX2Zyb20BfygAAY4BFGNvcGllZF9mcm9tX2RvY3VtZW50AX8oAAGOAQdibG9ja0lkAXcIYnVkZ2V0LTIA",
+    "rendered_by_milkdown": "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b #not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n\n:::ask{#budget-1 urgency=\"med\" multiple=\"false\"}\nCode 1: `b\n-x`.\n\nSpend this code?\n\n* Keep\n* Change\n:::\n\n:::ask{#budget-2 urgency=\"med\" multiple=\"false\"}\nCode 2: `b\n-x`.\n\nSpend this code?\n\n* Keep\n* Change\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "b #not-a-heading"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Which one?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 1: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Spend this code?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Keep"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Change"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 2: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Spend this code?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Keep"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Change"
+        }
+      ]
+    }
+  },
+  {
+    "name": "ask-code-budget-asks-first",
+    "markdown": ":::ask{#budget-1 urgency=\"med\" multiple=\"false\"}\nCode 1: `b\n-x`.\n\nSpend this code?\n\n- Keep\n- Change\n:::\n\n:::ask{#budget-2 urgency=\"med\" multiple=\"false\"}\nCode 2: `b\n-x`.\n\nSpend this code?\n\n- Keep\n- Change\n:::\n\nIntro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b\n#not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "budget-1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Code 1: "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n-x"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Spend this code?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Keep"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Change"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "budget-2"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Code 2: "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n-x"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Spend this code?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000010"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000011"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000012"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Keep"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000013"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000014"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Change"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "a1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000016"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n#not-a-heading"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000017"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which one?"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000018"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AXgBAAcBC3Byb3NlbWlycm9yAwNhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIIQ29kZSAxOiCGAQoKaW5saW5lQ29kZQJ7fYQBCwRiCi14hgEPCmlubGluZUNvZGUEbnVsbIQBEAEuKAABAQdibG9ja0lkAXcIYi0wMDAwMDGHAQEDCXBhcmFncmFwaAcAARMGBAABFBBTcGVuZCB0aGlzIGNvZGU/KAABEwdibG9ja0lkAXcIYi0wMDAwMDKHARMDC2J1bGxldF9saXN0BwABJgMJbGlzdF9pdGVtBwABJwMJcGFyYWdyYXBoBwABKAYEAAEpBEtlZXAoAAEoB2Jsb2NrSWQBdwhiLTAwMDAwNSgAAScFbGFiZWwBdwPigKIoAAEnCGxpc3RUeXBlAXcGYnVsbGV0KAABJwZzcHJlYWQBeSgAAScHYmxvY2tJZAF3CGItMDAwMDA0hwEnAwlsaXN0X2l0ZW0HAAEzAwlwYXJhZ3JhcGgHAAE0BgQAATUGQ2hhbmdlKAABNAdibG9ja0lkAXcIYi0wMDAwMDcoAAEzBWxhYmVsAXcD4oCiKAABMwhsaXN0VHlwZQF3BmJ1bGxldCgAATMGc3ByZWFkAXkoAAEzB2Jsb2NrSWQBdwhiLTAwMDAwNigAASYGc3ByZWFkAXkoAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQAHdXJnZW5jeQF3A21lZCgAAQAIbXVsdGlwbGUBeSgAAQAFc3RhdGUBfygAAQALYW5zd2VyZWRfYnkBfygAAQALYW5zd2VyZWRfYXQBfygAAQAIc2VsZWN0ZWQBfygAAQAGYW5zd2VyAX8oAAEAB2ludmFsaWQBfygAAQALY29waWVkX2Zyb20BfygAAQAUY29waWVkX2Zyb21fZG9jdW1lbnQBfygAAQAHYmxvY2tJZAF3CGJ1ZGdldC0xhwEAAwNhc2sHAAFOAwlwYXJhZ3JhcGgHAAFPBgQAAVAIQ29kZSAyOiCGAVgKaW5saW5lQ29kZQJ7fYQBWQRiCi14hgFdCmlubGluZUNvZGUEbnVsbIQBXgEuKAABTwdibG9ja0lkAXcIYi0wMDAwMDiHAU8DCXBhcmFncmFwaAcAAWEGBAABYhBTcGVuZCB0aGlzIGNvZGU/KAABYQdibG9ja0lkAXcIYi0wMDAwMDmHAWEDC2J1bGxldF9saXN0BwABdAMJbGlzdF9pdGVtBwABdQMJcGFyYWdyYXBoBwABdgYEAAF3BEtlZXAoAAF2B2Jsb2NrSWQBdwhiLTAwMDAxMigAAXUFbGFiZWwBdwPigKIoAAF1CGxpc3RUeXBlAXcGYnVsbGV0KAABdQZzcHJlYWQBeSgAAXUHYmxvY2tJZAF3CGItMDAwMDExhwF1AwlsaXN0X2l0ZW0HAAGBAQMJcGFyYWdyYXBoBwABggEGBAABgwEGQ2hhbmdlKAABggEHYmxvY2tJZAF3CGItMDAwMDE0KAABgQEFbGFiZWwBdwPigKIoAAGBAQhsaXN0VHlwZQF3BmJ1bGxldCgAAYEBBnNwcmVhZAF5KAABgQEHYmxvY2tJZAF3CGItMDAwMDEzKAABdAZzcHJlYWQBeSgAAXQHYmxvY2tJZAF3CGItMDAwMDEwKAABTgd1cmdlbmN5AXcDbWVkKAABTghtdWx0aXBsZQF5KAABTgVzdGF0ZQF/KAABTgthbnN3ZXJlZF9ieQF/KAABTgthbnN3ZXJlZF9hdAF/KAABTghzZWxlY3RlZAF/KAABTgZhbnN3ZXIBfygAAU4HaW52YWxpZAF/KAABTgtjb3BpZWRfZnJvbQF/KAABThRjb3BpZWRfZnJvbV9kb2N1bWVudAF/KAABTgdibG9ja0lkAXcIYnVkZ2V0LTKHAU4DCXBhcmFncmFwaAcAAZwBBgQAAZ0BBkludHJvLigAAZwBB2Jsb2NrSWQBdwhiLTAwMDAxNYcBnAEDA2FzawcAAaUBAwlwYXJhZ3JhcGgHAAGmAQYGAAGnAQppbmxpbmVDb2RlAnt9hAGoARBiCiNub3QtYS1oZWFkaW5nhgG4AQppbmxpbmVDb2RlBG51bGwoAAGmAQdibG9ja0lkAXcIYi0wMDAwMTaHAaYBAwlwYXJhZ3JhcGgHAAG7AQYEAAG8AQpXaGljaCBvbmU/KAABuwEHYmxvY2tJZAF3CGItMDAwMDE3KAABpQEHdXJnZW5jeQF3A21lZCgAAaUBCG11bHRpcGxlAXkoAAGlAQVzdGF0ZQF/KAABpQELYW5zd2VyZWRfYnkBfygAAaUBC2Fuc3dlcmVkX2F0AX8oAAGlAQhzZWxlY3RlZAF/KAABpQEGYW5zd2VyAX8oAAGlAQdpbnZhbGlkAX8oAAGlAQtjb3BpZWRfZnJvbQF/KAABpQEUY29waWVkX2Zyb21fZG9jdW1lbnQBfygAAaUBB2Jsb2NrSWQBdwJhMYcBpQEDCXBhcmFncmFwaAcAAdMBBgQAAdQBBkFmdGVyLigAAdMBB2Jsb2NrSWQBdwhiLTAwMDAxOAA=",
+    "rendered_by_milkdown": ":::ask{#budget-1 urgency=\"med\" multiple=\"false\"}\nCode 1: `b\n-x`.\n\nSpend this code?\n\n* Keep\n* Change\n:::\n\n:::ask{#budget-2 urgency=\"med\" multiple=\"false\"}\nCode 2: `b\n-x`.\n\nSpend this code?\n\n* Keep\n* Change\n:::\n\nIntro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b #not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 1: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Spend this code?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Keep"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Change"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 2: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Spend this code?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Keep"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Change"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "b #not-a-heading"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Which one?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        }
+      ]
+    }
+  },
+  {
+    "name": "ask-code-budget-paragraphs-first",
+    "markdown": "Code 1: `b\n-x`.\n\nCode 2: `b\n-x`.\n\nIntro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b\n#not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Code 1: "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "b\n-x"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Code 2: "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "b\n-x"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "a1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "inlineCode"
+                    }
+                  ],
+                  "text": "b\n#not-a-heading"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000005"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which one?"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AS4BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEIQ29kZSAxOiCGAQkKaW5saW5lQ29kZQJ7fYQBCgRiCi14hgEOCmlubGluZUNvZGUEbnVsbIQBDwEuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAARIGBAABEwhDb2RlIDI6IIYBGwppbmxpbmVDb2RlAnt9hAEcBGIKLXiGASAKaW5saW5lQ29kZQRudWxshAEhAS4oAAESB2Jsb2NrSWQBdwhiLTAwMDAwMocBEgMJcGFyYWdyYXBoBwABJAYEAAElBkludHJvLigAASQHYmxvY2tJZAF3CGItMDAwMDAzhwEkAwNhc2sHAAEtAwlwYXJhZ3JhcGgHAAEuBgYAAS8KaW5saW5lQ29kZQJ7fYQBMBBiCiNub3QtYS1oZWFkaW5nhgFACmlubGluZUNvZGUEbnVsbCgAAS4HYmxvY2tJZAF3CGItMDAwMDA0hwEuAwlwYXJhZ3JhcGgHAAFDBgQAAUQKV2hpY2ggb25lPygAAUMHYmxvY2tJZAF3CGItMDAwMDA1KAABLQd1cmdlbmN5AXcDbWVkKAABLQhtdWx0aXBsZQF5KAABLQVzdGF0ZQF/KAABLQthbnN3ZXJlZF9ieQF/KAABLQthbnN3ZXJlZF9hdAF/KAABLQhzZWxlY3RlZAF/KAABLQZhbnN3ZXIBfygAAS0HaW52YWxpZAF/KAABLQtjb3BpZWRfZnJvbQF/KAABLRRjb3BpZWRfZnJvbV9kb2N1bWVudAF/KAABLQdibG9ja0lkAXcCYTGHAS0DCXBhcmFncmFwaAcAAVsGBAABXAZBZnRlci4oAAFbB2Jsb2NrSWQBdwhiLTAwMDAwNgA=",
+    "rendered_by_milkdown": "Code 1: `b\n-x`.\n\nCode 2: `b\n-x`.\n\nIntro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\n`b #not-a-heading`\n\nWhich one?\n:::\n\nAfter.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 1: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Code 2: b -x."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "b #not-a-heading"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Which one?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        }
+      ]
+    }
+  },
+  {
     "name": "ask-opening-with-a-list",
     "markdown": ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n",
     "pm_json": {

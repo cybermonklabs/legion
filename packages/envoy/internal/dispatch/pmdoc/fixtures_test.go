@@ -101,12 +101,14 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 	t.Parallel()
 	fixtures := loadFixtures(t)
 	wantNames := []string{
-		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-opening-with-a-list", "ask",
+		"adjacent-lists", "ask-answer-holding-a-backslash-escape", "ask-answered", "ask-code-budget-ask-first",
+		"ask-code-budget-asks-first", "ask-code-budget-paragraphs-first", "ask-opening-with-a-list", "ask",
 		"bare-address-after-punctuation", "bare-addresses-each-with-its-own-host",
 		"bare-addresses-the-tokenizer-reads-inside-an-address", "bare-person-address-holding-a-dot",
 		"bare-person-address-holding-a-hyphen", "bare-url-trailing-punctuation",
 		"bare-url", "blockquote", "browser-list-spacing", "callout-blocks", "callout-nested", "callout",
-		"code-directive-example", "code-fence", "code-span-line-ends", "code-span-tag-line-in-containers", "code",
+		"code-directive-example", "code-fence", "code-span-letter-before-an-underline-and-delimiter-row",
+		"code-span-line-ends", "code-span-tag-line-in-containers", "code",
 		"definition-callout-holding-an-unclosed-fence",
 		"definition-items-spaced-around-callouts-holding-an-unclosed-fence", "delimiter-rows-on-partly-lazy-lines",
 		"directive-like-text", "email-autolinks-in-a-spec", "emphasis-beside-a-tilde", "emphasis-beside-another-marker",
