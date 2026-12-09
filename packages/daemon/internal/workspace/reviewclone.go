@@ -205,8 +205,8 @@ const ReviewGitHubRemote = "github"
 // reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
 // clone is made in. The review clones of an issue's tasks stand side by side, `<key>` and
 // `<key>.<part>`, and each clone makeReviewClone makes first removes every sibling named its
-// clone's name, this suffix and digits; a slug holds no underscore (claim.IsTaskSlug), so no
-// task's clone is such a sibling.
+// clone's name and this suffix, whatever follows it; a slug holds no underscore
+// (claim.IsTaskSlug), so no task's clone is such a sibling.
 const reviewStagingSuffix = ".review_"
 
 // oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
@@ -449,26 +449,24 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 		return "", fmt.Errorf("make the review clone's parent: %w", err)
 	}
 	base := filepath.Base(request.Dir)
-	abandoned, err := filepath.Glob(filepath.Join(parent, base+reviewStagingSuffix+"*"))
-	if err != nil {
-		return "", err
-	}
-	old, err := filepath.Glob(filepath.Join(parent, base+oldReviewStagingPrefix+"*"))
-	if err != nil {
-		return "", err
-	}
-	for _, dir := range old {
-		digits := strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)
-		if digits != "" && strings.Trim(digits, "0123456789") == "" {
-			abandoned = append(abandoned, dir)
+	prefix, oldPrefix := base+reviewStagingSuffix, base+oldReviewStagingPrefix
+	entries, _ := os.ReadDir(parent)
+	var abandoned, old []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, prefix) {
+			abandoned = append(abandoned, filepath.Join(parent, name))
+		} else if digits, ok := strings.CutPrefix(name, oldPrefix); ok && digits != "" && strings.Trim(digits, "0123456789") == "" {
+			old = append(old, filepath.Join(parent, name))
 		}
 	}
+	abandoned = append(abandoned, old...)
 	for _, dir := range abandoned {
 		if err := rolefile.RemoveTree(dir); err != nil {
 			return "", fmt.Errorf("remove an abandoned review clone %s: %w", dir, err)
 		}
 	}
-	temporary, err := os.MkdirTemp(parent, base+reviewStagingSuffix)
+	temporary, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", fmt.Errorf("make the review clone's temporary directory: %w", err)
 	}

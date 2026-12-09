@@ -667,9 +667,17 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 	r.changeDiffs.clear()
 	r.protMeta.clear()
 	r.base.Store(&base)
-	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
-	if err != nil || len(loose) == 0 {
-		return 0, true, err
+	objects := filepath.Join(r.dir, "objects")
+	entries, _ := os.ReadDir(objects)
+	var loose []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", name); ok {
+			loose = append(loose, name)
+		}
+	}
+	if len(loose) == 0 {
+		return 0, true, nil
 	}
 	trash := ""
 	trashes := filepath.Join(r.dir, maintenanceTrash)
@@ -678,8 +686,9 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 			trash = made
 		}
 	}
-	for _, dir := range loose {
-		if trash != "" && os.Rename(dir, filepath.Join(trash, filepath.Base(dir))) == nil {
+	for _, name := range loose {
+		dir := filepath.Join(objects, name)
+		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
 		if err := os.RemoveAll(dir); err != nil {

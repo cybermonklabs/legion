@@ -48,6 +48,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.
   The runner chooses no binary — `argv[0]` does, so a fixture that runs a pinned git or jj passes that path itself.
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
+  `SplitObjects` lists `objects/pack` with `os.ReadDir` and keeps each name that starts with `pack-` and ends with `.idx`, so it finds the index of its own git directory, and none of a sibling directory, when the path holds `[` or `\`, which a glob reads as pattern syntax.
+  A fixture or test that looks for names in a directory keeps the directory's path out of every glob pattern: it lists the directory with `os.ReadDir` and selects each entry by its name.
+  A test observation that needs a pattern calls `fs.Glob` over `os.DirFS(dir)`, whose matches are names relative to `dir`, as `count`, `looseObjects` and `clonePacks` in `packages/envoy/internal/dispatch/mergewindow/conflicts` do.
+  A listing that replaces a `filepath.Glob` keeps its caller's behavior: the names in byte order, a symlink selected by its own name, and the caller's result for a missing directory, for which the glob answered no names and no error.
+  `fixturegit` exports no helper for this listing, so each site keeps its own loop and its own answer to an error from `os.ReadDir`.
 
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.

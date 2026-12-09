@@ -105,6 +105,7 @@ go_test(
     ],
     embed = [":helper"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "@com_authelia_provider_oauth2//:oauth2",
@@ -112,7 +113,6 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/envoy/cipheraddr",
             "//packages/envoy/internal/cipher/ciphertest",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
@@ -133,7 +133,6 @@ go_test(
             "@org_golang_x_oauth2//:oauth2",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/cipheraddr",
             "//packages/envoy/internal/cipher/ciphertest",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
