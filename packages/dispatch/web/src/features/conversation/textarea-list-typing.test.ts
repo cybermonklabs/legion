@@ -4,7 +4,7 @@ import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing"
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
 import { listenListTyping, listTabEdit, listTypingEdit } from "./textarea-list-tab";
-import { applyEdit, standInExecCommand } from "./textarea-list-tab-fixture";
+import { applyEdit, expectMarked, markedBox, standInExecCommand } from "./textarea-list-tab-fixture";
 
 const engine = createHeadlessProof();
 
@@ -166,19 +166,17 @@ for (const [before, item, after] of [
 // Tab on an item whose content opens with an empty item of its sublist, under an item with words,
 // leaves `- - ` on a line that continues that item's paragraph, where CommonMark reads the empty
 // item's marker as the moved item's words, while the document editor's moved item keeps its
-// empty paragraph and its sublist. Tab keeps the caret where it was, moved only with the text the
-// key changes. Words typed there, before the moved item's words on their line, or at their start,
-// go into that paragraph, and the empty item moves to a line of its own after a blank line,
-// inside the line's quotes, so GFM reads the items of the Markdown the editor writes after its own
-// Tab and the same typing. `|` marks the start of the item's words in `before`, where Tab is
-// pressed from the line's start on, the start of the moved item's words in `tabbed`, and the caret
-// after the typing in `typed`; `kept` holds where Tab leaves each of those carets.
-for (const [before, tabbed, typed, kept, items] of [
+// empty paragraph and its sublist. Words typed where Tab leaves the caret, at the start of the
+// moved item's words, or anywhere before them on their line, go into that paragraph, and the
+// empty item moves to a line of its own after a blank line, inside the line's quotes, so GFM reads
+// the items of the Markdown the editor writes after its own Tab and the same typing. `|` marks
+// the start of the item's words in `before`, where Tab is pressed from the line's start on, where
+// Tab leaves the caret in `tabbed`, and the caret after the typing in `typed`.
+for (const [before, tabbed, typed, items] of [
   [
     "- Alpha\n- |- \n- Charlie",
     "- Alpha\n  - |- \n- Charlie",
     "- Alpha\n  - Zed|\n\n    - \n- Charlie",
-    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -190,7 +188,6 @@ for (const [before, tabbed, typed, kept, items] of [
     "> - Alpha\n> - |- \n> - Charlie",
     "> - Alpha\n>   - |- \n> - Charlie",
     "> - Alpha\n>   - Zed|\n>\n>     - \n> - Charlie",
-    [10, 11, 14, 15, 16],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -202,7 +199,6 @@ for (const [before, tabbed, typed, kept, items] of [
     "1. Alpha\n2. |- \n3. Charlie",
     "1. Alpha\n   1. |- \n3. Charlie",
     "1. Alpha\n   1. Zed|\n\n      - \n3. Charlie",
-    [12, 13, 14, 15],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -214,7 +210,6 @@ for (const [before, tabbed, typed, kept, items] of [
     "- Alpha\n- |1. \n- Charlie",
     "- Alpha\n  - |1. \n- Charlie",
     "- Alpha\n  - Zed|\n\n    1. \n- Charlie",
-    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -226,7 +221,6 @@ for (const [before, tabbed, typed, kept, items] of [
     "- Alpha\n- |- \n  - Bravo\n- Charlie",
     "- Alpha\n  - |- \n    - Bravo\n- Charlie",
     "- Alpha\n  - Zed|\n\n    - \n    - Bravo\n- Charlie",
-    [10, 11, 12],
     [
       ["Alpha", null, 1, null],
       ["Zed", "Alpha", 2, null],
@@ -242,13 +236,12 @@ for (const [before, tabbed, typed, kept, items] of [
     const text = tabbed.replace("|", "");
     const place = tabbed.indexOf("|");
     const after = { caret: typed.indexOf("|"), text: typed.replace("|", "") };
-    const lineStart = seed.lastIndexOf("\n", words) + 1;
-    for (let caret = lineStart; caret <= words; caret++) {
+    for (let caret = seed.lastIndexOf("\n", words) + 1; caret <= words; caret++) {
       const tab = listTabEdit(seed, caret, false);
       expect(tab).toBeDefined();
       if (tab === undefined) throw new Error("No Tab edit");
       expect(applyEdit(seed, tab)).toBe(text);
-      expect(tab.map(caret)).toBe(kept[caret - lineStart]);
+      expect(tab.map(caret)).toBe(place);
       const edit = listTypingEdit(text, tab.map(caret), "Zed");
       expect(edit).toBeDefined();
       if (edit === undefined) throw new Error("No typing edit");
@@ -394,6 +387,22 @@ const WAYS = {
   },
 } as const;
 
+/** Puts list typing (`listenListTyping`) and the stand-in command (`standInExecCommand`) on
+ *  `field` for `check`, which reads the commands the box ran, and takes both off after it. */
+function withListTyping(
+  field: HTMLTextAreaElement,
+  check: (commands: readonly (readonly [string, string | undefined])[]) => void
+): void {
+  const stopListTyping = listenListTyping(field);
+  const { commands, restore } = standInExecCommand(field);
+  try {
+    check(commands);
+  } finally {
+    restore();
+    stopListTyping();
+  }
+}
+
 // The first character typed there, or before the outer item's words on their line, goes in at the
 // start of those words, with the inner marker's new line and indent, as one native insertText, and
 // the box takes it in place of the browser's own typing; the command's own `beforeinput` is the
@@ -406,25 +415,14 @@ for (const [before, command, after] of [
   ["|> 1. - Bravo", "Z\n>    ", "> 1. Z|\n>    - Bravo"],
 ] as const) {
   test(`typing before the inner marker makes one insertText and leaves the caret after the typed words: ${JSON.stringify(before)}`, () => {
-    const field = document.createElement("textarea");
-    field.value = before.replace("|", "");
-    field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    const field = markedBox(before);
+    withListTyping(field, (commands) => {
       expect(typeInto(field, "Z")).toBe(true);
       expect(commands).toEqual([["insertText", command]]);
-      expect(field.value).toBe(after.replace("|", ""));
-      expect([field.selectionStart, field.selectionEnd]).toEqual([
-        after.indexOf("|"),
-        after.indexOf("|"),
-      ]);
+      expectMarked(field, after);
       expect(typeInto(field, "e")).toBe(false);
       expect(commands).toHaveLength(1);
-    } finally {
-      restore();
-      stopListTyping();
-    }
+    });
   });
 }
 
@@ -442,23 +440,43 @@ for (const [before, after] of [
 ] as const) {
   for (const way of Object.keys(WAYS) as (keyof typeof WAYS)[]) {
     test(`words that reach the caret by ${way} at the start of a line of two markers or before its inner marker go on the outer item's line: ${JSON.stringify(before)}`, () => {
-      const field = document.createElement("textarea");
-      field.value = before.replace("|", "");
-      field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
-      const stopListTyping = listenListTyping(field);
-      const { commands, restore } = standInExecCommand(field);
-      try {
+      const field = markedBox(before);
+      withListTyping(field, (commands) => {
         WAYS[way](field);
         expect(commands.map(([command]) => command)).toEqual(["insertText"]);
-        expect(field.value).toBe(after.replace("|", ""));
-        expect([field.selectionStart, field.selectionEnd]).toEqual([
-          after.indexOf("|"),
-          after.indexOf("|"),
+        expectMarked(field, after);
+      });
+    });
+  }
+}
+
+// Words of more than one line, pasted or dropped there, go in with each line after the first at
+// the inner marker's column, inside the line's quotes, and an empty line as the quotes alone, so
+// every line stays in the outer item and the inner item stays under it: GFM reads Bravo under the
+// outer item, whose words are `outer`. `|` marks the caret before and after.
+for (const [before, words, after, outer] of [
+  ["- Alpha\n- |- Bravo", "Zed\n- Two", "- Alpha\n- Zed\n  - Two|\n  - Bravo", "Zed"],
+  ["- Alpha\n- |- Bravo", "Zed\nMore", "- Alpha\n- Zed\n  More|\n  - Bravo", "Zed\nMore"],
+  ["- Alpha\n- |- Bravo", "Zed\n\nFoo", "- Alpha\n- Zed\n\n  Foo|\n  - Bravo", "Zed"],
+  ["> - |- Bravo", "Zed\n- Two", "> - Zed\n>   - Two|\n>   - Bravo", "Zed"],
+  ["> - |- Bravo", "Zed\nMore", "> - Zed\n>   More|\n>   - Bravo", "Zed\nMore"],
+  ["> - |- Bravo", "Zed\n\nFoo", "> - Zed\n>\n>   Foo|\n>   - Bravo", "Zed"],
+] as const) {
+  for (const way of ["pasted", "dropped"] as const) {
+    test(`words of more than one line ${way} before the inner marker keep the inner item under the outer one: ${JSON.stringify(words)} in ${JSON.stringify(before)}`, () => {
+      const field = markedBox(before);
+      withListTyping(field, (commands) => {
+        if (way === "pasted") insert(field, "insertFromPaste", words);
+        else dropWords(field, words, field.selectionStart);
+        expect(commands.map(([command]) => command)).toEqual(["insertText"]);
+        expectMarked(field, after);
+        expect(gfmItems(field.value).find(([text]) => text === "Bravo")).toEqual([
+          "Bravo",
+          outer,
+          2,
+          null,
         ]);
-      } finally {
-        restore();
-        stopListTyping();
-      }
+      });
     });
   }
 }
@@ -466,21 +484,14 @@ for (const [before, after] of [
 // Firefox and Safari give a paste's words in its `dataTransfer`, with no `data`; they go on the
 // outer item's line as Chrome's do.
 test("words pasted before the inner marker from the paste's dataTransfer go on the outer item's line", () => {
-  const field = document.createElement("textarea");
-  field.value = "- - Bravo";
-  field.setSelectionRange(2, 2);
-  const stopListTyping = listenListTyping(field);
-  const { commands, restore } = standInExecCommand(field);
-  try {
+  const field = markedBox("- |- Bravo");
+  withListTyping(field, (commands) => {
     const dataTransfer = new DataTransfer();
     dataTransfer.setData("text/plain", "Zed");
     expect(typeInto(field, "", { dataTransfer, inputType: "insertFromPaste" })).toBe(true);
     expect(commands).toEqual([["insertText", "Zed\n  "]]);
     expect(field.value).toBe("- Zed\n  - Bravo");
-  } finally {
-    restore();
-    stopListTyping();
-  }
+  });
 });
 
 // The box reads a drop's words where the browser put them, whatever the selection was at the
@@ -493,25 +504,12 @@ for (const [before, after] of [
   ["- Alpha\n^- - Bravo|", "- Alpha\n- Zed|\n  - Bravo"],
 ] as const) {
   test(`words dropped at a line of two markers go on the outer item's line wherever the caret stood: ${JSON.stringify(before)}`, () => {
-    const field = document.createElement("textarea");
-    const text = before.replace("|", "").replace("^", "");
-    field.value = text;
-    const caret = before.replace("^", "").indexOf("|");
-    field.setSelectionRange(caret, caret);
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    const field = markedBox(before.replace("^", ""));
+    withListTyping(field, (commands) => {
       dropWords(field, "Zed", before.replace("|", "").indexOf("^"));
       expect(commands.map(([command]) => command)).toEqual(["insertText"]);
-      expect(field.value).toBe(after.replace("|", ""));
-      expect([field.selectionStart, field.selectionEnd]).toEqual([
-        after.indexOf("|"),
-        after.indexOf("|"),
-      ]);
-    } finally {
-      restore();
-      stopListTyping();
-    }
+      expectMarked(field, after);
+    });
   });
 }
 
@@ -528,22 +526,15 @@ for (const [left, made, after] of [
   [[5, 5], 0, "- Alpha\n- - - Bravo"],
 ] as const) {
   test(`the browser's selection after a drop places words the text allows in more than one place: ${left.join("..")}`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- Alpha\n- - Bravo";
-    field.setSelectionRange(0, 0);
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    const field = markedBox("|- Alpha\n- - Bravo");
+    withListTyping(field, (commands) => {
       expect(typeInto(field, "- ", { inputType: "insertFromDrop" })).toBe(false);
       field.setRangeText("- ", 10, 10);
-      field.setSelectionRange(...left);
+      field.setSelectionRange(left[0], left[1]);
       field.dispatchEvent(new InputEvent("input", { data: "- ", inputType: "insertFromDrop" }));
       expect(commands).toHaveLength(made);
       expect(field.value).toBe(after);
-    } finally {
-      restore();
-      stopListTyping();
-    }
+    });
   });
 }
 
@@ -562,17 +553,12 @@ for (const [state, written] of [
   ["taken", "- Alpha\n- - Bravo"],
 ] as const) {
   test(`a drop before the inner marker leaves ${state} as the browser dropped it`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- Alpha\n- - Bravo";
-    field.setSelectionRange(10, 10);
+    const field = markedBox("- Alpha\n- |- Bravo");
     field.readOnly = state === "readOnly";
     if (state === "maxLength") field.maxLength = "- Alpha\n- - Bravo".length + 3;
     // Another listener of the box, ahead of list typing, that takes the drop.
-    const take = (event: Event) => event.preventDefault();
-    if (state === "taken") field.addEventListener("beforeinput", take);
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    if (state === "taken") field.addEventListener("beforeinput", (event) => event.preventDefault());
+    withListTyping(field, (commands) => {
       const taken = typeInto(field, "Zed", { inputType: "insertFromDrop" });
       expect(taken).toBe(state === "taken");
       if (state === "blur") field.dispatchEvent(new FocusEvent("blur"));
@@ -585,11 +571,7 @@ for (const [state, written] of [
       }
       expect(commands).toEqual([]);
       expect(field.value).toBe(written);
-    } finally {
-      restore();
-      stopListTyping();
-      field.removeEventListener("beforeinput", take);
-    }
+    });
   });
 }
 
@@ -613,9 +595,8 @@ for (const [state, inputType, data] of [
   ["maxLength", "insertFromPaste", "Zed"],
 ] as const) {
   test(`typing before the inner marker leaves ${state} input alone: ${inputType}`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- - Bravo";
-    field.setSelectionRange(2, state === "selection" ? 4 : 2);
+    const marked = state === "selection" ? "- |- |Bravo" : "- |- Bravo";
+    const field = markedBox(marked);
     field.readOnly = state === "readOnly";
     field.disabled = state === "disabled";
     if (state === "maxLength") field.maxLength = "- - Bravo".length + 3;
@@ -627,23 +608,13 @@ for (const [state, inputType, data] of [
     // Another listener of the box, ahead of list typing, that takes the input.
     const take = (event: Event) => event.preventDefault();
     if (state === "prevented") field.addEventListener("beforeinput", take);
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    withListTyping(field, (commands) => {
       expect(typeInto(field, data, { inputType, isComposing: state === "composing" })).toBe(
         state === "prevented"
       );
       expect(commands).toEqual([]);
-      expect(field.value).toBe("- - Bravo");
-      expect([field.selectionStart, field.selectionEnd]).toEqual([
-        2,
-        state === "selection" ? 4 : 2,
-      ]);
-    } finally {
-      restore();
-      stopListTyping();
-      field.removeEventListener("beforeinput", take);
-    }
+      expectMarked(field, marked);
+    });
   });
 }
 
@@ -662,13 +633,9 @@ for (const [state, written] of [
   ["maxLength", "- Zed- Bravo"],
 ] as const) {
   test(`a composition before the inner marker leaves ${state} alone`, () => {
-    const field = document.createElement("textarea");
-    field.value = "- - Bravo";
-    field.setSelectionRange(2, state === "selection" ? 4 : 2);
+    const field = markedBox(state === "selection" ? "- |- |Bravo" : "- |- Bravo");
     if (state === "maxLength") field.maxLength = "- - Bravo".length + 3;
-    const stopListTyping = listenListTyping(field);
-    const { commands, restore } = standInExecCommand(field);
-    try {
+    withListTyping(field, (commands) => {
       const data = state === "empty" ? "" : "Zed";
       compose(field, "compositionstart");
       if (state === "blur") field.dispatchEvent(new FocusEvent("blur"));
@@ -681,9 +648,6 @@ for (const [state, written] of [
       compose(field, "compositionend", data);
       expect(commands).toEqual([]);
       expect(field.value).toBe(written);
-    } finally {
-      restore();
-      stopListTyping();
-    }
+    });
   });
 }

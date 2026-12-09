@@ -10,6 +10,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
+import { diffRange } from "./block-spans";
 
 boundBlockNesting();
 
@@ -534,9 +535,12 @@ function joinEdits(
 /** Moves the item whose words the caret stands in, an inner item where markers share its line
  *  (`caretItem`), with its source subtree, and on lift adopts its later siblings at their old
  *  depth and the blocks after its list in its parent item. A caret before the item's words on its
- *  marker line stands in that item, as the Proof editor's caret stands at their start. `map`
- *  follows only the text the key changes, so the caret stays where the person put it. `tree` is
- *  `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+ *  marker line stands in that item, and `map` puts it where the Proof editor's caret stands, which
+ *  has no place before the words: at their start (`itemPlace`), past the opening delimiters of the
+ *  marks they open with (`afterOpeners`), whether the key moves the item or is taken with no
+ *  change. Any other caret `map` keeps where the person put it, moved only with the text the key
+ *  changes. `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed
+ *  it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -548,7 +552,12 @@ export function listTabEdit(
   if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, candidate, tree);
   if (item === undefined) return undefined;
-  return itemTabEdit(text, start, item, outdent);
+  const edit = itemTabEdit(text, start, item, outdent);
+  if (edit === undefined) return undefined;
+  const words = itemPlace(text, item.head, caret);
+  if (words === caret) return edit;
+  const place = afterOpeners(text, item.nodes, words);
+  return { ...edit, map: (position) => edit.map(position === caret ? place : position) };
 }
 
 /** The edit Tab, or Shift+Tab where `outdent`, makes for the item `found` whose own line starts at
@@ -793,8 +802,9 @@ function sinkItem(
  *  mark's delimiters, or at an edge of its marked words, at the edge of the mark it stands next
  *  to, outside it (`splitMarks`), as the Proof editor, which has no place in delimiters, reads it:
  *  an end in the closing delimiters of a mark that ends a paragraph stands at the paragraph's end
- *  and selects none of its words. `map` follows only the text the key changes, so the selection
- *  keeps each end where the person put it. A caret is `listTabEdit`'s. */
+ *  and selects none of its words. `map` keeps such an end where the person put it, moved only with
+ *  the text the key changes; an end before its item's words on its marker line it puts where the
+ *  editor's caret stands (`selectionTabEdit`). A caret is `listTabEdit`'s. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
@@ -819,22 +829,35 @@ export function listSelectionTabEdit(
  *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
  *  following siblings, and the blocks after their list in its parent item, under the last lifted
  *  item. The disjoint source edits share one replacement and position map, so the browser owns
- *  a single insertText and Undo. `plain` is the tree of `text`. */
+ *  a single insertText and Undo. `map` puts an end that stood before its item's words on their
+ *  line where the Proof editor's caret stands, which has no place there: at their start, past the
+ *  opening delimiters of the marks they open with (`afterOpeners`), so typing over the selection
+ *  keeps the marker; any other end it keeps. `plain` is the tree of `text`. */
 function selectionTabEdit(
   text: string,
-  from: number,
-  to: number,
+  givenFrom: number,
+  givenTo: number,
   outdent: boolean,
   plain: readonly Block[]
 ): ListTabEdit | undefined {
-  if (from === to) return listTabEdit(text, from, outdent, plain);
+  if (givenFrom === givenTo) return listTabEdit(text, givenFrom, outdent, plain);
   // A mapped end stays on its line, so the tree of the ends as given is the tree of the mapped
   // ones.
-  const { bare, original, tree } = selectionTree(text, from, to, plain);
+  const { bare, original, tree } = selectionTree(text, givenFrom, givenTo, plain);
   const items = itemLines(tree);
-  from = toItemWords(text, from, items);
-  to = toItemWords(text, to, items);
-  if (from === to) return listTabEdit(text, from, outdent, plain);
+  const from = toItemWords(text, givenFrom, items);
+  const to = toItemWords(text, givenTo, items);
+  const placed = (edit: ListTabEdit | undefined): ListTabEdit | undefined => {
+    if (edit === undefined || (from === givenFrom && to === givenTo)) return edit;
+    const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(plain, from), from);
+    const toPlace = to === givenTo ? to : afterOpeners(text, wordsAt(plain, to), to);
+    return {
+      ...edit,
+      map: (position) =>
+        edit.map(position === givenFrom ? fromPlace : position === givenTo ? toPlace : position),
+    };
+  };
+  if (from === to) return placed(listTabEdit(text, from, outdent, plain));
   const edits: SourceEdit[] = [];
   let touched = false;
   /** Visits only unmoved original branches; their source spans remain disjoint. */
@@ -930,11 +953,11 @@ function selectionTabEdit(
   visit(tree, undefined, 0, 0);
   if (!touched) return undefined;
   if (edits.length === 0) {
-    return { end: from, map: (position) => position, replacement: "", start: from };
+    return placed({ end: from, map: (position) => position, replacement: "", start: from });
   }
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
   edits.sort((a, b) => a.start - b.start);
-  return joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
+  return placed(joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits));
 }
 
 /** The newline key's edit of a box's text: `text` for `start`..`end`, and the caret's offset in
@@ -1634,8 +1657,10 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
  *  column it stood at, the item's content column, so the sublist stays where it was
  *  (`innerLead`). Where the inner item cannot start right after the typed words' line
  *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
- *  writes one, so it stays an item. The edit replaces nothing, so its undo gives back the text as
- *  it was. The caret ends after `data`.
+ *  writes one, so it stays an item. Each line of `data` after its first goes in at the inner
+ *  marker's column too, inside the line's quotes, and an empty one as the quotes alone, so every
+ *  line of the words stays in the outer item and the inner item stays under it. The edit replaces
+ *  nothing, so its undo gives back the text as it was. The caret ends after the words.
  *
  *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
  *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
@@ -1690,12 +1715,19 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
   const { found } = located;
   const inner = innerMarker(text, start, place, found.quotes);
   if (inner === undefined) return undefined;
-  const blank = interruptsParagraph(inner) ? "" : quotedBlankLine(text, start, inner);
+  const lead = innerLead(text, start, inner);
+  const blankLine = quotedBlankLine(text, start, inner);
+  const [first, ...later] = data.split(/\r\n?|\n/);
+  const words = later.reduce(
+    (lines, line) => `${lines}\n${line === "" ? blankLine.trimEnd() : lead + line}`,
+    first
+  );
+  const blank = interruptsParagraph(inner) ? "" : blankLine;
   return {
-    caret: place + data.length,
+    caret: place + words.length,
     end: place,
     start: place,
-    text: `${data}\n${blank}${innerLead(text, start, inner)}`,
+    text: `${words}\n${blank}${lead}`,
   };
 }
 
@@ -1724,6 +1756,12 @@ function leftAlone(
  *  (`listenListTyping`). */
 let listCommandRuns = false;
 
+/** Whether a list edit's own native command runs now, for a host that records each edit's input
+ *  type: the command can stand in for a paste or a drop, whose type the host keeps. */
+export function listEditRuns(): boolean {
+  return listCommandRuns;
+}
+
 /** Runs the native `command` on the box's selection, `insertText` with `text` or `delete`, as one
  *  edit whose undo the browser keeps, and returns whether the browser made it. */
 function listCommand(
@@ -1747,10 +1785,34 @@ function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean
   );
 }
 
+/** Makes a list edit of the box's text, `text` for `start`..`end`, as one native command, whose
+ *  undo the browser keeps: insertText, or delete where `text` is empty. The caret then goes to
+ *  `caret`; where the browser refuses the command the selection goes back where it was. Returns
+ *  whether the browser made it. */
+function makeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
+  const { selectionStart, selectionEnd } = field;
+  // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
+  // alone included, closes that typing first, so undo restores the words typed before the edit.
+  field.setSelectionRange(edit.start, edit.end);
+  const made =
+    edit.text === "" ? listCommand(field, "delete") : listCommand(field, "insertText", edit.text);
+  if (!made) {
+    field.setSelectionRange(selectionStart, selectionEnd);
+    return false;
+  }
+  // The browser leaves the caret after the inserted text, which can reach past the new item's
+  // marker line or past the inner marker's indent. Placing the caret where the edit says also
+  // closes the command's undo step, so the characters typed next are a step of their own.
+  field.setSelectionRange(edit.caret, edit.caret);
+  return true;
+}
+
 /** Runs after reference-picker keys. Tab and Shift+Tab move the caret's list item, or every item
  *  a selection touches (`listSelectionTabEdit`). The browser owns both the edit and its undo
  *  history. The caret, and each end of a selection, stay where the person put them, moved only
- *  with the text the key changes; a key taken with no change moves nothing. */
+ *  with the text the key changes, but for one before an item's words on its marker line, which
+ *  goes where the Proof editor's caret would stand (`listTabEdit`, `listSelectionTabEdit`), also
+ *  when the key moves nothing. */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -1774,7 +1836,11 @@ export function textareaListKey(
   if (edit === undefined) return false;
   const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
   if (changesNothing(edit)) {
-    // No command, so no undo step, and the caret stays where it is.
+    // No command, so no undo step: the caret alone moves.
+    const [from, to] = [edit.map(selectionStart), edit.map(selectionEnd)];
+    if (from !== selectionStart || to !== selectionEnd) {
+      field.setSelectionRange(from, to, selectionDirection);
+    }
     event.preventDefault();
     event.stopPropagation();
     return true;
@@ -1824,19 +1890,7 @@ export function textareaListNewline(
   if (edit === undefined) return false;
   // Native insertText can truncate the new item at maxLength. The browser's own newline then
   // adds what still fits, as it does outside a list.
-  if (exceedsMaxLength(field, edit)) return false;
-  // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
-  // alone included, closes that typing first, so undo restores the words typed before the key.
-  field.setSelectionRange(edit.start, edit.end);
-  const edited =
-    edit.text === "" ? listCommand(field, "delete") : listCommand(field, "insertText", edit.text);
-  if (!edited) {
-    field.setSelectionRange(selectionStart, selectionEnd);
-    return false;
-  }
-  // The browser leaves the caret after the inserted text, which can reach past the new item's
-  // marker line.
-  field.setSelectionRange(edit.caret, edit.caret);
+  if (exceedsMaxLength(field, edit) || !makeListEdit(field, edit)) return false;
   event.preventDefault();
   event.stopPropagation();
   return true;
@@ -1856,58 +1910,36 @@ const WORDS_INPUTS: ReadonlySet<string> = new Set([
   "insertFromYank",
 ]);
 
-/** The words an input puts in. Chrome gives the words of a paste and a drop as `data`; Firefox
- *  and Safari give them in `dataTransfer`, with no `data`. */
+/** The words an input puts in: its `data`, as the Input Events spec gives a textarea's paste and
+ *  drop, or, as a fallback for an engine that gives none, the plain text of its `dataTransfer`. */
 function inputWords(event: InputEvent): string | undefined {
   return event.data || event.dataTransfer?.getData("text/plain");
 }
 
-/** Makes a typing edit of the box's text, `text` for `start`..`end`, as one native insertText,
- *  whose undo the browser keeps, and puts the caret at `caret`; where the browser refuses the
- *  command the selection goes back where it was. Returns whether the browser made it. */
-function typeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
-  const { selectionStart, selectionEnd } = field;
-  // A collapsed insertText joins the typing before it into one undo step. Selecting, the caret
-  // alone included, closes that typing first, so undo restores the words typed before.
-  field.setSelectionRange(edit.start, edit.end);
-  if (!listCommand(field, "insertText", edit.text)) {
-    field.setSelectionRange(selectionStart, selectionEnd);
-    return false;
-  }
-  // The browser leaves the caret after the inner marker's indent. Placing it after the typed
-  // words also closes the command's undo step, so the characters typed next are a step of their
-  // own.
-  field.setSelectionRange(edit.caret, edit.caret);
-  return true;
-}
-
 /** Words a cancelable input puts in at the caret (`WORDS_INPUTS`): where `listTypingEdit` has an
- *  edit for them there, the box makes it (`typeListEdit`) in place of the browser's own input.
+ *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input.
  *  Any other input is the browser's: an input of another kind, of a composition or over a
  *  selection, the input of a list edit's own command (`listCommand`), any input in a box that
  *  takes no typing now, and one past the box's `maxLength`, which the browser's own input cuts to
  *  what fits. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
   if (listCommandRuns || !WORDS_INPUTS.has(event.inputType)) return;
-  const data = inputWords(event);
   const { selectionStart, selectionEnd } = field;
-  if (data === undefined || leftAlone(event, field) || selectionStart !== selectionEnd) return;
+  if (selectionStart !== selectionEnd || leftAlone(event, field)) return;
+  const data = inputWords(event);
+  if (data === undefined) return;
   const edit = listTypingEdit(field.value, selectionStart, data);
   if (edit === undefined || exceedsMaxLength(field, edit)) return;
-  if (!typeListEdit(field, edit)) return;
+  if (!makeListEdit(field, edit)) return;
   event.preventDefault();
   event.stopPropagation();
 }
 
 /** The edit that turns `from` into `to`: `to`'s text for the one range of `from` in which they
- *  differ, the longest start and end they share left as they are. */
+ *  differ (`diffRange`). */
 function differingRange(from: string, to: string): SourceEdit {
-  const shorter = Math.min(from.length, to.length);
-  let start = 0;
-  while (start < shorter && from[start] === to[start]) start++;
-  let shared = 0;
-  while (shared < shorter - start && from.at(-1 - shared) === to.at(-1 - shared)) shared++;
-  return { end: from.length - shared, start, text: to.slice(start, to.length - shared) };
+  const { end, start } = diffRange(from, to);
+  return { end, start, text: to.slice(start, end + to.length - from.length) };
 }
 
 /** Where the browser put the dropped words `data` into `before`, the box's text as the drop found
@@ -1921,7 +1953,7 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
   if (value.length !== before.length + data.length) return undefined;
   // A place keeps the text before it and after it: it is no later than the start both texts
   // share, and no earlier than the end they share.
-  const { start } = differingRange(before, value);
+  const { start } = diffRange(before, value);
   let shared = 0;
   while (shared < before.length && before.at(-1 - shared) === value.at(-1 - shared)) shared++;
   const places: number[] = [];
@@ -1941,23 +1973,25 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
 /** The words `data` the browser has already written into the box at `at` of `before`, the box's
  *  text before them, as a composition's end and a drop find them. Where the box holds `before`
  *  with `data` at `at`, and `listTypingEdit` has an edit for `data` there, the box changes what
- *  differs between its text and that edit's text (`typeListEdit`), and the caret goes after the
+ *  differs between its text and that edit's text (`makeListEdit`), and the caret goes after the
  *  words. The browser has already made its own undo step for the words, so this is a second one,
- *  after it. Anything else stays as the browser wrote it: empty words, a box that takes no typing
- *  now, a text in another shape, and an edit past the box's `maxLength`. */
+ *  after it. Anything else stays as the browser wrote it: words with no edit, empty ones among
+ *  them, a box that takes no typing now, a text in another shape, and an edit past the box's
+ *  `maxLength`. */
 function listWrittenWords(
   field: HTMLTextAreaElement,
   before: string,
   at: number,
   data: string
 ): void {
-  const written = before.slice(0, at) + data + before.slice(at);
-  if (data === "" || takesNoTyping(field) || field.value !== written) return;
+  if (takesNoTyping(field)) return;
   const edit = listTypingEdit(before, at, data);
   if (edit === undefined) return;
+  const written = before.slice(0, at) + data + before.slice(at);
+  if (field.value !== written) return;
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
-  if (!exceedsMaxLength(field, change)) typeListEdit(field, change);
+  if (!exceedsMaxLength(field, change)) makeListEdit(field, change);
 }
 
 /** Puts list typing (`listTypingEdit`) on the box, for every way words go in at its caret, so
@@ -1973,44 +2007,55 @@ function listWrittenWords(
 export function listenListTyping(field: HTMLTextAreaElement): () => void {
   let composing: { readonly caret: number; readonly value: string } | undefined;
   let dropping: { readonly data: string; readonly value: string } | undefined;
-  const beforeInput = (event: InputEvent) => {
-    dropping = undefined;
-    if (event.inputType === "insertFromDrop") {
-      const data = inputWords(event);
-      if (data && !leftAlone(event, field)) dropping = { data, value: field.value };
-    } else typeWords(event, field);
-  };
-  const input = (event: Event) => {
-    const drop = dropping;
-    dropping = undefined;
-    if (drop === undefined || !(event instanceof InputEvent)) return;
-    if (event.inputType !== "insertFromDrop") return;
-    const at = droppedAt(field, drop.value, drop.data);
-    if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data);
-  };
-  const start = () => {
-    const { selectionEnd, selectionStart, value } = field;
-    composing = selectionStart === selectionEnd ? { caret: selectionStart, value } : undefined;
-  };
-  const end = (event: CompositionEvent) => {
-    const before = composing;
-    composing = undefined;
-    if (before !== undefined) listWrittenWords(field, before.value, before.caret, event.data);
-  };
-  const forget = () => {
-    composing = undefined;
-    dropping = undefined;
-  };
-  field.addEventListener("beforeinput", beforeInput);
-  field.addEventListener("input", input);
-  field.addEventListener("compositionstart", start);
-  field.addEventListener("compositionend", end);
-  field.addEventListener("blur", forget);
-  return () => {
-    field.removeEventListener("beforeinput", beforeInput);
-    field.removeEventListener("input", input);
-    field.removeEventListener("compositionstart", start);
-    field.removeEventListener("compositionend", end);
-    field.removeEventListener("blur", forget);
-  };
+  const listening = new AbortController();
+  const { signal } = listening;
+  field.addEventListener(
+    "beforeinput",
+    (event) => {
+      dropping = undefined;
+      if (event.inputType === "insertFromDrop") {
+        const data = inputWords(event);
+        if (data && !leftAlone(event, field)) dropping = { data, value: field.value };
+      } else typeWords(event, field);
+    },
+    { signal }
+  );
+  field.addEventListener(
+    "input",
+    (event) => {
+      const drop = dropping;
+      dropping = undefined;
+      if (drop === undefined || !(event instanceof InputEvent)) return;
+      if (event.inputType !== "insertFromDrop") return;
+      const at = droppedAt(field, drop.value, drop.data);
+      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data);
+    },
+    { signal }
+  );
+  field.addEventListener(
+    "compositionstart",
+    () => {
+      const { selectionEnd, selectionStart, value } = field;
+      composing = selectionStart === selectionEnd ? { caret: selectionStart, value } : undefined;
+    },
+    { signal }
+  );
+  field.addEventListener(
+    "compositionend",
+    (event) => {
+      const before = composing;
+      composing = undefined;
+      if (before !== undefined) listWrittenWords(field, before.value, before.caret, event.data);
+    },
+    { signal }
+  );
+  field.addEventListener(
+    "blur",
+    () => {
+      composing = undefined;
+      dropping = undefined;
+    },
+    { signal }
+  );
+  return () => listening.abort();
 }

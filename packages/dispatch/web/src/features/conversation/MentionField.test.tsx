@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -15,7 +15,9 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { MentionField } from "./MentionField";
+import { type BlockSpans, mapSpans } from "./block-spans";
+import { MentionField, type MentionFieldChange } from "./MentionField";
+import { standInExecCommand } from "./textarea-list-tab-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -29,21 +31,41 @@ interface HostKeys {
   readonly fromWindow: string[];
 }
 
-function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRow }): ReactNode {
-  const [body, setBody] = useState("");
+/** What the field starts with, and where its edits go as the field names them. */
+interface HostDraft {
+  readonly body?: string;
+  readonly changes?: MentionFieldChange[];
+}
+
+function Host({
+  draft,
+  keys,
+  writing,
+}: {
+  draft: HostDraft;
+  keys: HostKeys;
+  writing: DispatchWritingBoxRow;
+}): ReactNode {
+  const [body, setBody] = useState(draft.body ?? "");
   return (
     <MentionField
       body={body}
       issueKey="CORE-1"
       label="Comment"
-      onChange={(change) => setBody(change.body)}
+      onChange={(change) => {
+        draft.changes?.push(change);
+        setBody(change.body);
+      }}
       onKeyDown={(event) => keys.fromField.push(event.key)}
       writing={writing}
     />
   );
 }
 
-function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
+function renderField(
+  writing = dispatchWritingBox("conversation-composer", "comment"),
+  draft: HostDraft = {}
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
@@ -66,7 +88,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
           })
         }
       >
-        <Host keys={keys} writing={writing} />
+        <Host draft={draft} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -254,6 +276,55 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await user.keyboard("{Enter}");
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
+    restore();
+  }
+});
+
+// A block whose words were cut and are pasted before the inner marker of a line of two markers,
+// where the list's own command writes them in place of the paste, still comes back: the field
+// records that command's edit as the paste it stands in for, which is what `mapSpans` puts a held
+// block back for.
+test("a block's words cut and pasted before the inner marker of a line of two markers keep the block", () => {
+  const before = "Zed\n\n- Alpha\n- - Bravo";
+  const changes: MentionFieldChange[] = [];
+  const { restore } = renderField(undefined, { body: before, changes });
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const { restore: restoreCommand } = standInExecCommand(field);
+  const beforeInput = (inputType: string, data?: string) =>
+    field.dispatchEvent(
+      new InputEvent("beforeinput", { bubbles: true, cancelable: true, data, inputType })
+    );
+  try {
+    // The browser's cut of Zed's block, and then its paste of Zed before the inner marker.
+    field.setSelectionRange(0, "Zed\n\n".length);
+    beforeInput("deleteByCut");
+    fireEvent.change(field, { target: { value: "- Alpha\n- - Bravo" } });
+    field.setSelectionRange("- Alpha\n- ".length, "- Alpha\n- ".length);
+    act(() => {
+      beforeInput("insertFromPaste", "Zed");
+    });
+    expect(field.value).toBe("- Alpha\n- Zed\n  - Bravo");
+    expect(changes.map((change) => change.inputType)).toEqual(["deleteByCut", "insertFromPaste"]);
+    let spans: BlockSpans = {
+      held: [],
+      live: [
+        { end: "Zed".length, id: "b1", start: 0 },
+        { end: before.length, id: "b2", start: "Zed\n\n".length },
+      ],
+    };
+    let value = before;
+    for (const change of changes) {
+      spans = mapSpans(spans, value, change.body, change.range, change.inputType);
+      value = change.body;
+    }
+    expect(spans.held).toEqual([]);
+    expect(spans.live).toContainEqual({
+      end: "- Alpha\n- Zed".length,
+      id: "b1",
+      start: "- Alpha\n- ".length,
+    });
+  } finally {
+    restoreCommand();
     restore();
   }
 });

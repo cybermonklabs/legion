@@ -37,6 +37,7 @@ import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "..
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import {
+  listEditRuns,
   listenListTyping,
   type NewlineKey,
   textareaListKey,
@@ -343,7 +344,8 @@ export function MentionField({
   // `textInput` event, which carries no type and which no deletion or cut fires. Typing in a list
   // (`listenListTyping`) reads the same event, after the record: where it takes an input, or
   // changes the words a composition or a drop wrote, its own command's `beforeinput` records the
-  // edit it makes.
+  // range it changes. In place of a paste or a drop the record keeps the paste's or the drop's
+  // type, so `mapSpans` still puts back a block whose words were cut and pasted there.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -354,7 +356,12 @@ export function MentionField({
         start = Math.max(0, start - 1);
       if (start === end && input.inputType === "deleteContentForward")
         end = Math.min(node.value.length, end + 1);
-      pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
+      const recorded = pendingTextEdit.current?.inputType;
+      const inputType =
+        listEditRuns() && (recorded === "insertFromPaste" || recorded === "insertFromDrop")
+          ? recorded
+          : input.inputType;
+      pendingTextEdit.current = { inputType, range: { end, start } };
     };
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);

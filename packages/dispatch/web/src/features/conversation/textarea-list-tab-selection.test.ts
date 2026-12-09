@@ -1104,7 +1104,8 @@ for (const { after, box, outdent, stops, text } of [
       expect(moved).toBe(after);
       expect(markdownItems(moved)).toEqual(twoAlone(outdent, box));
       expect(edit.map(from)).toBe(moved.indexOf("Two"));
-      expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
+      // An end before Three's words, on its line, goes to their start, as the editor's would.
+      expect(edit.map(to)).toBe(moved.indexOf("Three"));
     });
   }
 }
@@ -1152,7 +1153,8 @@ for (const { box, flat, nested } of [
   }
 }
 
-// An end in the next item's marker maps to its word start, which holds none of its words.
+// An end in the next item's marker maps to its word start, which holds none of its words, and
+// goes there after the key, as the editor's would.
 for (const [before, outdent, after, items] of [
   [
     "- Zero\n- One\n- Two\n- Three",
@@ -1185,7 +1187,7 @@ for (const [before, outdent, after, items] of [
     expect(moved).toBe(after);
     expect(markdownItems(moved)).toEqual(items);
     expect(edit.map(from)).toBe(moved.indexOf("One") + 1);
-    expect(edit.map(to)).toBe(moved.indexOf("- Two") + 1);
+    expect(edit.map(to)).toBe(moved.indexOf("Two"));
   });
 }
 
@@ -1245,7 +1247,8 @@ test("a selection ending at the start of a line of markers leaves that line's it
 
 // GFM's words start one space or tab after a task's box, so of the two spaces after Three's box
 // the second is the first of Three's words. A selection from the start of Two's words to Three's
-// line start, into its box or to the space after it, ends before them: Tab moves Two alone.
+// line start, into its box or to the space after it, ends before them: Tab moves Two alone, and
+// the end goes to the start of Three's words, the second space, as the editor's would.
 for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
   test(`a selection ending where ${JSON.stringify(stop)} starts leaves a task whose words start with a space`, () => {
     const text = "- [ ] One\n- [ ] Two\n- [ ]  Three\n- [ ] Four";
@@ -1256,7 +1259,7 @@ for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
     const moved = applyEdit(text, edit);
     expect(moved).toBe("- [ ] One\n  - [ ] Two\n- [ ]  Three\n- [ ] Four");
     expect(edit.map(from)).toBe(moved.indexOf("Two"));
-    expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
+    expect(edit.map(to)).toBe(moved.indexOf(" Three"));
   });
 }
 
@@ -1414,8 +1417,9 @@ for (const [levels, child, quotes, moves] of [
 }
 
 // An empty item holds one place, after its marker, as an empty paragraph does in the Proof
-// editor. An end at the item's line start maps to that place, so both it and an end after the
-// marker touch the empty item. Tab moves First and the empty item under Zero.
+// editor. An end at the item's line start maps to that place, and goes there after the key, so
+// both it and an end after the marker touch the empty item. Tab moves First and the empty item
+// under Zero.
 for (const prefix of ["", "> "]) {
   test(`a selection ending at an empty item's line start or after its marker includes it: ${JSON.stringify(prefix)}`, () => {
     const before = quotedLines(prefix, "- Parent", "  - Zero", "  - First", "  - ", "  - Tail");
@@ -1438,7 +1442,9 @@ for (const prefix of ["", "> "]) {
       ["", "Zero"],
       ["Tail", "Parent"],
     ]);
-    expect(atLineStart.to).toBe(atLineStart.after.indexOf(`\n${prefix}    - \n`) + 1);
+    expect(atLineStart.to).toBe(
+      atLineStart.after.indexOf(`\n${prefix}    - \n`) + `\n${prefix}    - `.length
+    );
     const afterMarker = tab(before.indexOf(`\n${prefix}  - Tail`));
     expect(afterMarker.after).toBe(
       quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")

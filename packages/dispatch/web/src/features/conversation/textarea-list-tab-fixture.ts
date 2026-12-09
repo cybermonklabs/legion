@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
@@ -24,24 +25,27 @@ export function applyEdit(
 /** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
  *  browser's insertText and delete do. An insertText fires its own `beforeinput` on the field
  *  first, and a listener that cancels it stops the command. Otherwise the text, none for delete,
- *  takes the selection's place, and the caret goes after it. Returns the commands it ran and the
+ *  takes the selection's place, the caret goes after it, and the field fires `input`. The text is
+ *  written with the element's own `value` setter, under any a framework puts on the field, as the
+ *  browser's edit is, so React reads the `input` as a change. Returns the commands it ran and the
  *  step that takes it out. */
 export function standInExecCommand(field: HTMLTextAreaElement) {
   const commands: (readonly [string, string | undefined])[] = [];
   const original = document.execCommand;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setValue === undefined) throw new Error("A textarea has no value setter to write with");
   Object.defineProperty(document, "execCommand", {
     configurable: true,
     value: (command: string, _showUi?: boolean, value?: string) => {
       commands.push([command, value]);
-      if (command === "insertText") {
-        const input = new InputEvent("beforeinput", {
-          cancelable: true,
-          data: value,
-          inputType: "insertText",
-        });
-        if (!field.dispatchEvent(input)) return false;
-      }
-      field.setRangeText(value ?? "", field.selectionStart, field.selectionEnd, "end");
+      const inputType = command === "insertText" ? "insertText" : "deleteContentBackward";
+      const input = new InputEvent("beforeinput", { cancelable: true, data: value, inputType });
+      if (command === "insertText" && !field.dispatchEvent(input)) return false;
+      const { selectionEnd, selectionStart, value: before } = field;
+      const text = value ?? "";
+      setValue.call(field, before.slice(0, selectionStart) + text + before.slice(selectionEnd));
+      field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType }));
       return true;
     },
   });
@@ -49,6 +53,29 @@ export function standInExecCommand(field: HTMLTextAreaElement) {
     Object.defineProperty(document, "execCommand", { configurable: true, value: original });
   };
   return { commands, restore };
+}
+
+/** Where `marked` puts the box's selection: the caret at its `|`, or the text between its two. */
+function markedSelection(marked: string): readonly [number, number] {
+  const start = marked.indexOf("|");
+  const end = marked.indexOf("|", start + 1);
+  return [start, end === -1 ? start : end - 1];
+}
+
+/** A box that holds `marked` without its `|` marks, with the selection they put
+ *  (`markedSelection`). */
+export function markedBox(marked: string): HTMLTextAreaElement {
+  const field = document.createElement("textarea");
+  field.value = marked.replaceAll("|", "");
+  const [start, end] = markedSelection(marked);
+  field.setSelectionRange(start, end);
+  return field;
+}
+
+/** Expects `field` to hold `marked` without its `|` marks, with the selection they put. */
+export function expectMarked(field: HTMLTextAreaElement, marked: string): void {
+  expect(field.value).toBe(marked.replaceAll("|", ""));
+  expect([field.selectionStart, field.selectionEnd]).toEqual([...markedSelection(marked)]);
 }
 
 /** How many list items GFM puts around the item whose own first line reads `text`, the item

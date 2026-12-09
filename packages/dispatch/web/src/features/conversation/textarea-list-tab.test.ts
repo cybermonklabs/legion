@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
-import { type GfmItem, gfmItems } from "../../__tests__/markdown-list-items";
+import { gfmItems } from "../../__tests__/markdown-list-items";
 import { listTabEdit, textareaListKey, textareaListNewline } from "./textarea-list-tab";
 import {
   applyEdit,
   applyListKey,
+  expectMarked,
   itemDepth,
   itemRuns,
+  markedBox,
   standInExecCommand,
 } from "./textarea-list-tab-fixture";
 
@@ -209,303 +211,85 @@ for (const [before, word, later] of [
 }
 
 // The document editor's caret is always in an item's words: it has no place in the line's indent,
-// quote prefix, marker, padding or task box. A caret there stands in the item whose words follow
-// it, and the key moves that item, but the caret itself stays where it was, moved only with the
-// text the key changes (`kept`); where the key is taken with no change it does not move at all.
-// The item's words then start at `place`, where the editor's caret stands, and the words typed
-// there go into the item. An item with no words has one place, after its marker, padding and box.
-for (const { before, caret, outdent, after, kept, place, typed } of [
-  {
-    after: "- Alpha\n  - Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 8,
-    kept: 10,
-    outdent: false,
-    place: 12,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", "Alpha", 2, null],
-    ],
-  },
-  {
-    after: "- Alpha\n  - Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 9,
-    kept: 11,
-    outdent: false,
-    place: 12,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", "Alpha", 2, null],
-    ],
-  },
-  {
-    after: "- Alpha\n  - Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 10,
-    kept: 12,
-    outdent: false,
-    place: 12,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", "Alpha", 2, null],
-    ],
-  },
-  {
-    after: "- Alpha\n- Bravo",
-    before: "- Alpha\n  - Bravo",
-    caret: 8,
-    kept: 8,
-    outdent: true,
-    place: 10,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", null, 1, null],
-    ],
-  },
-  {
-    after: "- Alpha\n- Bravo",
-    before: "- Alpha\n  - Bravo",
-    caret: 9,
-    kept: 8,
-    outdent: true,
-    place: 10,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", null, 1, null],
-    ],
-  },
+// quote prefix, marker, padding or task box. A caret there ends at the start of the item's words
+// after the key, as the editor's does, so the words typed next go into the item. That holds where
+// the key is taken with no change too: only the caret moves. An item with no words has one place,
+// after its marker, padding and box. A caret already at the words stays on the same characters.
+for (const { before, caret, outdent, after, place } of [
+  { after: "- Alpha\n  - Bravo", before: "- Alpha\n- Bravo", caret: 8, outdent: false, place: 12 },
+  { after: "- Alpha\n  - Bravo", before: "- Alpha\n- Bravo", caret: 9, outdent: false, place: 12 },
+  { after: "- Alpha\n  - Bravo", before: "- Alpha\n- Bravo", caret: 10, outdent: false, place: 12 },
+  { after: "- Alpha\n- Bravo", before: "- Alpha\n  - Bravo", caret: 8, outdent: true, place: 10 },
+  { after: "- Alpha\n- Bravo", before: "- Alpha\n  - Bravo", caret: 9, outdent: true, place: 10 },
   {
     after: "- [ ] Alpha\n  - [x] Bravo",
     before: "- [ ] Alpha\n- [x] Bravo",
     caret: 15,
-    kept: 17,
     outdent: false,
     place: 20,
-    typed: [
-      ["Alpha", null, 1, false],
-      ["TypedBravo", "Alpha", 2, true],
-    ],
   },
   {
     after: "> - Alpha\n>   - Bravo",
     before: "> - Alpha\n> - Bravo",
     caret: 10,
-    kept: 10,
     outdent: false,
     place: 16,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", "Alpha", 2, null],
-    ],
   },
-  {
-    after: "- Alpha\n- Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 0,
-    kept: 0,
-    outdent: false,
-    place: 2,
-    typed: [
-      ["TypedAlpha", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  },
-  {
-    after: "- Alpha\n- Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 9,
-    kept: 9,
-    outdent: true,
-    place: 10,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["TypedBravo", null, 1, null],
-    ],
-  },
-  {
-    after: "- Alpha\n  - ",
-    before: "- Alpha\n- ",
-    caret: 8,
-    kept: 10,
-    outdent: false,
-    place: 12,
-    typed: [
-      ["Alpha", null, 1, null],
-      ["Typed", "Alpha", 2, null],
-    ],
-  },
-] satisfies readonly {
-  readonly before: string;
-  readonly caret: number;
-  readonly outdent: boolean;
-  readonly after: string;
-  readonly kept: number;
-  readonly place: number;
-  readonly typed: readonly GfmItem[];
-}[]) {
-  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} before or at the item's words keeps the caret there: ${JSON.stringify(before)}`, () => {
+  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 0, outdent: false, place: 2 },
+  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 9, outdent: true, place: 10 },
+  { after: "- Alpha\n  - ", before: "- Alpha\n- ", caret: 8, outdent: false, place: 12 },
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends at the item's words: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
-    expect(moved).toBe(after);
-    expect(edit.map(caret)).toBe(kept);
-    expect(gfmItems(`${moved.slice(0, place)}Typed${moved.slice(place)}`)).toEqual(typed);
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(place);
   });
 }
 
 // Where an item's words open with strong, emphasis, strikethrough, a link or a full reference link
 // `[words][label]`, the editor's caret at their start takes that mark, so the words typed there
-// join it; it does not take a code span's. The words typed at `place`, past the opening delimiters
-// of those marks and before a code span's backtick, join the mark as the editor's do. A caret
-// before the words or inside the opening delimiters of the mark they open with stays where it
-// was after the key, moved only with the text the key changes (`kept`), also where the key moves
-// nothing.
-for (const [before, caret, outdent, after, kept, place, typed] of [
-  [
-    "- Alpha\n- **Bravo**",
-    8,
-    false,
-    "- Alpha\n  - **Bravo**",
-    10,
-    14,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "strong"]]],
-    ],
-  ],
-  [
-    "- Alpha\n- *Bravo*",
-    9,
-    false,
-    "- Alpha\n  - *Bravo*",
-    11,
-    13,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "emphasis"]]],
-    ],
-  ],
-  [
-    "- Alpha\n- ~~Bravo~~",
-    10,
-    false,
-    "- Alpha\n  - ~~Bravo~~",
-    12,
-    14,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "delete"]]],
-    ],
-  ],
+// join it; it does not take a code span's. A caret the key moves from before the words on their
+// line ends past the opening delimiters of those marks, and before a code span's backtick, also
+// where the key moves nothing. A caret the person put at the start of the words, before those
+// delimiters, or inside them, stays where it was, moved only with the text the key changes.
+for (const [before, caret, outdent, after, place] of [
+  ["- Alpha\n- **Bravo**", 8, false, "- Alpha\n  - **Bravo**", 14],
+  ["- Alpha\n- *Bravo*", 9, false, "- Alpha\n  - *Bravo*", 13],
+  ["- Alpha\n- ~~Bravo~~", 10, false, "- Alpha\n  - ~~Bravo~~", 12],
   [
     "- Alpha\n- [Bravo](https://example.com)",
     8,
     false,
     "- Alpha\n  - [Bravo](https://example.com)",
-    10,
     13,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "link https://example.com"]]],
-    ],
   ],
-  [
-    "- Alpha\n- `Bravo`",
-    8,
-    false,
-    "- Alpha\n  - `Bravo`",
-    10,
-    12,
-    [
-      [null, [["Alpha", ""]]],
-      [
-        null,
-        [
-          ["Typed", ""],
-          ["Bravo", "inlineCode"],
-        ],
-      ],
-    ],
-  ],
-  [
-    "- Alpha\n  - **Bravo**",
-    8,
-    true,
-    "- Alpha\n- **Bravo**",
-    8,
-    12,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "strong"]]],
-    ],
-  ],
-  ["- **Bravo**", 0, false, "- **Bravo**", 0, 4, [[null, [["TypedBravo", "strong"]]]]],
-  [
-    "- Alpha\n- **Bravo**",
-    11,
-    false,
-    "- Alpha\n  - **Bravo**",
-    13,
-    14,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "strong"]]],
-    ],
-  ],
-  [
-    "- Alpha\n- ~~Bravo~~",
-    11,
-    false,
-    "- Alpha\n  - ~~Bravo~~",
-    13,
-    14,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "delete"]]],
-    ],
-  ],
-  [
-    "- Alpha\n  - **Bravo**",
-    13,
-    true,
-    "- Alpha\n- **Bravo**",
-    11,
-    12,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["TypedBravo", "strong"]]],
-    ],
-  ],
+  ["- Alpha\n- `Bravo`", 8, false, "- Alpha\n  - `Bravo`", 12],
+  ["- Alpha\n  - **Bravo**", 8, true, "- Alpha\n- **Bravo**", 12],
+  ["- **Bravo**", 0, false, "- **Bravo**", 4],
+  ["- Alpha\n- **Bravo**", 11, false, "- Alpha\n  - **Bravo**", 13],
+  ["- Alpha\n- ~~Bravo~~", 11, false, "- Alpha\n  - ~~Bravo~~", 13],
+  ["- Alpha\n  - **Bravo**", 13, true, "- Alpha\n- **Bravo**", 11],
   [
     "- Alpha\n- [ref text][r]\n\n[r]: https://example.com",
     8,
     false,
     "- Alpha\n  - [ref text][r]\n\n[r]: https://example.com",
-    10,
     13,
-    [
-      [null, [["Alpha", ""]]],
-      [null, [["Typedref text", "linkReference"]]],
-    ],
   ],
   [
     "- [ref text][r]\n\n[r]: https://example.com",
     0,
     false,
     "- [ref text][r]\n\n[r]: https://example.com",
-    0,
     3,
-    [[null, [["Typedref text", "linkReference"]]]],
   ],
 ] as const) {
-  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} before or in the opening delimiters of the item's words keeps the caret there: ${JSON.stringify(before)}`, () => {
+  test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends past the opening delimiters of the item's words only from before them: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
-    expect(moved).toBe(after);
-    expect(edit.map(caret)).toBe(kept);
-    expect(itemRuns(`${moved.slice(0, place)}Typed${moved.slice(place)}`)).toEqual(typed);
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(place);
   });
 }
 
@@ -526,9 +310,8 @@ test("Tab keeps a caret inside a full reference link's words", () => {
 });
 
 // The words of a collapsed `[words][]` or shortcut `[words]` reference link are its label, and
-// words typed into them would make a label that no definition matches. So the words typed at the
-// start of such words, before the `[`, stand outside the link, where the editor's join it. A caret
-// at the line start stays before the marker, moved only by the indent the key adds.
+// words typed into them would make a label that no definition matches. So a caret the key puts at
+// the start of such words stays before the `[`, where the editor's would stand inside the link.
 for (const [before, after] of [
   [
     "- Alpha\n- [ref text][]\n\n[ref text]: https://example.com",
@@ -539,30 +322,19 @@ for (const [before, after] of [
     "- Alpha\n  - [ref text]\n\n[ref text]: https://example.com",
   ],
 ] as const) {
-  test(`Tab with the caret at the line start keeps it before the marker of a collapsed or shortcut reference link's item: ${JSON.stringify(before)}`, () => {
+  test(`Tab with the caret at the line start ends before a collapsed or shortcut reference link: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, 8, false);
     if (edit === undefined) throw new Error("The key was not taken");
-    const moved = applyEdit(before, edit);
-    expect(moved).toBe(after);
-    expect(edit.map(8)).toBe(10);
-    expect(itemRuns(`${moved.slice(0, 12)}Zed${moved.slice(12)}`)).toEqual([
-      [null, [["Alpha", ""]]],
-      [
-        null,
-        [
-          ["Zed", ""],
-          ["ref text", "linkReference"],
-        ],
-      ],
-    ]);
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(8)).toBe(12);
   });
 }
 
 // The editor has no place inside a picture, an inline HTML tag, an escape or a character
 // reference, and the box keeps an autolink, a bare web address, a collapsed or shortcut reference
 // link, and a code span whose split there would change its code whole too, as one unit. The key
-// reads a caret inside one at its nearer edge, but keeps the caret where it was, moved only with
-// the text the key changes, also where the key moves nothing.
+// keeps a caret inside one where it was, moved only with the text the key changes, also where the
+// key moves nothing.
 for (const [before, caret, after, kept] of [
   [
     "- Alpha\n- a ![alt](https://example.com/a.png) c",
@@ -678,7 +450,7 @@ for (const [before, caret, outdent, after, place, items] of [
     3,
     true,
     "-\n- Bravo",
-    3,
+    4,
     [
       ["", null, 1, null],
       ["Bravo", null, 1, null],
@@ -787,9 +559,9 @@ for (const [before, caret, outdent, after, place, items] of [
   });
 }
 
-// At the nesting limit Tab is taken with no change, and a caret at the item's line start stays
-// there.
-test("Tab at the nesting limit keeps a caret at the line start where it is", () => {
+// At the nesting limit Tab is taken with no change, and a caret at the item's line start still
+// ends at the start of its words.
+test("Tab at the nesting limit moves a caret at the line start to the item's words", () => {
   const levels = maxBlockNesting / 2;
   const lines = Array.from(
     { length: levels },
@@ -801,70 +573,51 @@ test("Tab at the nesting limit keeps a caret at the line start where it is", () 
   const edit = listTabEdit(before, caret, false);
   if (edit === undefined) throw new Error("The key was not taken");
   expect(edit.replacement).toBe("");
-  expect(edit.map(caret)).toBe(caret);
+  expect(edit.map(caret)).toBe(before.indexOf("Target"));
 });
 
-// The box makes a key's edit with one native insertText, so one undo takes it back, and keeps a
-// caret that stood before the item's words, or inside a unit of the words, where it was, moved
-// only with the text the key changes. A key taken with no change makes no command, so it adds no
-// undo step, and moves no caret.
-for (const { before, caret, after, commands, kept } of [
-  {
-    after: "- Alpha\n  - Bravo",
-    before: "- Alpha\n- Bravo",
-    caret: 8,
-    commands: [["insertText", "  - Bravo"]],
-    kept: 10,
-  },
-  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 0, commands: [], kept: 0 },
-  { after: "- **Bravo**", before: "- **Bravo**", caret: 0, commands: [], kept: 0 },
-  {
-    after: "- a ![alt](https://example.com/a.png) c",
-    before: "- a ![alt](https://example.com/a.png) c",
-    caret: 7,
-    commands: [],
-    kept: 7,
-  },
+// The box makes a key's edit with one native insertText, so one undo takes it back; a key taken
+// with no change makes no command, so it adds no undo step. Either way a caret, or an end of a
+// selection, that stood before an item's words on their line ends where the editor's caret
+// stands: at the start of the words, past the opening delimiters of a mark they open with. Any
+// other caret or end stays where the person put it, moved only by the indent the key adds or
+// takes away, at the start of the words before a mark's delimiters, inside an autolink or a
+// picture alike. The newline key at those places still puts its caret where the editor's stands:
+// past the opening delimiters of the new item's words, before an autolink the split leaves whole,
+// and at the start of the new item's words. `|` marks the caret, or the selection's ends, before
+// and after the key.
+for (const [key, before, after, made] of [
+  ["Tab", "- Alpha\n|- Bravo", "- Alpha\n  - |Bravo", 1],
+  ["Tab", "|- Alpha\n- Bravo", "- |Alpha\n- Bravo", 0],
+  ["Tab", "|- **Bravo**", "- **|Bravo**", 0],
+  [
+    "Tab",
+    "- a ![a|lt](https://example.com/a.png) c",
+    "- a ![a|lt](https://example.com/a.png) c",
+    0,
+  ],
+  ["Tab", "|- **Bold text** Alpha", "- **|Bold text** Alpha", 0],
+  ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha", 0],
+  ["Tab", "- Alpha\n- |**Bravo**", "- Alpha\n  - |**Bravo**", 1],
+  ["Shift+Tab", "- Alpha\n  - |**Bravo**", "- Alpha\n- |**Bravo**", 1],
+  ["Enter", "- Alpha\n- |**Bravo**", "- Alpha\n- \n- **|Bravo**", 1],
+  ["Tab", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n  - a <ht|tps://example.com>", 1],
+  ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>", 1],
+  ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>", 1],
+  ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1. |Bravo", 1],
+  ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1. |Bravo", 1],
+  ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo", 1],
+  ["Tab", "- One\n-| Tw|o\n- Three", "- One\n  - |Tw|o\n- Three", 1],
+  [
+    "Shift+Tab",
+    "- [ ] One\n  - [| ] Two\n  - [ ] Th|ree",
+    "- [ ] One\n- [ ] |Two\n- [ ] Th|ree",
+    1,
+  ],
+  ["Tab", "- |One\n-| Two", "- |One\n- |Two", 0],
 ] as const) {
-  test(`the box keeps a caret at ${caret} where the person put it: ${JSON.stringify(before)}`, () => {
-    const field = document.createElement("textarea");
-    field.value = before;
-    field.setSelectionRange(caret, caret);
-    const { commands: made, restore } = standInExecCommand(field);
-    try {
-      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Tab", keyCode: 9 });
-      expect(textareaListKey(event, field)).toBe(true);
-      expect(event.defaultPrevented).toBe(true);
-      expect(made).toEqual([...commands]);
-      expect(field.value).toBe(after);
-      expect([field.selectionStart, field.selectionEnd]).toEqual([kept, kept]);
-    } finally {
-      restore();
-    }
-  });
-}
-
-// Tab and Shift+Tab read a caret before the opening delimiters of an item's words, inside an
-// autolink, or inside an item's marker as standing in that item, and move it, but keep the caret
-// where the person put it, moved only by the indent the key adds or takes away. The newline key
-// at those places still puts its caret where the editor's stands: past the opening delimiters of
-// the new item's words, before an autolink the split leaves whole, and at the start of the new
-// item's words. `|` marks the caret before and after the key.
-for (const [key, before, after] of [
-  ["Tab", "- Alpha\n- |**Bravo**", "- Alpha\n  - |**Bravo**"],
-  ["Shift+Tab", "- Alpha\n  - |**Bravo**", "- Alpha\n- |**Bravo**"],
-  ["Enter", "- Alpha\n- |**Bravo**", "- Alpha\n- \n- **|Bravo**"],
-  ["Tab", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n  - a <ht|tps://example.com>"],
-  ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>"],
-  ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>"],
-  ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1|. Bravo"],
-  ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1|. Bravo"],
-  ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo"],
-] as const) {
-  test(`${key === "Enter" ? "the newline key moves" : `${key} keeps`} the caret: ${JSON.stringify(before)}`, () => {
-    const field = document.createElement("textarea");
-    field.value = before.replace("|", "");
-    field.setSelectionRange(before.indexOf("|"), before.indexOf("|"));
+  test(`${key} puts the caret where the editor's caret stands: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
     const { commands, restore } = standInExecCommand(field);
     try {
       const event = new KeyboardEvent("keydown", {
@@ -877,12 +630,9 @@ for (const [key, before, after] of [
           ? textareaListNewline(event, field, "Enter")
           : textareaListKey(event, field);
       expect(taken).toBe(true);
-      expect(commands).toHaveLength(1);
-      expect(field.value).toBe(after.replace("|", ""));
-      expect([field.selectionStart, field.selectionEnd]).toEqual([
-        after.indexOf("|"),
-        after.indexOf("|"),
-      ]);
+      expect(event.defaultPrevented).toBe(true);
+      expect(commands).toHaveLength(made);
+      expectMarked(field, after);
     } finally {
       restore();
     }

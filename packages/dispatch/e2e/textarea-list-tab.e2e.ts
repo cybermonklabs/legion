@@ -15,7 +15,7 @@ import { pressMenuItem } from "./ask-card";
 import { barAction, documentEditor, openSpec, placeCaretIn, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
-import { composer, composerField } from "./issue-page-l";
+import { composer, composerField, wordsInField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { listItems, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
@@ -697,6 +697,20 @@ test("comment: words an input method composes at the start of a line of two mark
   }
 });
 
+/** The line of two markers the paste and drop rows below put `Zed` into: the text before, the
+ *  places they put it, at the line's start and before the inner marker, the text either gives,
+ *  and the items GFM reads in it, Bravo under the outer item Zed. */
+const TWO_MARKERS = {
+  before: "- Alpha\n- - Bravo",
+  items: [
+    ["Alpha", null, 1, null],
+    ["Zed", null, 1, null],
+    ["Bravo", "Zed", 2, null],
+  ],
+  places: ["- Alpha\n".length, "- Alpha\n- ".length],
+  typed: "- Alpha\n- Zed\n  - Bravo",
+} as const;
+
 // SLOW(>=2s): Opens a real comment and pastes a word from the clipboard with the paste key at the
 // start of a line of two markers and before its inner marker. Pasted words are words put in at the
 // caret too, so they go on the outer item's line as typed words do, as one native insertText: the
@@ -705,22 +719,17 @@ test("comment: words pasted at the start of a line of two markers or before its 
   context,
   page,
 }) => {
+  const { before, items, places, typed } = TWO_MARKERS;
+  expect(gfmItems(typed)).toEqual(items);
   const world = await seedWritingBoxes();
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { field } = await openBox(page, world, "comment");
-  const before = "- Alpha\n- - Bravo";
-  const typed = "- Alpha\n- Zed\n  - Bravo";
   await page.evaluate(() => navigator.clipboard.writeText("Zed"));
-  for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+  for (const at of places) {
     await field.fill(before);
     await caret(field, at);
     await field.press("ControlOrMeta+V");
     await expect(field).toHaveValue(typed);
-    expect(gfmItems(await field.inputValue())).toEqual([
-      ["Alpha", null, 1, null],
-      ["Zed", null, 1, null],
-      ["Bravo", "Zed", 2, null],
-    ]);
     await expectCaret(field, "- Alpha\n- Zed".length);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
@@ -738,6 +747,8 @@ test("comment: words pasted at the start of a line of two markers or before its 
 test("comment: words dropped at the start of a line of two markers or before its inner marker go on the outer item's line", async ({
   page,
 }) => {
+  const { before, items, places, typed } = TWO_MARKERS;
+  expect(gfmItems(typed)).toEqual(items);
   const world = await seedWritingBoxes();
   await createComment(world.host, { body: "Zed" });
   const { field } = await openBox(page, world, "comment");
@@ -745,35 +756,32 @@ test("comment: words dropped at the start of a line of two markers or before its
     exact: true,
   });
   await expect(word).toHaveCount(1);
-  const before = "- Alpha\n- - Bravo";
-  const typed = "- Alpha\n- Zed\n  - Bravo";
-  for (const at of ["- Alpha\n".length, "- Alpha\n- ".length]) {
+  for (const at of places) {
     await field.fill(before);
     await field.scrollIntoViewIfNeeded();
     await expect(word).toBeInViewport();
-    // The place `at` of the box's text on the screen, from the box's own font, padding, border,
-    // line height and scroll: half a line down its line, and one pixel past the width of the text
-    // before it on that line, inside the next character's first half, so the drop lands at `at`.
-    const place = await field.evaluate((element, offset) => {
+    // The place `at` of the box's text on the screen, from the box's own padding, border, line
+    // height and scroll, and the width of the text before it on its line in the box's font: half
+    // a line down that line, and one pixel past that width, inside the next character's first
+    // half, so the drop lands at `at`.
+    const { width } = await wordsInField(
+      field,
+      before.slice(before.lastIndexOf("\n", at - 1) + 1, at)
+    );
+    const text = await field.evaluate((element) => {
       if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
       const style = getComputedStyle(element);
-      const measure = document.createElement("canvas").getContext("2d");
-      if (measure === null) throw new Error("No canvas to measure the text with");
-      measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const text = element.value.slice(0, offset);
+      const box = element.getBoundingClientRect();
       const lineHeight =
         style.lineHeight === "normal"
           ? Number.parseFloat(style.fontSize) * 1.2
           : Number.parseFloat(style.lineHeight);
-      const box = element.getBoundingClientRect();
       const left = box.left + element.clientLeft + Number.parseFloat(style.paddingLeft);
       const top = box.top + element.clientTop + Number.parseFloat(style.paddingTop);
-      const beforeOnLine = measure.measureText(text.slice(text.lastIndexOf("\n") + 1)).width;
-      return {
-        x: left - element.scrollLeft + beforeOnLine + 1,
-        y: top - element.scrollTop + lineHeight * (text.split("\n").length - 0.5),
-      };
-    }, at);
+      return { left: left - element.scrollLeft, lineHeight, top: top - element.scrollTop };
+    });
+    const lines = before.slice(0, at).split("\n").length;
+    const place = { x: text.left + width + 1, y: text.top + text.lineHeight * (lines - 0.5) };
     await word.selectText();
     const from = await word.evaluate((element) => {
       const box = element.getBoundingClientRect();
@@ -784,11 +792,6 @@ test("comment: words dropped at the start of a line of two markers or before its
     await page.mouse.move(place.x, place.y, { steps: 5 });
     await page.mouse.up();
     await expect(field).toHaveValue(typed);
-    expect(gfmItems(await field.inputValue())).toEqual([
-      ["Alpha", null, 1, null],
-      ["Zed", null, 1, null],
-      ["Bravo", "Zed", 2, null],
-    ]);
     await expect(word).toHaveText("Zed");
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(`${before.slice(0, at)}Zed${before.slice(at)}`);
@@ -1127,12 +1130,16 @@ test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page })
 });
 
 // SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter with the caret before an
-// item's bold words, inside an autolink and inside a numbered marker. Tab and Shift+Tab move the
-// item the caret stands in and keep the caret where it was, moved only by the indent the key adds
-// or takes away. The newline key there still puts its caret where the document editor's stands:
-// past the opening delimiters of the new item's words, before an autolink the split leaves whole,
-// and at the start of the new item's words. `|` marks the caret before and after each key.
-test("comment: Tab and Shift+Tab keep the caret where it was, and the newline key puts it where the editor's stands", async ({
+// item's bold words, inside an autolink and inside a numbered marker, and Tab with the caret at
+// the line start of an item whose words open bold. Tab and Shift+Tab move the item the caret
+// stands in. A caret inside the words, at their start before `**` included, stays where it was,
+// moved only by the indent the key adds or takes away; one before the words on their line, at the
+// line's start or in the marker, goes where the document editor's stands: at the start of the
+// words, past the opening delimiters of the marks they open with, also where the key moves
+// nothing. The newline key there still puts its caret where the editor's stands: past the opening
+// delimiters of the new item's words, before an autolink the split leaves whole, and at the start
+// of the new item's words. `|` marks the caret before and after each key.
+test("comment: Tab and Shift+Tab keep a caret inside the words and move one before them to their start, and the newline key puts it where the editor's stands", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -1144,9 +1151,11 @@ test("comment: Tab and Shift+Tab keep the caret where it was, and the newline ke
     ["Tab", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n  - a <ht|tps://example.com>"],
     ["Shift+Tab", "- Alpha\n  - a <ht|tps://example.com>", "- Alpha\n- a <ht|tps://example.com>"],
     ["Enter", "- Alpha\n- a <ht|tps://example.com>", "- Alpha\n- a \n- |<https://example.com>"],
-    ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1|. Bravo"],
-    ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1|. Bravo"],
+    ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1. |Bravo"],
+    ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1. |Bravo"],
     ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo"],
+    ["Tab", "|- **Bold text** Alpha", "- **|Bold text** Alpha"],
+    ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha"],
   ] as const) {
     await field.fill(before.replace("|", ""));
     await caret(field, before.indexOf("|"));

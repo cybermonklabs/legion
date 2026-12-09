@@ -44,7 +44,7 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item can move, the text, focus and caret stay in place.
+If no item can move, the text and focus stay in place, and so does the caret, except in a textarea, where a caret before an item's words moves as described below.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
@@ -53,9 +53,11 @@ The same list keys work in a priority description, an issue's Conversation row, 
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
 On a line of two markers, such as `- - Bravo`, a caret past the start of the second marker moves the inner item, as in a document.
 Words typed, pasted, dropped or written with an input method at the start of the first item's words there, right before the second marker, go on the first item's own line, and the second marker moves to a line of its own under them, after a blank line where Markdown would otherwise not read it as an item, as in a document.
-With the caret before an item's words on its marker line, such as at the line's start or in the marker or task box, each key moves that item, as a document's caret stands at the start of those words.
-A caret, or an end of a selection, inside a picture, an HTML tag, an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a character reference such as `&amp;`, an escape, or a code span whose split would change its code counts as standing at the nearer edge of it, before it when both edges are as near, as each key keeps such a construct whole.
-Each key leaves the caret, and each end of a selection, where you put it, moved only with the text the key changes, such as the indent it adds or removes; a key that moves nothing moves no caret.
+With the caret before an item's words on its marker line, such as at the line's start or in the indent, quote prefix, marker or task box, each key moves that item and leaves the caret at the start of those words, also when it moves nothing, so the words you type next go into the item.
+Where those words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, that caret goes inside that formatting, so the words you type take it, as in a document; before inline code, an autolink, a bare web address, or a reference link written `[words][]` or `[words]` it stays outside.
+An end of a selection before an item's words on its marker line moves to the start of those words in the same way, so typing over the selection keeps the marker.
+Any other caret, or end of a selection, stays where you put it, moved only with the text the key changes, such as the indent it adds or removes: at the start of an item's words before its formatting, inside formatting, or inside a construct the keys keep whole.
+An end of a selection inside a picture, an HTML tag, an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a character reference such as `&amp;`, an escape, or a code span whose split would change its code counts as standing at the nearer edge of it, before it when both edges are as near, for deciding which items move, as each key keeps such a construct whole.
 With a selection, each item the selection touches moves as it does in a document.
 A selection touches an item when it holds part of the item's words.
 An end of a selection in an item's marker, task box, quote prefix or indent before its marker counts as the start of that item's words.

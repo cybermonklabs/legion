@@ -95,10 +95,26 @@ export function spansFromBlocks(
   return { held: [], live };
 }
 
+/** The one range in which `before` and `after` differ, as offsets into `before`: what comes
+ *  after the longest prefix they share, and before the longest suffix they share after it. */
+export function diffRange(before: string, after: string): TextEditRange {
+  const common = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < common && before[start] === after[start]) start += 1;
+  let kept = 0;
+  while (
+    kept < common - start &&
+    before[before.length - 1 - kept] === after[after.length - 1 - kept]
+  ) {
+    kept += 1;
+  }
+  return { end: before.length - kept, start };
+}
+
 /** `range` when it explains how `before` became `after` (only the text in it changed); else the
- *  one range a diff finds, the longest common prefix and then the longest common suffix. A range
- *  recorded from a collapsed caret can miss what the browser deleted - a whole surrogate pair, a
- *  word - and an edit with no `beforeinput` records none. */
+ *  one range a diff finds (`diffRange`). A range recorded from a collapsed caret can miss what
+ *  the browser deleted - a whole surrogate pair, a word - and an edit with no `beforeinput`
+ *  records none. */
 function editRange(before: string, after: string, range: TextEditRange | undefined): TextEditRange {
   if (
     range !== undefined &&
@@ -111,17 +127,7 @@ function editRange(before: string, after: string, range: TextEditRange | undefin
   ) {
     return range;
   }
-  const common = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < common && before[start] === after[start]) start += 1;
-  let kept = 0;
-  while (
-    kept < common - start &&
-    before[before.length - 1 - kept] === after[after.length - 1 - kept]
-  ) {
-    kept += 1;
-  }
-  return { end: before.length - kept, start };
+  return diffRange(before, after);
 }
 
 /**
