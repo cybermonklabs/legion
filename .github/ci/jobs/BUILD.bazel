@@ -559,6 +559,8 @@ job_steps_test(
         "//.github/scripts:fetch-main-history.sh",
         # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The embedder job's steps for the command bar run bunx playwright with this configuration.
+        "//packages/dispatch:e2e/playwright.config.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -591,6 +593,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard job's step "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
+        # The embedder job's steps for the command bar run bunx playwright with this configuration.
+        "//packages/dispatch:e2e/playwright.config.ts",
         "//packages/envoy:go.mod",
     ],
 )
