@@ -32,7 +32,7 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	for _, value := range []string{
 		"",
 		"/run/legion/worker-stream.sock",
-		"unix://run/legion/worker-stream.sock", // a host, not an absolute path
+		"unix://run/legion/worker-stream.sock", // not an absolute path
 		"unix:/run/legion/worker-stream.sock",
 		"unix:///",
 		"unix:///run/legion/",
