@@ -74,3 +74,8 @@ Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so 
 `tests/patched-dependencies.test.ts` holds the patches to the lockfile and to this page: `every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version `bun.lock` no longer resolves, a patch Bun would apply to nothing, and `every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for an editor or parser patch the table above leaves out, or a test file it names that does not exist.
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
+
+The GFM task list packages carry no patch either: `src/task-check-outside-item.ts`, legion's own, replaces `mdast-util-gfm-task-list-item`'s handlers of a task box's exits, so a box that opens no list item's first block, such as one opening the paragraph right after an empty list item, reads as its text and makes no task, as Go's reader reads it.
+The parse list registers it after remark-gfm (`src/remark-plugins.ts`), and the web app's stored-text parse lists it right after `gfmTaskListItemFromMarkdown()` through the `./task-check-outside-item` entry.
+A patch of `micromark-extension-gfm-task-list-item` would change the output that `bun run parity-fuzz` holds to the unpatched package's.
+`tests/task-check-outside-item.test.ts`, `tests/task-form-paste.test.ts` and the `task-after-empty-*` and `task-emptied-browser` rows of `TestParseMatchesMilkdownForFixtures` fail without it.
