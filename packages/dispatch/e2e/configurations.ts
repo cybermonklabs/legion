@@ -515,15 +515,12 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
   // file the line names still wins. A lone `-` is a positional to the scan, and holds no name.
   const tokens = commandLineTokens(argv, command + 1);
   if (tokens.userInterface) return undefined;
-  const named = tokens.beforeSeparator.find((word) =>
-    clockSpecNames.some((name) => word.includes(name))
-  );
-  if (named !== undefined || tokens.afterSeparator.length === 0) return named;
+  const namesAClockFile = (word: string) => clockSpecNames.some((name) => word.includes(name));
   // Keep the refusal for every filter before the separator, even one the post-dash drop takes.
   // Filters after the separator matter too where a cluster such as `-x-` ends in `--` without
   // adding a `--` token for Playwright's drop to count from.
-  return keptFilters(argv, tokens).find((word) =>
-    clockSpecNames.some((name) => word.includes(name))
+  return (
+    tokens.beforeSeparator.find(namesAClockFile) ?? keptFilters(argv, tokens).find(namesAClockFile)
   );
 }
 

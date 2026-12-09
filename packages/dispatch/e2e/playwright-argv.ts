@@ -230,9 +230,5 @@ export function optionThatEnds(token: string): string | undefined {
 
 /** Whether `option` is in one of the classes of `optionValueClasses`. */
 function takesAValue(option: string): boolean {
-  return (
-    optionValueClasses.required.has(option) ||
-    optionValueClasses.optional.has(option) ||
-    optionValueClasses.variadic.has(option)
-  );
+  return Object.values(optionValueClasses).some((spellings) => spellings.has(option));
 }

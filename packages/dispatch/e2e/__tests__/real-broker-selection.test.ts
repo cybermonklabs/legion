@@ -176,8 +176,8 @@ describe("the files a `playwright test` command line keeps", () => {
     },
     {
       // `-3` is a filter, so the one token after the `--` that `--grep` took drops it alone:
-      // `args.slice(0, 2 - 1)` keeps the unrelated spec. Skipped as a flag, it left one filter
-      // for the drop to cut, and every file was kept.
+      // `args.slice(0, 2 - 1)` keeps the unrelated spec. A reader that skipped it as a flag would
+      // leave one filter for the drop to cut, and keep every file.
       title: "an unrelated spec beside a negative number that the drop after a taken `--` cuts",
       argv: playwrightArgv(unrelatedSpec, "--grep", "--", "-3"),
     },
@@ -313,84 +313,76 @@ describe("which processes start the pair", () => {
     rowLimit("short")
   );
 
-  // Each line is one reading of its own, both at once, so the row's limit is read from the list.
-  const namingTheSpec = [
-    playwrightArgv("e2e/broker-approval.e2e.ts"),
-    playwrightArgv(unrelatedSpec, "broker-approval"),
-  ];
-  test(
+  /** A row that reads each of `lines` as a reading of its own, all at once, and expects
+   *  `expected` of every one, so the row's limit is read from the list. */
+  function rowOverLines(
+    title: string,
+    lines: readonly (readonly string[])[],
+    expected: typeof startsNeither | typeof startsBoth
+  ) {
+    test(
+      title,
+      async () => {
+        const pairs = await Promise.all(lines.map((argv) => pairIn(argv)));
+        for (const pair of pairs) expect(pair).toEqual(expected);
+      },
+      rowLimit({ atOnce: lines.map(() => "short" as const) })
+    );
+  }
+
+  rowOverLines(
     "a run that names the broker spec, alone or beside another, starts both and hands 1",
-    async () => {
-      const pairs = await Promise.all(namingTheSpec.map((argv) => pairIn(argv)));
-      for (const pair of pairs) expect(pair).toEqual(startsBoth);
-    },
-    rowLimit({ atOnce: namingTheSpec.map(() => "short" as const) })
+    [
+      playwrightArgv("e2e/broker-approval.e2e.ts"),
+      playwrightArgv(unrelatedSpec, "broker-approval"),
+    ],
+    startsBoth
   );
 
-  // Each line is one reading of its own, both at once, so the row's limit is read from the list.
-  const namingNoFile = [playwrightArgv(), playwrightArgv("--project=chromium")];
-  test(
+  rowOverLines(
     "a run that names no file starts both: the default selection, and a lane of `chromium`",
-    async () => {
-      const pairs = await Promise.all(namingNoFile.map((argv) => pairIn(argv)));
-      for (const pair of pairs) expect(pair).toEqual(startsBoth);
-    },
-    rowLimit({ atOnce: namingNoFile.map(() => "short" as const) })
+    [playwrightArgv(), playwrightArgv("--project=chromium")],
+    startsBoth
   );
 
-  // `bun run e2e:clock`, `bun run e2e:bus` and `bun run e2e:stub`. Each line is one reading of
-  // its own, all at once, so the row's limit is read from the list.
-  const projectsWithoutTheSpec = [
-    playwrightArgv(
-      "--project=chromium-alone",
-      "--project=firefox-alone",
-      "--project=webkit-alone",
-      "--workers=1"
-    ),
-    playwrightArgv("--project=chromium-bus"),
-    playwrightArgv("--project=stub", "--project=stub-phone"),
-  ];
-  test(
+  // `bun run e2e:clock`, `bun run e2e:bus` and `bun run e2e:stub`.
+  rowOverLines(
     "a run of the wall-clock, bus or stub projects alone starts neither",
-    async () => {
-      const pairs = await Promise.all(projectsWithoutTheSpec.map((argv) => pairIn(argv)));
-      for (const pair of pairs) expect(pair).toEqual(startsNeither);
-    },
-    rowLimit({ atOnce: projectsWithoutTheSpec.map(() => "short" as const) })
+    [
+      playwrightArgv(
+        "--project=chromium-alone",
+        "--project=firefox-alone",
+        "--project=webkit-alone",
+        "--workers=1"
+      ),
+      playwrightArgv("--project=chromium-bus"),
+      playwrightArgv("--project=stub", "--project=stub-phone"),
+    ],
+    startsNeither
   );
 
-  // Each line is one reading of its own, all at once, so the row's limit is read from the list.
-  const reachingEveryProject = [
-    playwrightArgv("--project=chromium-alone", "--project=chromium"),
-    playwrightArgv("--project=*"),
-    playwrightArgv("--project=chromium-alone", "--ui"),
-  ];
-  test(
+  rowOverLines(
     "another project beside them, a `*` project and a user-interface session each start both",
-    async () => {
-      const pairs = await Promise.all(reachingEveryProject.map((argv) => pairIn(argv)));
-      for (const pair of pairs) expect(pair).toEqual(startsBoth);
-    },
-    rowLimit({ atOnce: reachingEveryProject.map(() => "short" as const) })
+    [
+      playwrightArgv("--project=chromium-alone", "--project=chromium"),
+      playwrightArgv("--project=*"),
+      playwrightArgv("--project=chromium-alone", "--ui"),
+    ],
+    startsBoth
   );
 
-  // Each line is one reading of its own, all at once, so the row's limit is read from the list.
   // Each cluster ends in a token of its own (`optionThatEnds`, `e2e/playwright-argv.ts`):
   // `--output` takes the unrelated spec as its directory, `--ui` is a user-interface session, and
   // after the `--` of `-x-` every token is a filter, the `--grep` and the `--project=stub` too.
-  const clustersReachingTheSpec = [
-    playwrightArgv("-x-output", unrelatedSpec),
-    playwrightArgv("-x-ui", unrelatedSpec),
-    playwrightArgv("-x-", "--grep", "broker-approval", unrelatedSpec),
-    playwrightArgv("-x-", "e2e/broker-approval.e2e.ts", "--project=stub"),
-  ];
-  test(
+  rowOverLines(
     "lines whose cluster ends in `--output`, `--ui` or `--` start both where they reach the spec",
-    async () => {
-      const pairs = await Promise.all(clustersReachingTheSpec.map((argv) => pairIn(argv)));
-      for (const pair of pairs) expect(pair).toEqual(startsBoth);
-    },
-    rowLimit({ atOnce: clustersReachingTheSpec.map(() => "short" as const) })
+    [
+      playwrightArgv("-x-output", unrelatedSpec),
+      playwrightArgv("-x-ui", unrelatedSpec),
+      playwrightArgv("-x-", "--grep", "broker-approval", unrelatedSpec),
+      playwrightArgv("-x-", "e2e/broker-approval.e2e.ts", "--project=stub"),
+    ],
+    startsBoth
   );
 
   // Each environment is one reading of its own, all at once, so the row's limit is read from the
