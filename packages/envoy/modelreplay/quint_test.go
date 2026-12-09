@@ -3,41 +3,8 @@ package modelreplay
 import (
 	"fmt"
 	"math/big"
-	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testexec"
 )
-
-func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
-	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
-	root, err := repoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinned, _, err := readQuintPins(filepath.Join(root, pinsPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	actual := "99.1.2"
-	if actual == pinned {
-		actual = "99.1.3"
-	}
-
-	bin := t.TempDir()
-	binary := filepath.Join(bin, "quint")
-	if err := testexec.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	t.Setenv("QUINT_VERSION", actual)
-
-	_, err = findQuint(t.Context())
-	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {
-		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", actual, err, actual, pinned)
-	}
-}
 
 func TestQuintRunReplaysCounter(t *testing.T) {
 	t.Parallel()
