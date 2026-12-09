@@ -11,7 +11,6 @@ It ships the Dispatch skills.
 The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
-The tool allows `delivery-rank`, which sends an unkeyed read-only request.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
 Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
 Where the machine's identity is a device login, an allowed command's routine refresh of that existing sign-in rewrites its one shared file, `AGENT_SECRETS_DEVICE_LOGIN_FILE` or `~/.config/legion/device-login.json`, keeping the same sign-in.
@@ -34,8 +33,7 @@ codex plugin add codex-envoy@legion-plugins
 ```
 
 The package's `bin/dispatch` is the `dispatch` command for a terminal, and its npm `bin`.
-The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle.
-It refuses `dispatch proxy` and `dispatch login`, so run those in your terminal, such as the device login of a machine with no identity of its own:
+The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and refuses `dispatch proxy` and `dispatch login`, so those run there, such as the device login of a machine with no identity of its own:
 
 ```bash
 "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/legion-plugins/codex-envoy/<version>/bin/dispatch login --device --person <address>

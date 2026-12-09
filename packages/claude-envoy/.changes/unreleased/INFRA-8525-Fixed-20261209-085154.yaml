@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Keep `delivery-rank` available through the Codex `dispatch` tool by classifying
-  this existing read-only command under the same session-command rules.
-  Caller-selected host processes, sign-in replacement and output paths remain
-  forbidden, and unclassified commands remain denied by default.
-time: 2026-12-09T08:51:54Z
-custom:
-    Issue: INFRA-8525
