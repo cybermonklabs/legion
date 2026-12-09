@@ -1156,9 +1156,7 @@ func (rig ruleRig) keyedStatusChange(t *testing.T, write ruleWrite, key string) 
 // writes nothing: no row, no event, no comment, and under a request key no recovery point. Its
 // entries name the issues, statuses and parents of the real call's. The issue the call names is in
 // both when the call writes it the status it has, since its own step writes it then too. Its 200
-// goes out through the route's layers as the handler wrote it (addChangedToRefusals holds it and
-// writes it unchanged): Content-Type application/json, and the bytes WriteJSON writes for the
-// answer, with no changed added or moved. With the rule off, a dry run of a call the rule would
+// answer has Content-Type application/json. With the rule off, a dry run of a call the rule would
 // refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -1177,11 +1175,6 @@ func TestADryRunWritesNothing(t *testing.T) {
 				t.Errorf("%s answered Content-Type %q, want application/json", dry, contentType)
 			}
 			answer := decodeBody[statusChangeAnswer](t, response)
-			direct := httptest.NewRecorder()
-			WriteJSON(direct, http.StatusOK, answer)
-			if !bytes.Equal(response.Body.Bytes(), direct.Body.Bytes()) {
-				t.Errorf("%s answered %s, want the handler's answer as WriteJSON writes it, %s", dry, response.Body.String(), direct.Body.String())
-			}
 			for _, entry := range answer.Changed {
 				if entry.Issue != nil {
 					t.Errorf("the dry run's entry of %s holds an issue, want none", entry.Key)

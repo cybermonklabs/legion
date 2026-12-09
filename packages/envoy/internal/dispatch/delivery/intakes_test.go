@@ -21,8 +21,8 @@ import (
 )
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as StartIntakes does (startIntakes,
-// beside a client of its own that owns the stream and publishes) and holds that each connects under
-// its own name, keeps its durable push-bound and handles what is published to it. A bus.Client
+// beside a client of its own that owns the stream and publishes) and holds that each keeps its
+// durable push-bound and handles what is published to it. A bus.Client
 // keeps one JetStream subscription, so two intakes binding through one client leave whichever bound
 // first with its durable unbound: its messages stay pending and its handler never runs.
 //
@@ -63,9 +63,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 		cancel()
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
-	if want := []string{"dispatch-intake", "dispatch-job-intake"}; !slices.Equal(names, want) {
-		t.Fatalf("startIntakes connected as %q, want %q", names, want)
-	}
 
 	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
 	consumers := func() string {

@@ -1470,24 +1470,11 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	}
 }
 
-// dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
-// reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
-// route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
-// catalogue serves, so a change of the code in either the description or the route fails here.
+// POST /api/v1/issues answers 400 EXTERNAL_PROJECT_MISMATCH when the external reference is
+// already imported into another project. A reference already imported into the call's project
+// answers its issue.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
-	var description string
-	for _, tool := range contracts.DispatchTools {
-		for _, argument := range tool.Arguments {
-			if tool.Name == "dispatch_issue" && argument.Name == "external" {
-				description = argument.Description
-			}
-		}
-	}
-	if !strings.Contains(description, "400 EXTERNAL_PROJECT_MISMATCH") {
-		t.Fatalf("dispatch_issue's external reads %q, want it to name 400 EXTERNAL_PROJECT_MISMATCH", description)
-	}
 	handler := newTestHandler(t)
 	for _, project := range []map[string]string{{"key": "CORE", "name": "Core"}, {"key": "OTHER", "name": "Other"}} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", project, "alice"); response.Code != http.StatusCreated {

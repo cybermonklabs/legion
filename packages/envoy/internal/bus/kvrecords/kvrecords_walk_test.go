@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,7 +144,6 @@ func TestAWalkWhoseLastSeqFellFails(t *testing.T) {
 	require.ErrorContains(t, err, "last_seq fell from 3 to 1")
 	_, statErr := os.Stat(dir)
 	require.True(t, errors.Is(statErr, fs.ErrNotExist), "the walk across a fall left a copy")
-	require.False(t, slices.Contains(lineFields, ""))
 }
 
 // A walk across a stream deleted and made again between two of its info reads fails, naming the

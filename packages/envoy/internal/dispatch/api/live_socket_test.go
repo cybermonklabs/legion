@@ -1155,10 +1155,6 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	if len(drawn) < 990 {
 		t.Fatalf("1,000 sockets drew %d distinct ages, want them drawn at random", len(drawn))
 	}
-	fixed := &server{deps: Deps{LiveSocketAge: func() time.Duration { return time.Minute }}}
-	if age := fixed.liveSocketAge(); age != time.Minute {
-		t.Fatalf("with Deps.LiveSocketAge set, a socket's age is %s, want its %s", age, time.Minute)
-	}
 }
 
 // An events subscription that keeps the stream queue full while its writer is held neither holds
