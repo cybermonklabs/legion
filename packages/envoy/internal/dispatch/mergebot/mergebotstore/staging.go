@@ -244,11 +244,22 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 }
 func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []int, bool, error) {
 	rows, err := s.stagings(ctx, `where s.repo=$1 and s.verdict='splits' order by s.ended_at,s.id`, repo)
+	if err != nil || len(rows) == 0 {
+		return mergebot.Staging{}, nil, false, err
+	}
+	group, found, err := s.LastGroup(ctx, repo)
+	if err != nil || !found {
+		return mergebot.Staging{}, nil, false, err
+	}
+	excluded, err := s.ExcludedHeads(ctx, repo)
 	if err != nil {
 		return mergebot.Staging{}, nil, false, err
 	}
 	for _, r := range rows {
 		for _, half := range r.staging.Halves {
+			if !halfCanStage(r.staging, half, group, excluded) {
+				continue
+			}
 			var used bool
 			err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_stagings where repo=$1 and half_of=$2 and (select jsonb_agg((m->>'Number')::int order by ord) from jsonb_array_elements(members) with ordinality x(m,ord)) <@ $3::jsonb)`, repo, r.staging.ID, half).Scan(&used)
 			if err != nil {
@@ -260,6 +271,25 @@ func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []
 		}
 	}
 	return mergebot.Staging{}, nil, false, nil
+}
+
+func halfCanStage(split mergebot.Staging, half []int, group mergebot.Group, excluded map[int][]string) bool {
+	for _, m := range split.Members {
+		if !slices.Contains(half, m.Number) || slices.Contains(excluded[m.Number], m.Head) {
+			continue
+		}
+		current := slices.IndexFunc(group.Members, func(current mergebot.Member) bool { return current.Number == m.Number })
+		if current >= 0 {
+			if group.Members[current].Head == m.Head {
+				return true
+			}
+			continue
+		}
+		if slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == m.Number && l.Reason == mergebot.LeftOutBeyondSize }) {
+			return true
+		}
+	}
+	return false
 }
 func (s *Store) LastEndedStaging(ctx context.Context, repo string) (mergebot.Staging, bool, error) {
 	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at is not null order by s.ended_at desc,s.id desc limit 1`, repo)
