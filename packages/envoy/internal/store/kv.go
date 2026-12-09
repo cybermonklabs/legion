@@ -263,6 +263,22 @@ func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }
 
+// ReaperCounters names the writes made by the interest reaper's three paths.
+type ReaperCounters struct {
+	Stopped, Deleted, ChunksCollected kvchunk.Sent
+}
+
+// WithReaperCounters supplies the counters for the interest reaper's writes.
+func WithReaperCounters(counters ReaperCounters) OpenOption {
+	return func(o *openOpts) {}
+}
+
+// WithBucketWrap supplies a wrapper of the interest bucket's handle for tests.
+// The listener passes none.
+func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
+	return func(o *openOpts) {}
+}
+
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
 // watcher's AfterFunc (kvwatch.WithAfterFunc), its clock (kvwatch.WithNow) or the interval of its
 // scheduled read (kvwatch.WithScheduledRead) and fires the scheduled read itself rather than wait

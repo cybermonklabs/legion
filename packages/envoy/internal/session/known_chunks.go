@@ -171,5 +171,5 @@ func (s *KnownSessions) collectChunks(ctx context.Context) (int, error) {
 	unnamed := s.chunks.Unnamed(func(generation string) bool { return named[generation] }, cutoff)
 	s.mu.RUnlock()
 	kv, _ := watcher.Handle()
-	return kvchunk.Collect(ctx, kv, unnamed)
+	return kvchunk.Collect(ctx, kv, unnamed, nil)
 }

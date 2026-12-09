@@ -776,7 +776,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -817,7 +817,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
 
 	if err := known.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("the move of an ordinary connection event: %v", err)
@@ -954,7 +954,7 @@ func (c *heldClock) advance(d time.Duration) {
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, withKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")

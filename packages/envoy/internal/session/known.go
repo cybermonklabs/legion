@@ -173,9 +173,42 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 // all three, so a test that drives heartbeats through the listener's own write path controls the
 // throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
 // The background repair's waits and the sweep and marker-pass ticks run on the store's timer
-// clock instead, the wall clock unless a test sets a fake (withKnownSessionTimers).
+// clock instead, the wall clock unless a test sets a fake (WithKnownSessionTimers).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
+}
+
+// WithKnownSessionTimers sets the repair waits and sweep and marker-pass ticks
+// without changing record timestamps. The listener passes none.
+func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.clock = c }
+}
+
+// KnownSessionTouches supplies this machine's sessions and their completed first read.
+type KnownSessionTouches struct {
+	Sessions func() []string
+	Ready    func(context.Context) error
+}
+
+// WithKnownSessionTouches supplies the sessions whose records the sweep may touch.
+func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {}
+}
+
+// KnownSessionCounters names the writes made by the sweep's two paths.
+type KnownSessionCounters struct {
+	Refreshes, ChunksCollected kvchunk.Sent
+}
+
+// WithKnownSessionCounters supplies the counters for the sweep's writes.
+func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {}
+}
+
+// WithKnownSessionBucketWrap supplies a wrapper of the known bucket's handle for tests.
+// The listener passes none.
+func WithKnownSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {}
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -1012,7 +1045,7 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, record.SessionID, buf, view, s.ownLayout(record.SessionID, replaced), head, s.now, s.logger(), knownRecord)
+	written, err := kvchunk.Write(ctx, kv, record.SessionID, buf, view, s.ownLayout(record.SessionID, replaced), head, s.now, s.logger(), knownRecord, nil)
 	if err != nil || !written.Stored {
 		return written, err
 	}

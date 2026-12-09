@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -75,7 +76,7 @@ type InterestSweep struct {
 // the copy holds no revision for it, the row and the revision come from the bucket instead, and
 // the delete is made only for the very row this pass judged. A stop is fenced on the revision
 // the bucket answers for the row the pass judged (stopInterest) and skips a competing write too.
-func (r *Registry) Reap(live func(sessionID string) (bool, error), graceWindow time.Duration) (InterestSweep, error) {
+func (r *Registry) Reap(live func(sessionID string) (bool, error), heartbeat func(string) int64, graceWindow time.Duration) (InterestSweep, error) {
 	now := r.now().UnixMilli()
 	allowanceMs := InterestReapAllowance(graceWindow).Milliseconds()
 	lifetimeMs := InterestReapAllowance(StoppedInterestRetention).Milliseconds()
@@ -431,10 +432,10 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 // within ctx, whether or not the reap failed, since the collection reads only the cache and the
 // reap's failure says nothing about it. Each pass logs how many interests it reaped, how many
 // it stopped, how many chunks it collected and how long it took (elapsed_ms).
-func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), interval, graceWindow time.Duration) <-chan struct{} {
-	return everyInterval(ctx, interval, func() {
+func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), heartbeat func(string) int64, interval, graceWindow time.Duration) <-chan struct{} {
+	return everyInterval(ctx, r.timerClock(), interval, func() {
 		started := time.Now()
-		sweep, reapErr := r.Reap(live, graceWindow)
+		sweep, reapErr := r.Reap(live, heartbeat, graceWindow)
 		collected, err := r.collectInterestChunks(ctx)
 		if err != nil {
 			r.logger().Error("reaper could not collect the chunks no interest record names",
@@ -488,7 +489,7 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 // see. What makes a failed pass an ordered shutdown is that this loop's ctx has ended, so that
 // is what the level reads.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
-	return everyInterval(ctx, interval, func() {
+	return everyInterval(ctx, r.timerClock(), interval, func() {
 		sweep, err := r.ReapRoleClaims(ctx, isAlive, sessionTTL, liveWindow)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -516,23 +517,25 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 
 // everyInterval runs pass in a background goroutine at each tick of interval until ctx ends, and
 // returns a channel closed once the goroutine has returned.
-func everyInterval(ctx context.Context, interval time.Duration, pass func()) <-chan struct{} {
+func everyInterval(ctx context.Context, clk envoyclock.Clock, interval time.Duration, pass func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(interval)
+		ticker := envoyclock.NewTicker(clk, interval, false)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-ticker.C():
+				ticker.Took()
 			}
 			// A tick and the end can both be ready, and select picks either.
 			if ctx.Err() != nil {
 				return
 			}
 			pass()
+			ticker.Next()
 		}
 	}()
 	return done

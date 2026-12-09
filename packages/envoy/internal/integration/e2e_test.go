@@ -50,7 +50,7 @@ func TestE2E_InterestReaperCleanup(t *testing.T) {
 	}
 	gone := func(string) (bool, error) { return false, nil }
 	age(interest, store.InterestReapAllowance(store.InterestReapGrace)+time.Minute)
-	if sweep, err := env.registry.Reap(gone, store.InterestReapGrace); err != nil || sweep != (store.InterestSweep{Stopped: 1}) {
+	if sweep, err := env.registry.Reap(gone, func(string) int64 { return interest.UpdatedAt }, store.InterestReapGrace); err != nil || sweep != (store.InterestSweep{Stopped: 1}) {
 		t.Fatalf("first Reap = %+v, %v; want one row stopped", sweep, err)
 	}
 	stopped, err := env.registry.Get(t.Context(), "ses_stale")
@@ -58,7 +58,7 @@ func TestE2E_InterestReaperCleanup(t *testing.T) {
 		t.Fatalf("the stopped row = %+v, %v; want it naming no listener and keeping %s", stopped, err, topic)
 	}
 	age(stopped, store.StoppedInterestRetention+store.InterestRefreshAge+time.Minute)
-	if sweep, err := env.registry.Reap(gone, store.InterestReapGrace); err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
+	if sweep, err := env.registry.Reap(gone, func(string) int64 { return stopped.UpdatedAt }, store.InterestReapGrace); err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
 		t.Fatalf("second Reap = %+v, %v; want one row deleted", sweep, err)
 	}
 	testwait.Eventually(t, "stale interest deletion", func() bool {

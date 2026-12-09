@@ -43,11 +43,11 @@ type fakeStreamInfo struct {
 	err            error
 	stream         string
 	subjectsFilter string
-	calls          int
+	calls          atomic.Int64
 }
 
 func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	f.calls++
+	f.calls.Add(1)
 	f.stream = stream
 	if len(opts) > 0 {
 		if request, ok := opts[0].(*nats.StreamInfoRequest); ok {
@@ -1133,7 +1133,7 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 
 	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
-	}, 10*time.Minute)
+	}, interestLastWrite(observer.registry), 10*time.Minute)
 	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the interest whose session left the bucket deleted", sweep, err)
 	}
@@ -2271,8 +2271,8 @@ func TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired(t *testing.T) {
 	if inspector.stream != "notifications" || inspector.subjectsFilter != "notifications.github.example-org.example-repo.>" {
 		t.Fatalf("stream inspection = stream %q subjects_filter %q", inspector.stream, inspector.subjectsFilter)
 	}
-	if inspector.calls != 1 {
-		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls)
+	if inspector.calls.Load() != 1 {
+		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls.Load())
 	}
 }
 
@@ -2387,8 +2387,8 @@ func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	if warning := unwiredRepositoryWarning(context.Background(), deps, "notifications.github.*.example-repo.pr.>", logging.New("test")); warning != "" {
 		t.Fatalf("warning = %q, want no warning for invalid repository segment", warning)
 	}
-	if inspector.calls != 0 {
-		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls)
+	if inspector.calls.Load() != 0 {
+		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls.Load())
 	}
 }
 
@@ -2525,12 +2525,12 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 			filter: "notifications.github.example-org.site_io.>",
 		},
 	} {
-		calls := inspector.calls
+		calls := inspector.calls.Load()
 		if got := subscribeWarnings(t, state, tc.topic); len(got) != 0 {
 			t.Errorf("subscribe %s: warnings %q, want none", tc.topic, got)
 		}
-		if inspector.calls != calls+1 || inspector.subjectsFilter != tc.filter {
-			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls-calls, inspector.subjectsFilter, tc.filter)
+		if inspector.calls.Load() != calls+1 || inspector.subjectsFilter != tc.filter {
+			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls.Load()-calls, inspector.subjectsFilter, tc.filter)
 		}
 	}
 }
@@ -2557,13 +2557,14 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	state := &listenerDeps{
-		client:     client,
-		registry:   registry,
-		sessions:   sessions,
-		clock:      fake,
-		consumers:  setupSessionConsumers(t, client),
-		streamName: "notifications",
-		streamInfo: lookup,
+		client:             client,
+		registry:           registry,
+		sessions:           sessions,
+		clock:              fake,
+		consumers:          setupSessionConsumers(t, client),
+		streamName:         "notifications",
+		streamInfo:         lookup,
+		repositoryWarnings: &repositoryWarningCache{},
 	}
 
 	answered := serveOnItsOwn(subscribeHandler(state, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{

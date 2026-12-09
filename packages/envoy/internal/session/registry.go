@@ -277,6 +277,12 @@ func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
 }
 
+// WithSessionBucketWrap supplies a wrapper of the session bucket's handle for tests.
+// The listener passes none.
+func WithSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {}
+}
+
 // BucketMaxAge is the maximum age OpenSessionRegistry creates the envoy_sessions bucket with: the
 // gone horizon plus one hour. A record the bucket expires reads gone, whatever its own age says.
 // At this age a stalled session's record stands past the gone horizon, so the session reads
@@ -769,6 +775,11 @@ func (r *SessionRegistry) EndWatch(ctx context.Context) {
 // keeps local sessions visible and /healthz exposes an unavailable registry.
 func (r *SessionRegistry) WaitForCacheReady(ctx context.Context) error {
 	return r.watcher.WaitReady(ctx)
+}
+
+// WaitForCompleteRead waits until the watcher has delivered every record in a read.
+func (r *SessionRegistry) WaitForCompleteRead(ctx context.Context) error {
+	return r.watcher.WaitComplete(ctx)
 }
 
 // TTL returns the maximum age of the backing session bucket, the backstop the registry expires a

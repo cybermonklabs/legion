@@ -383,6 +383,11 @@ type Written struct {
 	Stored   bool
 }
 
+// Sent counts a bucket write when its path sends it.
+type Sent interface {
+	Inc(labels ...[2]string)
+}
+
 // Write writes record under key through kv, laid out for the max payload the connection reads now:
 // its chunks first, each created, then its head - the record itself, or the manifest naming the
 // chunks - through head, the write the store makes of a whole record (a compare-and-swap, or a
@@ -415,7 +420,7 @@ type Written struct {
 // that an earlier build reads as the same session, or a bus.ErrTooLarge that refuses the write
 // before anything is sent. nil carries no view.
 func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view func(room int) ([]byte, error), replaced Layout,
-	head func(value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string) (Written, error) {
+	head func(value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
@@ -433,13 +438,13 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.Create(keys[index], chunk) })
 		if !answered || err != nil {
 			if answered {
-				Delete(ctx, kv, keys[:index], log, what, key)
+				Delete(ctx, kv, keys[:index], log, what, key, nil)
 			}
 			return Written{}, fmt.Errorf("write chunk %d of %d of the %s %s: %w", index+1, len(chunks), what, key, err)
 		}
 	}
 	if took := now().Round(0).Sub(started); took > WriteBound {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, nil)
 		return Written{}, fmt.Errorf("write the %s %s: its %d chunks took %s, past the %s a write may take before its manifest",
 			what, key, len(chunks), took, WriteBound)
 	}
@@ -448,17 +453,17 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 		return Written{}, fmt.Errorf("write the %s %s: %w", what, key, err)
 	}
 	if bus.IsCASConflict(err) {
-		Delete(ctx, kv, keys, log, what, key)
+		Delete(ctx, kv, keys, log, what, key, nil)
 		return Written{}, nil
 	}
 	if err != nil {
 		var refused *nats.APIError
 		if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
-			Delete(ctx, kv, keys, log, what, key)
+			Delete(ctx, kv, keys, log, what, key, nil)
 		}
 		return Written{}, err
 	}
-	Delete(ctx, kv, replaced.Keys(), log, what, key)
+	Delete(ctx, kv, replaced.Keys(), log, what, key, nil)
 	return Written{Revision: revision, Layout: layout, Stored: true}, nil
 }
 
@@ -466,7 +471,7 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 // ctx and the connection it went out on (bus.BoundedOn). A chunk it could not delete is logged at
 // WARN, naming what and key, and left to the store's collection: the write or delete that unnamed
 // it has already landed, and a chunk no record names is read by nothing.
-func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string) {
+func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
 	for _, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.Delete(chunk) })
 		if !answered || err != nil {
@@ -480,7 +485,7 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 // Collect deletes chunks, the keys a store's collection found no record names (Chunks.Unnamed),
 // each within ctx and the connection it went out on (bus.BoundedOn), and reports how many it
 // deleted. A delete that failed ends it with that error.
-func Collect(ctx context.Context, kv bus.KeyValue, chunks []string) (int, error) {
+func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
 	for collected, chunk := range chunks {
 		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.Delete(chunk) }); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)

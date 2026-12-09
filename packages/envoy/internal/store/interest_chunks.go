@@ -158,7 +158,7 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 	}
 	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(head []byte) (uint64, error) {
 		return kv.Update(sessionID, head, revision)
-	}, r.now, r.logger(), interestRecord)
+	}, r.now, r.logger(), interestRecord, nil)
 	return written, epoch, err
 }
 
@@ -257,7 +257,7 @@ func CoveringTopics(topics []string) []string {
 // deleteChunks deletes the chunks of sessionID's record that a delete of it left unnamed
 // (kvchunk.Delete), each within ctx; one it could not delete is left to the reaper's collection.
 func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID string, layout kvchunk.Layout) {
-	kvchunk.Delete(ctx, kv, layout.Keys(), r.logger(), interestRecord, sessionID)
+	kvchunk.Delete(ctx, kv, layout.Keys(), r.logger(), interestRecord, sessionID, nil)
 }
 
 // collectInterestChunks deletes every chunk of the interest bucket that no row of the cache names
@@ -283,5 +283,5 @@ func (r *Registry) collectInterestChunks(ctx context.Context) (int, error) {
 	unnamed := r.chunks.Unnamed(func(generation string) bool { return named[generation] }, cutoff)
 	kv, _ := r.watcher.Handle()
 	r.mu.RUnlock()
-	return kvchunk.Collect(ctx, kv, unnamed)
+	return kvchunk.Collect(ctx, kv, unnamed, nil)
 }

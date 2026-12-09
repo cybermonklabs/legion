@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // A loop's done channel closes only once a pass in flight when its context ends has finished, and
@@ -20,7 +21,7 @@ func TestALoopEndsWithItsContextOnlyAfterItsPassInFlight(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var passes atomic.Int32
-	done := everyInterval(ctx, 10*time.Millisecond, func() {
+	done := everyInterval(ctx, clock.Real(), 10*time.Millisecond, func() {
 		if passes.Add(1) == 1 {
 			entered <- struct{}{}
 			<-release
