@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../scripts/shell-quote";
 import { ciKeys, readModuleTimingRecords } from "../tools/module-timing-records";
@@ -37,9 +37,8 @@ import { framedLines, readWire, type WireItem, writeBlock } from "./module-timin
 
 const root = temporaryDirectory("module-timing-collector");
 const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
-/** The host's own git, which the stand-in `git` of the `git-slow` run hands every call but the
- *  git-commit-info plugin's. */
-const hostGit = hostTool("git");
+const hostGit = hostTool("git") as string;
+const withoutGit = skipWithout("git");
 
 describe("a run with global hooks, a reporter and awaited module work", () => {
   let standard: FixtureRun;
@@ -566,13 +565,12 @@ describe("disabled, listing and JSON-reporter runs", () => {
   );
 });
 
-describe("a fixture run under GitHub Actions whose git is slow", () => {
+describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slow", () => {
   const slowGit = join(root, "slow-git");
   const calls = join(slowGit, "plugin-calls.log");
   let slow: FixtureRun | undefined;
   let slowError: unknown;
   beforeAll(async () => {
-    if (hostGit === null) throw new Error("module-timing-collector.test.ts needs git on PATH");
     mkdirSync(slowGit);
     const stand = join(slowGit, "git");
     // The git-commit-info plugin's own calls (`git -c credential.interactive=false ...`) sleep

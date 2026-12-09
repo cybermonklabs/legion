@@ -16,7 +16,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
@@ -31,9 +31,8 @@ const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups",
 const scratch = temporaryDirectories("census-scripts");
 // The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
 // fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
-const hostGit = hostTool("git");
-if (hostGit === null) throw new Error("census-scripts.test.ts needs git on this host's PATH");
-const git: string = hostGit;
+const git = hostTool("git") as string;
+const withoutGit = skipWithout("git");
 const bun = process.execPath;
 
 /** The environment of every child a row starts: a home of the row's own with no git configuration
@@ -100,7 +99,7 @@ async function groupRun(
   return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
 }
 
-test(
+test.skipIf(withoutGit)(
   "a root-invoked shell script that cds into its package places the package script it runs",
   async () => {
     const env = rowEnvironment();
@@ -126,7 +125,7 @@ test(
   rowLimit("short", "short", "short")
 );
 
-test(
+test.skipIf(withoutGit)(
   "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
   async () => {
     // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
@@ -155,7 +154,7 @@ test(
   rowLimit("short", "short", "short")
 );
 
-test(
+test.skipIf(withoutGit)(
   "a CI test places only scripts loaded by its transitive runtime support imports",
   async () => {
     const env = rowEnvironment();
@@ -228,7 +227,7 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
 // so the group gives each file of that directory the runner as a place of kind 2. The runner runs
 // from this package of this repository, as `bun run census:structure` runs it; its exit status is
 // not read, since any item of the repository with no place fails it.
-test(
+test.skipIf(withoutGit)(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";
