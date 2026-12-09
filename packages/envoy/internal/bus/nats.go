@@ -2681,6 +2681,21 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
 }
 
+// SubSubject is the subject the subscription this client holds on the JetStream transport actually
+// delivers on. The registration's own subject is empty for a nats.Bind registration, while the
+// subscription nats.go returns carries the consumer's configured DeliverSubject — measured against
+// a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind push subscription.
+// The empty string is the honest answer while the client is replacing the subscription it holds.
+func (c *Client) SubSubject() string {
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	active := c.subscriptions[jetStreamSubscription].active
+	if active == nil || !active.IsValid() {
+		return ""
+	}
+	return active.Subject
+}
+
 // ErrSubscriptionHeld is what Subscribe and SubscribeCore return for a registration on another
 // subject, or the same subject in another queue group, than the subscription the client already
 // holds on that transport. The held subscription goes on delivering; a caller that needs another
