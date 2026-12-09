@@ -20,6 +20,10 @@ It still restores the repository caches and Bun's install cache, which the plan'
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
 `tools/bazelci/configurations` is the one reader and schema for both `bazel-shards` and `bazel-tags`.
+Its `Read` errors contain a `*configurations.Refusal`, available through `errors.As` even when wrapped.
+The refusal gives the reason `Kind`, input `Path`, `Configuration` name, and relevant `Field` and `Value`; `PatternSet` identifies a set by its `from` value.
+For test-timeout refusals, `DeadlineSeconds` gives the shard job's timeout converted to seconds.
+These fields are the error API; `Error()` and the commands' `%v` output keep the same diagnostic text.
 `plan` places ordinary shard configurations over their architecture's numbered entries by cold seconds, longest first (#the-plan-places-each-shard-label-by-its-cold-seconds), and keeps a shard configuration with `entry` whole in that named entry.
 Each browser configuration goes whole to its browser job, and the lint configurations to the lint job.
 No step reads what the change touched.

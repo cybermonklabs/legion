@@ -2,6 +2,7 @@ package configurations
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -39,6 +40,53 @@ func writeFixture(t *testing.T, name, content string) string {
 	return path
 }
 
+func requireRefusal(t *testing.T, file *File, err error, path string, want Refusal) {
+	t.Helper()
+	if file != nil {
+		t.Fatalf("Read returned a file with error %v; want no file", err)
+	}
+	var refusal *Refusal
+	if !errors.As(fmt.Errorf("caller: %w", err), &refusal) {
+		t.Fatalf("Read error %v; want a wrapped *Refusal", err)
+	}
+	got := *refusal
+	got.err = nil
+	want.Path = path
+	if got != want {
+		t.Fatalf("Read refusal %+v; want %+v", got, want)
+	}
+}
+
+func TestReadRefusesUnreadableOrMalformedConfigurations(t *testing.T) {
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	t.Run("unreadable", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing.json")
+		file, err := Read(path, workflowPath)
+		requireRefusal(t, file, err, path, Refusal{Kind: UnreadableConfigurations})
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Read error %v; want the underlying file-not-found error", err)
+		}
+		var pathError *os.PathError
+		if !errors.As(err, &pathError) || pathError.Path != path {
+			t.Fatalf("Read error %v; want the underlying path error for %s", err, path)
+		}
+	})
+	t.Run("malformed", func(t *testing.T) {
+		path := writeFixture(t, "configurations.json", `{"configurations": [}`)
+		file, err := Read(path, workflowPath)
+		requireRefusal(t, file, err, path, Refusal{Kind: MalformedConfigurations})
+		var syntaxError *json.SyntaxError
+		if !errors.As(err, &syntaxError) {
+			t.Fatalf("Read error %v; want the underlying JSON syntax error", err)
+		}
+	})
+	t.Run("unknown field", func(t *testing.T) {
+		path := writeFixture(t, "configurations.json", `{"unknown": true}`)
+		file, err := Read(path, workflowPath)
+		requireRefusal(t, file, err, path, Refusal{Kind: MalformedConfigurations})
+	})
+}
+
 func TestReadBoundsShardTimeoutFromWorkflow(t *testing.T) {
 	for _, timeout := range []string{"1800", "60,300,900,1800"} {
 		for _, minutes := range []int{60, 30} {
@@ -50,8 +98,11 @@ func TestReadBoundsShardTimeoutFromWorkflow(t *testing.T) {
 					if err != nil || file == nil {
 						t.Fatalf("Read: file %v, error %v; want a configuration under the workflow deadline", file, err)
 					}
-				} else if err == nil || file != nil || !strings.Contains(err.Error(), "ends at 1800 seconds") {
-					t.Fatalf("Read: file %v, error %v; want refusal at the workflow deadline", file, err)
+				} else {
+					requireRefusal(t, file, err, configurationsPath, Refusal{
+						Kind: TestTimeoutAtDeadline, Configuration: "test", Field: "flags",
+						Value: "--test_timeout=" + timeout, DeadlineSeconds: 1800,
+					})
 				}
 			})
 		}
@@ -62,40 +113,72 @@ func TestReadRefusesInvalidWorkflow(t *testing.T) {
 	configurationsPath := writeConfigurationFixture(t, "shard", "1800")
 	cases := []struct {
 		name, workflow string
+		want           Refusal
 	}{
-		{"empty", ""},
-		{"malformed", "jobs: [\n"},
-		{"no jobs", "name: ci\n"},
-		{"null jobs", "jobs: null\n"},
-		{"scalar jobs", "jobs: ci\n"},
-		{"sequence jobs", "jobs: []\n"},
-		{"no shard", "jobs:\n  lint: {}\n"},
-		{"null shard", "jobs:\n  shard: null\n"},
-		{"scalar shard", "jobs:\n  shard: ci\n"},
-		{"sequence shard", "jobs:\n  shard: []\n"},
-		{"no timeout", "jobs:\n  shard: {}\n"},
+		{"empty", "", Refusal{Kind: InvalidShardJob, Field: "jobs.shard"}},
+		{"malformed", "jobs: [\n", Refusal{Kind: MalformedWorkflow}},
+		{"no jobs", "name: ci\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard"}},
+		{"null jobs", "jobs: null\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard"}},
+		{"scalar jobs", "jobs: ci\n", Refusal{Kind: MalformedWorkflow}},
+		{"sequence jobs", "jobs: []\n", Refusal{Kind: MalformedWorkflow}},
+		{"no shard", "jobs:\n  lint: {}\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard"}},
+		{"null shard", "jobs:\n  shard: null\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard", Value: "null"}},
+		{"scalar shard", "jobs:\n  shard: ci\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard", Value: "ci"}},
+		{"sequence shard", "jobs:\n  shard: []\n", Refusal{Kind: InvalidShardJob, Field: "jobs.shard"}},
+		{"no timeout", "jobs:\n  shard: {}\n", Refusal{Kind: InvalidShardTimeout, Field: "jobs.shard.timeout-minutes"}},
 	}
-	for _, timeout := range []string{
-		"", "null", "~", `""`, "60.5", "30.0", `"60"`, "'60'", "0", "-5", "true",
-		"[]", "{}", "${{ inputs.timeout }}", "0x3c", "0o74", "0b111100", "060", "6_0",
-		`!!int "60"`, strconv.Itoa(math.MaxInt/60 + 1), strconv.Itoa(math.MaxInt) + "0",
+	largeIntegerKind := InvalidShardTimeout
+	if strconv.IntSize == 32 {
+		largeIntegerKind = ShardTimeoutOverflow
+	}
+	for _, timeout := range []struct {
+		raw, value string
+		kind       RefusalKind
+	}{
+		{"", "", InvalidShardTimeout},
+		{"null", "null", InvalidShardTimeout},
+		{"~", "~", InvalidShardTimeout},
+		{`""`, "", InvalidShardTimeout},
+		{"60.5", "60.5", InvalidShardTimeout},
+		{"30.0", "30.0", InvalidShardTimeout},
+		{`"60"`, "60", InvalidShardTimeout},
+		{"'60'", "60", InvalidShardTimeout},
+		{"0", "0", InvalidShardTimeout},
+		{"-5", "-5", InvalidShardTimeout},
+		{"true", "true", InvalidShardTimeout},
+		{"[]", "", InvalidShardTimeout},
+		{"{}", "", InvalidShardTimeout},
+		{"${{ inputs.timeout }}", "${{ inputs.timeout }}", InvalidShardTimeout},
+		{"0x3c", "0x3c", InvalidShardTimeout},
+		{"0o74", "0o74", InvalidShardTimeout},
+		{"0b111100", "0b111100", InvalidShardTimeout},
+		{"060", "060", InvalidShardTimeout},
+		{"6_0", "6_0", InvalidShardTimeout},
+		{`!!int "60"`, "60", InvalidShardTimeout},
+		{strconv.Itoa(math.MaxInt/60 + 1), strconv.Itoa(math.MaxInt/60 + 1), ShardTimeoutOverflow},
+		{strconv.Itoa(math.MaxInt) + "0", strconv.Itoa(math.MaxInt) + "0", largeIntegerKind},
 	} {
-		cases = append(cases, struct{ name, workflow string }{
-			"timeout=" + timeout, "jobs:\n  shard:\n    timeout-minutes: " + timeout + "\n",
+		cases = append(cases, struct {
+			name, workflow string
+			want           Refusal
+		}{
+			"timeout=" + timeout.raw, "jobs:\n  shard:\n    timeout-minutes: " + timeout.raw + "\n",
+			Refusal{Kind: timeout.kind, Field: "jobs.shard.timeout-minutes", Value: timeout.value},
 		})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			workflowPath := writeFixture(t, "workflow.yaml", tc.workflow)
-			if file, err := Read(configurationsPath, workflowPath); err == nil || file != nil || !strings.Contains(err.Error(), workflowPath) {
-				t.Fatalf("Read: file %v, error %v; want refusal naming the workflow", file, err)
-			}
+			file, err := Read(configurationsPath, workflowPath)
+			requireRefusal(t, file, err, workflowPath, tc.want)
 		})
 	}
 	t.Run("unreadable", func(t *testing.T) {
 		workflowPath := filepath.Join(t.TempDir(), "missing.yaml")
-		if file, err := Read(configurationsPath, workflowPath); err == nil || file != nil || !strings.Contains(err.Error(), workflowPath) {
-			t.Fatalf("Read: file %v, error %v; want refusal naming the unreadable workflow", file, err)
+		file, err := Read(configurationsPath, workflowPath)
+		requireRefusal(t, file, err, workflowPath, Refusal{Kind: UnreadableWorkflow})
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Read error %v; want the underlying file-not-found error", err)
 		}
 	})
 }
@@ -209,40 +292,40 @@ func TestIndependentPatternSetsJoinInOneQuery(t *testing.T) {
 func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
 	for _, tc := range []struct {
-		name    string
-		change  func(*File)
-		refusal string
+		name   string
+		change func(*File)
+		want   Refusal
 	}{
 		{"an unknown git read", func(f *File) { f.Configurations[0].GitReads = []string{"order", "tags"} },
-			`configuration "reads-git" names the git read "tags", which is none of order, stamp`},
+			Refusal{Kind: InvalidGitRead, Configuration: "reads-git", Field: "git_reads", Value: "tags"}},
 		{"a repeated git read", func(f *File) { f.Configurations[3].GitReads = []string{"order", "stamp", "order"} },
-			`configuration "lints" names the git read "order" twice`},
+			Refusal{Kind: DuplicateGitRead, Configuration: "lints", Field: "git_reads", Value: "order"}},
 		{"the git read stamp without order", func(f *File) { f.Configurations[0].GitReads = []string{"stamp"} },
-			`configuration "reads-git" names the git read stamp and not order`},
+			Refusal{Kind: StampWithoutOrder, Configuration: "reads-git", Field: "git_reads", Value: "stamp"}},
 		{"an unknown restore", func(f *File) { f.Configurations[0].Restores = []string{"airlock-fuzz", "go-modules"} },
-			`configuration "reads-git" names the restore "go-modules", which is none of airlock-fuzz`},
+			Refusal{Kind: InvalidRestore, Configuration: "reads-git", Field: "restores", Value: "go-modules"}},
 		{"a repeated restore", func(f *File) { f.Configurations[0].Restores = []string{"airlock-fuzz", "airlock-fuzz"} },
-			`configuration "reads-git" names the restore "airlock-fuzz" twice`},
+			Refusal{Kind: DuplicateRestore, Configuration: "reads-git", Field: "restores", Value: "airlock-fuzz"}},
 		{"the airlock-fuzz restore of a lint configuration", func(f *File) { f.Configurations[3].Restores = []string{"airlock-fuzz"} },
-			`configuration "lints" names the restore "airlock-fuzz" and runs in the job lint`},
+			Refusal{Kind: RestoreOutsideShard, Configuration: "lints", Field: "restores", Value: "airlock-fuzz"}},
 		{"the airlock-fuzz restore of a browser configuration", func(f *File) {
 			c := &f.Configurations[1]
 			c.Job, c.BrowserJob = "browser", "alone"
-		}, `configuration "counts-broker" names the restore "airlock-fuzz" and runs in the job browser`},
+		}, Refusal{Kind: RestoreOutsideShard, Configuration: "counts-broker", Field: "restores", Value: "airlock-fuzz"}},
 		{"an unknown database skip report", func(f *File) { f.Configurations[1].DatabaseSkips = "envoy-go" },
-			`configuration "counts-broker" names the database skip report "envoy-go", which is none of broker, dispatch-api`},
+			Refusal{Kind: InvalidDatabaseSkips, Configuration: "counts-broker", Field: "database_skips", Value: "envoy-go"}},
 		{"a database skip report of a lint configuration", func(f *File) {
 			f.Configurations[2].DatabaseSkips = ""
 			f.Configurations[3].DatabaseSkips = DispatchAPISkips
-		}, `configuration "lints" names the database skip report "dispatch-api" and runs in the job lint`},
+		}, Refusal{Kind: DatabaseSkipsOutsideShard, Configuration: "lints", Field: "database_skips", Value: DispatchAPISkips}},
 		{"a database skip report of a browser configuration", func(f *File) {
 			c := &f.Configurations[2]
 			c.Job, c.BrowserJob = "browser", "alone"
-		}, `configuration "counts-api" names the database skip report "dispatch-api" and runs in the job browser`},
+		}, Refusal{Kind: DatabaseSkipsOutsideShard, Configuration: "counts-api", Field: "database_skips", Value: DispatchAPISkips}},
 		{"a database skip report of two configurations", func(f *File) { f.Configurations[0].DatabaseSkips = DispatchAPISkips },
-			`configurations "reads-git" and "counts-api" both name the database skip report "dispatch-api"`},
+			Refusal{Kind: DuplicateDatabaseSkips, Configuration: "counts-api", Field: "database_skips", Value: DispatchAPISkips}},
 		{"full_runs_only on a held-back suite's set", func(f *File) { f.Configurations[1].PatternSets[0].FullRunsOnly = true },
-			`configuration "counts-broker" has the pattern set of slow/unit, which is full_runs_only and of the held-back suite slow`},
+			Refusal{Kind: HeldBackFullRunsOnly, Configuration: "counts-broker", Field: "pattern_sets.full_runs_only", Value: "true", PatternSet: "slow/unit"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := declaredFieldsFixture()
@@ -251,10 +334,81 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
-			if err == nil || got != nil || !strings.Contains(err.Error(), tc.refusal) {
-				t.Fatalf("Read: file %v, error %v; want refusal %q", got, err, tc.refusal)
+			configurationsPath := writeFixture(t, "configurations.json", string(raw))
+			got, err := Read(configurationsPath, workflowPath)
+			requireRefusal(t, got, err, configurationsPath, tc.want)
+		})
+	}
+}
+
+func TestReadRefusesInvalidConfigurationFields(t *testing.T) {
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	for _, tc := range []struct {
+		name   string
+		change func(*File)
+		want   Refusal
+	}{
+		{"no configurations", func(f *File) { f.Configurations = nil },
+			Refusal{Kind: NoConfigurations, Field: "configurations"}},
+		{"invalid held-back suite", func(f *File) { f.HeldBackSuites = map[string]string{"slow_suite": "slow_lane"} },
+			Refusal{Kind: InvalidHeldBackSuite, Field: "held_back_suites", Value: "slow_suite"}},
+		{"invalid lane", func(f *File) { f.HeldBackSuites["slow"] = "9lane" },
+			Refusal{Kind: InvalidLane, Field: "held_back_suites", Value: "9lane"}},
+		{"duplicate configuration", func(f *File) { f.Configurations = append(f.Configurations, f.Configurations[0]) },
+			Refusal{Kind: DuplicateConfiguration, Configuration: "reads-git", Field: "name", Value: "reads-git"}},
+		{"invalid name", func(f *File) { f.Configurations[0].Name = "bad_name" },
+			Refusal{Kind: InvalidName, Configuration: "bad_name", Field: "name", Value: "bad_name"}},
+		{"invalid architecture", func(f *File) { f.Configurations[0].Architecture = "riscv64" },
+			Refusal{Kind: InvalidArchitecture, Configuration: "reads-git", Field: "architecture", Value: "riscv64"}},
+		{"invalid job", func(f *File) { f.Configurations[0].Job = "other" },
+			Refusal{Kind: InvalidJob, Configuration: "reads-git", Field: "job", Value: "other"}},
+		{"invalid browser job", func(f *File) { f.Configurations[0].Job, f.Configurations[0].BrowserJob = "browser", "other" },
+			Refusal{Kind: InvalidBrowserJob, Configuration: "reads-git", Field: "browser_job", Value: "other"}},
+		{"unexpected browser job", func(f *File) { f.Configurations[0].BrowserJob = "alone" },
+			Refusal{Kind: UnexpectedBrowserJob, Configuration: "reads-git", Field: "browser_job", Value: "alone"}},
+		{"invalid command", func(f *File) { f.Configurations[0].Command = "query" },
+			Refusal{Kind: InvalidCommand, Configuration: "reads-git", Field: "command", Value: "query"}},
+		{"invalid tag", func(f *File) { f.Configurations[0].Tag = "other" },
+			Refusal{Kind: InvalidTag, Configuration: "reads-git", Field: "tag", Value: "other"}},
+		{"tag on build", func(f *File) { f.Configurations[0].Command, f.Configurations[0].Tag = "build", "memory" },
+			Refusal{Kind: TagWithoutTest, Configuration: "reads-git", Field: "tag", Value: "memory"}},
+		{"tag with test filter", func(f *File) {
+			f.Configurations[0].Tag = "memory"
+			f.Configurations[0].Flags = append(f.Configurations[0].Flags, "--test_filter=Test")
+		}, Refusal{Kind: TagWithTestFilter, Configuration: "reads-git", Field: "flags", Value: "--test_filter=Test"}},
+		{"startup workflow expression", func(f *File) { f.Configurations[0].StartupFlags = []string{"--host_jvm_args=${{ inputs.jvm }}"} },
+			Refusal{Kind: WorkflowExpression, Configuration: "reads-git", Field: "startup_flags", Value: "--host_jvm_args=${{ inputs.jvm }}"}},
+		{"flag workflow expression", func(f *File) { f.Configurations[0].Flags = []string{"--test_timeout=${{ inputs.timeout }}"} },
+			Refusal{Kind: WorkflowExpression, Configuration: "reads-git", Field: "flags", Value: "--test_timeout=${{ inputs.timeout }}"}},
+		{"wrapper workflow expression", func(f *File) { f.Configurations[0].RunUnder = "${{ inputs.wrapper }}" },
+			Refusal{Kind: WorkflowExpression, Configuration: "reads-git", Field: "run_under", Value: "${{ inputs.wrapper }}"}},
+		{"non-integer test timeout", func(f *File) { f.Configurations[0].Flags = []string{"--test_timeout=1m"} },
+			Refusal{Kind: InvalidTestTimeout, Configuration: "reads-git", Field: "flags", Value: "--test_timeout=1m", DeadlineSeconds: 3600}},
+		{"missing test timeout", func(f *File) { f.Configurations[0].Flags = nil },
+			Refusal{Kind: MissingTestTimeout, Configuration: "reads-git", Field: "flags", DeadlineSeconds: 3600}},
+		{"no targets", func(f *File) { f.Configurations[0].PatternSets = nil },
+			Refusal{Kind: NoTargets, Configuration: "reads-git", Field: "pattern_sets"}},
+		{"missing pattern source", func(f *File) { f.Configurations[0].PatternSets[0].From = "" },
+			Refusal{Kind: MissingPatternSource, Configuration: "reads-git", Field: "pattern_sets.from"}},
+		{"no patterns", func(f *File) { f.Configurations[0].PatternSets[0].Patterns = nil },
+			Refusal{Kind: NoPatterns, Configuration: "reads-git", Field: "pattern_sets.patterns", PatternSet: "fast/unit"}},
+		{"empty pattern", func(f *File) { f.Configurations[0].PatternSets[0].Patterns = []string{""} },
+			Refusal{Kind: EmptyPattern, Configuration: "reads-git", Field: "pattern_sets.patterns", PatternSet: "fast/unit"}},
+		{"bare subtraction", func(f *File) { f.Configurations[0].PatternSets[0].Patterns = []string{"-"} },
+			Refusal{Kind: EmptyPattern, Configuration: "reads-git", Field: "pattern_sets.patterns", Value: "-", PatternSet: "fast/unit"}},
+		{"leading subtraction", func(f *File) { f.Configurations[0].PatternSets[0].Patterns = []string{"-//fast:unit"} },
+			Refusal{Kind: LeadingSubtraction, Configuration: "reads-git", Field: "pattern_sets.patterns", Value: "-//fast:unit", PatternSet: "fast/unit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := declaredFieldsFixture()
+			tc.change(&file)
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
 			}
+			path := writeFixture(t, "configurations.json", string(raw))
+			got, err := Read(path, workflowPath)
+			requireRefusal(t, got, err, path, tc.want)
 		})
 	}
 }
@@ -262,11 +416,14 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 func TestReadBuildTargetTags(t *testing.T) {
 	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
 	for _, tc := range []struct {
-		name, command, tag, refusal string
+		name, command, tag string
+		want               *Refusal
 	}{
-		{"build set", "build", "release-cross-build", ""},
-		{"test set", "test", "release-cross-build", "does not run build"},
-		{"invalid tag", "build", "release.*", "invalid target_tag"},
+		{"build set", "build", "release-cross-build", nil},
+		{"test set", "test", "release-cross-build",
+			&Refusal{Kind: TargetTagWithoutBuild, Configuration: "reads-git", Field: "pattern_sets.target_tag", Value: "release-cross-build", PatternSet: "fast/unit"}},
+		{"invalid tag", "build", "release.*",
+			&Refusal{Kind: InvalidTargetTag, Configuration: "reads-git", Field: "pattern_sets.target_tag", Value: "release.*", PatternSet: "fast/unit"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := declaredFieldsFixture()
@@ -276,11 +433,10 @@ func TestReadBuildTargetTags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
-			if tc.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-					t.Fatalf("Read: %v; want refusal %q", err, tc.refusal)
-				}
+			configurationsPath := writeFixture(t, "configurations.json", string(raw))
+			got, err := Read(configurationsPath, workflowPath)
+			if tc.want != nil {
+				requireRefusal(t, got, err, configurationsPath, *tc.want)
 				return
 			}
 			if err != nil {
@@ -344,20 +500,30 @@ func TestExpressionMatchesExactBuildTargetTag(t *testing.T) {
 func TestReadDedicatedShardEntries(t *testing.T) {
 	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
 	for _, tc := range []struct {
-		name, job, entry, otherArchitecture, refusal string
+		name, job, entry, otherArchitecture string
+		want                                *Refusal
 	}{
-		{"numbered placement", "shard", "", "", ""},
-		{"dedicated placement", "shard", "arm64-release-builds", "", ""},
-		{"same architecture sharing", "shard", "arm64-release-builds", "arm64", ""},
-		{"different architecture sharing", "shard", "release-builds", "x86-64", "one runner runs that job"},
-		{"browser job", "browser", "release-builds", "", "only a shard configuration names its entry"},
-		{"lint job", "lint", "release-builds", "", "only a shard configuration names its entry"},
-		{"arm64 numbered collision", "shard", "arm64-1", "", "the name of a numbered shard entry"},
-		{"x86 numbered collision", "shard", "x86-64-12", "", "the name of a numbered shard entry"},
-		{"leading zero numbered collision", "shard", "arm64-01", "", "the name of a numbered shard entry"},
-		{"invalid token", "shard", "release_builds", "", "no name of lower-case letters, digits and dashes"},
-		{"invalid path", "shard", "../release-builds", "", "no name of lower-case letters, digits and dashes"},
-		{"leading dash", "shard", "-release-builds", "", "no name of lower-case letters, digits and dashes"},
+		{"numbered placement", "shard", "", "", nil},
+		{"dedicated placement", "shard", "arm64-release-builds", "", nil},
+		{"same architecture sharing", "shard", "arm64-release-builds", "arm64", nil},
+		{"different architecture sharing", "shard", "release-builds", "x86-64",
+			&Refusal{Kind: ConflictingArchitecture, Configuration: "other-builds", Field: "architecture", Value: "x86-64"}},
+		{"browser job", "browser", "release-builds", "",
+			&Refusal{Kind: UnexpectedEntry, Configuration: "release-builds", Field: "entry", Value: "release-builds"}},
+		{"lint job", "lint", "release-builds", "",
+			&Refusal{Kind: UnexpectedEntry, Configuration: "release-builds", Field: "entry", Value: "release-builds"}},
+		{"arm64 numbered collision", "shard", "arm64-1", "",
+			&Refusal{Kind: NumberedEntry, Configuration: "release-builds", Field: "entry", Value: "arm64-1"}},
+		{"x86 numbered collision", "shard", "x86-64-12", "",
+			&Refusal{Kind: NumberedEntry, Configuration: "release-builds", Field: "entry", Value: "x86-64-12"}},
+		{"leading zero numbered collision", "shard", "arm64-01", "",
+			&Refusal{Kind: NumberedEntry, Configuration: "release-builds", Field: "entry", Value: "arm64-01"}},
+		{"invalid token", "shard", "release_builds", "",
+			&Refusal{Kind: InvalidEntry, Configuration: "release-builds", Field: "entry", Value: "release_builds"}},
+		{"invalid path", "shard", "../release-builds", "",
+			&Refusal{Kind: InvalidEntry, Configuration: "release-builds", Field: "entry", Value: "../release-builds"}},
+		{"leading dash", "shard", "-release-builds", "",
+			&Refusal{Kind: InvalidEntry, Configuration: "release-builds", Field: "entry", Value: "-release-builds"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Configuration{
@@ -377,11 +543,10 @@ func TestReadDedicatedShardEntries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
-			if tc.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
-					t.Fatalf("Read: %v; want refusal %q", err, tc.refusal)
-				}
+			configurationsPath := writeFixture(t, "configurations.json", string(raw))
+			got, err := Read(configurationsPath, workflowPath)
+			if tc.want != nil {
+				requireRefusal(t, got, err, configurationsPath, *tc.want)
 				return
 			}
 			if err != nil {
