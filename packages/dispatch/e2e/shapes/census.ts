@@ -19,7 +19,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
+import { member } from "./member";
 import {
+  artifactCounts,
   artifactsOf,
   countIn,
   type DispatchReader,
@@ -29,7 +31,6 @@ import {
   idValue,
   LIST_PAGE,
   listIn,
-  member,
   pagedItems,
   type Read,
   type RequestFunction,
@@ -288,24 +289,12 @@ export async function countDayEvents(
 
 /** Each kind of the copy of the issue `key`. Its documents are every document it holds, its role
  *  documents among them, and its files are its artifacts of kind `file` or `image`, both uploads
- *  (`object_node_removable_test.go:120`). */
+ *  (`object_node_removable_test.go:120`), as `artifactCounts` counts them. */
 async function readCopy(request: RequestFunction, key: string): Promise<Record<CopyKind, number>> {
   const comments = await totalOf(request, ROUTES.issueComments, { limit: 1 }, { key });
   const asks = await totalOf(request, ROUTES.issueAsks, { limit: 1, state: "all" }, { key });
   const messages = await totalOf(request, ROUTES.issueMessages, { limit: 1 }, { key });
-  const artifacts = await artifactsOf(request, key);
-  const blocks = artifacts
-    .filter((artifact) => member(artifact, "kind") === "doc")
-    .map((document) => listIn(document, "blocks", ROUTES.issueArtifacts).length);
-  return {
-    comments,
-    asks,
-    messages,
-    documents: blocks.length,
-    document_blocks: blocks.reduce((sum, count) => sum + count, 0),
-    largest_document_blocks: Math.max(0, ...blocks),
-    files: artifacts.filter((artifact) => member(artifact, "kind") !== "doc").length,
-  };
+  return { comments, asks, messages, ...artifactCounts(await artifactsOf(request, key)) };
 }
 
 /** The subject issue's five entries of the committed file, which the census does not read again. */

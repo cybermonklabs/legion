@@ -60,13 +60,12 @@ import {
   type HeldShapeTemplate,
   loadShapeRoster,
   makeShapeTemplate,
-  namedShape,
   shapeSubjectsVariable,
-  shapeVariable,
 } from "./harness-shape";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
+import { namedShape, shapeVariable } from "./shape-names";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -455,7 +454,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
   try {
     const given = (env.DATABASE_URL ?? "").trim();
     // The shape the stacks start on, where the caller named one: a name that is no shape is
-    // refused here, before anything starts (e2e/harness-shape.ts).
+    // refused here, before anything starts (`namedShape`, e2e/shape-names.ts).
     const shape = namedShape(env);
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     // A run of one stack against the database the caller named starts no Postgres, which is what

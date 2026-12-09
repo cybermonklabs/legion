@@ -9,11 +9,9 @@ import {
   harnessPorts,
   refuseStackConflicts,
   stackConflicts,
-  stackIndex,
-  stacksVariable,
-  stackValue,
   withoutHarnessPort,
 } from "../harness-ports";
+import { stackIndex, stacksVariable, stackValue } from "../harness-stack";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const psqlModule = fileURLToPath(new URL("../psql.ts", import.meta.url));

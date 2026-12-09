@@ -55,7 +55,7 @@ import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { type Stack, startStacks } from "./harness-pool";
-import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
+import { harnessPorts, refuseStackConflicts } from "./harness-ports";
 import {
   type DispatchProcess,
   dispatchProcesses,
@@ -64,6 +64,7 @@ import {
 } from "./harness-processes";
 import { loadShapeRoster } from "./harness-shape";
 import { harnessSignIn } from "./harness-signin";
+import { stacksVariable } from "./harness-stack";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */

@@ -19,12 +19,8 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "../harness-postgres";
-import {
-  cloneShapeTemplate,
-  handOffTemplate,
-  makeShapeTemplate,
-  shapeVariable,
-} from "../harness-shape";
+import { cloneShapeTemplate, handOffTemplate, makeShapeTemplate } from "../harness-shape";
+import { shapeVariable } from "../shape-names";
 
 /** The wrapper gates the real stop before it can touch the running template cluster. */
 async function privateProvider(dir: string, signal: AbortSignal): Promise<void> {

@@ -17,7 +17,8 @@
  */
 
 import { createComment, devSignInPath, getIssue, listComments } from "./api";
-import { namedShape, shapeSubjects } from "./harness-shape";
+import { shapeSubjects } from "./harness-shape";
+import { namedShape } from "./shape-names";
 import { type ShapeCounts, shapeNamed } from "./shapes";
 import { expect, type Page, test } from "./test";
 

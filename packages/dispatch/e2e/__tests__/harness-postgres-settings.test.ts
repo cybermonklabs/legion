@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 
 import { pgConnectionsVariable, serverSettings } from "../harness-postgres";
-import { shapeVariable } from "../harness-shape";
+import { shapeVariable } from "../shape-names";
 
 /** The connections the row gives: the server's limit is these and Postgres's three superuser
  *  slots. */

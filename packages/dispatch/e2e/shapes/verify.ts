@@ -21,16 +21,14 @@ import { parseArgs } from "node:util";
 import { e2eAgentToken } from "../api";
 import { startStacks, stopStacks } from "../harness-pool";
 import { harnessPort, harnessVariables } from "../harness-ports";
-import {
-  readShapeSubjects,
-  type ShapeSubjects,
-  shapeVariable,
-  stackSubjectsFile,
-} from "../harness-shape";
-import { isShapeName, type ShapeCounts, type ShapeName, shapeNamed, shapeNames } from "../shapes";
+import { readShapeSubjects, type ShapeSubjects, stackSubjectsFile } from "../harness-shape";
+import { isShapeName, type ShapeName, shapeNames, shapeVariable } from "../shape-names";
+import { type ShapeCounts, shapeNamed } from "../shapes";
 import { armsStopListener } from "../signal-ignores";
 import { LARGEST_ISSUE_KINDS } from "./census";
+import { member } from "./member";
 import {
+  artifactCounts,
   artifactsOf,
   countIn,
   dispatchReader,
@@ -40,7 +38,6 @@ import {
   keyValue,
   LIST_PAGE,
   listIn,
-  member,
   pagedItems,
   type Query,
   type RequestFunction,
@@ -177,7 +174,8 @@ async function readSubjectIssue(
  *  its oldest comment, the first the route lists; its asks, and among them those of `waiting`, the
  *  open asks that wait on the reader; its root messages, those from a session of `roster` being its
  *  threads and the others its messages; its children; its documents, their blocks and the blocks of
- *  its largest document; and its files, its uploads of kind `file` or `image`. */
+ *  its largest document; and its files, its uploads of kind `file` or `image`, the last four
+ *  counted as the census counts them (`artifactCounts`). */
 async function readCopy(
   request: RequestFunction,
   key: string,
@@ -191,18 +189,12 @@ async function readCopy(
   const threads = messages.items.filter((message) =>
     isRosterSession(member(message, "author"), roster)
   ).length;
-  const artifacts = await reads.artifacts();
-  const blocks = artifacts
-    .filter((artifact) => member(artifact, "kind") === "doc")
-    .map((document) => listIn(document, "blocks", ROUTES.issueArtifacts).length);
+  const tally = artifactCounts(await reads.artifacts());
   return {
     comments: comments.total,
     asks: await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" }),
     messages: messages.total - threads,
-    documents: blocks.length,
-    document_blocks: blocks.reduce((sum, count) => sum + count, 0),
-    largest_document_blocks: Math.max(0, ...blocks),
-    files: artifacts.filter((artifact) => member(artifact, "kind") !== "doc").length,
+    ...tally,
     children: await reads.total(ROUTES.issues, { limit: 1, parent: keyValue(key) }),
     replies: comments.items.filter(
       (comment) => typeof oldest === "string" && member(comment, "reply_to") === oldest

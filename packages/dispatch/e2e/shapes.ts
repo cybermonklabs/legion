@@ -15,6 +15,8 @@
  * - `empty`: the harness's people, `alice` and `bob`, and no issue, so a measure that reads nothing
  *   prints UNKNOWN rather than passing.
  *
+ * Their names are `shapeNames` of `e2e/shape-names.ts`, which reads none of these counts.
+ *
  * The resolved counts of a shape are what `bun run shapes:counts` (`shapes/counts.ts`) writes as
  * JSON and what `dispatch-seed --counts` decodes in Go, by these field names. The subject issue's
  * counts are its comments, those of them that write a `#` candidate, its asks that no question
@@ -38,6 +40,7 @@
 
 import { readFileSync } from "node:fs";
 
+import { isShapeName, type ShapeName, shapeNames } from "./shape-names";
 import {
   type Census,
   COPY_KINDS as COPY_CENSUS_KINDS,
@@ -103,11 +106,6 @@ export interface ShapeCounts {
 type ShapeParts = Omit<ShapeCounts, "inbox_open_asks" | "event_rate" | "largest_issue"> & {
   readonly largest_issue: Readonly<Record<Exclude<LargestIssueKind, "asks">, number>>;
 };
-
-/** Every shape's name, in the order the module lists them. */
-export const shapeNames = ["ci", "production", "production-10x", "empty"] as const;
-
-export type ShapeName = (typeof shapeNames)[number];
 
 /** A record of `kinds`, in their order, each with the count `countOf` gives it. */
 function inOrder<Kind extends string>(
@@ -350,11 +348,6 @@ const production10x: ShapeCounts = BY_NAME["production-10x"];
 export { production10x as "production-10x" };
 
 export const empty: ShapeCounts = BY_NAME.empty;
-
-/** Whether `name` names a shape. */
-export function isShapeName(name: string): name is ShapeName {
-  return (shapeNames as readonly string[]).includes(name);
-}
 
 /** The resolved counts of the shape `name`; a name that is no shape's throws, naming them all. */
 export function shapeNamed(name: string): ShapeCounts {

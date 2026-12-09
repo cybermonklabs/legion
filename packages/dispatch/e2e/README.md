@@ -412,6 +412,9 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 ## The data shapes
 
 A measure of the web app runs on a named data shape, and `e2e/shapes.ts` holds the one table of shape counts under `e2e/`.
+`e2e/shape-names.ts` holds the shape names, their predicate, `shapeVariable` and `namedShape`.
+The reset fixture imports this module without loading the shape counts or the census reader.
+Its stack selection comes from `e2e/harness-stack.ts`, whose manifest parser reads no file or environment variable at module load.
 Every shape comes from `e2e/shapes/census.json`, a dated census of production.
 Each entry of the census carries its count, its date and its source, and its `census` field holds the time the census was taken, the commit production served and each read the census made.
 The four shapes are:
@@ -490,6 +493,7 @@ Three commands in this package read and check the shapes:
   Otherwise it writes the census to `<file>` and prints each count; it never writes a census the module would refuse.
   It keeps the subject issue's five entries from the committed file.
   Its `readLargestIssue` in `e2e/shapes/read.ts` also supplies `shapes:verify`, which adds the open asks from the same three ask-state counts.
+  Both commands also use `artifactCounts` there for each copy's documents, total blocks, largest-document blocks and files.
 
 - `bun run shapes:counts --shape <name> --out <file>` writes the resolved counts of one shape as JSON, the file `dispatch-seed --counts` reads; with no `--out` it prints them.
   The four files `packages/envoy/cmd/dispatch-seed/testdata/counts-<shape>.json` are its output, which `e2e/__tests__/shapes.test.ts` holds byte for byte.

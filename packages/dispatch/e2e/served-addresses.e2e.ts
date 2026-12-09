@@ -14,8 +14,9 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
+import { harnessPorts, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
+import { stackValue } from "./harness-stack";
 import { Supervisor } from "./local-instance-support";
 import { dropDatabase, sqlAt } from "./psql";
 

@@ -37,17 +37,17 @@ import { promisify } from "node:util";
 
 import type { FakeSession } from "./agents";
 import type { Stack } from "./harness-pool";
-import { harnessPort, harnessVariables, stackValue } from "./harness-ports";
+import { harnessPort, harnessVariables } from "./harness-ports";
+import { stackValue } from "./harness-stack";
 import { Interrupted, Supervisor, startRefusal, watchOutput } from "./local-instance-support";
-import { isShapeName, type ShapeName, shapeCountsJson, shapeNames } from "./shapes";
-import { member } from "./shapes/read";
+import { type ShapeName, shapeVariable } from "./shape-names";
+import { shapeCountsJson } from "./shapes";
+import { member } from "./shapes/member";
 
 const execFileAsync = promisify(execFile);
 
-/** The shape every stack of the run starts on, by its name in `e2e/shapes.ts`. */
-export const shapeVariable = "DISPATCH_E2E_SHAPE";
 /** The variable that names the subjects file of the shape a stack runs on, which the pool sets
- *  beside `DISPATCH_E2E_SHAPE` (e2e/harness-shape.ts). */
+ *  beside `DISPATCH_E2E_SHAPE` (`shapeVariable`, e2e/shape-names.ts). */
 export const shapeSubjectsVariable = "DISPATCH_E2E_SHAPE_SUBJECTS";
 /** A built `dispatch-seed` every step of the run executes in place of the one the run builds
  *  (`seedExecutable`), as `e2e/run-server.sh` takes `DISPATCH_E2E_SERVER_BIN` for the server. */
@@ -76,22 +76,6 @@ export interface HeldShapeTemplate extends ShapeTemplate {
   readonly slotHolder: string;
   assertHeld(): void;
   release(): Promise<void>;
-}
-
-/** The shape `env`'s stack names in `DISPATCH_E2E_SHAPE`, or undefined where it names none. A
- *  value that is no shape of `e2e/shapes.ts` is refused, naming the shapes. It reads the stack's
- *  own variables (`stackValue`), so a Playwright worker reads the shape its stack started on and
- *  the pool the one its caller named. */
-export function namedShape(env: NodeJS.ProcessEnv = process.env): ShapeName | undefined {
-  const given = (stackValue(env, shapeVariable) ?? "").trim();
-  if (given === "") return undefined;
-  if (!isShapeName(given)) {
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${shapeVariable}=${JSON.stringify(given)} names no ` +
-        `shape; the shapes are ${shapeNames.join(", ")}.`
-    );
-  }
-  return given;
 }
 
 /** The `dispatch-seed` executable the steps of the run whose directory is `dir` run: the one

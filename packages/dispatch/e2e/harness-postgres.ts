@@ -55,14 +55,12 @@ import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall"
 import {
   type HeldShapeTemplate,
   makeShapeTemplate,
-  namedShape,
   type ShapeTemplate,
-  shapeVariable,
   stackDataDirectory,
 } from "./harness-shape";
 import { Interrupted } from "./local-instance-support";
 import { sqlAt } from "./psql";
-import type { ShapeName } from "./shapes";
+import { namedShape, type ShapeName, shapeVariable } from "./shape-names";
 
 const execFileAsync = promisify(execFile);
 
@@ -216,7 +214,7 @@ const takesSmallStackSettings: Readonly<Record<ShapeName, boolean>> = {
 /** Every setting a server of the run starts with, the binaries provider's template server and
  *  each stack's under either provider: its connection limit, `settings`, and `smallStackSettings`
  *  on no shape or on a shape that `takesSmallStackSettings` marks, the run's shape read with
- *  `namedShape` (e2e/harness-shape.ts). Exported for
+ *  `namedShape` (e2e/shape-names.ts). Exported for
  *  `__tests__/harness-postgres-settings.test.ts`. */
 export async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   const shape = namedShape(env);

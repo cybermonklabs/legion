@@ -1,13 +1,12 @@
 // Every psql the e2e harness runs goes through here. Of e2e/ it imports only
-// e2e/harness-ports.ts, which reads the environment and opens nothing, and e2e/pg-url.ts, which
-// imports nothing, so a module can import it statically without evaluating e2e/api.ts, whose
-// module scope reads PLAYWRIGHT_BASE_URL.
+// e2e/harness-stack.ts and e2e/pg-url.ts, which read nothing at module load, so a module can
+// import it statically without evaluating e2e/api.ts, whose module scope reads PLAYWRIGHT_BASE_URL.
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
-import { stackValue } from "./harness-ports";
+import { stackValue } from "./harness-stack";
 import { splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);

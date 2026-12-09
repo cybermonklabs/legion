@@ -14,6 +14,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { shapeNames } from "../shape-names";
 import {
   ci,
   empty,
@@ -21,7 +22,6 @@ import {
   production,
   type ShapeCounts,
   shapeNamed,
-  shapeNames,
   shapesFromCensus,
   "production-10x" as tenTimes,
 } from "../shapes";

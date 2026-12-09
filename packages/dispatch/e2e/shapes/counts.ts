@@ -9,7 +9,8 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { isShapeName, type ShapeName, shapeCountsJson, shapeNames } from "../shapes";
+import { isShapeName, type ShapeName, shapeNames } from "../shape-names";
+import { shapeCountsJson } from "../shapes";
 
 const usage = `usage: bun run shapes:counts --shape <${shapeNames.join("|")}> [--out <file>]`;
 

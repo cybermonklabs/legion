@@ -20,7 +20,9 @@
  *  e2e/harness-shape.ts) starts each stack's server on a clone of the shape's template, and a
  *  measure reads the shape's data as the clone holds it, so there `freshDatabase` empties
  *  nothing: the database and the fakes keep what each row did until the run ends, and each run
- *  starts on a new clone. Without a shape the reset is as above.
+ *  starts on a new clone. Without a shape the reset is as above. The fixture reads the run's
+ *  shape with `namedShape` of e2e/shape-names.ts, which loads neither the shapes' counts nor the
+ *  harness that seeds them.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -58,8 +60,8 @@
 
 import { test as base } from "@playwright/test";
 
-import { namedShape } from "./harness-shape";
 import { resetDatabase } from "./seed";
+import { namedShape } from "./shape-names";
 import { signIn } from "./users";
 
 /** What a spec may set with `test.use`. */

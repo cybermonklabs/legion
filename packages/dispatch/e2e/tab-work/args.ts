@@ -15,7 +15,7 @@ import { parseArgs } from "node:util";
 
 import { DISPATCH_EVENT_TYPES, type EventType, isEventType } from "@legion/contracts";
 
-import { isShapeName, type ShapeName, shapeNames } from "../shapes";
+import { isShapeName, type ShapeName, shapeNames } from "../shape-names";
 import { isTabWorkGroup, TAB_WORK_GROUPS, type TabWorkGroup } from "./bounds";
 import { isTabWorkPage, TAB_WORK_PAGE_NAMES, type TabWorkPage } from "./pages";
 

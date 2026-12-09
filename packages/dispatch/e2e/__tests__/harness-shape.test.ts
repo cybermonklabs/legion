@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { pgBinVariable, pgImageVariable, stackPostgres } from "../harness-postgres";
-import { handOffTemplate, shapeVariable, stackDataDirectory } from "../harness-shape";
+import { handOffTemplate, stackDataDirectory } from "../harness-shape";
+import { shapeVariable } from "../shape-names";
 
 /** The row's own directory, removed after it. */
 let directory = "";

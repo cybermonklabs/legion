@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { stacksVariable } from "../harness-ports";
 import {
   readShapeSubjects,
   shapeSubjects,
   shapeSubjectsVariable,
   stackSubjectsFile,
 } from "../harness-shape";
+import { stacksVariable } from "../harness-stack";
 
 const directory = temporaryDirectories("harness-shape-subjects-");
 const fixtures = new URL("./fixtures/shapes-verify/", import.meta.url);

@@ -18,6 +18,8 @@
 import { readFileSync } from "node:fs";
 import type { BlockAttributeValue } from "@legion/contracts";
 
+import { member } from "./member";
+
 /** A query value that names a row: an id or a key, sent as itself and recorded as `{id}` or
  *  `{key}`. It is the contract's name and value pair (`BlockAttributeValue`), its name narrowed to
  *  the two names a row goes by and its value the text sent. */
@@ -170,11 +172,6 @@ export const ROUTES = {
   projectIssues: routePattern("getApiV2ProjectsByKeyIssues"),
 } as const;
 
-/** `value[name]` where `value` is an object, else undefined. */
-export function member(value: unknown, name: string): unknown {
-  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
-}
-
 /** The whole number of 0 or more at `value[name]`, or a throw naming `what` answered it. */
 export function countIn(value: unknown, name: string, what: string): number {
   const count = member(value, name);
@@ -260,6 +257,26 @@ export async function artifactsOf(request: RequestFunction, key: string): Promis
     }
   }
   return items;
+}
+
+/** Document count, total blocks, largest-document blocks and file count from `artifactsOf`.
+ *  Every document contributes its blocks, including role documents; files include both `file`
+ *  and `image` artifacts. The census and verifier share these definitions. */
+export function artifactCounts(artifacts: readonly unknown[]): {
+  documents: number;
+  document_blocks: number;
+  largest_document_blocks: number;
+  files: number;
+} {
+  const blocks = artifacts
+    .filter((artifact) => member(artifact, "kind") === "doc")
+    .map((document) => listIn(document, "blocks", ROUTES.issueArtifacts).length);
+  return {
+    documents: blocks.length,
+    document_blocks: blocks.reduce((sum, count) => sum + count, 0),
+    largest_document_blocks: Math.max(0, ...blocks),
+    files: artifacts.filter((artifact) => member(artifact, "kind") !== "doc").length,
+  };
 }
 
 /** How many blocks of each type the document holds. */
