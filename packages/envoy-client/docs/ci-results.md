@@ -299,8 +299,8 @@ Delete only that task-owned ref after its last proof run.
 ### Caller command
 
 Run this command in the genuine job.
-Each variable below is a path or nonsecret committed proof configuration, except `GITHUB_TOKEN` and the database URL.
-Set those credentials in the job environment, not command arguments.
+Each variable below is a path or a nonsecret value: a manual workflow input, the runner's repository, committed proof configuration, or a commit the sandbox reads from its history or a fetched ref.
+`GITHUB_TOKEN` and the database URL are the credentials: set them in the job environment, not in command arguments.
 
 ```sh
 bun "$DRIVER_CHECKOUT/packages/envoy-client/test/actions-result-proof.ts" \
