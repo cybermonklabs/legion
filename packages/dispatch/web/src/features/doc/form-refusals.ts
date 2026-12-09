@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
@@ -115,11 +116,12 @@ export function approvalDocuments(
   ];
 }
 
-/** One press of Approve: the surface where the person pressed it (`useRefusalSurface`), when,
- *  and the versions it judged (`requestVersions`). */
+/** The surface and versions a refusal answers. A kept Retry carries its reader's press across
+ *  remounts; a refusal with no captured press grants no focus (`pressOfKeptRetry`). */
 export interface FormRefusalPress {
   readonly surface: number;
   readonly at: number;
+  readonly byReader: boolean;
   readonly versions: string | undefined;
 }
 
@@ -132,9 +134,11 @@ const drawn = new Set<number>();
 
 /** The watch of the last press (`pressOn`): the press it watches (`FormRefusalPress.at`), the
  *  nodes of the surface pressed (`inSurface`), whether the reader has moved the focus out of that
- *  surface since the press, and what ends the watch. */
+ *  surface since the press, and what ends the watch. A kept Retry also names its write and store,
+ *  so a surface drawn in place of the pressing one reads the same press, never a new grant. */
 interface PressWatch {
-  readonly at: number;
+  readonly press: FormRefusalPress;
+  readonly retryOf?: { readonly queryClient: QueryClient; readonly id: number };
   readonly inSurface: (node: Node) => boolean;
   moved: boolean;
   readonly end: () => void;
@@ -169,17 +173,20 @@ export function useRefusalSurface(): number {
  * surface, or a pointer press on one, is the reader moving on, and a focus on the body is then no
  * longer the press's to take (`focusIsFreeFor`). The watch ends when the press's refusal is let go
  * or a surface answers the focus it owes (`takeFormRefusalFocus`), when its write settles with no
- * refusal kept (`settlePress`), or at the next press.
+ * refusal kept (`settlePress`), or at the next press. A kept Retry passes `retryOf`, so its
+ * refusal can read this press after its surface remounts (`pressOfKeptRetry`).
  */
 export function pressOn(
   surface: number,
   versions: string | undefined,
-  inSurface: (node: Node) => boolean
+  inSurface: (node: Node) => boolean,
+  retryOf?: PressWatch["retryOf"]
 ): FormRefusalPress {
   endPressWatch();
-  const at = ++moments;
+  const press: FormRefusalPress = { at: ++moments, byReader: true, surface, versions };
   const watch: PressWatch = {
-    at,
+    press,
+    retryOf,
     end: watchFocusLeaving(inSurface, () => {
       watch.moved = true;
     }),
@@ -187,14 +194,34 @@ export function pressOn(
     moved: false,
   };
   watched = watch;
-  return { at, surface, versions };
+  return press;
+}
+
+/** The reader's captured Retry of this store's kept write, with the versions the refusal now
+ *  judges. It survives a surface remount, but never revives a watch ended by another press or a
+ *  move away. With no captured Retry, the refusal still has a surface and versions to show under,
+ *  but owes no focus; reading it starts no watch. */
+export function pressOfKeptRetry(
+  queryClient: QueryClient,
+  id: number,
+  surface: number,
+  versions: string | undefined
+): FormRefusalPress {
+  const retry = watched?.retryOf;
+  if (retry?.queryClient === queryClient && retry.id === id && watched !== null) {
+    const { press } = watched;
+    if (surface === press.surface || (!drawn.has(press.surface) && surface > press.at)) {
+      return { ...press, byReader: !watched.moved, versions };
+    }
+  }
+  return { at: ++moments, byReader: false, surface, versions };
 }
 
 /** Ends the watch of `press` once its write has settled with no refusal kept: only a refusal of
  *  that press reads the watch (`focusIsFreeFor`), so its listeners would otherwise run on until
  *  the next press for nothing. A watch a later press started is that press's, and stays. */
 export function settlePress(press: FormRefusalPress | undefined): void {
-  if (press !== undefined && watched?.at === press.at) endPressWatch();
+  if (press !== undefined && watched?.press.at === press.at) endPressWatch();
 }
 
 /** Keeps `error` as the refusal of `key` that answers `press`, or lets the refusal of `key` go. */
@@ -204,9 +231,9 @@ export function setFormRefusal(
 ): void {
   if (refusal === undefined && !refusals.has(key)) return;
   // A refusal let go owes no focus, so the watch of the press it answers has nothing to tell.
-  if (refusal === undefined && watched?.at === refusals.get(key)?.press.at) endPressWatch();
+  if (refusal === undefined && watched?.press.at === refusals.get(key)?.press.at) endPressWatch();
   if (refusal === undefined) refusals.delete(key);
-  else refusals.set(key, { ...refusal, focusOwed: true, reasonOwed: true });
+  else refusals.set(key, { ...refusal, focusOwed: refusal.press.byReader, reasonOwed: true });
   listeners.tell(key);
 }
 
@@ -237,7 +264,7 @@ export function takeFormRefusalFocus(key: string, surface: number, root: Element
   const standsIn = !drawn.has(press.surface) && surface > press.at && free;
   if (surface !== press.surface && !standsIn) return false;
   refusal.focusOwed = false;
-  if (watched?.at === press.at) endPressWatch();
+  if (watched?.press.at === press.at) endPressWatch();
   return free;
 }
 
@@ -263,7 +290,7 @@ export function takeFormRefusalReason(key: string): boolean {
 function focusIsFreeFor(root: Element | null, press: FormRefusalPress): boolean {
   const active = document.activeElement;
   if (root?.contains(active) === true) return true;
-  if (watched?.at !== press.at || watched.moved) return false;
+  if (watched?.press.at !== press.at || watched.moved) return false;
   return focusIsLoose(root) || (active !== null && watched.inSurface(active));
 }
 

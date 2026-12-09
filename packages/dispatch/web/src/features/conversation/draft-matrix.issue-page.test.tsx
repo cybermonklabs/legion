@@ -74,7 +74,7 @@ import {
   noteIn,
   REFUSAL,
   REFUSED_NOTE,
-  STOPPED_NOTE,
+  STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
@@ -293,7 +293,7 @@ async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false):
     expect(listTurn(ownedComment.id)).toHaveAttribute("aria-current", "true");
     expect(screen.queryByDisplayValue(BODY)).toBe(null);
     expect(screen.queryByText(REFUSED_NOTE)).toBe(null);
-    expect(screen.queryByText(STOPPED_NOTE)).toBe(null);
+    expect(screen.queryByText(STOPPED_NOTES.comment)).toBe(null);
   } else {
     await screen.findByText("No conversations yet.");
   }

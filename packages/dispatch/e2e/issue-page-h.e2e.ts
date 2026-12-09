@@ -89,6 +89,7 @@ import {
 } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -2505,6 +2506,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2513,12 +2517,27 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
+      await socketRoundTrip();
+    };
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
@@ -2544,7 +2563,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(1);
     // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });

@@ -17,7 +17,7 @@ import {
   type OutlineLook,
   type OutlineNames,
 } from "../conversation/MentionComposer";
-import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
+import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -633,8 +633,8 @@ function EditLine({
       }
       outline={look}
       owner={owner}
-      saveEdit={async (id, body, carried, bounds) => {
-        const saved = await saveCommentEdit(id, body, carried, bounds);
+      saveEdit={async (_id, save) => {
+        const saved = await save();
         await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
         return saved;
       }}
