@@ -429,7 +429,8 @@ function DetailsDrawer({
             </button>
           </div>
         )}
-        <MarginSheet drawer model={model} />
+        {/* CONTROL ONLY, never pushed: a closed phone sheet unmounts its threads and their Replies. */}
+        {open || !isPhoneViewport ? <MarginSheet drawer model={model} /> : null}
       </aside>
     </>
   );
