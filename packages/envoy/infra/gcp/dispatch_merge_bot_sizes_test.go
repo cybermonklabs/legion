@@ -1,10 +1,13 @@
 package gcp_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestMergeBotGroupSizesRender(t *testing.T) {
@@ -54,6 +57,32 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 			} else {
 				require.Equal(t, row.want, env["DISPATCH_MERGE_BOT_GROUP_SIZES"])
 			}
+		})
+	}
+}
+
+// Group sizes are ints in DispatchArgs. The raw Construct boundary must also refuse a seed
+// supplied as a string value, without including it in the refusal.
+func TestMergeBotGroupSizesRefuseSeededConstructInputs(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name   string
+		values map[string]property.Value
+	}{
+		{"a seeded key", map[string]property.Value{"owner-a/" + strings.ToLower(seed): property.New(4.0)}},
+		{"a seeded value", map[string]property.Value{"owner-a/repo-a": property.New(strings.ToLower(seed))}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a")
+			inputs["mergeBotGroupSizes"] = property.New(property.NewMap(row.values))
+			m, _, err := constructDispatch(t, inputs, false)
+			require.Error(t, err)
+			require.ErrorContains(t, err, "mergeBotGroupSizes")
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+			require.Empty(t, m.Types(), "no resource registers with a seeded input")
 		})
 	}
 }
