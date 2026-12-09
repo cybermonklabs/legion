@@ -26,12 +26,45 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
+Its accessible name does not wait for the remaining document blocks to finish building.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
 Every attempt of one press sends that one token, because the idempotency key covers the whole request body.
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
+
+## Code in Markdown
+
+Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
+Fenced blocks support Lean 4, C, C++, Rust, Go, Python, TypeScript, JavaScript, JSON, YAML, TOML, Bash, diff, SQL, Markdown and Coq.
+Common aliases include `lean`, `py`, `ts`, `js`, `sh` and `yml`.
+Unmarked blocks and unknown languages stay plain code.
+Mermaid keeps its diagram renderer.
+Inline code keeps its formatting in every paragraph.
+
+Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, successful token cache and read-only DOM colouring.
+Its language table accepts known languages before creating a worker.
+The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
+The first draw does not wait for the worker.
+Highlighting waits through slow engine, palette and grammar chunk loads rather than expiring.
+Matching language and text share one job and successful result across surfaces.
+One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
+An abandoned running job finishes, but queued snapshots with no readers are removed.
+Failures are not cached, so later passes can retry a failed request or create a replacement worker.
+Each editor block redraws independently when its tokens arrive.
+Blocks use one dark token palette in both themes, without changing their backgrounds.
+Compact previews keep their inline-code surface and use a light or dark token palette to match it.
+The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
+Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
+Existing editor colours stay mapped through edits until fresh tokens arrive.
+When colours arrive after a key moved the caret and before the editor read that move, the editor reads the move first, so the next character goes where the key put the caret.
+Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
+Read-only code tokens inside search hits inherit the search mark's foreground colour.
+Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
 ## Development
 
@@ -189,9 +222,10 @@ Verification document opened by its own row, whatever item the Inbox lists first
 read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
+does for anything but a code block, one picture wider than the box, a data table, a board's
+lanes or an issue map's own box, something cut off at a side with no ellipsis (a code block's
+text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing
+more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,
@@ -201,8 +235,10 @@ rows are
 `e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. The rows draw the app's font stacks in faces committed under
-`e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's
+a change to the stress layer. Before the next width, the row moves the pointer to the viewport
+origin so a resize does not open a link preview at the previous click's position.
+The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
+its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
@@ -378,6 +414,12 @@ The reader widens each cohort's reading by whole UTC days, up to seven. A row wi
 than 20 events gives its count only.
 
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
+On the Inbox it times the first visible paint of the list or the open row's owner line.
+The credential requests heading supplies the target only when requests are the sole settled content, including beside a refused-thread line.
+It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
+A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
+The 15-second bound still applies while a load is pending.
+Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
@@ -628,7 +670,7 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

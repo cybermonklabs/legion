@@ -27,6 +27,10 @@ export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 /** The chunks a page loads only once it needs them, each named by what shows it has run. */
 export const lazyPieces = {
+  "code-highlighting":
+    "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
+    "engine, its two themes and the grammar of each language it is asked for, which a body " +
+    "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
@@ -37,6 +41,9 @@ export const lazyPieces = {
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",
+  "issue-map":
+    "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
+    "(features/issue/ChildrenTab.tsx)",
   "markdown-worker":
     "the Markdown parse worker (features/refs/markdown-parse.worker.ts), which a body longer " +
     "than markdownWorkerThreshold is parsed in rather than on the page's own thread " +

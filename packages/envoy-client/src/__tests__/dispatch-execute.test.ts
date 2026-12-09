@@ -5,6 +5,7 @@ import {
   ARTIFACT_NAME_EXISTS_RULE,
   type Artifact,
   type BlockPath,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   dispatchToolSpecs,
   type GraphEdge,
@@ -2355,7 +2356,7 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toBe(
       "Created project CORE (Core) at 2026-10-11T00:00:00Z: http://dispatch.test/projects/CORE\n" +
-        "Its unowned work lands on alice@example.com: a question on an issue nobody holds reaches them."
+        "Its unowned work lands on alice@example.com: a question without an explicit recipient on an issue nobody holds reaches them."
     );
     expect(result.details).toEqual({
       project: "CORE",
@@ -2826,7 +2827,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers"]);
+    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
@@ -6712,13 +6713,13 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue reads a created issue's 2xx without its project as a landing", async () => {
     const failure = await executeDispatchTool({
       tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Architecture work" },
+      args: { project: "ACME", title: "Architecture work" },
       cwd: "/workspace",
       host: "omp",
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: answering({ key: "LEGION-216", title: "Architecture work" }) as typeof fetch,
+      fetchImpl: answering({ key: "ACME-216", title: "Architecture work" }) as typeof fetch,
       sleep: async () => {},
     }).then(
       () => undefined,
@@ -6748,7 +6749,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 3 },
+              approval: { state: "draft", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -9739,22 +9740,23 @@ describe("executeDispatchTool", () => {
     };
     const line = `\n\nPull request body line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.`;
 
+    // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as tester.${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as tester. Result res-1.${line}`
     );
     const daemon =
       "Session ses-none is not among the role holders of DSP-42 that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.";
     expect(await record({ role: "", session: "ses-none", notice: daemon })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, with no role of DSP-42.\n\n${daemon}${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, with no role of DSP-42. Result res-1.\n\n${daemon}${line}`
     );
     // A person holds no role, and no session recorded the result: the actor is named.
     expect(await record({ role: "", session: "" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, with no role of DSP-42.${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, with no role of DSP-42. Result res-1.${line}`
     );
     const notTaken =
       "Dispatch did not take the role tester that this call named. It recorded the role that the session holds on DSP-42: implementer. A later release refuses a result that names a role.";
     expect(await record({ role: "implementer", session: "ses-impl", notice: notTaken })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as implementer.\n\n${notTaken}${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as implementer. Result res-1.\n\n${notTaken}${line}`
     );
   });
 
@@ -10499,9 +10501,7 @@ describe("executeDispatchTool", () => {
         "- k5 (before_merge): pass at 1111111111111111111111111111111111111111 by ci (CI run contracts, success), that commit is the head of pull request #3530. The contracts job passes at the head.",
         "  A pass stands: yes, from ci.",
         "  Pull request line: - Check k5 (before_merge): pass at 1111111111111111111111111111111111111111, from CI run contracts. The contracts job passes at the head.",
-        "  Reading: conclusion: success\\n" +
-          "All checks passed\\n" +
-          "https://github.com/owner/repo/actions/runs/7/job/9001",
+        "  Reading: conclusion: success\\nAll checks passed\\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
         "",
         "- k6 (before_merge): no result: CI run e2e is in_progress at 1111111111111111111111111111111111111111, the head of owner/repo#3530, and has not concluded. The e2e job passes at the head.",
         "  A pass stands: no.",
@@ -10513,6 +10513,136 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 4, results: 2 });
+  });
+
+  /** A check CI proves, k5, with `ci` and `results` as the route serves them. */
+  function ciCheckRead(ci: Record<string, unknown>, results: readonly Record<string, unknown>[]) {
+    return {
+      issue: "DSP-42",
+      verification_artifact_id: "artifact-9",
+      checks: [
+        {
+          ...threeResults.checks[0],
+          block_id: "k5",
+          ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
+          text: "The contracts job passes at the head.",
+          run: "",
+          ci_check: "contracts",
+          pass_stands: { answer: "yes", roles: ["ci"] },
+          ci,
+          results: [...results],
+        },
+      ],
+    };
+  }
+
+  async function readCICheck(read: unknown, args: Record<string, unknown> = {}) {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(read);
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+    return await executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42", ...args },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+  }
+
+  // A reader who keeps every field reads the route's answer whole, as the project form's json
+  // prints the stored results.
+  test("dispatch_results with issue and json prints the route's answer whole", async () => {
+    const served = ciCheckRead(
+      {
+        run: "contracts",
+        state: "pass",
+        case: "success",
+        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        commit: headCommit,
+        repo: "owner/repo",
+        result: "ci-run:91",
+      },
+      [
+        {
+          id: "ci-run:91",
+          issue_key: "DSP-42",
+          check_issue_key: "DSP-42",
+          check_artifact_id: "artifact-9",
+          check_block_id: "k5",
+          check_version: 4,
+          check_sha256: "d4",
+          check_words_moved: false,
+          role: "ci",
+          verdict: "pass",
+          commit_sha: headCommit,
+          commit_stands: {
+            answer: "at_basis",
+            basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
+          },
+          surface: "",
+          run: "contracts",
+          observed: "conclusion: success",
+          negative_control: "Break one case and see the run fail.",
+          failed: 0,
+          skipped: 0,
+          excluded: 0,
+          screenshots: [],
+          session: "",
+          actor: { kind: "github_app", id: "legion-ci" },
+          created_at: "2026-11-10T10:00:00Z",
+        },
+      ]
+    );
+
+    const read = await readCICheck(served, { json: true });
+    expect(JSON.parse(read.text)).toEqual(served);
+  });
+
+  // Where no pass of a check stands, the pass line counts the heads that read yes, and the line of
+  // each head names its state and the results that decide it: the merge gate reads the line of the
+  // head it reviews.
+  test("dispatch_results names each head where no pass of a CI check stands, and why", async () => {
+    const head = "4444444444444444444444444444444444444444";
+    const served = ciCheckRead(
+      {
+        run: "contracts",
+        state: "fail",
+        case: "failure",
+        detail: `CI run contracts concluded failure at ${head}, the head of owner/repo#70.`,
+        line: `- Check k5 (before_merge): fail at ${head}, from CI run contracts. The contracts job passes at the head.`,
+      },
+      []
+    );
+    const withStands = (pass_stands: Record<string, unknown>) => ({
+      ...served,
+      checks: [{ ...served.checks[0], pass_stands }],
+    });
+
+    const failed = await readCICheck(
+      withStands({
+        answer: "no",
+        subjects: [
+          {
+            basis: { kind: "pull_request", commit: head, pull_request: 70 },
+            answer: "no",
+            reason: "fail",
+            results: ["ci-run:91"],
+          },
+        ],
+      })
+    );
+    expect(failed.text).toContain(
+      [
+        "  A pass stands: no, as 0 of 1 heads read yes.",
+        `  - #70 at ${head}: no, as fail ci-run:91 counts there.`,
+      ].join("\n")
+    );
   });
 
   test("dispatch_result --retract records the retraction and prints what it holds", async () => {
@@ -10577,7 +10707,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 3 },
+              approval: { state: "draft", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -10654,7 +10784,7 @@ describe("executeDispatchTool", () => {
                 slug: "spec",
                 name: "spec.md",
                 primary: true,
-                approval: { state: "draft", latest_version: 3 },
+                approval: { state: "draft", latest_version: 3, carries_version: null },
               },
             ],
             open_asks: [],
@@ -10736,7 +10866,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "awaiting", latest_version: 3 },
+              approval: { state: "awaiting", latest_version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -10801,7 +10931,7 @@ describe("executeDispatchTool", () => {
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "approved", latest_version: 3, version: 3 },
+              approval: { state: "approved", latest_version: 3, version: 3, carries_version: null },
             },
           ],
           open_asks: [],
@@ -10817,6 +10947,7 @@ describe("executeDispatchTool", () => {
             latest_version: 3,
             version: 3,
             by: { kind: "user", id: "sjawhar" },
+            carries_version: null,
           },
         });
       }
@@ -10881,7 +11012,7 @@ describe("executeDispatchTool", () => {
                 slug: "spec",
                 name: "spec.md",
                 primary: true,
-                approval: { state: "draft", latest_version: 4 },
+                approval: { state: "draft", latest_version: 4, carries_version: null },
               },
             ],
             open_asks: [],
@@ -11394,7 +11525,7 @@ describe("executeDispatchTool", () => {
         name: "notes.md",
         kind: "doc",
         primary: false,
-        approval: { state: "draft", latest_version: 2 },
+        approval: { state: "draft", latest_version: 2, carries_version: null },
         created_by: { kind: "session", id: "session-1" },
         created_at: "2026-09-18T00:00:00Z",
         versions: [],
@@ -11944,6 +12075,7 @@ describe("executeDispatchTool", () => {
                     ...(source === undefined
                       ? {}
                       : { content_sha256: hash, content_sha256_source: source }),
+                    carries_version: null,
                   },
                 },
               ],
@@ -11995,6 +12127,7 @@ describe("executeDispatchTool", () => {
           latest_version: 2,
           version: 2,
           by: { kind: "session", id: session },
+          carries_version: null,
         },
         line: `Approval: approved v2 by plan review (${session}), content sha256:${hash}`,
       },
@@ -12005,6 +12138,7 @@ describe("executeDispatchTool", () => {
           latest_version: 4,
           version: 3,
           by: { kind: "session", id: session },
+          carries_version: null,
         },
         line: `Approval: approved v3 by plan review (${session}), changed since (now v4) - a plan review of this version records a new approval with dispatch plan-approve, content sha256:${hash}`,
       },
@@ -12015,6 +12149,7 @@ describe("executeDispatchTool", () => {
           latest_version: 2,
           version: 2,
           by: { kind: "user", id: "alice" },
+          carries_version: null,
         },
         line: `Approval: approved v2 by alice, content sha256:${hash}`,
       },
@@ -12095,6 +12230,7 @@ describe("executeDispatchTool", () => {
                 by: { kind: "user", id: "alice" },
                 content_sha256: hash,
                 content_sha256_source: "insert",
+                carries_version: null,
               },
             },
           ],
@@ -12146,6 +12282,7 @@ describe("executeDispatchTool", () => {
       by: { kind: "user", id: "alice" },
       content_sha256: hash,
       content_sha256_source: "insert",
+      carries_version: null,
     };
     const versions = [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }];
     const issuePlan = {
@@ -12249,6 +12386,7 @@ describe("executeDispatchTool", () => {
       version: 3,
       content_sha256: hash,
       content_sha256_source: "insert",
+      carries_version: null,
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -12371,6 +12509,7 @@ describe("executeDispatchTool", () => {
                 latest_version: 4,
                 version: 2,
                 by: { kind: "user", id: "sjawhar" },
+                carries_version: null,
               },
             },
           ],
@@ -12422,6 +12561,7 @@ describe("executeDispatchTool", () => {
                   ask_id: "ask-9",
                   requested_by: { kind: "session", id: "session-1" },
                   waiting_on: waitingOn,
+                  carries_version: null,
                 },
               },
             ],
@@ -12653,7 +12793,10 @@ describe("executeDispatchTool", () => {
     expect(paths).toContain("/api/v1/projects/CORE/artifacts?unlinked=true");
   });
 
-  test("rejects a filename shared by more than one unlinked project document", async () => {
+  // Dispatch's own filename match counts documents alone and refuses a filename two documents
+  // share with 400 ARTIFACT_REFERENCE_AMBIGUOUS, so the route answers 404 for a filename that two
+  // files share, and the project's list, which holds every kind, finds both.
+  test("rejects a filename shared by more than one unlinked project file", async () => {
     const duplicateDoc = (id: string) => ({
       id,
       issue_key: null,
@@ -12661,7 +12804,7 @@ describe("executeDispatchTool", () => {
       ref_key: `CORE/${id}`,
       slug: id,
       name: "notes.md",
-      kind: "doc",
+      kind: "file",
       primary: false,
       created_by: { kind: "user", id: "alice" },
       created_at: "2026-09-11T00:00:00Z",
@@ -12714,26 +12857,51 @@ describe("executeDispatchTool", () => {
     created_at: "2026-09-27T00:00:00Z",
     versions: [],
   });
-  /** Dispatch's project routes over `documents`: the slug route answers a slug, then a filename
-   * no other document shares, and the unlinked list is every document. `requests` records each
-   * call as its method and path. */
-  const projectDispatch = (documents: readonly Artifact[], requests: string[]) =>
-    (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const request = new URL(String(url));
-      requests.push(`${init?.method ?? "GET"} ${request.pathname}${request.search}`);
+  /** An artifact id as Dispatch makes one, a UUID: only a reference of that shape can be an id. */
+  const notesId = "3f2a9c4e-7b1d-4e8a-9c5f-2d6b1a0e4f73";
+  /** The project's list of the documents no issue holds, as `resolveArtifact` reads it. */
+  const unlinkedList = "/api/v1/projects/GREF/artifacts?unlinked=true";
+  /** Dispatch's project routes over `documents`, as `resolveDocumentReference` answers them: the
+   * slug route answers a slug, of `retired` documents too, then a filename that one document alone
+   * holds, counting documents (kind `doc`) that are not retired, and refuses a filename two such
+   * documents share with 400 ARTIFACT_REFERENCE_AMBIGUOUS; and the unlinked list is every
+   * one of `documents`. An answer to a read that sends `as_of` names that cut, and the request
+   * `failing` names (its path and query) fails with Dispatch's 503. `requests` records each call as
+   * its method, path and query. */
+  const projectDispatch = (
+    documents: readonly Artifact[],
+    requests: string[],
+    {
+      failing,
+      retired = [],
+    }: { readonly failing?: string; readonly retired?: readonly Artifact[] } = {}
+  ) => {
+    const answer = (request: URL): Response => {
+      if (`${request.pathname}${request.search}` === failing) {
+        return response({ code: "UNAVAILABLE", error: `${failing} failed` }, 503);
+      }
       if (request.pathname === "/api/v1/projects/GREF/artifacts") return response(documents);
       const routed = request.pathname.match(/^\/api\/v1\/projects\/GREF\/artifacts\/([^/]+)$/);
       if (routed?.[1] !== undefined) {
         const reference = decodeURIComponent(routed[1]);
-        const named = documents.filter((document) => document.name === reference);
-        const hit =
-          documents.find((document) => document.slug === reference) ??
-          (named.length === 1 ? named[0] : undefined);
+        const named = documents.filter(
+          (document) => document.kind === "doc" && document.name === reference
+        );
+        const slugged = [...documents, ...retired].find((document) => document.slug === reference);
+        if (slugged !== undefined) return response(slugged);
+        if (named.length > 1) {
+          const choices = named.map((document) => `${document.slug} (${document.name})`).join(", ");
+          return response(
+            {
+              code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+              error: `"${reference}" names ${named.length} documents on this project; use a slug: ${choices}`,
+            },
+            400
+          );
+        }
+        const [hit] = named;
         return hit === undefined
-          ? new Response(JSON.stringify({ code: "ARTIFACT_NOT_FOUND", error: "not found" }), {
-              status: 404,
-              headers: { "Content-Type": "application/json" },
-            })
+          ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
           : response(hit);
       }
       const text = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/text$/);
@@ -12742,7 +12910,16 @@ describe("executeDispatchTool", () => {
         return response([]);
       }
       throw new Error(`unexpected request: ${request.pathname}`);
+    };
+    return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const request = new URL(String(url));
+      requests.push(`${init?.method ?? "GET"} ${request.pathname}${request.search}`);
+      const answered = answer(request);
+      const cut = request.searchParams.get("as_of");
+      if (cut !== null) answered.headers.set(DISPATCH_AS_OF_HEADER, cut);
+      return answered;
     }) as typeof fetch;
+  };
   /** Dispatch's issue route for DSP-42, whose primary document is `spec` and which carries
    * `artifacts` besides, and the text and comment reads a document read makes. */
   const issueDispatch = (artifacts: readonly Pick<Artifact, "id" | "slug" | "name" | "kind">[]) =>
@@ -12798,16 +12975,69 @@ describe("executeDispatchTool", () => {
     expect(requests.filter((request) => !request.startsWith("GET "))).toEqual([]);
   });
 
-  test("a bare project reference that is one document's id and another's slug resolves as the id", async () => {
-    const documents = [
-      projectDocument("shared-reference", "notes", "notes.md"),
-      projectDocument("artifact-other", "shared-reference", "other.md"),
-    ];
-    const result = await readDocument(
-      { project: "GREF", artifact: "shared-reference" },
-      projectDispatch(documents, [])
+  // A slug the route answers names its document whatever the project's list holds, where the slug
+  // has no id's shape: no artifact's id is that text (Dispatch's ids are UUIDs), and a slug
+  // outranks another document's filename. So the read reads no list, and a list that fails leaves
+  // the document readable, a retired one too, which only its slug reads.
+  test("a bare project slug the route answers reads its document though the project's list fails", async () => {
+    const fetchImpl = projectDispatch(
+      [
+        projectDocument("artifact-v2", "plan-v2", "plan v2"),
+        projectDocument("artifact-v2-2", "plan-v2-2", "plan-v2"),
+      ],
+      [],
+      {
+        retired: [projectDocument("artifact-v1", "plan-v1", "plan v1")],
+        failing: unlinkedList,
+      }
     );
-    expect(result.text).toBe("# shared-reference");
+    for (const [reference, id] of [
+      ["plan-v2", "artifact-v2"],
+      ["plan-v1", "artifact-v1"],
+    ] as const) {
+      const result = await readDocument({ project: "GREF", artifact: reference }, fetchImpl);
+      expect(result.text).toBe(`# ${id}`);
+    }
+  });
+
+  // A reference that is the routed document's own id names that document: an id outranks every
+  // slug and filename, and no other artifact holds it. The route finds it where the id is also the
+  // document's slug or its filename.
+  test("a bare project reference the route answers with the document of that id reads it though the project's list fails", async () => {
+    const slugged = "8c1e4b2a-6d3f-4a9b-b7e5-1f0c2d3e4a5b";
+    const named = "5d4c3b2a-1f0e-4d9c-8b7a-6e5f4d3c2b1a";
+    const fetchImpl = projectDispatch(
+      [projectDocument(slugged, slugged, "notes.md"), projectDocument(named, "brief-md", named)],
+      [],
+      { failing: unlinkedList }
+    );
+    for (const id of [slugged, named]) {
+      const result = await readDocument({ project: "GREF", artifact: id }, fetchImpl);
+      expect(result.text).toBe(`# ${id}`);
+    }
+  });
+
+  // Dispatch's artifact ids are UUIDs, so only a reference of that shape is an id, and a slug or a
+  // filename of that shape can be another document's id. The route answers the slug's or the
+  // filename's document, and the project's list holds the document of that id, which is the one a
+  // bare reference names. A dispatch:// reference's document part is a slug, so there the same text
+  // names the slug's document.
+  test("a bare project reference that is one document's id and another's slug or filename resolves as the id", async () => {
+    const notes = projectDocument(notesId, "notes", "notes.md");
+    const slugged = projectDocument("artifact-slugged", notesId, "other.md");
+    for (const other of [slugged, projectDocument("artifact-named", "other-md", notesId)]) {
+      const result = await readDocument(
+        { project: "GREF", artifact: notesId },
+        projectDispatch([notes, other], [])
+      );
+      expect(result.text).toBe(`# ${notesId}`);
+      expect(result.details).toMatchObject({ project: "GREF", document: "GREF/notes" });
+    }
+    const canonical = await readDocument(
+      { ref: `dispatch://GREF/artifact/${notesId}` },
+      projectDispatch([notes, slugged], [])
+    );
+    expect(canonical.text).toBe("# artifact-slugged");
   });
 
   // Only documents answer to a filename (Dispatch's own filename fallback reads documents alone),
@@ -12836,26 +13066,83 @@ describe("executeDispatchTool", () => {
     expect(issue.text).toBe("# artifact-doc");
   });
 
-  test("a bare project reference fails with the route read's error, and with the list read's after a route hit", async () => {
-    const documents = [projectDocument("artifact-v2", "plan-v2", "plan v2")];
-    const failing = (target: string) =>
-      (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const request = new URL(String(url));
-        if (request.pathname + request.search === target) {
-          return new Response(JSON.stringify({ code: "UNAVAILABLE", error: `${target} failed` }), {
-            status: 503,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return projectDispatch(documents, [])(url, init);
-      }) as typeof fetch;
-    for (const target of [
-      "/api/v1/projects/GREF/artifacts/plan-v2",
-      "/api/v1/projects/GREF/artifacts?unlinked=true",
-    ]) {
+  // Dispatch's filename match counts documents alone, so the route answers the one document of a
+  // filename that a picture or file of the project shares; the project's list holds both, and the
+  // command refuses the filename as naming two, as it refuses a filename two documents share.
+  test("a bare project filename the route answers is refused where a picture or file shares it", async () => {
+    for (const kind of ["image", "file"] as const) {
+      const documents = [
+        projectDocument("artifact-doc", "notes-md", "notes.md"),
+        { ...projectDocument("artifact-other", "notes-md-2", "notes.md"), kind },
+      ];
       await expect(
-        readDocument({ project: "GREF", artifact: "plan-v2" }, failing(target))
-      ).rejects.toThrow(`${target} failed`);
+        readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, []))
+      ).rejects.toThrow(
+        '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
+      );
+    }
+  });
+
+  // Dispatch's 404 leaves the reference to the project's list: an id there names its document, and
+  // a reference that names nothing in it is refused with the documents the list holds.
+  test("a bare project reference the route does not find is the listed document of that id, or refused with the list", async () => {
+    const fetchImpl = projectDispatch([projectDocument(notesId, "notes", "notes.md")], []);
+    const result = await readDocument({ project: "GREF", artifact: notesId }, fetchImpl);
+    expect(result.text).toBe(`# ${notesId}`);
+    await expect(readDocument({ project: "GREF", artifact: "plan-v3" }, fetchImpl)).rejects.toThrow(
+      `document "plan-v3" not found by slug; this project's documents: notes (notes.md)`
+    );
+  });
+
+  // A failed read fails the command with its own error: the route's for every reference, and the
+  // list's wherever the list decides the document, after a filename, a slug of an id's shape or
+  // Dispatch's 404, for a bare reference and a dispatch:// one alike. A slug the route settles
+  // reads no list, so there a list that fails leaves the document readable.
+  test("a project document reference fails with the route read's error, and with the list read's wherever the list decides", async () => {
+    const shapedSlug = notesId;
+    const documents = [
+      projectDocument("artifact-v2", "plan-v2", "plan v2"),
+      projectDocument("artifact-shaped", shapedSlug, "shaped.md"),
+    ];
+    const outcome = (args: Record<string, unknown>, failing: string) =>
+      readDocument(args, projectDispatch(documents, [], { failing })).then(
+        (result) => result.text,
+        (error: Error) => error.message
+      );
+    for (const [args, reference, withFailingList] of [
+      [{ project: "GREF", artifact: "plan-v2" }, "plan-v2", "# artifact-v2"],
+      [{ project: "GREF", artifact: "plan v2" }, "plan v2", `${unlinkedList} failed`],
+      [{ project: "GREF", artifact: shapedSlug }, shapedSlug, `${unlinkedList} failed`],
+      [{ project: "GREF", artifact: "artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
+      [{ ref: "dispatch://GREF/artifact/plan-v2" }, "plan-v2", "# artifact-v2"],
+      [{ ref: "dispatch://GREF/artifact/artifact-v2" }, "artifact-v2", `${unlinkedList} failed`],
+    ] as const) {
+      const route = `/api/v1/projects/GREF/artifacts/${encodeURIComponent(reference)}`;
+      expect(await outcome(args, route)).toContain(`${route} failed`);
+      expect(await outcome(args, unlinkedList)).toContain(withFailingList);
+    }
+  });
+
+  // At a cut, the read sends the cut to the route, and to the project's list where the list still
+  // decides the document.
+  test("a bare project reference read at a cut reads the route, and the list it still needs, at that cut", async () => {
+    const cut = "2026-09-28T00:00:00Z";
+    const asOf = `as_of=${encodeURIComponent(cut)}`;
+    const documents = [projectDocument("artifact-v2", "plan-v2", "plan v2")];
+    for (const [reference, listed] of [
+      ["plan-v2", false],
+      ["plan v2", true],
+    ] as const) {
+      const requests: string[] = [];
+      const result = await readDocument(
+        { project: "GREF", artifact: reference, as_of: cut },
+        projectDispatch(documents, requests)
+      );
+      expect(result.details).toMatchObject({ project: "GREF", document: "GREF/plan-v2" });
+      expect(requests.filter((request) => request.startsWith("GET /api/v1/projects/"))).toEqual([
+        `GET /api/v1/projects/GREF/artifacts/${encodeURIComponent(reference)}?${asOf}`,
+        ...(listed ? [`GET ${unlinkedList}&${asOf}`] : []),
+      ]);
     }
   });
 
@@ -14425,6 +14712,8 @@ describe("executeDispatchTool", () => {
         const preflight = uploadPreflight(url, init);
         if (preflight !== undefined) return preflight;
         requests.push(init ?? {});
+        // The route's whole answer, as its neighbours give it: the client reads a write's
+        // 2xx into the route's row (`WRITE_ROWS`), which an answer with no `slug` does not fill.
         return response(
           routeAnswer("POST /api/v1/issues/{key}/artifacts", {
             artifact: { id: "artifact-42", issue_key: "DSP-42", name: "spec.md", slug: "spec-md" },
@@ -17777,6 +18066,8 @@ describe("executeDispatchTool", () => {
       changed_at: null,
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     });
     const edge = (
       kind: GraphEdgeKind,
@@ -18247,7 +18538,7 @@ describe("executeDispatchTool", () => {
   // `linked_from`, under `Referenced by:`, in the words of its kinds from the issue's side, and a
   // row of `links`, under `References:`, the issue's own link, in its kinds as written.
   describe("each end of an edge reads it from its own side", () => {
-    const nodes: Record<string, { kind: string; id: string; ref: string }> = {
+    const nodes: Record<string, FixtureNode> = {
       "dispatch://DSP-1": { kind: "issue", id: "DSP-1", ref: "dispatch://DSP-1" },
       "dispatch://DSP-2": { kind: "issue", id: "DSP-2", ref: "dispatch://DSP-2" },
       "dispatch://DSP-3": { kind: "issue", id: "DSP-3", ref: "dispatch://DSP-3" },
@@ -18392,7 +18683,7 @@ describe("executeDispatchTool", () => {
     // inverse and the others as written, then `from` once where one has no inverse; a row of
     // `links`, under `References:`, the issue's own link, reads its kinds as written. DSP-42 is in
     // no edge, so each section holds the one row the case gives, or says none.
-    const notes = {
+    const notes: FixtureNode = {
       kind: "artifact",
       id: "artifact-notes",
       ref: "dispatch://OPS/artifact/design-notes",
@@ -20284,6 +20575,7 @@ describe("executeDispatchTool", () => {
               reason: null,
               ask_id: null,
               kind: "plan_review",
+              carries_version: null,
             },
           },
           {
@@ -20300,6 +20592,7 @@ describe("executeDispatchTool", () => {
                 "The rollout section names no owner.\nSay who runs the migrations, and who signs off before the second region goes live.\n\nThe load test the summary promises is missing too.",
               ask_id: "ask-13",
               kind: "person",
+              carries_version: null,
             },
           },
           {
@@ -20345,6 +20638,7 @@ describe("executeDispatchTool", () => {
               reason: "",
               ask_id: null,
               kind: "robot",
+              carries_version: null,
             },
           },
         ]);
@@ -23442,7 +23736,7 @@ test("the open ask block test refuses another caller in that caller's own words"
               slug: "spec",
               name: "spec.md",
               primary: true,
-              approval: { state: "draft", latest_version: 4 },
+              approval: { state: "draft", latest_version: 4, carries_version: null },
             },
           ],
         });

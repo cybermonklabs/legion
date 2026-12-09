@@ -52,9 +52,9 @@ var (
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
 // say of it.
-const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created with no " +
-	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
-	"nobody holds reaches"
+const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
+	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
+	"and who a question without an explicit recipient on an unassigned issue reaches"
 
 // architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
@@ -109,7 +109,7 @@ type projectV2 struct {
 const projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
-		from projects p` + projectOpenAsksJoin + `
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
 		limit $2 offset $3`

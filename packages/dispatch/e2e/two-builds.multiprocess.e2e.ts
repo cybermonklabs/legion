@@ -28,6 +28,7 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
+import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -181,8 +182,8 @@ const shown = {
   spec: "Both builds serve every page.",
 };
 
-/** The list the issue message carries under its diagram, drawn from the tree the server read the
- *  message into: a stored text is parsed nowhere, however long it is
+/** The list the issue message carries under its diagram and its code, drawn from the tree the
+ *  server read the message into: a stored text is parsed nowhere, however long it is
  *  (features/refs/markdown-engine.ts), and the walk's point here is that the whole of it is drawn
  *  from a build's own chunks. It rides the message rather than the comment because the
  *  Conversation draws a message's body whole, where a comment card shows a preview until its
@@ -224,9 +225,10 @@ interface Seeded {
 
 /** What every route needs to show its own content rather than an empty or missing state: a
  *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  holding a Mermaid diagram and a block of code in each language Dispatch highlights, a document
+ *  artifact, a project document, a live session with a broadcast, a replayed conversation and a
+ *  picture, a priority with a description and an issue in flight that advances it, and the
+ *  delivery timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -248,7 +250,13 @@ async function seedEveryRoute(): Promise<Seeded> {
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
-    { body: `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\`\n\n${longList}` },
+    {
+      body: [
+        `\`\`\`mermaid\ngraph TD\n  ${diagram.from} --> ${diagram.to}\n\`\`\``,
+        ...codeSamples.map(([language, text]) => `\`\`\`${language}\n${text}\n\`\`\``),
+        longList,
+      ].join("\n\n"),
+    },
     messageAuthor
   );
   const issueArtifact = await createIssueArtifact(issue.key, {
@@ -352,9 +360,30 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 /** The timeline fixture's day (`seedDeliveryFixture`). */
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-function visits(seed: Seeded): readonly Visit[] {
+/** The highlighter's Web Worker, as a build's dist names it. */
+const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
+
+/** Whether a page of `dist` colours a fenced block of a known language: whether that build holds
+ *  the highlighter's worker. A build without the highlighter draws every block plain, and the
+ *  walk opens pages of both builds: `walk` those of the process it pins pages to, B in one
+ *  direction, which in CI is the previous release, and `roll` a tab of the outgoing build, which
+ *  can be B or the retention build R. So what shows a block drawn is chosen by the build that
+ *  served the page. */
+function highlightsCode(dist: Dist): boolean {
+  return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
+}
+
+/** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
+ *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
+ *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
+ *  whether the tab shows the map is chosen by the build that served the page. */
+const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
+
+function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
+  const highlights = highlightsCode(dist);
+  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -460,11 +489,15 @@ function visits(seed: Seeded): readonly Visit[] {
     },
     {
       // The message's diagram is the Mermaid worker's: without it the body shows its source. Its
-      // list is no worker's: a stored message arrives with the tree the server read it into and
-      // is parsed nowhere (`longList`), so what the list proves here is that the whole of a long
+      // code is the highlighter's: a block is coloured only once the highlighter's worker, its
+      // engine, its themes and that block's grammar have run, and every language's grammar comes
+      // from the build that did not serve this page. A build without the highlighter draws the
+      // block plain (`highlightsCode`), so on its page the block itself is the landmark. Its list
+      // is no worker's: a stored message arrives with the tree the server read it into and is
+      // parsed nowhere (`longList`), so what the list proves here is that the whole of a long
       // stored body is drawn from the chunks of the build that did not serve this page, which is
       // the walk's whole point.
-      loads: ["mermaid"],
+      loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-conversation-panel").getByText(shown.comment),
@@ -474,12 +507,32 @@ function visits(seed: Seeded): readonly Visit[] {
           .getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
           .filter({ hasText: diagram.from })
           .filter({ hasText: diagram.to }),
+        ...codeSamples.map(([language]) => {
+          const block = page.locator(`#issue-conversation-panel pre[data-language="${language}"]`);
+          return highlights ? block.locator(".proof-code-token").first() : block;
+        }),
       ],
       url: `${issue}/conversation`,
     },
     {
+      // The child's row of the list, and the child's card on the map above it, which the map's own
+      // chunk draws: the list is read alone, since the card carries the child's title too. A build
+      // without the map (`issueMapChunk`) draws the list alone, so on its page the row is the
+      // landmark.
+      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel").getByText(shown.child)],
+      shows: (page) => [
+        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
+        ...(maps
+          ? [
+              page
+                .locator("#issue-children-panel")
+                .getByTestId("issue-map")
+                .locator("[data-map-card]")
+                .getByText(shown.child, { exact: true }),
+            ]
+          : []),
+      ],
       url: `${issue}/children`,
     },
     {
@@ -669,10 +722,10 @@ async function expectInboxRum(
   ).toBe(true);
 }
 
-/** Every visit of the walk, held to e2e/two-builds-routes.ts: a visit for each route and for each
- *  lazy piece, and the visit that turns the new issue page on last of all. */
-function walkOf(seed: Seeded): readonly Visit[] {
-  const planned = visits(seed);
+/** Every visit of a walk on pages of `dist`, held to e2e/two-builds-routes.ts: a visit for each
+ *  route and for each lazy piece, and the visit that turns the new issue page on last of all. */
+function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
+  const planned = visits(seed, dist);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -699,7 +752,8 @@ async function walk(
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess
 ): Promise<void> {
-  const planned = walkOf(await seedEveryRoute());
+  const dist = given.dists[pageProcess];
+  const planned = walkOf(await seedEveryRoute(), dist);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -812,7 +866,6 @@ async function walk(
   }
 
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
-  const dist = given.dists[pageProcess];
   expect
     .soft(
       failures,
@@ -1026,7 +1079,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute());
+  const planned = walkOf(await seedEveryRoute(), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);

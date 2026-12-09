@@ -13,12 +13,10 @@ questions, approve the spec, and review the pull request. Everything happens in
 
 - **The issue must be in a Dispatch project a Legion daemon runs.** Each daemon runs the projects its
   operator configured; ask your operator which ones.
-- **Assign the issue to the person who will answer for it.** The assignee's Inbox gets the
-  architect's questions and the spec approval for the whole tree. An issue an agent files without
-  one is not left unassigned: it takes its parent's assignee when the parent is in the same
-  project, else the project's default assignee, which every project names. An issue whose assignee
-  someone has cleared still runs, and its questions go to the project's default assignee until
-  someone takes the issue from its header.
+- **Assign the issue to the person who will answer for it.** Questions without an explicit
+  recipient reach the assignee, or the project's default while the issue has no assignee.
+  A create normally takes its creator, its same-project parent's assignee, or the project's
+  default. An API create with `unassigned: true` leaves the issue unassigned.
 - **Write the outcome, not the steps.** A title that says what someone can do afterwards, and a spec
   with the problem, the acceptance criteria and how you would check them, give the architect what it
   needs. It extends your spec rather than replacing it, and it asks about anything it cannot decide.
@@ -56,7 +54,8 @@ The controller never takes an issue on its own, whatever slots are free: Legion 
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
 outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
-request of its tree, from `main`, in whichever repository the defect is. The controller
+request of its tree, from the repository's default branch, in whichever repository the
+defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
@@ -168,24 +167,15 @@ The repository's branch protection and code-owner rules decide when it lands: a 
 only you can give is waited for. Legion turns auto-merge on nowhere, approves no pull request on
 your behalf and changes nobody's right to merge.
 
-The merge does not close the issue by itself. Once GitHub reports the pull request merged, the
-issue moves to `verifying`, with the status `testing`, and holds no slot. It closes when each check
-of its Verification document passes at the newest merge, its production check passes where your
-project runs one, no issue or open child beneath it is in the workflow, no defect waits and no
-next change is open. So a root with work still running beneath it waits there until the rest of
-its tree is done, and no child's finished work is cut off. The issue's document `close-wait.md`
-says what its close waits for: Legion writes it again at each change of the wait, and its last
-version says when the issue closed. A check that fails after the merge, or a failed production
-check, starts the next change of the same issue by itself: a new pull request on the same branch,
-for which nobody asks you to approve the design again. Only a new version of the Verification
-document that you approve removes or rewords a check. Where the issue's task has the architect's
-acceptance step, the architect accepted the change before the merge (on the default steps, once
-the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
-and each requirement of its spec among it; the daemon refuses that acceptance while an issue
-beneath it is still being worked, so a parent is accepted after its children. After the merge the
-role your project's `production_check` names — the tester, unless the setting is `off` — checks
-the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+The merge does not close the issue by itself.
+Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
+It closes when each check of its Verification document passes at a basis that counts for the recorded merge, its production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
+So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
+The issue's document `close-wait.md` says what its close waits for: Legion writes it again at each change of the wait, and its last version says when the issue closed.
+A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself: a new pull request on the same branch, for which nobody asks you to approve the design again.
+Only a new version of the Verification document that you approve removes or rewords a check.
+Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
+After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after

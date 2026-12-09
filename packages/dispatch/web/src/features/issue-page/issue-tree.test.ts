@@ -16,6 +16,7 @@ import type {
   CommentWithTrees,
   Decision,
   DecisionEntry,
+  DecisionLink,
   DisplayTree,
   IssueCheckResults,
   IssueChild,
@@ -398,7 +399,7 @@ function decisions(made: readonly Decision[]): IssueDecisions {
 }
 
 /** A link of decision `d1`'s to `ref`, which is a chip of the decision's and places nothing. */
-function linkTo(ref: string, kind: string): NonNullable<Decision["links"]>[number] {
+function linkTo(ref: string, kind: DecisionLink["to"]["kind"]): DecisionLink {
   return {
     changed_since_tie: false,
     created_at: "2026-11-05T00:00:00Z",
@@ -2739,7 +2740,7 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
   // read answers it, the requirements its tie names and the decision's block as the blocks read
   // and the coverage read hold them, and the Change as the comments read sends it.
   const spec: Artifact = {
-    approval: { latest_version: 2, state: "draft" },
+    approval: { carries_version: null, latest_version: 2, state: "draft" },
     created_at: "2026-11-16T11:11:06.995403Z",
     created_by: { id: "alice", kind: "user" },
     id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
@@ -3776,7 +3777,7 @@ test("a check whose result stands and failed is still drawn as failed", () => {
   ).toBe("failed");
 });
 
-// The server counts a retracted result as no evidence at all (`results_comparison.go`'s
+// The server counts a retracted result as no evidence at all (`results_pass_stands.go`'s
 // `passStandsOf` skips it), so the page reads how a check stands from the results that still
 // stand. Read from the withdrawn newest result instead, a pass taken back at the compared commit
 // over an older pass at another commit was drawn "Failed", although nothing failed. The result
@@ -3821,9 +3822,9 @@ test("a retracted pass over an older fail that stands is drawn as failed", () =>
 // left standing as the newest, while `checkStanding` and the Verification filter's body sort them
 // by the time each was recorded. Sent oldest first, a fail at the compared commit under a newer
 // pass at another commit read Failed, where read newest first it read Out of date. Every reading
-// sorts by time now, so the order the read sends changes no state. The state it reads is the
-// latest evidence at the check's basis: the fail there, which the newer pass at another commit
-// says nothing about, so it reads Failed in both orders, and the order still changes nothing.
+// sorts by time now, so the order the read sends changes no state. Here the fail stands at the
+// check's basis, so `checkStanding` decides Failed before `checkState` reads any order; the order
+// `checkState` reads when nothing stands at the basis is statement-rules.test.ts's to hold.
 test("a check reads one state whatever order the read sends its results in", () => {
   const failed = recorded("result-failed", "Fix the fault and it passes.", {
     created_at: "2026-11-05T00:00:00Z",
@@ -3849,8 +3850,9 @@ test("a check reads one state whatever order the read sends its results in", () 
 
 // The latest evidence at the check's basis decides, and a newer result at another
 // commit says nothing about the basis. A check passed at its basis and then failed there is
-// Failed, though the server still counts the older pass as standing (`pass_stands` is yes) and
-// a newer fail at another commit is the newest result of all.
+// Failed, though a newer fail at another commit is the newest result of all. The server does not
+// send `pass_stands` yes for these results. This test supplies yes to show that the page reads
+// the fail at the basis whatever `pass_stands` says.
 test("a pass and then a fail at the basis read Failed under a newer fail elsewhere", () => {
   const results = [
     recorded("result-elsewhere", "Fix the fault and it passes.", {

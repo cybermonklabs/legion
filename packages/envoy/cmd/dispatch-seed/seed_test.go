@@ -46,7 +46,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, scale, io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
@@ -104,6 +104,10 @@ func TestSeedAtASmallScale(t *testing.T) {
 	firstRun := runs[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
+	// First, so the pairs are read off the events as the seed left them.
+	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
+		checkSeededPairs(t, first)
+	})
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
@@ -171,6 +175,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
+	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	}) {
+		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
+	}
 	// These checks change rows of the second database, and each puts back what it changes.
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
@@ -297,16 +306,30 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Logf("issue_sessions holds %d pairs; main's group by over the seeded events reads %d", stored, logged)
 }
 
-// TestSeedPopulatesIssueSessionsThroughTheTrigger seeds, at testScale, a fresh database migrated to
-// this head on an empty log (storetest.Open, the state Seed's own migration of an empty database
-// leaves), so 20261204124952 wrote no progress row of the issue_sessions fill: the seed's COPY into
-// events writes every (issue, session) pair through 20261204124951's insert trigger, and no boot of
-// a server on the seeded database has a fill to run. The seed is held to issue_sessions_fill holding
-// no row and to issue_sessions equalling main's group by over events, with more than 0 pairs
-// (checkSeededPairs).
+// TestSeedPopulatesIssueSessionsThroughTheTrigger calls the seed's own event writer
+// (seedRun.writeEvents: its plan of the log, its COPY into events and the commit of each batch) on
+// a small fixture (writeFixtureEvents), on a fresh database migrated to this head on an empty log
+// (storetest.Open, the state Seed's own migration of an empty database leaves), so 20261204124952
+// wrote no progress row of the issue_sessions fill. The COPY writes every (issue, session) pair
+// through 20261204124951's insert trigger, which fires at the batch's commit, and no boot of a
+// server on the seeded database has a fill to run. The writer is held to issue_sessions_fill
+// holding no row and to issue_sessions equalling main's group by over events, with more than 0
+// pairs (checkSeededPairs).
 //
-// Control: a second database, seeded at once beside the first (seedAtOnce), with
-// events_issue_sessions_inserted disabled, holds no pair, and the check must fail it.
+// The fixture is one project, one issue, two sessions and six events. Six is the most events whose
+// document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
+// writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
+// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
+// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
+// its earlier event's time, which the group by's first_at holds the trigger to. The session event
+// at position 5 is the project's and names no pair.
+//
+// The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
+// (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
+//
+// Control: a second database, written by the same fixture with events_issue_sessions_inserted
+// disabled, holds no pair, and the check must fail it.
 func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 	t.Parallel()
 	seeded, control := storetest.Open(t), storetest.Open(t)
@@ -314,11 +337,46 @@ func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 		`alter table events disable trigger events_issue_sessions_inserted`); err != nil {
 		t.Fatalf("disable events_issue_sessions_inserted on the control's database: %v", err)
 	}
-	seedAtOnce(t, testScale, seeded, control)
+	writeFixtureEvents(t, "the seeded database", seeded)
+	writeFixtureEvents(t, "the control's database", control)
 	checkSeededPairs(t, seeded)
 	explaintest.RequireControlFails(t, "a seed with events_issue_sessions_inserted disabled", "the control",
 		"a seed whose COPY writes the pairs through the trigger from one that writes none", nil,
 		func(tb testing.TB) { checkSeededPairs(tb, control) })
+}
+
+// writeFixtureEvents writes on database, named by what in its failures, the fixture
+// TestSeedPopulatesIssueSessionsThroughTheTrigger runs the seed's event writer on: one project and
+// one issue, whose rows it inserts as newSeedLockFixture does, and a run whose plan holds them and
+// two sessions (planSessions), sized at six events, over which it calls writeEvents.
+func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	const project, issue = "SEED1", "SEED1-1"
+	if _, err := database.Pool.Exec(ctx,
+		`insert into projects (key, name, default_assignee) values ($1, 'Seed events', $2)`,
+		project, seedAuthor.ID); err != nil {
+		t.Fatalf("create the project on %s: %v", what, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, 1, 'The seed''s events', $3::jsonb, 'n')
+	`, issue, project, seedActor); err != nil {
+		t.Fatalf("create the issue on %s: %v", what, err)
+	}
+	fixture := sizes{Events: 6, Sessions: 2}
+	plan := &seedPlan{
+		sizes:    fixture,
+		projects: []projectPlan{{Key: project}},
+		// The issue's row stands in triage, the column's default, and so does its plan, so
+		// planStatusMoves draws no move into another status.
+		issues: []issuePlan{{Key: issue, Project: 0, Status: model.IssueStatusTriage}},
+	}
+	plan.planSessions()
+	run := &seedRun{database: database, sizes: fixture, out: io.Discard, plan: plan}
+	if err := run.writeEvents(ctx); err != nil {
+		t.Fatalf("write the fixture's events on %s: %v", what, err)
+	}
 }
 
 // TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
@@ -472,8 +530,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 // holding a mention at that document's latest version. As
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
 // from a database migrated to the head, since a test process has no checkout of that release to
-// migrate from: the one table and the one column of server_processes, which no trigger, view or
-// function names.
+// migrate from: the two tables, which no trigger, view or function names.
 //
 // Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
 // reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
@@ -484,7 +541,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		drop table reference_excerpt_owed;
-		alter table server_processes drop column excerpts_owed_by_document`); err != nil {
+		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -519,6 +576,27 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	plan := newPlan(newSizes(testScale))
+	var issueBlocks, projectBlocks int
+	for index, ask := range plan.asks {
+		if ask.BlockDoc < 0 {
+			continue
+		}
+		wantIssue := plan.documents[ask.BlockDoc].Issue
+		wantDocument := -1
+		if wantIssue < 0 {
+			wantDocument = ask.BlockDoc
+			projectBlocks++
+		} else {
+			issueBlocks++
+		}
+		if ask.Issue != wantIssue || ask.Document != wantDocument {
+			t.Errorf("ask %d on block document %d has owner (%d,%d), want (%d,%d)",
+				index, ask.BlockDoc, ask.Issue, ask.Document, wantIssue, wantDocument)
+		}
+	}
+	if issueBlocks == 0 || projectBlocks == 0 {
+		t.Errorf("block asks: issue-owned=%d project-owned=%d, want both", issueBlocks, projectBlocks)
+	}
 	for index, comment := range plan.comments {
 		parent := comment.ReplyTo
 		if comment.RepliesTo >= 0 {
@@ -943,12 +1021,12 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 }
 
 // assertKeywordFillReadsTheLog holds the keyword fill the seed ran over its log (settleKeywordFill,
-// the server's own textversions.FillToHorizon) to reading every event: its cursor stands at the
-// newest event, which the fill reaches only past every event before it, since it stops at the
-// first event whose payload its rules cannot read and the seed fails with its error. Every version
-// it wrote is of an item the database holds, and no issue has two, since the seed writes each
-// issue's title once: a version of an item no row holds, or a second of an issue, would be one the
-// filler events started of nothing that happened to the item.
+// the batches of the server's own fill, textversions.FillToHorizonUnpaced) to reading every event:
+// its cursor stands at the newest event, which the fill reaches only past every event before it,
+// since it stops at the first event whose payload its rules cannot read and the seed fails with its
+// error. Every version it wrote is of an item the database holds, and no issue has two, since the
+// seed writes each issue's title once: a version of an item no row holds, or a second of an issue,
+// would be one the filler events started of nothing that happened to the item.
 //
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
@@ -1028,11 +1106,14 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 }
 
 // assertEveryAskHasItsOpeningEvent holds every seeded ask to the identity event a read of it
-// resolves. api.attachOpenedEventIDs runs events.OpenedEventIDs over every ask it is about to
-// answer with and fails the whole request when one has no event, so an ask without one answers
-// 500 on GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, GET /api/v1/asks/{id},
-// the Inbox and the issue read's open_asks. The check calls that same function rather than
-// restating its query, so a change to which types establish an ask's identity is followed here.
+// resolves. Every read of an ask fails the whole request when the ask has none: GET
+// /api/v1/asks/{id} resolves it in the ask's own row statement (events.AskOpenedEventIDSQL,
+// through api's loadAsk), and GET /api/v1/issues/{key}/asks, GET /api/v1/artifacts/{id}/asks, the
+// Inbox and the issue read's open_asks resolve it for all their asks in one statement of their
+// batch (events.QueueOpenedEventIDs, through api's queueAskDetails), so an ask without one answers
+// 500 on each of them. The check calls events.OpenedEventIDs, which runs the statement those
+// batches queue and reads the event types events.AskOpenedEventIDSQL reads, rather than restating
+// a query, so a change to which types establish an ask's identity is followed here.
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1120,7 +1201,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since)
+		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}
@@ -1475,7 +1556,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 			len(wrong), len(comments), wrong[:min(5, len(wrong))])
 	}
 	for author := range authors {
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, author[0], author[1])
+		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, author[0], author[1])
 		if err != nil {
 			t.Fatalf("read the node of %s:%s: %v", author[0], author[1], err)
 		}
@@ -1536,14 +1617,15 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate
-// graph_edges, keeps that list, with 20261125163553's tests on the asks and ask_followers arms
-// and 20261120122700's filter of the tuple arm. Each of the seven arms over a kind the store now
-// writes - a comment's and an ask's anchored_to and owned_by, an ask follower's followed_by, a
-// block's reference and a document block's part_of - answers only the rows of its table that name
-// no node, and the seed names the node of every row it writes, so those seven answer nothing here
-// (armGatedPerRow).
-const graphArmCount = 28
+// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
+// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
+// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
+// over the relations out of a finding of a lens: 29 arms. Each of the seven arms over a kind the
+// store now writes - a comment's and an ask's anchored_to and owned_by, an ask follower's
+// followed_by, a block's reference and a document block's part_of - answers only the rows of its
+// table that name no node, and the seed names the node of every row it writes, so those seven
+// answer nothing here (armGatedPerRow).
+const graphArmCount = 29
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -1553,6 +1635,11 @@ var (
 // armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
 // test that keeps it to the rows of its own table that name no node.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+
+// armOfAFinding matches the arm that answers the relations out of a finding of a lens, which it
+// names by the literal from_kind lens_block. The seed writes no lens and so no finding, the work
+// of a person or an agent reasoning about an issue, so that arm holds no row here.
+var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
@@ -1566,7 +1653,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d migration 20261109215947 restates it with; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1576,6 +1663,9 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+				index+1, arm)
+		case armOfAFinding.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)

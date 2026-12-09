@@ -26,6 +26,9 @@ const (
 	StateResolved = "resolved"
 )
 
+// States are the states a settlement may leave on an ask.
+var States = []string{StateOpen, StateAnswered, StateResolved}
+
 // ErrStateMoved is a Settle whose Change names the state it answers from (Change.From) over an
 // ask the row no longer holds in that state: another write decided it first.
 var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")
@@ -105,6 +108,11 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // that backfill, which reads the row this writes. A marked row's node is the one its foreign key
 // names, so it always exists.
 //
+// Every fact it states goes out of the ask's node and changes it (graphstore.Tuple's Changes), so
+// a settle made for a run of the command bar - an answer, a resolution, a decline, an issue's
+// close or reopen - names the ask as changed by that run (store.WithRun); the person node of
+// whoever answered is never marked.
+//
 // Settle runs the write at once, for a transaction that queues no write phase: it locks the ask's
 // row first, refuses a change whose From the row no longer holds (ErrStateMoved) before it writes
 // anything, plans the change as PlanSettle does, and runs its statements (Settled.Queue) as a
@@ -128,11 +136,6 @@ func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.
 		return model.Ask{}, err
 	}
 	return settled.Ask, nil
-}
-
-// RowQueryer is the pgx surface PlanSettle reads through: a pgx.Tx, or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // Settled is one change of an ask's answer state as PlanSettle planned it, decided before anything
@@ -168,7 +171,7 @@ type Settled struct {
 // for a later event (Change.Held), the planned write is put there (assigned, never added to
 // another: each planned node write carries a mark of its own), and the caller hands it to
 // graphstore.QueueCaused after that event.
-func PlanSettle(ctx context.Context, q RowQueryer, askID string, change Change) (Settled, error) {
+func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
 		return Settled{}, err
@@ -206,6 +209,9 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 		var err error
 		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
 			return Settled{}, err
+		}
+		for index := range tuples {
+			tuples[index].Changes = true
 		}
 		settled.Held = graphstore.PlanUncaused(nodes, tuples)
 	}
@@ -322,7 +328,7 @@ type heldAnswer struct {
 // state would lock it, where lock says so (Settle, which runs at once) - and what its node holds
 // of the answer: the newest value of each value kind while it asserts, and every current far end
 // of the two relations.
-func readHeldAnswer(ctx context.Context, q RowQueryer, askID string, lock bool) (heldAnswer, error) {
+func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock bool) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
 	var values, relations, storedAnswer, storedResolution []byte
 	locking := ""
@@ -572,12 +578,10 @@ type NodeAnswer struct {
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
-		switch value {
-		case StateOpen, StateAnswered, StateResolved:
-			n.State = value
-		default:
+		if !slices.Contains(States, value) {
 			return fmt.Errorf("%w: answer_state holds %q, which is none of open, answered and resolved", ErrNodeAnswerUnreadable, value)
 		}
+		n.State = value
 	case graphstore.TupleAnswer:
 		n.Answer = &value
 	case graphstore.TupleSelected:
