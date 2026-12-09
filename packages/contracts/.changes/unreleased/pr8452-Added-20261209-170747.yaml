@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    The Dispatch OpenAPI v2 schema and its generated types name the six canonical-work routes and their request and response bodies.
+time: 2026-12-09T17:07:47Z
+custom:
+    Issue: pr8452

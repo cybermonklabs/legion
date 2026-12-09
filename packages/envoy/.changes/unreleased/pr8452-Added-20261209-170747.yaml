@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    Dispatch records canonical work: an original work unit with its bindings, reservations, selections, dispositions, merge inclusions and operation receipts, in migration `20261209063000_canonical_work_graph`.
+    Six routes serve it on `/api/v2` alone: the reads `GET /api/v2/work-capabilities`, `GET /api/v2/issues/{key}/work` and `GET /api/v2/work-operations/{operation}`, and the keyed writes `POST /api/v2/work-selections`, `POST /api/v2/work/{id}/reservations` and `POST /api/v2/work/{id}/transitions`.
+    The writes are refused with 409 `CANONICAL_WORKFLOWS_DISABLED` unless `DISPATCH_CANONICAL_WORKFLOWS_ENABLED=true`, which is off by default; the reads answer either way.
+
+    Roll back the image alone only while no canonical record exists; the migration's header gives the way back.
+time: 2026-12-09T17:07:47Z
+custom:
+    Issue: pr8452
