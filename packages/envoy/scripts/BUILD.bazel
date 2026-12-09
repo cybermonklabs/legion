@@ -719,7 +719,10 @@ exports_files(
             "--out",
             "$${%s}" % out,
         ],
-        data = ["build-dispatch-build.sh", "//.github/scripts:repo-paths.sh"],
+        data = [
+            "build-dispatch-build.sh",
+            "//.github/scripts:repo-paths.sh",
+        ],
         tags = [
             "no-cache",
             "no-sandbox",
@@ -743,7 +746,10 @@ step_test(
         "--out",
         "$${DISPATCH_PREVIOUS_BUILD}",
     ],
-    data = ["build-dispatch-build.sh", "//.github/scripts:repo-paths.sh"],
+    data = [
+        "build-dispatch-build.sh",
+        "//.github/scripts:repo-paths.sh",
+    ],
     tags = [
         "no-cache",
         "no-sandbox",

@@ -1431,8 +1431,8 @@ job_steps_test(
     data = [
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
-        "//:go_work",
         "//.github/scripts:repo-paths.sh",
+        "//:go_work",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:dispatch_cli",
