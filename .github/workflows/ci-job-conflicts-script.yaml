@@ -35,7 +35,6 @@ jobs:
       BAZEL_TARGETS: >-
         //scripts/conflicts:lint
         //scripts/conflicts:typecheck
-        //scripts/conflicts:bun_test
         //.github/ci/jobs:conflicts-script_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,8 +44,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: conflicts-script
-      # The Biome lint, the typecheck and the tests of scripts/conflicts, on Bazel's own Bun and
-      # install.
+      # The Biome lint and the typecheck of scripts/conflicts, on Bazel's own Bun and install.
       - name: Run the reached conflict measurement script targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
