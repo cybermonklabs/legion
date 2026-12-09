@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "created_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "author",
+    "created_at"
+  ],
+  "type": "object"
+}
