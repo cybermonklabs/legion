@@ -1,7 +1,7 @@
 # GitHub provider fixtures
 
 The fake GitHub (`e2e/fake-github.ts`, `e2e/fake-github-oauth.ts`) answers with these bodies and headers, and the event rows (`e2e/github-events.ts`) post these webhook bodies.
-They were collected for LINUX-3130 on 2026-12-08, before any production parser of them was written.
+They were collected on 2026-12-08, before any production parser of them was written.
 The last part of each file name before `.json` says what the file is; each directory's README says it in full:
 
 | Directory | What it holds |

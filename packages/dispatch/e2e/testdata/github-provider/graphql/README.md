@@ -2,7 +2,7 @@
 
 Each file is `{"status", "headers", "body"}`, as in `packages/daemon/internal/githubtest/testdata/captured/`; the body is compacted with `jq -c`.
 Kept headers: `Content-Type` and `X-Ratelimit-Limit`, `-Remaining`, `-Used`, `-Reset`, `-Resource`; `Retry-After` was asked for and GitHub sent none.
-Captured on 2026-12-08 between 17:55:12Z and 17:59:21Z by the provider-fixtures worker of LINUX-3130.
+Captured on 2026-12-08 between 17:55:12Z and 17:59:21Z by the provider-fixtures worker.
 
 ## The query
 
@@ -26,7 +26,7 @@ So the shapes are GitHub's answers to an installation token.
 `private-not-visible-to-token.live.json` was sent instead through the broker's `GITHUB_READ` narrowed to `cybermonklabs/legion`, with the bearer on curl's standard input; the run also repeated the PUBLIC read, whose answer named the same id, visibility, commit and byte size as `public-text-at-branch.live.json` and was not kept:
 
 ```sh
-agent-secrets GITHUB_READ --target cybermonklabs/legion --wait 0s --reason 'LINUX-3130: two GraphQL reads for test fixtures: repository id/visibility and CONTRIBUTING.md blob of cybermonklabs/legion at main, and the not-visible answer for private sjawhar/legion-smoke outside this narrowed token' -- sh -c 'k=$GITHUB_READ; unset GITHUB_READ; case "$k" in "{"*) t=$(printf %s "$k" | jq -er ".installations[\"cybermonklabs\"].token" 2>/dev/null) || { echo "no token for cybermonklabs" >&2; exit 1; };; *) t=$k;; esac; unset k; BEARER=$t; export BEARER; unset t; ./gql.sh broker-public gqlb-public-text cybermonklabs legion main CONTRIBUTING.md; ./gql.sh broker-private gqlb-private-not-visible sjawhar legion-smoke HEAD README.md'
+agent-secrets GITHUB_READ --target cybermonklabs/legion --wait 0s --reason '<issue key>: two GraphQL reads for test fixtures: repository id/visibility and CONTRIBUTING.md blob of cybermonklabs/legion at main, and the not-visible answer for private sjawhar/legion-smoke outside this narrowed token' -- sh -c 'k=$GITHUB_READ; unset GITHUB_READ; case "$k" in "{"*) t=$(printf %s "$k" | jq -er ".installations[\"cybermonklabs\"].token" 2>/dev/null) || { echo "no token for cybermonklabs" >&2; exit 1; };; *) t=$k;; esac; unset k; BEARER=$t; export BEARER; unset t; ./gql.sh broker-public gqlb-public-text cybermonklabs legion main CONTRIBUTING.md; ./gql.sh broker-private gqlb-private-not-visible sjawhar legion-smoke HEAD README.md'
 ```
 
 ## The files
