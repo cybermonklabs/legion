@@ -1,7 +1,8 @@
 // The base a check compares the tree with: origin/main, as `git rev-parse --verify` reads it, its
 // register files read for the fields the base's rules compare alone, and any other file of it read
-// with `git show`. An origin/main git cannot read is a problem that names the ref, never an empty
-// base: a check that compared with nothing would pass every deletion.
+// with `git show`, or many at once with `git cat-file --batch`. An origin/main git cannot read is
+// a problem that names the ref, never an empty base: a check that compared with nothing would pass
+// every deletion.
 import {
   type BaseEntry,
   parseBaseRegisterFile,
@@ -46,6 +47,59 @@ export function baseText(base: Base, path: string): string | undefined {
     throw new Error(`git show ${ref}:${path} exited ${shown.exitCode}: ${shown.stderr}`);
   }
   return shown.stdout;
+}
+
+/** The text of each of `paths` the base holds as a file, by its path, read in one `git cat-file
+ * --batch`. A path the base does not hold, or holds as no file (a submodule), has no entry. A
+ * path git's line-by-line input cannot name, holding a line feed or ending in a carriage return,
+ * is read alone by baseText. A failed or garbled read throws, naming the ref. */
+export function baseTexts(base: Base, paths: readonly string[]): Map<string, string> {
+  const ref = base.ref ?? BASE_REF;
+  const texts = new Map<string, string>();
+  const batched: string[] = [];
+  for (const path of new Set(paths)) {
+    if (!path.includes("\n") && !path.endsWith("\r")) batched.push(path);
+    else {
+      const text = baseText(base, path);
+      if (text !== undefined) texts.set(path, text);
+    }
+  }
+  if (batched.length === 0) return texts;
+  const read = Bun.spawnSync({
+    cmd: ["git", "cat-file", "--batch", "--buffer"],
+    cwd: base.root,
+    stdin: Buffer.from(batched.map((path) => `${base.commit}:${path}\n`).join("")),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (read.exitCode !== 0) {
+    throw new Error(
+      `git cat-file --batch ${ref} exited ${read.exitCode}: ${read.stderr.toString()}`
+    );
+  }
+  // Each answer is `<oid> <type> <size>\n`, then <size> bytes and a line feed, or the name it was
+  // given and ` missing\n`. The size counts bytes, so the output is cut as bytes, never as text.
+  const out = read.stdout;
+  let at = 0;
+  for (const path of batched) {
+    const end = out.indexOf(0x0a, at);
+    const header = out.toString("utf8", at, end < 0 ? out.length : end);
+    if (end >= 0 && header.endsWith(" missing")) {
+      at = end + 1;
+      continue;
+    }
+    const parsed = end < 0 ? null : /^[0-9a-f]+ ([a-z]+) (\d+)$/.exec(header);
+    const start = end + 1;
+    const size = Number(parsed?.[2]);
+    if (parsed === null || out[start + size] !== 0x0a) {
+      throw new Error(
+        `git cat-file --batch ${ref}:${path} answered ${JSON.stringify(header)}, which is no object header`
+      );
+    }
+    if (parsed[1] === "blob") texts.set(path, out.toString("utf8", start, start + size));
+    at = start + size + 1;
+  }
+  return texts;
 }
 
 /** Each register file the base holds in the register `dirs`, read for what the base's rules

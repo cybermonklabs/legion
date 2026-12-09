@@ -25,6 +25,7 @@ function scan(files: Record<string, string>, request: Partial<ScanRequest> = {},
   return scanTypeScript(root, Object.keys(files).sort(), {
     names: request.names ?? [],
     requirements: request.requirements ?? [],
+    targets: request.targets,
   });
 }
 
@@ -1448,6 +1449,89 @@ describe("runtime builders and schema literals", () => {
     expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
       expect.objectContaining({ path: "caller.ts", members: ["op", "wa"] }),
     ]);
+  });
+
+  // A target reads a zod object, a builder and literals from files the scan does not report,
+  // and imports one whose own literals and names match the request but are no target's.
+  test("reports for its targets what a scan without targets reports for them", () => {
+    const files = {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "Bundler",
+          types: [],
+        },
+      }),
+      "base.ts":
+        header +
+        lines(
+          "export const Base = z.object({ id: z.string(), name: z.string() });",
+          "declare const loose: z.ZodRawShape;",
+          "export const Dynamic = z.object(loose);"
+        ),
+      "builder.ts":
+        header +
+        "export function build(shape: z.ZodRawShape) { return z.object({ op: z.string(), ...shape }); }",
+      "fields.ts":
+        header +
+        lines(
+          "const text = () => z.string();",
+          "export const fields = { wa: text(), wb: text().optional() };",
+          "export const known = { wc: z.string() };"
+        ),
+      "unrelated.ts":
+        header +
+        lines(
+          "const text = () => z.string();",
+          "export const Alias = { host: text(), port: text() };",
+          "export const Extended = z.object({ q: z.string() });",
+          "export const config = { host: z.string(), port: z.number() };"
+        ),
+      "caller.ts":
+        header +
+        lines(
+          'import { Base, Dynamic } from "./base";',
+          'import { build } from "./builder";',
+          'import { fields, known } from "./fields";',
+          'import { config } from "./unrelated";',
+          "export const Alias = Base;",
+          "export const Extended = Base.extend({ extra: z.string() });",
+          "export const Wider = Dynamic.extend({ extra: z.string() });",
+          "export const Built = build(fields);",
+          "export const Known = build(known);",
+          "export const settings = { ...config, extra: z.string() };"
+        ),
+    };
+    const request = { names: ["Alias", "Base", "Built", "Extended"], requirements: [[]] };
+    const full = scan(files, request, true);
+    expect(full.failures).toEqual([]);
+    const caller = full.declarations.filter((one) => one.path === "caller.ts");
+    expect(shapes(caller, "caller.ts")).toEqual({
+      Alias: [],
+      Extended: ["id", "name", "extra"],
+      Wider: expect.any(String),
+      Built: [],
+    });
+    expect(
+      caller
+        .filter((one) => ["ts-schema-literal", "ts-builder-call"].includes(one.category))
+        .map(({ symbol, members, optionalMembers }) => ({ symbol, members, optionalMembers }))
+    ).toEqual([
+      { symbol: "Built/call", members: ["op", "wa", "wb"], optionalMembers: ["wb"] },
+      { symbol: "Known/call", members: ["op", "wc"], optionalMembers: [] },
+      { symbol: "settings/literal", members: ["host", "port", "extra"], optionalMembers: [] },
+    ]);
+    expect(
+      full.declarations.filter((one) => one.path === "unrelated.ts").map((one) => one.symbol)
+    ).toEqual(expect.arrayContaining(["Alias", "Alias/literal", "Extended", "config/literal"]));
+    for (const targets of [["caller.ts"], ["fields.ts", "unrelated.ts"]]) {
+      expect(scan(files, { ...request, targets }, true)).toEqual({
+        files: full.files,
+        declarations: full.declarations.filter((one) => targets.includes(one.path)),
+        failures: [],
+      });
+    }
   });
 
   test("counts a direct z.object shape once and keeps literal locators stable across line moves", () => {

@@ -106,6 +106,11 @@ export interface ScanFailure {
 export interface ScanRequest {
   names: readonly string[];
   requirements: readonly (readonly string[])[];
+  /** The files whose declarations the scan reports; every file where undefined. Only a target's
+   * schema literals and builder calls get a type-checker visit of their own; every file is still
+   * parsed, and its zod objects and builders still read, for the modules, builders and literals a
+   * target imports, so a target's declarations are those a scan without targets reports for it. */
+  targets?: readonly string[] | undefined;
 }
 
 export interface ScanResult {
@@ -2775,7 +2780,9 @@ function literalRuntimeInput(
 }
 
 /** Adds literal occurrences and combined caller occurrences, and marks proven runtime builders.
- * All results retain their own source sites; no projection invents a second source declaration. */
+ * All results retain their own source sites; no projection invents a second source declaration.
+ * Where `targets` is given, only a target's literals and calls are visited and added; every
+ * file's zod objects, builders and literal sites are still read for what a target imports. */
 function readRuntimeCandidates(
   root: string,
   typed: TypeReader,
@@ -2785,8 +2792,10 @@ function readRuntimeCandidates(
   fallback: Evaluator,
   objects: Map<Pending, Value>,
   pending: Pending[],
-  satisfies: (keys: string[]) => boolean
+  satisfies: (keys: string[]) => boolean,
+  targets?: ReadonlySet<string>
 ): void {
+  const reported = (file: string) => targets === undefined || targets.has(file);
   const templates = new Map<
     string,
     {
@@ -2836,6 +2845,8 @@ function readRuntimeCandidates(
         reportable.add(`${file}\0${site.candidate.decl.symbol}`);
     }
   }
+  // A literal of a file no target names is no occurrence and gets no visit of its own, but stays
+  // among the sites and known literals: a target's call may pass it from its import.
   const skipped = new Set<LiteralSite>();
   for (const [file, found] of sites) {
     for (const site of found) {
@@ -2849,15 +2860,17 @@ function readRuntimeCandidates(
           !reportable.has(`${file}\0${site.candidate.decl.symbol}`)
         )
           skipped.add(site);
-        else questions.add(file);
+        else if (reported(file)) questions.add(file);
       } else {
         site.candidate.decl.members = site.members.keys;
         site.candidate.decl.optionalMembers = site.members.optional;
         literals.set(key, site.candidate);
-        pending.push(site.candidate);
+        if (reported(file)) pending.push(site.candidate);
       }
     }
   }
+  // Every file's calls are evaluated, in file order, so the evaluator settles a binding that
+  // refers to itself as a scan without targets does; only a target's calls are asked about.
   const calls = new Map<string, CallSite[]>();
   for (const [file, found] of callSites) {
     const relevant = found.filter((call) =>
@@ -2871,7 +2884,7 @@ function readRuntimeCandidates(
         );
       })
     );
-    if (relevant.length > 0) calls.set(file, relevant);
+    if (relevant.length > 0 && reported(file)) calls.set(file, relevant);
   }
   // Stage 1: resolve unknown constructions and discover every template before asking about
   // callers. fallback.ir reads the file while its inspection program is active.
@@ -3042,7 +3055,8 @@ function readRuntimeCandidates(
  * that declares every member of one of its requirements, and each zod object whose members the
  * scan cannot read, with why. Each is one physical declaration, in file and source order. A file
  * the parser refuses is a failure, never an empty file. `files` may name other files: the
- * package.json files among them tell the workspace packages' modules apart.
+ * package.json files among them tell the workspace packages' modules apart. Where the request
+ * names targets, only their declarations are returned, and every file's failures.
  */
 export function scanTypeScript(
   root: string,
@@ -3050,6 +3064,7 @@ export function scanTypeScript(
   request: ScanRequest
 ): ScanResult {
   const typescript = files.filter((file) => TYPESCRIPT_FILE.test(file));
+  const targets = request.targets === undefined ? undefined : new Set(request.targets);
   const names = new Set(request.names);
   const scans = new Map<string, FileScan>();
   const pending: Pending[] = [];
@@ -3129,7 +3144,8 @@ export function scanTypeScript(
       typed,
       objects,
       pending,
-      satisfies
+      satisfies,
+      targets
     );
   }
   // An anonymous call that builds no zod object is no declaration, so only the confirmed ones
@@ -3137,6 +3153,7 @@ export function scanTypeScript(
   const anonymous: Pending[] = [];
   const emitted: Pending[] = [];
   for (const item of pending) {
+    if (targets !== undefined && !targets.has(item.decl.path)) continue;
     let structural = false;
     let object = false;
     const value = objects.get(item);
