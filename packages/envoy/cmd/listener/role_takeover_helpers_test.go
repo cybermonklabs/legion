@@ -571,9 +571,9 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 		if silent.Load() {
 			return
 		}
-		replies := []string{relayReplyReceived, relayReplyDone}
+		replies := []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			replies = []string{relayReplyDone}
+			replies = []string{bus.RelayReplyDone}
 		} else {
 			heard.add(heardFrame{eventID: eventIDOf(msg.Data), text: string(msg.Data), issuedAt: issuedAtOf(msg.Data)})
 		}

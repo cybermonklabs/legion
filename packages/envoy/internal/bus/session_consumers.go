@@ -217,6 +217,9 @@ type SessionConsumers struct {
 	// (SetFlushObserver, SetDrainObserver).
 	flushEnded func(SessionPullFlushEnd)
 	drainBegun func()
+	// pullObserver, when not nil, is told of each pull request every pull started after it was
+	// set sends (SetPullObserver); nil outside the listener's observation build.
+	pullObserver PullObserver
 	// narrowed, when not nil, hears each change of a consumer's filter that drops a subject the
 	// new filter does not contain while the stream holds messages on it from the consumer's
 	// position on (SetNarrowed), with the count of them read on each such subject just before the
@@ -368,6 +371,16 @@ func (s *SessionConsumers) SetDrainObserver(observe func()) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.drainBegun = observe
+}
+
+// SetPullObserver has every pull started after it tell observer of each pull request it sends
+// (PullObserver), with the origin its Pull's context carried (WithPullOrigin); nil removes it. The
+// listener's observation build sets one, and a test of the requests does; nothing else does, and a
+// pull with no observer reads no origin and builds no request for one.
+func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.pullObserver = observer
 }
 
 // SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its

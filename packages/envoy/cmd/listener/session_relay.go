@@ -57,19 +57,6 @@ const (
 	relayGapRepositoryWithheld = "repository_withheld"
 )
 
-// The replies a session sends on a frame's reply subject, each exactly one ASCII word.
-const (
-	// relayReplyReceived: the frame decoded, before any host work. The receipt.
-	relayReplyReceived = "received"
-	// relayReplyProgress: the frame is held unwritten; its ack wait starts again.
-	relayReplyProgress = "progress"
-	// relayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
-	relayReplyDone = "done"
-	// relayReplyNak: the session cannot take the frame; the server delivers it again after the
-	// delay the message's own delivery count earns (relayNakDelayFor).
-	relayReplyNak = "nak"
-)
-
 const (
 	// relayReceiptWait is how long the oldest frame a session has not answered may wait before the
 	// relay takes the session for unreachable and pauses: it sends nothing more until it probes the
@@ -910,6 +897,9 @@ func (m *sessionRelays) loop() {
 			continue
 		case <-m.wake:
 		}
+		// The observation build's listener-before-ownership-drain holds here, with no mutex held,
+		// so setOwned's callers run while it holds; every other build passes at once.
+		observeBeforeOwnershipDrain(m.ctx)
 		m.eventsMu.Lock()
 		events, ownershipChanged := m.events, m.ownershipChanged
 		m.ownershipChanged = false
@@ -923,6 +913,7 @@ func (m *sessionRelays) loop() {
 		if ownershipChanged {
 			if !m.owned.Load() {
 				m.stopAll(relayCancelBindingLost)
+				observeLoopPass(false)
 				continue
 			}
 			entries, err := m.sessions.List()
@@ -938,11 +929,13 @@ func (m *sessionRelays) loop() {
 			}
 			m.listedAt = m.delivery.mark()
 			m.listed = m.listConsumers()
+			observeGainStart(len(events))
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
 		m.listed = nil
+		observeLoopPass(m.owned.Load())
 	}
 }
 
@@ -1004,6 +997,7 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 		run.cancel(reason)
 		delete(m.relays, sessionID)
 	}
+	observeStopAll(reason)
 }
 
 // wanted reports whether this listener relays sessionID: it holds its machine's durable binding,
@@ -1057,6 +1051,9 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 // started by the burst of gaining the durable binding takes the session's listed consumer.
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
+	// The observation build draws the run's id here, which its barriers and pull requests name;
+	// every other build keeps ctx as it is.
+	ctx = observedRunContext(ctx, sessionID)
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
 	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
@@ -1189,8 +1186,17 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt).
+//
+// The observation build holds the restart at relay-before-restart, before the start call and
+// before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
+// start and its filter's settling are done and the lock is released, before the pull; each waits
+// on the run's context, and a run cancelled while one held it returns relayEnded. Every other
+// build passes both at once.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
+	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
+		return bus.SessionConsumerStart{}, nil, relayEnded
+	}
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
@@ -1207,6 +1213,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
 		unlock()
 		if err == nil && kept {
+			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
+				return bus.SessionConsumerStart{}, nil, relayEnded
+			}
 			run.restartedAt.Store(run.listedAt)
 			var pull *bus.SessionPull
 			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID); err == nil {
@@ -1270,6 +1279,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	unlock()
 	if err == nil {
+		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
+			return bus.SessionConsumerStart{}, nil, relayEnded
+		}
 		run.restartedAt.Store(at)
 		var pull *bus.SessionPull
 		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID); err == nil {
@@ -2079,7 +2091,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	switch reply {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 	default:
 		return
 	}
@@ -2107,7 +2119,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	frame.answered = true
-	if reply == relayReplyDone || reply == relayReplyNak {
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
 		delete(m.frames, token)
 		delete(frame.run.outstanding, token)
 	}
@@ -2115,11 +2127,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	m.framesMu.Unlock()
 	var err error
 	switch reply {
-	case relayReplyProgress:
+	case bus.RelayReplyProgress:
 		err = frame.acker.InProgress()
-	case relayReplyDone:
+	case bus.RelayReplyDone:
 		err = frame.acker.Ack()
-	case relayReplyNak:
+	case bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {
 			// onReply is the one callback for every session's receipts on this connection's core

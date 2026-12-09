@@ -163,6 +163,88 @@ type SessionPull struct {
 
 	// drain, when not nil, wraps the real sub.Drain so a test can hold its initiation.
 	drain func() error
+
+	// observer is the SessionConsumers' pull observer when the pull started (SetPullObserver), nil
+	// outside the listener's observation build; origin is the origin Pull's context carried
+	// (WithPullOrigin), read only for an observer. requests counts the requests the pull has
+	// published or tried to: a request its call's context ended before is not one. Only the
+	// goroutine that calls Pull, then Next's, reads or writes requests.
+	observer PullObserver
+	origin   PullOrigin
+	requests uint64
+}
+
+// PullOrigin names the relay run whose pull sends a session consumer's pull requests, as its
+// observer is told of each (PullRequest): the session, the relay and its run, and the binding the
+// run's relay started under, "" where the caller knows none. The caller puts it on the context it
+// calls SessionConsumers.Pull with (WithPullOrigin), and the pull reads it there once.
+type PullOrigin struct {
+	SessionID string
+	RelayID   string
+	RunID     string
+	BindID    string
+}
+
+// pullOriginKey is the context key WithPullOrigin stores a PullOrigin under.
+type pullOriginKey struct{}
+
+// WithPullOrigin is ctx carrying origin, which SessionConsumers.Pull reads from its context, once,
+// for every request the pull sends; a context derived from the one returned, a call's timeout
+// among them, carries it too. Only a pull with an observer reads it (SetPullObserver).
+func WithPullOrigin(ctx context.Context, origin PullOrigin) context.Context {
+	return context.WithValue(ctx, pullOriginKey{}, origin)
+}
+
+// PullOriginOf is the origin ctx carries (WithPullOrigin), and whether it carries one.
+func PullOriginOf(ctx context.Context) (PullOrigin, bool) {
+	origin, ok := ctx.Value(pullOriginKey{}).(PullOrigin)
+	return origin, ok
+}
+
+// PullRequestKind says which of a pull's requests one is: the first, which Pull sends, or a
+// renewal, which Next sends once the request before it was delivered in full or ended.
+type PullRequestKind uint8
+
+const (
+	PullRequestFirst PullRequestKind = iota + 1
+	PullRequestRenewal
+)
+
+// String is the kind's name: "first" or "renewal".
+func (k PullRequestKind) String() string {
+	switch k {
+	case PullRequestFirst:
+		return "first"
+	case PullRequestRenewal:
+		return "renewal"
+	}
+	return "unknown"
+}
+
+// PullRequest is one pull request ($JS.API.CONSUMER.MSG.NEXT) a pull sends, as its observer is
+// told of it: the origin its Pull's context carried, the consumer it asks, the inbox the server
+// answers it on, and its ordinal among the pull's requests, counting from 1 for the first, with
+// its kind. A request the pull did not publish because its call's context ended first takes no
+// ordinal, so the request sent after it takes the same one.
+type PullRequest struct {
+	Origin   PullOrigin
+	Consumer string
+	Inbox    string
+	Ordinal  uint64
+	Kind     PullRequestKind
+}
+
+// PullObserver hears each pull request a pull sends (SessionConsumers.SetPullObserver).
+type PullObserver interface {
+	// BeforeRequest is called before the pull publishes request, on the goroutine of the call
+	// that sends it, under that call's context: Pull's for the first request, Next's for each
+	// renewal. It may wait, until ctx ends at the latest, and the pull holds none of its locks
+	// meanwhile. The pull reads ctx once it returns, and sends nothing on a context that ended.
+	BeforeRequest(ctx context.Context, request PullRequest)
+	// RequestSent is told of each publish of a request the pull made, and its result: nil once
+	// nats.go took it, else the error the call that sent it answers. It is not told of a request
+	// whose call's context ended before its publish.
+	RequestSent(request PullRequest, err error)
 }
 
 // SessionPullFlushEnd is how a flush Detach sends after its drain's UNSUB ended, as a flush
@@ -200,7 +282,10 @@ func (e SessionPullFlushEnd) String() string {
 // Next returns ErrSessionConsumerNotFound when the stream holds no such consumer. Pulled messages
 // wait in the pull for Next. Release ends it and hands every one of them back to the server at
 // once; Stop ends it and leaves them, so the server delivers each message it delivered and was
-// not acked for again only once its ack wait has passed, or at a restart (RestartAtFloor).
+// not acked for again only once its ack wait has passed, or at a restart (RestartAtFloor). A ctx
+// that ends before the first request is published sends none, and Pull answers ctx's error.
+// With a pull observer set (SetPullObserver), the origin ctx carries (WithPullOrigin) is read here,
+// once, for every request the pull sends.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*SessionPull, error) {
 	name, err := sessionConsumerNameOf(sessionID)
 	if err != nil {
@@ -229,17 +314,21 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*Session
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded, drainBegun := s.flushEnded, s.drainBegun
+	flushEnded, drainBegun, observer := s.flushEnded, s.drainBegun, s.pullObserver
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
+		observer: observer,
+	}
+	if observer != nil {
+		p.origin, _ = PullOriginOf(ctx)
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
-	if err := p.pull(); err != nil {
+	if err := p.pull(ctx); err != nil {
 		p.Stop()
 		return nil, err
 	}
@@ -325,15 +414,36 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 	return msg.Header.Get("Status"), msg.Header.Get("Description")
 }
 
-// pull sends a pull request for sessionPullBatch messages. It waits for no connection: a request
-// nats.go refuses while it reconnects the connection fails at once as ErrReconnecting
+// pull sends a pull request for sessionPullBatch messages, under ctx, the context of the call that
+// sends it: Pull's for the first, Next's for each renewal. An observer is told of the request
+// first (PullObserver.BeforeRequest), and may wait there; then a ctx that has ended sends nothing,
+// and pull answers its error, so a call whose context ended, such as a relay run's that was
+// cancelled, never asks the consumer for messages it would not take. It waits for no connection: a
+// request nats.go refuses while it reconnects the connection fails at once as ErrReconnecting
 // (Reconnecting), and its caller restarts the pull.
-func (p *SessionPull) pull() error {
+func (p *SessionPull) pull(ctx context.Context) error {
+	var request PullRequest
+	if p.observer != nil {
+		kind := PullRequestRenewal
+		if p.requests == 0 {
+			kind = PullRequestFirst
+		}
+		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: p.inbox, Ordinal: p.requests + 1, Kind: kind}
+		p.observer.BeforeRequest(ctx, request)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.mu.Unlock()
-	if err := p.watch.conn.PublishRequest(p.next, p.inbox, p.request); err != nil {
-		return Reconnecting(err)
+	err := Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, p.request))
+	if p.observer != nil {
+		p.observer.RequestSent(request, err)
+	}
+	if err != nil {
+		return err
 	}
 	p.remaining = sessionPullBatch
 	return nil
@@ -342,11 +452,12 @@ func (p *SessionPull) pull() error {
 // Next returns the next message the pull holds, waiting for one until ctx ends. It returns
 // ErrSessionConsumerNotFound once the stream holds no such consumer, ErrSessionPullReconnected
 // once the connection the pull request was sent on reconnected, and ErrSessionPullStalled once
-// the server has sent nothing for twice sessionPullHeartbeat.
+// the server has sent nothing for twice sessionPullHeartbeat. A renewal it would send once ctx has
+// ended is not sent (pull).
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
-			if err := p.pull(); err != nil {
+			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
 		}

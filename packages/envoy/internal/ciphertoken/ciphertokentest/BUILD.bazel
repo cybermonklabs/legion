@@ -1,17 +1,29 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "ciphertokentest",
-    srcs = ["brokertokentest.go"],
+    srcs = [
+        "brokertokentest.go",
+        "tradebroker.go",
+    ],
     # NarrowedAnswers reads the golden file beside this package, for every test that imports it.
     data = ["//packages/envoy/internal/ciphertoken:all_files"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/testcheckout",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
+)
+
+go_test(
+    name = "ciphertokentest_test",
+    srcs = ["brokertokentest_test.go"],
+    deps = [":ciphertokentest"],
 )

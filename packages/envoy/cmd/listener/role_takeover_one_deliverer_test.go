@@ -819,7 +819,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(standIn.Close)
 	if _, err := standIn.Subscribe(bus.DeliverSubject(relayBenchSession), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			_ = msg.Respond([]byte(relayReplyDone))
+			_ = msg.Respond([]byte(bus.RelayReplyDone))
 			return
 		}
 		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
@@ -828,8 +828,8 @@ func newRelayBench(b *testing.B) *relayBench {
 			return
 		}
 		bench.frames <- seq
-		_ = standIn.Publish(msg.Reply, []byte(relayReplyReceived))
-		_ = standIn.Publish(msg.Reply, []byte(relayReplyDone))
+		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyReceived))
+		_ = standIn.Publish(msg.Reply, []byte(bus.RelayReplyDone))
 	}); err != nil {
 		b.Fatalf("subscribe the stand-in to its relay subject: %v", err)
 	}
