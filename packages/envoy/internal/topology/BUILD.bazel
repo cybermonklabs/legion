@@ -1,0 +1,119 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "topology",
+    srcs = [
+        "apply.go",
+        "check.go",
+        "topology.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/topology",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/legiontasks",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "topology_test",
+    srcs = [
+        "isolation_test.go",
+        "topology_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    # Its isolation tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":topology",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/legiontasks",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/cipher/config",
+            "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/natsgrant",
+            "//packages/envoy/testcheckout",
+            "@com_github_stretchr_testify//require",
+        ],
+        "//conditions:default": [],
+    }),
+)

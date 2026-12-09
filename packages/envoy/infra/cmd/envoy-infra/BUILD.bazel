@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/infra/topology",
     ],
 )
 
