@@ -289,6 +289,8 @@ var checkKinds = map[string]checkClass{
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
 	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
+	"refs_one_source_owed.refs_one_source_owed_kind_check":                            sourceQueueKinds,
+	"refs_one_source_seed.refs_one_source_seed_singleton_check":                       singleton,
 	"refs_store_forms_owed.refs_store_forms_owed_kind_check":                          sourceQueueKinds,
 	"related_checks.related_checks_check":                                             rowInvariant,
 	"related_checks.related_checks_check1":                                            rowInvariant,
