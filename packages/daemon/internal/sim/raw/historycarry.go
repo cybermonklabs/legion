@@ -18,6 +18,9 @@ const RawHistoryScopeFile = "carried/history-scope.json"
 // HistoryCoverageLimit distinguishes retained evidence from complete historical coverage.
 const HistoryCoverageLimit = "Each kind's coverage starts where the retained files start; a first kept line is not the first historical occurrence."
 
+// HistoryKinds are the kinds HistoryFact selects. A scope record covers each of them for each issue.
+var HistoryKinds = [...]string{"admission", "adoption", "phase", "gate", "leave"}
+
 // HistoryCoverage is the count and extent of retained lines of one kind naming one issue.
 // Zero lines have zero First and Last instants. A shared pass counts once for each subject.
 type HistoryCoverage struct {
@@ -38,11 +41,12 @@ type HistoryScopeRecord struct {
 	CoverageLimit string                                `json:"coverageLimit"`
 }
 
-// HistoryFact selects only admission messages, the literal phase-change and leave messages,
-// and GateFact's registrations, openings and closings. Subjects are the issue field and, for
-// a slot-moving pass, its given, taken and passed issues: trees and blockers are not subjects.
-// parsed is ParseLogLine's reading, nil for an admission message the trace does not understand.
-// Such an admission is still evidence; its payload and generation fields must not be lost.
+// HistoryFact selects only admission messages, the two adoption messages, the literal
+// phase-change and leave messages, and GateFact's registrations, openings and closings. Subjects
+// are the issue field and, for a slot-moving pass, its given, taken and passed issues: trees, an
+// adoption's former tree and blockers are not subjects. parsed is ParseLogLine's reading, nil for
+// a line ParseLogLine does not read; such an admission or adoption line is still evidence,
+// selected by its msg, and its payload and generation fields must not be lost.
 func HistoryFact(content []byte, parsed LogLine) (kind string, head LineHead, issues []string, err error) {
 	if parsed != nil {
 		head = parsed.Head()
@@ -59,6 +63,13 @@ func HistoryFact(content []byte, parsed LogLine) (kind string, head LineHead, is
 	switch {
 	case strings.HasPrefix(head.Msg, "admission"):
 		kind = "admission"
+	// Adopt and AdoptMember write these at packages/daemon/internal/workflow/adopt.go:231 and :341
+	// of 958173da, bafd3618 and 2d3d7333. generation is the issue's new generation in the tree it
+	// joined. It records a generation change only: no first workflow-run start, no continuity
+	// across missing history, and not the generations of a queued root's members, which it omits.
+	case head.Msg == "workflow: a queued root joined a live tree" ||
+		head.Msg == "workflow: a closed tree's member joined a live tree":
+		kind = "adoption"
 	case head.Msg == "workflow: phase changed":
 		kind = "phase"
 	case head.Msg == "workflow: issue left the workflow":
@@ -95,8 +106,9 @@ func HistoryFact(content []byte, parsed LogLine) (kind string, head LineHead, is
 	return kind, head, issues, nil
 }
 
-// ParseCarriedHistoryLine validates the source digest and refuses any other line kind or a
-// line with no subject. Unknown admission messages retain their head without joining the trace.
+// ParseCarriedHistoryLine validates the source digest and refuses any other line kind or a line
+// with no subject. Admission and adoption lines ParseLogLine does not read retain their head
+// without joining the trace.
 func ParseCarriedHistoryLine(content []byte) (SourcedLine, LogLine, error) {
 	var held SourcedLine
 	if err := decodeStrict(content, &held); err != nil {
@@ -111,7 +123,7 @@ func ParseCarriedHistoryLine(content []byte) (SourcedLine, LogLine, error) {
 		return held, nil, err
 	}
 	if kind == "" || len(issues) == 0 {
-		return held, nil, fmt.Errorf("carried input is no admission, phase, gate or leave observation with a subject")
+		return held, nil, fmt.Errorf("carried input is no admission, adoption, phase, gate or leave observation with a subject")
 	}
 	if parsed == nil {
 		parsed = head
@@ -138,10 +150,10 @@ func ParseHistoryScopeRecord(content []byte) (HistoryScopeRecord, error) {
 		}
 		seen[issue] = true
 	}
-	if len(record.Coverage) != 4 {
-		return record, fmt.Errorf("history scope must cover admission, phase, gate and leave observations")
+	if len(record.Coverage) != len(HistoryKinds) {
+		return record, fmt.Errorf("history scope must cover admission, adoption, phase, gate and leave observations")
 	}
-	for _, kind := range []string{"admission", "phase", "gate", "leave"} {
+	for _, kind := range HistoryKinds {
 		coverage := record.Coverage[kind]
 		if len(coverage) != len(seen) {
 			return record, fmt.Errorf("history scope lacks %s coverage for each issue", kind)

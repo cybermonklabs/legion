@@ -331,10 +331,11 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"lines name, which the saved directory alone must prove; a refusal leaves every file as it was and sends no "+
 			"request. The simulator's page gives the manifest's fields")
 	cmd.Flags().StringVar(&flags.historyScope, "history-scope", "",
-		"the JSON scope of bounded pre-reach admission, phase, gate and leave history: retained_root, issues and "+
-			"union.file_list; only listed gathered files and named subjects contribute, with no request for missing "+
-			"files. Requires --history-scope-sha256. Writes carried/history.jsonl and carried/history-scope.json; "+
-			"without this option a resume or refresh keeps any existing history carry unchanged")
+		"the JSON scope of bounded pre-reach admission, adoption, phase, gate and leave history: retained_root, "+
+			"issues and union.file_list; only listed gathered files and named subjects contribute, with no request "+
+			"for missing files. Requires --history-scope-sha256. Writes carried/history.jsonl and "+
+			"carried/history-scope.json; without this option a resume or refresh keeps any existing history carry "+
+			"unchanged")
 	cmd.Flags().StringVar(&flags.historyScopeSHA256, "history-scope-sha256", "",
 		"the required SHA-256 of the complete --history-scope file; a mismatch or incomplete scope is refused "+
 			"before any write or request")

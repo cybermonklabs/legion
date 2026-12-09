@@ -88,12 +88,14 @@ The scope is a JSON object with `retained_root` (an absolute directory path), `i
 The digest must match the complete scope file; a mismatch or missing required field is refused before any write or request.
 Only files already given with `--log` can contribute, and only if their relative paths are listed under the retained root.
 A symlink out of the root contributes nothing.
-From before `From - Before`, the carry keeps admission messages (a `msg` starting with `admission`), `workflow: phase changed`, gate registrations, openings and closings, and `workflow: issue left the workflow`.
+From before `From - Before`, the carry keeps admission messages (a `msg` starting with `admission`), the adoption messages `workflow: a queued root joined a live tree` and `workflow: a closed tree's member joined a live tree`, `workflow: phase changed`, gate registrations, openings and closings, and `workflow: issue left the workflow`.
+An accepted hand-over (`admission hand-over`) and an orphan (`admission orphan`) are admission messages.
+An adoption observation proves a generation change only, not a first workflow-run start, and not continuity across missing history.
 The subject must be one of the scope's issues, either in `issue` or among the `given`, `taken` or `passed` entries of `admission: a pass moved slots`.
-A tree, blocker or claim naming an issue does not make it the subject.
+A tree, an adoption's former tree (`from`), a blocker or a claim naming an issue does not make it the subject.
 `carried/history.jsonl` holds each observation once, in time order, with its exact payload bytes and the digest of its complete gathered source file, using the same `sourceSha256` and `line` fields as the other carries.
 `carried/history-scope.json` records the scope file's digest, its issues, the number of listed files read, and the listed paths not found among those read.
-Its `coverage` maps each kind (`admission`, `phase`, `gate`, `leave`) and issue to `lines`, `first` and `last`; an empty pair has zero lines and zero instants.
+Its `coverage` maps each kind (`admission`, `adoption`, `phase`, `gate`, `leave`) and issue to `lines`, `first` and `last`; an empty pair has zero lines and zero instants.
 A shared admission pass counts once for each scoped subject it names.
 Each kind's coverage starts where the retained files start: a first kept line is not the first historical occurrence.
 Both files belong to `collect.json` and `raw.json`; `build` validates them, but does not use this history in its trace yet.
@@ -367,7 +369,7 @@ What each flag of the window means:
 
 - `--github-rate` paces the requests, and `--github-reserve` (3,000 by default) is the share of GitHub's quota the collection leaves the daemon and everything else.
 
-- `--history-scope <file>` with `--history-scope-sha256 <hex>` retains only the listed files' pre-reach admission, phase, gate and leave observations of the listed issues, as step 1 describes.
+- `--history-scope <file>` with `--history-scope-sha256 <hex>` retains only the listed files' pre-reach admission, adoption, phase, gate and leave observations of the listed issues, as step 1 describes.
   Neither flag may be given alone.
 
 - `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.

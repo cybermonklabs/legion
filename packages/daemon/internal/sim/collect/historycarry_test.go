@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,7 +153,10 @@ func TestTheHistoryCarryRecordsItsScopeAndCoverage(t *testing.T) {
 		!strings.Contains(record.CoverageLimit, "retained files start") {
 		t.Errorf("scope record lacks coverage limits: %q", record.CoverageLimit)
 	}
-	for kind, count := range map[string]int{"admission": 4, "phase": 1, "gate": 3, "leave": 1} {
+	if kinds := slices.Sorted(maps.Keys(record.Coverage)); !slices.Equal(kinds, []string{"admission", "adoption", "gate", "leave", "phase"}) {
+		t.Errorf("scope record covers kinds %q, want each kind the carry keeps", kinds)
+	}
+	for kind, count := range map[string]int{"admission": 6, "adoption": 2, "phase": 1, "gate": 3, "leave": 1} {
 		coverage := record.Coverage[kind]["ACME-1"]
 		if coverage.Lines != count || coverage.First.IsZero() || coverage.Last.Before(coverage.First) {
 			t.Errorf("%s/ACME-1 coverage = %+v, want %d lines with instants", kind, coverage, count)
@@ -194,6 +198,50 @@ func TestTheHistoryCarryRecordsItsScopeAndCoverage(t *testing.T) {
 	}
 }
 
+func TestTheHistoryCarryKeepsTheAdoptionsOfItsIssuesAlone(t *testing.T) {
+	t.Parallel()
+	fixture, _, source := historyFixture(t)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatal(err)
+	}
+	var adoptions []string
+	for _, line := range linesOf(readRaw(t, fixture.cfg.Out, raw.RawCarriedHistoryFile)) {
+		held, _, err := raw.ParseCarriedHistoryLine(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(held.Line, []byte(" joined a live tree")) {
+			if held.SourceSHA256 != source {
+				t.Errorf("adoption source digest = %s, want %s", held.SourceSHA256, source)
+			}
+			adoptions = append(adoptions, string(held.Line))
+		}
+	}
+	if want := []string{historyQueuedRootJoined, historyClosedMemberJoined}; !slices.Equal(adoptions, want) {
+		t.Fatalf("carried adoptions = %q, want exactly the scoped issues' %q", adoptions, want)
+	}
+	var record raw.HistoryScopeRecord
+	decodeRaw(t, readRaw(t, fixture.cfg.Out, raw.RawHistoryScopeFile), &record)
+	adoption := record.Coverage["adoption"]
+	if got := adoption["ACME-1"]; got.Lines != 2 || !got.First.Equal(at(t, "2001-03-05T08:16:00Z")) || !got.Last.Equal(at(t, "2001-03-05T08:18:00Z")) {
+		t.Errorf("adoption/ACME-1 coverage = %+v, want both joins", got)
+	}
+	// ACME-2 is only the tree an unscoped issue joined, and ACME-3 only the tree it came from.
+	for _, issue := range []string{"ACME-2", "ACME-3", "ACME-4"} {
+		if got, exists := adoption[issue]; !exists || got.Lines != 0 || !got.First.IsZero() || !got.Last.IsZero() {
+			t.Errorf("adoption/%s coverage = %+v (exists=%v), want an explicit zero", issue, got, exists)
+		}
+	}
+}
+
+// The two adoption messages, each naming a scoped issue as its issue.
+const (
+	historyQueuedRootJoined = `{"time":"2001-03-05T08:16:00Z","level":"INFO","msg":"workflow: a queued root joined a live tree",` +
+		`"issue":"ACME-1","tree":"ACME-9","generation":3}`
+	historyClosedMemberJoined = `{"time":"2001-03-05T08:18:00Z","level":"INFO","msg":"workflow: a closed tree's member joined a live tree",` +
+		`"issue":"ACME-1","tree":"ACME-9","from":"ACME-8","generation":4}`
+)
+
 const historyReachLine = `{"time":"2001-03-05T09:00:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`
 
 func historyFixture(t *testing.T) (*fixture, []string, string) {
@@ -209,6 +257,12 @@ func historyFixture(t *testing.T) (*fixture, []string, string) {
 		`{"time":"2001-03-05T07:50:00Z","msg":"workflow: design gate closed","issue":"ACME-1","artifact":"spec","version":1,"event":"closed"}`,
 		`{"time":"2001-03-05T08:00:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
 		"{\n  \"time\":\"2001-03-05T08:10:00Z\", \"msg\":\"admission hand-over\", \"issue\":\"ACME-1\", \"tree\":\"ACME-9\"\n}",
+		// An accepted hand-over, of either consumer, and an orphan are admission messages: every
+		// payload field stays, the hand-over's linger generation among them.
+		`{"time":"2001-03-05T08:12:00Z","level":"INFO","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":3,"via":"outbox"}`,
+		`{"time":"2001-03-05T08:14:00Z","level":"INFO","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}`,
+		historyQueuedRootJoined,
+		historyClosedMemberJoined,
 		`{"time":"2001-03-05T08:20:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
 	}
 	// An array retains a multiline payload's exact bytes. Files are compressed so the source
@@ -219,6 +273,9 @@ func historyFixture(t *testing.T) (*fixture, []string, string) {
 		all = append(all, strings.NewReplacer("ACME-1", "ACME-9", "ACME-2", "ACME-9", "ACME-3", "ACME-9").Replace(line))
 	}
 	all = append(all, historyReachLine,
+		// An unscoped issue joining a scoped tree, from a scoped tree, is no scoped subject.
+		`{"time":"2001-03-05T08:17:00Z","level":"INFO","msg":"workflow: a queued root joined a live tree","issue":"ACME-9","tree":"ACME-2","generation":2}`,
+		`{"time":"2001-03-05T08:19:00Z","level":"INFO","msg":"workflow: a closed tree's member joined a live tree","issue":"ACME-9","tree":"ACME-2","from":"ACME-3","generation":2}`,
 		`{"time":"2001-03-05T08:30:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":2}`,
 		`{"time":"2001-03-05T08:31:00Z","msg":"workflow: a parent waits on its open children","issue":"ACME-1","tree":"ACME-1","from":"planning"}`,
 		`{"time":"2001-03-05T08:59:00Z","msg":"not kept","padding":"`+strings.Repeat("x", 1<<16)+`"}`)

@@ -98,9 +98,9 @@ type Config struct {
 
 	// HistoryScope is an optional JSON scope of retained pre-reach history: retained_root,
 	// issues and union.file_list. HistoryScopeSHA256 must match its complete bytes. Only those
-	// issues' admission, phase, gate and leave observations from listed gathered files enter
-	// carried/history.jsonl. It makes no request and changes neither the log reach nor the trace.
-	// Without it, a resume or refresh keeps any history carry and scope the directory holds.
+	// issues' admission, adoption, phase, gate and leave observations from listed gathered files
+	// enter carried/history.jsonl. It makes no request and changes neither the log reach nor the
+	// trace. Without it, a resume or refresh keeps any history carry and scope the directory holds.
 	HistoryScope, HistoryScopeSHA256 string
 
 	// GitDirs is the local clone of each repository, by its owner/name: the collection runs git in

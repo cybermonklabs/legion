@@ -87,7 +87,7 @@ func readHistoryScope(file, want string) (*historyCarry, error) {
 		}
 		history.files[file] = false
 	}
-	for _, kind := range []string{"admission", "phase", "gate", "leave"} {
+	for _, kind := range raw.HistoryKinds {
 		history.record.Coverage[kind] = map[string]raw.HistoryCoverage{}
 		for _, issue := range scope.Issues {
 			history.record.Coverage[kind][issue] = raw.HistoryCoverage{}
