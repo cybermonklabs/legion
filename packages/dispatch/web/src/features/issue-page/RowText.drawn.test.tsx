@@ -1,17 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { displayTree } from "../../__tests__/display-trees";
+import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED } from "../refs/reference-names";
+import {
+  NOTHING_PUBLISHED,
+  PublishedReferenceNames,
+  ReferenceNamesProvider,
+} from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -180,5 +185,63 @@ test("a row's marked reference link is one stop of the f key", async () => {
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();
+  }
+});
+
+// A text whose read sent no reading is drawn from the page's parse, and the server's reading of
+// it can come after, in a later read of the same row. Both are drawn by one component, so the
+// reading redraws the words in the body already drawn: drawn anew, the row would lose every
+// element of its body, each reference's portal among them, on each reading that came in.
+test("a row drawn from the page's parse keeps its body when the server's reading comes", async () => {
+  const markdown = "Read [the plan](https://example.com/plan) and keep **every word**.";
+  const tree = displayTree(markdown);
+  expect(tree, "the engine refused the row's words").toBeDefined();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const draw = (row: ReactNode) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <PublishedReferenceNames published={NOTHING_PUBLISHED}>{row}</PublishedReferenceNames>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(draw(<RowText markdown={markdown} tabStops />));
+  let parses: EngineParses | undefined;
+  try {
+    const body = await waitFor(() => {
+      const drawn = view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(
+        drawn?.querySelector("strong")?.textContent,
+        "the page's parse drew no bold words"
+      ).toBe("every word");
+      return drawn as HTMLElement;
+    });
+    const links = () =>
+      [...body.querySelectorAll("a[href]")].map((link) => [
+        link.textContent,
+        link.getAttribute("href"),
+      ]);
+    expect(body.textContent).toBe("Read the plan and keep every word.");
+    expect(links()).toEqual([["the plan", "https://example.com/plan"]]);
+
+    parses = countEngineParses();
+    await act(async () => {
+      view.rerender(draw(<RowText markdown={markdown} tabStops tree={tree} />));
+    });
+    expect(
+      view.container.querySelector(".dispatch-markdown"),
+      "the server's reading drew the row's body anew"
+    ).toBe(body);
+    expect(parses.count(), "the row parsed the words its reading came with").toBe(0);
+    expect(body.querySelector("strong")?.textContent).toBe("every word");
+    expect(body.textContent).toBe("Read the plan and keep every word.");
+    expect(links()).toEqual([["the plan", "https://example.com/plan"]]);
+  } finally {
+    parses?.restore();
+    view.unmount();
+    client.clear();
   }
 });
