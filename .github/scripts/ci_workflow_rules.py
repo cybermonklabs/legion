@@ -1,76 +1,364 @@
-"""The rules about ci.yaml that stand on their own: what no `if:` of it may say, what every job's
-`if:` must say, what the cache fill workflows (CACHE_WORKFLOWS) must save
-for the entries ci.yaml restores, which packages the daemon fill job's race build must compile
-and what ci-caches.yaml's browser-binaries fill must run, which workspaces
-ci_job_reads.py's WORKSPACES must name,
-that no other workflow of this repository runs on a merge group, and what
+"""The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
+12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
+job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
+restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
+jobs that ci-ok's accounting reads, what ci-caches.yaml's browser-binaries fill must run, what a
+job that runs the results action may run go test with, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold. None of them
-reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
-ci_filter_coverage.main()
-is what runs them, over the documents it already loaded where the rule reads only those - the
-rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
-rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
-and over every other workflow of the directory, which it reads itself, for the key and paths,
-since a release build's restore misses as silently; the push-condition rule over
-ci.yaml and the called files that are ci.yaml's alone (ci_only_documents says why not the
-others, and reads the directory to find them) - the workspace rule over the
-root manifest and the WORKSPACES table main() hands it, the race-fill rules over ci-caches.yaml
-and the RACE_FILLS and RACE_FILL_SCRIPTS entries main() hands them the same way, and the
-binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry names and that
-table, since what this module imports is the engine's names, never the data's, and the
-merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
-ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself. Rule 26,
-the report rule, is ci_report_rule.py's.
+which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
+a change touched.
 
-It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
-and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,
-the repository root, the checks
-main's ruleset requires, the reader of a job's `uses:` and the three
-helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
-reader of the lines of a script that hold a go command, a step's label and the
-readers of what surrounds a step (its directory, its env, the steps before it), the path
-model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
-rule's name of the results action, its list of go test lines and its reading of one job's lines.
-main()
-imports this module rather than the other way round, so the imports of the engine and of the
-report rule here are of modules Python has finished loading by then.
+check() runs them all over the tree at the working directory, the repository root: the rules that
+hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
+its `changes` job, and the others over the workflow directory, which directory_workflows reads
+once for every rule that walks it. Each refusal is an Annotation naming the file it is about;
+check-workflow-files.sh prints each as a workflow command of its own.
+
+The readers below serve these rules: the loader that refuses a repeated key, the calls of a
+workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
+directory a step runs in, what around a step can change what it compiles, and the first line a
+step's script differs from a pinned text in.
 """
 
 import json
+import os
 import re
+import subprocess
 from collections import defaultdict
+from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 
 import yaml
 
+from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs, text_of
 
-from ci_filter_coverage import (
-    CACHE_WORKFLOW,
-    CACHE_WORKFLOWS,
-    EXPRESSION,
-    REPO,
-    WORKFLOW,
-    RepositoryInputError,
-    around_reason,
-    called_workflows,
-    clean_dir,
-    conditions,
-    error,
-    go_lines,
-    job_up_to,
-    load_repository_yaml,
-    pin_difference,
-    read_repository_text,
-    script_lines,
-    squash,
-    step_label,
-    step_workdir,
-    where_if,
-)
-from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
-from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
+                            merge_group_check_name, one_line)
+
+WORKFLOW = ".github/workflows/ci.yaml"
+# The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
+CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
+# The fill workflows rule 14 (check_cache_round_trip) holds to WORKFLOW's restores: CACHE_WORKFLOW,
+# one run at a time, and the changes job's changes-git entry, one run per commit, so that no
+# commit's entry waits for the Go fills or is lost to a newer push that replaced its run
+# (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Not every workflow that fills
+# a cache on a push: docs-pages.yaml saves go-docs from the build job it shares with the docs job.
+CACHE_WORKFLOWS = (CACHE_WORKFLOW, ".github/workflows/ci-caches-changes.yaml")
+REPO = Path.cwd().resolve()
+# The job of WORKFLOW that says which jobs a run selects, which every job but pr-title,
+# private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
+# test's fixture of another rule) is held to none of ROUTER_RULES.
+ROUTER_JOB = "changes"
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+
+
+@dataclass(frozen=True)
+class Annotation:
+    severity: str
+    file: str | None
+    message: str
+
+
+def error(file: str | None, message: str) -> Annotation:
+    return Annotation("error", file, message)
+
+
+class RepositoryInputError(Exception):
+    """A repository file could not be read or parsed, with its path kept for the annotation."""
+
+    def __init__(self, path: str, cause: Exception):
+        super().__init__(str(cause))
+        self.path = path
+        self.cause = cause
+
+    def annotation(self) -> Annotation:
+        return error(self.path, f"cannot read repository input: {self.cause}")
+
+
+def repository_path(path: Path) -> str:
+    """The file property for a repository path, relative where that is possible."""
+    try:
+        return path.relative_to(REPO).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def read_repository_text(path: Path) -> str:
+    """Read a repository file, retaining its path if the read or decoding fails."""
+    try:
+        return path.read_text()
+    except Exception as exc:
+        raise RepositoryInputError(repository_path(path), exc) from exc
+
+
+def load_repository_yaml(path: Path):
+    """Parse a repository YAML file, retaining its path if the parser refuses it. A mapping that
+    holds one key twice is refused (UniqueKeyLoader), as js-yaml and GitHub's workflow parser
+    refuse it, rather than read as its last copy."""
+    try:
+        return yaml.load(read_repository_text(path), Loader=UniqueKeyLoader)
+    except RepositoryInputError:
+        raise
+    except yaml.YAMLError as exc:
+        raise RepositoryInputError(repository_path(path), exc) from exc
+
+
+def normalize_workflow(document) -> dict:
+    """Normalize a parsed YAML workflow document to a mapping whose `jobs` is a mapping of mappings.
+    A file of comments alone, a list, a `jobs:` that is a list or a string, and a job that is no
+    mapping read as nothing: GitHub refuses such a file, check-workflow-files.sh's own rules read
+    it as declaring nothing, and no rule here has a job in it to hold."""
+    if not isinstance(document, dict):
+        return {}
+    jobs = document.get("jobs")
+    if jobs is not None and not (isinstance(jobs, dict) and all(isinstance(j, dict) or j is None for j in jobs.values())):
+        kept = {job_id: job for job_id, job in jobs.items() if isinstance(job, dict)} if isinstance(jobs, dict) else {}
+        document = {**document, "jobs": kept}
+    return document
+
+
+def load_workflow(path: Path) -> dict:
+    """A workflow file as the rules read it: parsed and normalized."""
+    return normalize_workflow(load_repository_yaml(path))
+
+# ---------------------------------------------------------------- the workflow documents
+# The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
+# that carries one keeps its id, its `needs: changes` and its whole if: condition and holds its
+# steps in the called file, which runs them inside the caller's own run. So the rules that read a
+# job's steps or its cache restores read a set of documents - ci.yaml and every file its jobs call -
+# rather than ci.yaml alone, and each names the file it found a job in.
+LOCAL_WORKFLOW = "./.github/workflows/"
+
+
+def workflow_callers(document: dict) -> dict:
+    """Every reusable workflow of this repository a job of `document` calls, as {its
+    repository-relative path: every job that calls it, in the file's order}, the files in the
+    order the jobs name them."""
+    callers: dict = {}
+    for job_id, job in (document.get("jobs") or {}).items():
+        uses = str((job or {}).get("uses", ""))
+        if uses.startswith(LOCAL_WORKFLOW):
+            callers.setdefault(uses.removeprefix("./"), []).append(job_id)
+    return callers
+
+
+def called_workflows(document: dict) -> dict:
+    """Every reusable workflow of this repository a job of `document` calls, as {its
+    repository-relative path: the first job that calls it}, in the order the jobs name them."""
+    return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
+
+
+def called_job_owners(callers: list, name: str) -> list:
+    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
+    job calls runs every job of it under that one. A file several call (ci-job-test.yaml, which
+    `test` and `tooling-checks` call with their own ids as `job:`) runs a job named for one of
+    them under that one alone, and any other job under every caller."""
+    return [name] if len(callers) > 1 and name in callers else list(callers)
+
+
+def workflow_documents(problems: list) -> dict:
+    """ci.yaml and every workflow its jobs call, keyed by repository-relative path, ci.yaml
+    first and the called ones in the order the jobs name them. A `uses:` naming a file this
+    repository does not have is a problem of its own: the steps of that job are then nowhere,
+    and every rule below would pass over them in silence. Reuses already-parsed entries from
+    directory_workflows() instead of re-reading them from disk."""
+    cached = directory_workflows()
+    documents = {WORKFLOW: cached[WORKFLOW]}
+    for path, job_id in called_workflows(documents[WORKFLOW]).items():
+        if path in cached:
+            documents[path] = cached[path]
+            continue
+        if not (REPO / path).is_file():
+            problems.append(error(WORKFLOW, f"job {job_id} calls {path}, which is not in the repository, "
+                                            f"so the steps it runs are read by nothing here"))
+            continue
+        documents[path] = load_workflow(REPO / path)
+    return documents
+
+# ---------------------------------------------------------------- what a step says and runs
+def step_label(step: dict) -> str:
+    return str(step.get("name") or step.get("id") or step.get("uses") or str(step.get("run", "")).strip())
+
+
+def conditions(job: dict) -> list:
+    """A job's `if:` and each of its steps', as (the step, or None for the job's, the text)."""
+    return [(None, str(job.get("if", "")))] + [(s, str((s or {}).get("if", ""))) for s in job.get("steps") or []]
+
+
+def where_if(job_id: str, step) -> str:
+    """Where such a condition is: the job, and the step too when the condition is a step's."""
+    return f"job {job_id}" + (f' step "{step_label(step)}"' if step else "")
+
+
+def squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def script_lines(text: str) -> list:
+    """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
+    comments and blank lines aside."""
+    stripped = (line.strip(" \t") for line in text.split("\n"))
+    return [line for line in stripped if line and not line.startswith("#")]
+
+
+GO_COMMAND = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?(?:test|vet|build|run|list|install|generate)\b")
+
+
+def go_lines(text: str) -> list:
+    """The lines of a run: script that hold a go command, stripped, comments aside."""
+    return [line for line in script_lines(text) if GO_COMMAND.search(line)]
+
+
+def run_default(holder: dict, key: str):
+    """The workflow's or a job's defaults.run.<key>, or None."""
+    return ((holder.get("defaults") or {}).get("run") or {}).get(key)
+
+
+def clean_dir(path: str) -> str:
+    return path.strip().removeprefix("./").rstrip("/") or "."
+
+
+def step_workdir(document: dict, job: dict, step: dict) -> str:
+    """The directory a run: step runs in: its own working-directory, else the job's or the
+    workflow's defaults.run.working-directory, else the repository root."""
+    given = step.get("working-directory") or run_default(job, "working-directory") or run_default(document, "working-directory") or "."
+    return clean_dir(str(given))
+
+
+def job_up_to(job: dict, step: dict, including: bool = True) -> dict:
+    """The job as `step` sees it: its steps before that one, and with `including` that one too. A
+    step's write of $GITHUB_ENV or $GITHUB_PATH reaches only the steps after it, so a step later in
+    the job moves nothing `step` runs. The whole job where `step` is none of its steps."""
+    steps = job.get("steps") or []
+    at = next((i for i, s in enumerate(steps) if s is step), None)
+    return job if at is None else {**job, "steps": steps[:at + 1] if including else steps[:at]}
+
+
+# The env names a step of a rule 17 pair may run under, each one go compiles the same objects
+# with. GOPROXY says where a module's bytes come from, never which version, and enters no key;
+# both files set it in their workflow env. JOB_TIMEOUT_MINUTES is the job's timeout-minutes, which
+# .github/scripts/gh-read.sh's wait stays within, and go reads it nowhere. Any other name - GOFLAGS,
+# GOOS, GOARCH, CGO_ENABLED, or one this list has not weighed - is refused.
+GO_ENV_ALLOWED = frozenset({"GOPROXY", "JOB_TIMEOUT_MINUTES"})
+# A run: step that changes every later step's environment, which a go command reads beyond its line.
+ENV_WRITE = re.compile(r"\$\{?GITHUB_(?:ENV|PATH)\b|\bgo\s+env\s+-w\b")
+
+
+def env_reason(document: dict, job: dict, steps: list) -> str:
+    """The first env: block of the workflow, the job or one of the steps that can change what a go
+    command compiles (an expression, or a name outside GO_ENV_ALLOWED), or ''."""
+    blocks = [("the workflow's", document.get("env")), ("the job's", job.get("env"))]
+    blocks += [(f'step "{step_label(s)}"\'s', s.get("env")) for s in steps]
+    for where, env in blocks:
+        if env is not None and not isinstance(env, dict):
+            return f"{where} env is an expression"
+        for name in env or {}:
+            if name not in GO_ENV_ALLOWED:
+                return f"{where} env sets {name}"
+    return ""
+
+
+def job_reason(job: dict) -> str:
+    """The first step of the job whose run: writes $GITHUB_ENV or $GITHUB_PATH or runs `go env -w`,
+    which reach every later go command of the job without showing on its line, or ''. Read line by
+    line through script_lines, so a comment that names $GITHUB_ENV writes nothing."""
+    for step in job.get("steps") or []:
+        for line in script_lines(str(step.get("run", ""))):
+            written = ENV_WRITE.search(line)
+            if written:
+                return f'step "{step_label(step)}" runs `{written.group(0)}`, which every later step inherits'
+    return ""
+
+
+def shell_reason(document: dict, job: dict, steps: list) -> str:
+    """What runs the job's run: scripts other than GitHub's default bash does, unseen in the
+    script: a container: on the job, a defaults.run.shell of the workflow or the job, or a shell:
+    of one of the steps; or ''."""
+    if job.get("container") is not None:
+        return "the job runs in a container:"
+    for where, holder in (("the workflow's", document), ("the job's", job)):
+        if run_default(holder, "shell") is not None:
+            return f"{where} defaults.run.shell is `{run_default(holder, 'shell')}`"
+    for step in steps:
+        if step.get("shell") is not None:
+            return f'step "{step_label(step)}" runs under shell: `{step["shell"]}`'
+    return ""
+
+
+def around_reason(document: dict, job: dict, steps: list) -> str:
+    """The first thing outside a go command's line that can change what it compiles: an env:,
+    a step writing the job's environment, a shell or a container; or ''. `steps` are the steps
+    that may start it."""
+    return env_reason(document, job, steps) or job_reason(job) or shell_reason(document, job, steps)
+
+
+# A run of what bash splits words at, which the "spaces or tabs alone" reading compares lines by:
+# not Python's str.split(), which also splits at a no-break space bash reads as part of a word.
+BASH_BLANKS = re.compile(r"[ \t]+")
+# How much of a differing line a refusal quotes on each side of the difference.
+DIFFERENCE_CONTEXT = 40
+
+
+def excerpt(line: str, start: int, end: int) -> str:
+    """line[start:end], the part of a line that differs, with DIFFERENCE_CONTEXT characters on each
+    side and `...` where that cuts the line."""
+    low, high = max(0, start - DIFFERENCE_CONTEXT), min(len(line), end + DIFFERENCE_CONTEXT)
+    return f"{'...' if low else ''}{line[low:high]}{'...' if high < len(line) else ''}"
+
+
+def quoted(line: str) -> str:
+    """A line of a script as a refusal quotes it whole: in backticks, or `a blank line` for one
+    that holds nothing but spaces and tabs, which backticks would show as nothing."""
+    return f"`{line}`" if line.strip(" \t") else "a blank line"
+
+
+def held_character(part: str) -> str:
+    """What a refusal adds after quoting `part` of a step's line: the first character of it
+    outside printable ASCII and tab, which Python and bash may split, strip or read differently
+    (a \\r, a NBSP), or ''."""
+    odd = next((c for c in part if c not in "\t\n" and not " " <= c <= "~"), None)
+    return f", and holds the character U+{ord(odd):04X} there" if odd else ""
+
+
+def pin_difference(script: str, pinned: str) -> str:
+    """'' when a step's run: script is the pinned text, compared after trailing whitespace,
+    nothing parsed. Else the first line that differs, by its number in the script, in one of six
+    forms:
+      * `its line N, <the line>, is past the pinned text's last line`: the step's script goes on
+        where the pin has ended;
+      * `it ends before the pinned text's line N, <that line>`: the pin goes on where the script
+        has ended;
+      * `its line N differs from the pinned text's in spaces or tabs alone`, quoting neither;
+      * `its line N is a blank line where the pinned text's reads <its start>`, and
+      * `its line N reads <its start> where the pinned text's line is a blank line`, a blank line
+        being one of spaces and tabs alone, which backticks would show as nothing, and its start
+        the line's first 2 * DIFFERENCE_CONTEXT characters;
+      * else `its line N reads <part> where the pinned text's reads <part>`: both lines from the
+        first character that differs to the last, DIFFERENCE_CONTEXT characters either side.
+    The last two forms go on to name the first character of the step's part they quote outside
+    printable ASCII and tab, when it holds one (held_character)."""
+    have, want = script.rstrip().split("\n"), pinned.rstrip().split("\n")
+    if have == want:
+        return ""
+    i = next((i for i, (a, b) in enumerate(zip(have, want)) if a != b), min(len(have), len(want)))
+    if i == len(want):
+        return f"its line {i + 1}, {quoted(have[i])}, is past the pinned text's last line"
+    if i == len(have):
+        return f"it ends before the pinned text's line {i + 1}, {quoted(want[i])}"
+    line, pin = have[i], want[i]
+    if BASH_BLANKS.split(line.strip(" \t")) == BASH_BLANKS.split(pin.strip(" \t")):
+        return f"its line {i + 1} differs from the pinned text's in spaces or tabs alone"
+    if not line.strip(" \t"):
+        return (f"its line {i + 1} is a blank line where the pinned text's reads "
+                f"`{excerpt(pin, 0, DIFFERENCE_CONTEXT)}`")
+    if not pin.strip(" \t"):
+        return (f"its line {i + 1} reads `{excerpt(line, 0, DIFFERENCE_CONTEXT)}` where the pinned text's line "
+                f"is a blank line" + held_character(line[:2 * DIFFERENCE_CONTEXT]))
+    start = len(os.path.commonprefix([line, pin]))
+    same_end = len(os.path.commonprefix([line[start:][::-1], pin[start:][::-1]]))
+    return (f"its line {i + 1} reads `{excerpt(line, start, len(line) - same_end)}` where the pinned text's reads "
+            f"`{excerpt(pin, start, len(pin) - same_end)}`" + held_character(line[start:len(line) - same_end]))
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
@@ -93,7 +381,7 @@ PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
-                f"holds only the changes job's two entries, which must land once per commit; a job that must "
+                f"holds only the changes job's changes-git entry, which must land once per commit; a job that must "
                 f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
                 f"and in the daily scheduled run, which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
@@ -104,21 +392,29 @@ WORKFLOW_DIR = ".github/workflows"
 WORKFLOW_SUFFIXES = (".yaml", ".yml")
 
 
+_PRELOADED_WORKFLOWS: dict | None = None
+
+
 @cache
-def directory_workflows() -> dict:
-    """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The six rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule, the filter-input rule (check_filter_inputs of
-    ci_filter_coverage, rule 21), the merge-group rule, the report rule (check_report_steps of
-    ci_report_rule, rule 26) and the results-workflow rule (check_ci_results_workflow, rule 27) -
-    read this one answer, the filter-input rule and the report rule as main() hands it to them:
-    parsing each file for each of them is a second read of every workflow in the repository."""
+def _read_directory_workflows() -> dict:
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
         raise RepositoryInputError(WORKFLOW_DIR, exc) from exc
-    return {f"{WORKFLOW_DIR}/{path.name}": load_repository_yaml(path) or {} for path in paths}
+    return {f"{WORKFLOW_DIR}/{path.name}": load_workflow(path) for path in paths}
 
+
+def directory_workflows() -> dict:
+    """Every workflow of this repository, as {its repository-relative path: the parsed document},
+    in path order. The five rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule, the merge-group rule, the report rule
+    (check_report_steps) and the results-workflow rule (check_ci_results_workflow) - read this
+    one answer: parsing each file for each of them is a second read of every workflow in the
+    repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
+    reused directly without re-parsing from disk."""
+    if _PRELOADED_WORKFLOWS is not None:
+        return _PRELOADED_WORKFLOWS
+    return _read_directory_workflows()
 
 def ci_only_documents(documents: dict) -> dict:
     """Of the document set, the files whose every run is a run of ci.yaml: ci.yaml itself, and
@@ -186,8 +482,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started`) needs only the attempt half, so each job is asked for one term and never
-# for both.
+# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
+# term and never for both.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
@@ -204,14 +500,14 @@ RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1'
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
 MERGE_GROUP_ONLY = re.compile(r"github\.event_name\s*==\s*'merge_group'")
-PULL_REQUEST_ONLY = re.compile(r"github\.event_name\s*==\s*'pull_request'")
 ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
 
 
 def check_rerun_guard(document: dict, problems: list) -> None:
-    """Each job of ci.yaml but the REQUIRED_CHECKS ones and those that run only on pull requests
-    must hold, in its own `if:`, the term that skips it on a re-run attempt of a merge-group run:
-    the disjunction RERUN_GUARD names, or, for a merge-group-only job, `github.run_attempt == '1'`.
+    """Each job of ci.yaml but the REQUIRED_CHECKS ones must hold, in its own `if:`, the term that
+    skips it on a re-run attempt of a merge-group run: the disjunction RERUN_GUARD names, or, for a
+    merge-group-only job, `github.run_attempt == '1'`. A job that runs only where the run selects as
+    a pull request holds it too, though no merge group selects so: the term costs nothing there.
     A job named for a required check must hold neither, for the reason above: its skip is a passing
     required check. Read off the if: text, as check_push_conditions is: the same test written
     another way is the review's to catch.
@@ -229,8 +525,6 @@ def check_rerun_guard(document: dict, problems: list) -> None:
                                                 f"merge-group run: a skipped job's check run is a passing required check, so that "
                                                 f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
                                                 f"the attempt in a step of the job instead"))
-            continue
-        if PULL_REQUEST_ONLY.fullmatch(condition.strip()):
             continue
         if found.search(condition):
             continue
@@ -302,8 +596,20 @@ def local_actions() -> dict:
     directory = REPO / ACTIONS_DIR
     if not directory.is_dir():
         return {}
-    return {path.relative_to(REPO).as_posix(): load_repository_yaml(path) or {}
-            for path in sorted(directory.glob("*/action.y*ml"))}
+    loaded = {path.relative_to(REPO).as_posix(): load_repository_yaml(path)
+              for path in sorted(directory.glob("*/action.y*ml"))}
+    return {path: action if isinstance(action, dict) else {} for path, action in loaded.items()}
+
+
+@cache
+def cache_action_dirs() -> set[str]:
+    """The local composite actions whose own steps use actions/cache."""
+    return {
+        action_path.rsplit("/", 1)[0]
+        for action_path, action in local_actions().items()
+        if any(str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")
+               for inner in ((action.get("runs") or {}).get("steps") or []))
+    }
 
 
 def save_families(steps: list, where: str) -> tuple:
@@ -336,7 +642,7 @@ def save_families(steps: list, where: str) -> tuple:
 
 def restores_of(documents: dict) -> dict:
     """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
-    document set the engine loads - ci.yaml, and each local workflow one of its jobs calls:
+    document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
     dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
     embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
     is every restore of ci.yaml's run;
@@ -345,9 +651,37 @@ def restores_of(documents: dict) -> dict:
     the other workflows. The set holds each file once however many of ci.yaml's jobs name it, so
     each restore is taken once."""
     restores = defaultdict(list)
-    for path, document in documents.items():
-        for job_id, family, given in cache_steps(document, "restore"):
+    for path, job_id, job in cache_jobs(documents):
+        for family, given in job_cache_steps(job, "restore"):
             restores[family].append((f"job {job_id} of {path}", given))
+    return restores
+
+
+# A cache path's root that a GitHub runner gives a `container:` job's steps as another directory
+# than a bare job's: runner.temp and github.workspace are under the runner's work directory, which
+# the runner rewrites in every environment value of a container step, the action's INPUT_PATH among
+# them, to /__w (actions/runner Handler.cs AddInputsToEnvironment, StepHost.cs
+# TranslateToContainerPath, ContainerInfo.cs's path mappings), and ~ is the container's own home,
+# /github/home (ContainerOperationProvider.cs). actions/cache hashes the path as the step gets it
+# into the entry's version (actions/toolkit cacheUtils.ts getCacheVersion), and unpacks the entry
+# relative to the workspace, so the first two miss in a container every entry a bare job saved, and
+# the third unpacks where the container job does not read it.
+RUNNER_REWRITTEN = re.compile(r"(\$\{\{\s*(runner\.temp|github\.workspace)\s*\}\}|~)(/|$)")
+
+
+def container_restores(workflows: dict) -> dict:
+    """Every restore that runs in a job with a `container:`, as family -> [(where it is, its
+    with:)]: the job's own actions/cache/restore steps, and those of each composite action of this
+    repository that the job uses (dispatch-browser.yaml's shard and alone jobs run setup-bazel's)."""
+    restores = defaultdict(list)
+    for path, job_id, job in cache_jobs(workflows):
+        if job.get("container") is not None:
+            for family, given in job_cache_steps(job, "restore"):
+                restores[family].append((f"job {job_id} of {path}", given))
+    for family, calls in action_restores(workflows).items():
+        for path, job_id, action, given in calls:
+            if ((workflows[path].get("jobs") or {}).get(job_id) or {}).get("container") is not None:
+                restores[family].append((f"action {action} in job {job_id} of {path}", given))
     return restores
 
 
@@ -378,36 +712,239 @@ def resolved(text: str, values: dict) -> str:
     takes none is left as it is."""
     return INPUT_EXPRESSION.sub(lambda read: values.get(read.group(1).lower(), read.group(0)), text)
 
+# Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
+# Its units reader also supplies the selector; this check never derives a second list of jobs.
+CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
+UNIT_PROGRAM = "bazel/bazel-select.sh"
+MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
+
+
+@cache
+def cache_matrix_output(verb: str) -> list:
+    try:
+        done = subprocess.run(["bash", CACHE_MATRIX_PROGRAM, verb], cwd=REPO,
+                              capture_output=True, text=True, check=True)
+        rows = json.loads(done.stdout)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"{verb} printed no JSON array of matrix objects")
+        return rows
+    except (OSError, subprocess.CalledProcessError, ValueError) as failure:
+        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"{verb}: {detail}")) from failure
+
+
+def cache_matrix_include(document: dict, expression: str) -> list:
+    """Resolve a dynamic include only through the output whose step runs the fill's own producer."""
+    read = re.fullmatch(r"\$\{\{\s*fromJSON\(needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\)\s*\}\}",
+                        expression, re.I)
+    if read:
+        source = (document.get("jobs") or {}).get(read.group(1)) or {}
+        output = str((source.get("outputs") or {}).get(read.group(2), ""))
+        step_read = re.fullmatch(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}", output)
+        if step_read:
+            producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
+            if len(producers) == 1:
+                lines = script_lines(str(producers[0].get("run", "")))
+                for verb in ("matrix", "platforms"):
+                    if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {verb})" >> "$GITHUB_OUTPUT"' in lines:
+                        return cache_matrix_output(verb)
+    raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                               ValueError(f"cannot resolve cache matrix {expression!r} from its output-producing step"))
+
+
+def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
+    """Resolve native matrix inputs and a dynamic include through the existing producer.
+    The shared matrix reader expands products, exclusions and includes.
+    No job's event or changed targets are evaluated here."""
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    if not isinstance(matrix, dict):
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
+    evaluator = Evaluator({"inputs": inputs})
+    axes = {name: interpolate(values, evaluator) if isinstance(values, str) else values
+            for name, values in matrix.items() if name not in ("include", "exclude")}
+    if not all(isinstance(values, list) for values in axes.values()):
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
+    excluded = matrix.get("exclude")
+    included = matrix.get("include")
+    if isinstance(included, str):
+        included = cache_matrix_include(document, included)
+    if included is not None and (not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included)):
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix include is not an object array: {included!r}"))
+    return matrix_rows(axes, included, excluded)
+
+
+def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
+    """Each call's workflow inputs, preserving unknown expressions for the cache-key refusal."""
+    if path in seen:
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"recursive workflow calls through {path}"))
+    workflows = directory_workflows()
+    document = workflows.get(path) or {}
+    declared = (events(document).get("workflow_call") or {}).get("inputs") or {}
+    calls = []
+    for caller_path, caller in workflows.items():
+        for job in (caller.get("jobs") or {}).values():
+            if str((job or {}).get("uses", "")).removeprefix("./") != path:
+                continue
+            for values in workflow_cache_inputs(caller_path, (*seen, path)):
+                given = {name: resolved(value, values) for name, value in
+                         input_values({"inputs": declared}, job).items()}
+                calls.append(given)
+    return calls or [input_values({"inputs": declared}, {})]
+
+
+@cache
+def cache_unit_runs() -> dict:
+    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
+    workflow fixture with no unit declares no dependency on that producer."""
+    if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
+                   for key in ((job or {}).get("env") or {}))
+               for document in directory_workflows().values()
+               for job in (document.get("jobs") or {}).values()):
+        return {}
+    try:
+        done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
+                              capture_output=True, text=True, check=True)
+        units = json.loads(done.stdout)
+        found = defaultdict(list)
+        for by_unit in units.values():
+            for unit in by_unit.values():
+                for run in unit["runs"]:
+                    if not isinstance(run.get("matrix"), dict) or not isinstance(run.get("setup_bazel_calls"), list):
+                        raise ValueError("a unit run lacks matrix or setup_bazel_calls")
+                    key = run["workflow"], run["job"]
+                    if run not in found[key]:
+                        found[key].append(run)
+        return found
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
+        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
+        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
+
+
+def cache_text(value, inputs: dict, matrix: dict) -> str:
+    """Resolve scalar input tokens and matrix expressions with the shared expression reader,
+    preserving all other expressions for the save/restore comparison."""
+    def matrix_value(match):
+        if not MATRIX_READ.search(match.group(1)):
+            return match.group(0)
+        try:
+            return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
+        except Refused as failure:
+            raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
+    return EMBEDDED.sub(matrix_value, resolved(str(value), inputs))
+
+
+
+def cache_condition_runs(holder: dict, values: dict) -> bool:
+    """Skip only a condition the shared evaluator proves false from these inputs. A condition
+    that also reads an event or a step remains a possible restore and is checked."""
+    try:
+        return runs(holder, Evaluator({"inputs": values}), "cache reader")
+    except Refused:
+        return True
+
+
+def cache_relevant(step: dict, path: str, values: dict, *, by_matrix: bool = True) -> bool:
+    """Whether a step's inputs need resolving before cache families can be compared. With
+    by_matrix, a restore whose key reads a matrix property is relevant too: the matrix's values
+    can give it a family its text does not name."""
+    used = str(step.get("uses", ""))
+    if used.removeprefix("./").rstrip("/") in cache_action_dirs():
+        return True
+    action_name = used.split("@")[0]
+    if action_name == "actions/cache/save":
+        return True
+    if action_name == "actions/cache/restore":
+        key = resolved(str((step.get("with") or {}).get("key", "")), values)
+        return (path in CACHE_WORKFLOWS or bool(cache_family(key))
+                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
+    return False
+
+
+def matrix_needed(steps: list, values: dict) -> bool:
+    """Whether any of these steps' inputs reads a matrix property."""
+    return any(MATRIX_READ.search(body) for step in steps
+               for value in (step.get("with") or {}).values()
+               for body in EMBEDDED.findall(resolved(str(value), values)))
+
+
+def cache_jobs(documents: dict):
+    """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
+    expressions keep their text, so a runner's key still pairs with the fill on that runner."""
+    unit_runs = cache_unit_runs()
+    for path, document in documents.items():
+        for values in workflow_cache_inputs(path):
+            for job_id, job in (document.get("jobs") or {}).items():
+                job = job or {}
+                if not cache_condition_runs(job, values):
+                    continue
+                steps = job.get("steps") or []
+                for native in unit_runs.get((path, job_id), [None]):
+                    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
+                    shaped = []
+                    for step in steps:
+                        step = step or {}
+                        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
+                            call = next(setup_calls, None)
+                            if (call is None or "job" not in call
+                                    or not all(isinstance(call.get(flag), bool)
+                                               for flag in ("restore_cache", "restore_disk_cache"))):
+                                raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
+                            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
+                                                    "restore-cache": input_enabled(call["restore_cache"]),
+                                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
+                        shaped.append(step)
+                    if setup_calls is not None and next(setup_calls, None) is not None:
+                        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
+
+                    relevant = [step for step in shaped if cache_relevant(step, path, values)]
+                    if native is not None:
+                        rows = [native["matrix"]]
+                    else:
+                        try:
+                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+                        except Refused:
+                            # A matrix another job's outputs build cannot be expanded here. A
+                            # restore that only its matrix values could give a family stays unread,
+                            # as it was; every other step is still resolved, and refused if it
+                            # needs that matrix.
+                            relevant = [step for step in shaped if cache_relevant(step, path, values, by_matrix=False)]
+                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+                    for row in rows:
+                        yield path, job_id, {**job, "steps": [
+                            {**step, "with": {name: cache_text(value, values, row)
+                                             for name, value in (step.get("with") or {}).items()}}
+                            if step in relevant else step for step in shaped]}
+
 
 def action_restores(documents: dict) -> dict:
     """Every restore of a composite action of this repository, once for each step of a job of the
     given workflows that uses the action, as family -> [(the workflow, the job, the action, the
-    restore's with: as that call runs it)]: setup-bazel's bazel-repository and bazel-disk for the
-    step of lint that sets Bazel up, and architecture-check's and spec-check's for the steps that
-    run them. In a call's key and paths each `${{ inputs.<name> }}` (INPUT_EXPRESSION) is the value
+    restore's with: as that call runs it)]: setup-bazel's bazel-repository and bazel-disk for each
+    job that sets Bazel up, and architecture-check's and spec-check's for the steps that run them.
+    In a call's key and paths each `${{ inputs.<name> }}` (INPUT_EXPRESSION) is the value
     input_values gives that input in the call, and every other expression is kept as text, so lint's
     call (`job: lint`) restores bazel-disk under `bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]`;
     the family is read from that key. An input that has no such value is left as it is written, for
     check_action_restores to refuse. An action another action uses is not followed."""
     actions = {path.rsplit("/", 1)[0]: (path, action) for path, action in local_actions().items()}
     restores = defaultdict(list)
-    for path, document in documents.items():
-        for job_id, job in (document.get("jobs") or {}).items():
-            for call in ((job or {}).get("steps") or []):
-                used = str((call or {}).get("uses", "")).removeprefix("./").rstrip("/")
-                if used not in actions:
+    for path, job_id, job in cache_jobs(documents):
+        for call in job.get("steps") or []:
+            used = str((call or {}).get("uses", "")).removeprefix("./").rstrip("/")
+            if used not in actions:
+                continue
+            action_path, action = actions[used]
+            values = input_values(action, call)
+            for step in ((action.get("runs") or {}).get("steps") or []):
+                if (str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore"
+                        or not cache_condition_runs(step, values)):
                     continue
-                action_path, action = actions[used]
-                values = input_values(action, call)
-                for step in ((action.get("runs") or {}).get("steps") or []):
-                    if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore":
-                        continue
-                    given = step.get("with") or {}
-                    run = {**given, "key": resolved(str(given.get("key", "")), values),
-                           "path": resolved(str(given.get("path", "")), values)}
-                    family = cache_family(run["key"])
-                    if family:
-                        restores[family].append((path, job_id, action_path, run))
+                given = step.get("with") or {}
+                run = {**given, "key": resolved(str(given.get("key", "")), values),
+                       "path": resolved(str(given.get("path", "")), values)}
+                family = cache_family(run["key"])
+                if family:
+                    restores[family].append((path, job_id, action_path, run))
     return restores
 
 
@@ -421,8 +958,8 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
     repository, go-envoy-infra's save hashed its module files again and every push missed its
     lookup (run 45088325195: lookup ...-85ddfce1..., save ...-f2bbc22a...)."""
     saves = []
-    for job_id, job in (caches.get("jobs") or {}).items():
-        steps = (job or {}).get("steps") or []
+    for _, job_id, job in cache_jobs({where: caches}):
+        steps = job.get("steps") or []
         for step in steps:
             if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/save":
                 continue
@@ -450,7 +987,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 
 def check_cache_round_trip(documents: dict, problems: list) -> None:
     """The fill workflows (CACHE_WORKFLOWS: ci-caches.yaml, and ci-caches-changes.yaml, which fills
-    the changes job's entries in a concurrency group of its own) fill on a push to main the entries
+    the changes job's changes-git entry in a concurrency group of its own) fill on a push to main the entries
     ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
     so each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
@@ -500,8 +1037,16 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     another workflow restores is still a fill ci.yaml does not read. A family a composite action
     restores for a job of ci.yaml's run counts as read there. Each call of such an action, in
     ci.yaml's run or in another workflow, is held to the fill workflows' saves of the family by its
-    own key and paths, as its inputs make them (action_restores, check_action_restores)."""
-    fills = {path: load_repository_yaml(REPO / path) or {} for path in CACHE_WORKFLOWS if (REPO / path).is_file()}
+    own key and paths, as its inputs make them (action_restores, check_action_restores).
+
+    A family a job without a `container:` saves and a job with one restores (container_restores:
+    its own restore, or a composite action's it uses, in any workflow of the directory) names no
+    path under runner.temp, github.workspace or ~ (RUNNER_REWRITTEN): the runner gives the
+    container job's steps those as other paths than the saving job's, so the entry's version or
+    the directory it unpacks into differs, and the restore never brings back what the fill saved.
+    Setup-bazel's shared caches use the same absolute path in bare and container jobs."""
+    workflows = directory_workflows()
+    fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
         return
     others = {path: document for path, document in directory_workflows().items() if path not in documents}
@@ -513,6 +1058,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     action_calls = defaultdict(list)
     for family, calls in (*read_by_actions.items(), *action_restores(others).items()):
         action_calls[family] += calls
+    in_containers = container_restores({**directory_workflows(), **documents})
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
     saved_anywhere, unread = set(), []
@@ -579,6 +1125,21 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                              f"it into {', '.join(restored_paths) or '(no path)'}: the "
                                              f"entry then holds other directories than the job reads, and the job rebuilds what "
                                              f"the fill already built"))
+        if ((fills[where].get("jobs") or {}).get(job_id) or {}).get("container") is None:
+            for restore_where, restored in in_containers.get(family, []):
+                rewritten = [path for path in dict.fromkeys(paths + path_lines(restored.get("path", "")))
+                             if RUNNER_REWRITTEN.match(path)]
+                if rewritten:
+                    problems.append(error(where, f"job {job_id} saves family {family} on the runner, and "
+                                                 f"{restore_where}, which runs in a container:, restores it, "
+                                                 f"naming {', '.join(rewritten)}: the runner gives a container "
+                                                 f"job's steps runner.temp and github.workspace as paths under "
+                                                 f"/__w and ~ as /github/home, so actions/cache hashes another "
+                                                 f"path into the entry's version or unpacks it where the job "
+                                                 f"does not read it, and the restore never brings back what the "
+                                                 f"fill saved; name one fixed absolute path outside the work "
+                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel "
+                                                 f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
     for where, caches in fills.items():
@@ -707,154 +1268,47 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
                                          f"that fills this one would be skipped, leaving the key empty"))
 
 
-# ------------------------------------------- the race builds that fill the race lanes' caches
-# What makes a line of ci-caches.yaml a race build this rule holds: a `go test` running with
-# -race, in a job ci_job_reads.py's RACE_FILLS names (the daemon's family's DAEMON_RACE_FILL_JOB
-# and the envoy race lane's ENVOY_RACE_FILL_JOB). Spelled as the engine's tag-run triggers are, so
-# `-racy` is not the flag and a go vet or go build line is no such command, and read through
-# script_lines, so a comment is no trigger. The packages are the words beginning `./`, which is
-# how a go command names one and how go_legs.py prints that same list for the race legs; the
-# `-o /dev/null` of the build is no package. TABLE, the file the lists are in, is the workspaces
-# section's constant below: both rules name that one file, so there is one spelling of it here. A
-# race build of a job no entry names fills another family's cache, for another lane, and is not
-# this rule's: the envoy-infra job's fills envoy-infra-build's unit step.
-RACE_TEST = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?test\b")
-RACE_FLAG = re.compile(r"(?<![\w-])-race\b")
-
-
-def race_builds(document: dict, only_job: str) -> list:
-    """Every race build of a workflow's job only_job: (the job, its line, the packages that line
-    names)."""
-    return [(job_id, line, [word for word in line.split() if word.startswith("./")])
-            for job_id, job in (document.get("jobs") or {}).items() if job_id == only_job
-            for step in ((job or {}).get("steps") or [])
-            for line in script_lines(str((step or {}).get("run", "")))
-            if RACE_TEST.search(line) and RACE_FLAG.search(line)]
-
-
-def check_race_fill_packages(fills: list, problems: list) -> None:
-    """Each entry of `fills` is (job, the name of the constant naming it, the package words its
-    race build must name, the name of the list they come from, the step that restores the cache,
-    the jobs that restore it, and the clause saying which steps follow the list): the race build
-    of ci-caches.yaml's job `job` compiles exactly the packages of its lane. The workflow fills on
-    a push to main the build cache the lane's race steps restore, so the two sides must name one
-    set: a package the fill compiles and the lane does not leaves the entry holding a race binary
-    no job ever restores, and a package the lane runs that the fill leaves out is linked from
-    nothing in every run of that step. Neither fails anything - it is the silence
-    check_cache_round_trip is about one level up, where the entry is found and holds the wrong
-    objects - and the daemon's command drifted twice for want of this rule: the fill kept
-    ./internal/record/ after #2867 took it out of the lane. The packages are held as a set and in
-    order, each spelled as a command spells it
-    (./internal/daemon/, ./internal/dispatch/delivery/...), since a command that reads in another
-    order than the list is one a reader must sort before comparing, and an unreadable pair is
-    where the next drift hides. A job with no race build at all fails too, rather than passing
-    quietly: this rule exists to hold that one command, so a tree without it is a lane nothing
-    fills, not a rule with nothing to do; and so does a workflow with no such job. A race build of
-    any other job fills another family, and this rule does not read it. A ci-caches.yaml that is
-    not in the repository fills nothing, and so has nothing to hold.
-
-    The entries are an argument, as check_workspace_table's table is: main() holds
-    ci_job_reads.py already, and nothing here imports it - the engine's names are all this module
-    takes."""
-    if not (REPO / CACHE_WORKFLOW).is_file():
-        return
-    caches = load_repository_yaml(REPO / CACHE_WORKFLOW) or {}
-    for job, job_name, wanted, list_name, step, jobs, steps in fills:
-        wanted = list(wanted)
-        if job not in (caches.get("jobs") or {}):
-            problems.append(error(CACHE_WORKFLOW, f"this workflow has no job {job}, which {TABLE}'s {job_name} names "
-                                                  f"as the one that fills the cache {step} restores, so nothing "
-                                                  f"fills it and that step links {', '.join(wanted) or '(no package)'} from nothing "
-                                                  f"on every run; name the fill job there, or drop this rule with the lane it holds"))
-            continue
-        builds = race_builds(caches, job)
-        if not builds:
-            problems.append(error(CACHE_WORKFLOW, f"no step of job {job} runs a `go test` with -race, so "
-                                                  f"nothing fills the build cache {step} restores and that step links "
-                                                  f"{', '.join(wanted) or '(no package)'} from nothing on every run; put the race build "
-                                                  f"back, or drop this rule with the lane it holds"))
-            continue
-        for job_id, line, named in builds:
-            where = f"job {job_id}'s race build"
-            extra = [package for package in named if package not in wanted]
-            missing = [package for package in wanted if package not in named]
-            for package in extra:
-                problems.append(error(CACHE_WORKFLOW, f"{where} names {package}, which {TABLE}'s {list_name} "
-                                                      f"does not ({', '.join(named)} against {', '.join(wanted) or '(no package)'}): this "
-                                                      f"build fills the cache {step} restores, so it compiles a race binary "
-                                                      f"no job of {jobs} restores, and nothing fails; either the command follows the "
-                                                      f"list, or the package joins {list_name}, the one place the lane is named - "
-                                                      f"{steps}"))
-            for package in missing:
-                problems.append(error(CACHE_WORKFLOW, f"{TABLE}'s {list_name} names {package}, which {where} "
-                                                      f"does not ({', '.join(wanted)} against {', '.join(named) or '(no package)'}): the "
-                                                      f"fill then misses a race binary {step} links from nothing on every "
-                                                      f"run, and nothing fails; either the command follows the list, or the package leaves "
-                                                      f"{list_name}, the one place the lane is named - {steps}"))
-            if named != wanted and not extra and not missing:
-                problems.append(error(CACHE_WORKFLOW, f"{where} names {', '.join(named)}, where {TABLE}'s "
-                                                      f"{list_name} has {', '.join(wanted)}: the same packages in another order, so the "
-                                                      f"fill is right and only a reader who sorts both lists can see that it is; spell the "
-                                                      f"command as the list reads, so the next change to either shows as a difference"))
-
-
-def check_race_fill_scripts(fills: list, problems: list) -> None:
-    """Each (fill job, script, its workdir, its compile call) of `fills` is a ci-caches.yaml job
-    that fills a family whose race step runs a script: the job's steps in that workdir run the
-    script's compile call, exactly as written, and no `go test` with -race of their own. The
-    script holds the package list and -race the race step runs, so the fill and the step cannot
-    name other packages or flags only while the fill reaches them through that script; a race
-    build the fill wrote itself is the copy this rule exists to stop, and nothing fails when it
-    drifts. A line that names the script with any other arguments fails too, naming the line, as
-    does a fill job that is gone or never calls the script.
-
-    The table is an argument, as check_race_fill_packages' list is: main() holds ci_job_reads.py,
-    and nothing here imports it."""
-    if not (REPO / CACHE_WORKFLOW).is_file():
-        return
-    jobs = (load_repository_yaml(REPO / CACHE_WORKFLOW) or {}).get("jobs") or {}
-    for job_id, script, workdir, call in fills:
-        name = script.rsplit("/", 1)[-1]
-        if job_id not in jobs:
-            problems.append(error(CACHE_WORKFLOW, f"this workflow has no job {job_id}, which {TABLE} names as the one "
-                                                  f"that fills the race objects {script} compiles; name the fill job there, "
-                                                  f"or drop the entry with the step it serves"))
-            continue
-        calls = 0
-        for step in (jobs[job_id] or {}).get("steps") or []:
-            if (step or {}).get("working-directory", "") != workdir:
-                continue
-            for line in script_lines(str((step or {}).get("run", ""))):
-                if name in line:
-                    if line == call:
-                        calls += 1
-                    else:
-                        problems.append(error(CACHE_WORKFLOW, f"job {job_id} runs `{line}`, where the fill runs "
-                                                              f"`{call}` and nothing else of {script}: the step that "
-                                                              f"restores this cache runs the script's other mode, so any "
-                                                              f"other call compiles objects the step does not link"))
-                elif RACE_TEST.search(line) and RACE_FLAG.search(line):
-                    problems.append(error(CACHE_WORKFLOW, f"job {job_id} runs `{line}`, a race build of its own: "
-                                                          f"its race objects come from `{call}`, which takes the "
-                                                          f"packages and flags from {script}, so a copy of them here "
-                                                          f"can drift from the step and nothing fails"))
-        if calls != 1:
-            problems.append(error(CACHE_WORKFLOW, f"job {job_id} runs `{call}` {calls} times in {workdir}, where it "
-                                                  f"fills the race objects {script} compiles once: with none the step "
-                                                  f"links them from nothing on every run"))
-
-
 # ------------------------------------------------- the fill that runs a reader's build step
-# What a step of a rule 25 pair may not carry, beside what around_reason already refuses. GOCACHE
+# Rule 17's table, ci-caches.yaml's fill of the go-browser-binaries family: each entry is (the
+# fill's job, the workflow and the job whose restore it fills, the directory both run in, and the
+# step pairs, each (the reader's step, the fill's step, the text both run)). The binaries job of
+# dispatch-browser.yaml builds the Go binaries the browser legs run, since the shard and alone
+# jobs run them in a container with no Go (that file says why), and the fill runs the same texts,
+# which the cache keys of the objects both make are computed from. TABLE, the file this table is
+# in, is what a refusal about an entry names.
+TABLE = ".github/scripts/ci_workflow_rules.py"
+BINARIES_FILL_JOB = "browser-binaries"
+BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
+BROWSER_BINARIES = "binaries"
+BROWSER_BINARIES_DIR = "packages/envoy"
+BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
+BROWSER_BINARIES_SCRIPT = """\
+mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
+# The step that reads the stacks' connection limit before a browser step starts its stacks
+# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
+BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
+BROWSER_CONNECTIONS_SCRIPT = """\
+connections=$(go run ./internal/dispatch/store/cmd/connections)
+[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
+BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, BROWSER_BINARIES_DIR, [
+    (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
+    (BROWSER_CONNECTIONS_STEP, f"{BROWSER_CONNECTIONS_STEP}, as the binaries job does", BROWSER_CONNECTIONS_SCRIPT),
+])]
+
+
+# What a step of a rule 17 pair may not carry, beside what around_reason already refuses. GOCACHE
 # is the directory go writes its objects into, and GOPROXY where it fetches modules from: neither
-# enters an object's cache key, so ENV_ALLOWED admits both for a step whose go commands a filter
-# reads. For this rule they are not alike. A GOCACHE on the fill's build step sends every object
-# somewhere the cache/save step's `~/.cache/go-build` does not hold, and go-cache-working-set.sh's
-# end then deletes what the restore brought, so the fill saves an empty entry while every text
-# matches; on the reader's step it sends the objects the restore brought somewhere the build does
-# not read. GOPROXY is left alone: both files set it in their workflow env, and where a module
-# comes from changes no key. A step's `if:` is refused for the same reason as GOCACHE: a step that
-# does not run compiles nothing, and the rule would say the fill runs what the job runs.
+# enters an object's cache key, but for this rule they are not alike. A GOCACHE on the fill's
+# build step sends every object somewhere the cache/save step's `~/.cache/go-build` does not hold,
+# and go-cache-working-set.sh's end then deletes what the restore brought, so the fill saves an
+# empty entry while every text matches; on the reader's step it sends the objects the restore
+# brought somewhere the build does not read. GOPROXY is left alone (GO_ENV_ALLOWED): both files set
+# it in their workflow env, and where a module comes from changes no key. A step's `if:` is refused
+# for the same reason as GOCACHE: a step that does not run compiles nothing, and the rule would say
+# the fill runs what the job runs.
 def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
     if step.get("if") is not None:
         return f"it runs under `if: {if_spelt(step)}`, so it may run nothing at all"
@@ -880,7 +1334,7 @@ def if_spelt(step: dict) -> str:
 # go-version, its version; go-download-base-url, the distribution setup-go downloads it from -
 # another distribution's toolchain has another build ID, so every object misses; and architecture,
 # the architecture whose Go setup-go installs - that Go's default GOARCH changes the key of every
-# object, and the readers' restore-keys carry only runner.arch. Rule 25 holds them alike on both
+# object, and the readers' restore-keys carry only runner.arch. Rule 17 holds them alike on both
 # sides of an entry before each paired step, since the readers' restore-keys carry no Go version.
 # A setup-go step with an `if:` of its own may install no Go at all, so the rule refuses it; one
 # that gives neither go-version-file nor go-version installs none, so it counts as no setup-go
@@ -910,7 +1364,7 @@ def setup_go_shown(given: dict) -> str:
 
 
 def check_binaries_fill(fills: list, problems: list) -> None:
-    """Rule 25. Each entry of `fills` is (the fill's job of ci-caches.yaml, the workflow and the
+    """Rule 17. Each entry of `fills` (BINARIES_FILLS) is (the fill's job of ci-caches.yaml, the workflow and the
     job whose cache family it fills, the directory both run in, and the step pairs, each (the
     reader's step, the fill's step, the text both run)). An object of Go's build cache is kept
     under a key computed from the command that made it - the compiler's flags, CGO_ENABLED and
@@ -920,17 +1374,15 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     compiles again 427 of the 1,034 packages of its whole build closure on every run, as measured
     on a go-envoy-test entry, a family filled with cgo on; with another Go, every package.
 
-    So each step of a pair, the fill's and the reader's, must exist and run the entry's text,
-    compared as an Exact entry compares a step's (pin_difference: the whole text, nothing parsed),
-    in the entry's directory (step_workdir), with nothing around it that can move what its go
-    commands compile or whether they run at all (binaries_step_reason: the step's own `if:`, a
-    GOCACHE, and around_reason's own - an env: name outside ENV_ALLOWED, an earlier step writing
-    $GITHUB_ENV or $GITHUB_PATH or running `go env -w`, a shell or a container). Holding whole
-    texts rather than the go commands read out of them leaves no shape of a command this rule
-    cannot read: a `GOFLAGS=` prefix, a `time`, a continued line and an `export` each make the
-    text another one, named by its first line that differs. The reader's steps are pinned to the
-    same texts by their own Exact entries too; this rule holds them as well, so a fill is never
-    held to a text its reader left, and a drift there is named by both. A missing job or step of
+    So each step of a pair, the fill's and the reader's, must exist and run the entry's text
+    (pin_difference: the whole text, nothing parsed), in the entry's directory (step_workdir),
+    with nothing around it that can move what its go commands compile or whether they run at all
+    (binaries_step_reason: the step's own `if:`, a GOCACHE, and around_reason's own - an env: name
+    outside GO_ENV_ALLOWED, an earlier step writing $GITHUB_ENV or $GITHUB_PATH or running `go env
+    -w`, a shell or a container). Holding whole texts rather than the go commands read out of them
+    leaves no shape of a command this rule cannot read: a `GOFLAGS=` prefix, a `time`, a continued
+    line and an `export` each make the text another one, named by its first line that differs. A
+    missing job or step of
     either side fails, each in its own words, and so does an entry that names no step pair, or a
     text that is empty, or a workflow the repository does not have: each would hold the fill to
     nothing.
@@ -956,31 +1408,35 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     miss on every run, with nothing failing.
 
     What this rule does not compare: a job's `if:` - the fill job's is
-    `inputs.only != 'dispatch-builds'`, the selection every fill job of ci-caches.yaml but
-    dispatch-builds carries, and no rule holds a fill job's `if:` for any family; the runner,
-    whose OS and architecture the readers' restore-keys carry too, so an entry another OS or
-    architecture filled is never restored - the binaries job then compiles everything, and its
-    restore step shows the miss as "Cache not found" - and no rule holds the runner of any other
-    fill family either; and GOPROXY, which decides where a module comes from and enters no key. A
-    tree with no ci-caches.yaml fills nothing, and so has nothing to hold.
+    `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
+    Bazel and Dispatch build ones carries, and no rule holds a fill job's `if:` for any family;
+    the runner, whose OS and architecture the readers' restore-keys carry too, so an entry another
+    OS or architecture filled is never restored - the binaries job then compiles everything, and
+    its restore step shows the miss as "Cache not found" - and no rule holds the runner of any
+    other fill family either; and GOPROXY, which decides where a module comes from and enters no
+    key. A tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with
+    neither the fill job nor the reader's workflow holds neither side of the pair.
 
-    The table is an argument, as check_race_fill_packages' is: main() holds ci_job_reads.py, and
-    nothing here imports it."""
-    if not (REPO / CACHE_WORKFLOW).is_file():
+    The table is an argument, so a test can hold the rule to an entry of its own; check() passes
+    BINARIES_FILLS."""
+    workflows = directory_workflows()
+    if CACHE_WORKFLOW not in workflows:
         return
-    caches = load_repository_yaml(REPO / CACHE_WORKFLOW) or {}
+    caches = workflows[CACHE_WORKFLOW]
     for fill_job, reader_path, reader_job, workdir, pairs in fills:
+        if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
+            continue
         if not pairs or any(not str(text).strip() for _, _, text in pairs):
             problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names no step pair, or a pair "
-                                         f"whose text is empty, so rule 25 would hold that fill to nothing; give each "
+                                         f"whose text is empty, so rule 17 would hold that fill to nothing; give each "
                                          f"pair the text both its steps run"))
             continue
-        if not (REPO / reader_path).is_file():
+        if reader_path not in workflows and not (REPO / reader_path).is_file():
             problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names {reader_path}, which this "
-                                         f"repository does not have, so rule 25 would hold that fill to nothing; name "
+                                         f"repository does not have, so rule 17 would hold that fill to nothing; name "
                                          f"the workflow whose job restores the family, or drop the entry with the fill"))
             continue
-        reader = load_repository_yaml(REPO / reader_path) or {}
+        reader = workflows[reader_path] if reader_path in workflows else (load_repository_yaml(REPO / reader_path) or {})
         directory = clean_dir(workdir)
         # What a step on another Go costs, and where a go-version-file both jobs can share is.
         why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
@@ -1069,67 +1525,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                    f"move it out of this job"))
 
 
-# ---------------------------------------------------------------- the workspaces and the table
-# The root manifest, whose workspaces ci_job_reads.py's WORKSPACES must name one for one, and the
-# file that table is in. Both are named in the errors below, each in the one it is about.
-MANIFEST = "package.json"
-TABLE = ".github/scripts/ci_job_reads.py"
-
-
-def check_workspace_table(workspaces: list, problems: list) -> None:
-    """The root manifest's workspaces and ci_job_reads.py's WORKSPACES name the same packages.
-    A frozen `bun install` reads every workspace manifest, so bun_job() declares each of
-    WORKSPACES as a read of every Bun job, and the engine holds every filter gating such a job to
-    all of them. A workspace the table leaves out is therefore a manifest no filter has to select,
-    and a change to that package starts no job at all - which is how packages/cipher-client came
-    to have its typecheck and its tests run nowhere. The other way round is a read every Bun job
-    declares of a manifest no install reads. The table is an argument because main() holds it
-    already, and because nothing here imports ci_job_reads: the engine's names are all this
-    module takes.
-
-    The manifest is read as `.github/scripts/check-bun-workspace-manifests.sh#root_manifest` reads it,
-    at every shape, since the two checks are about the same list and a list one of them cannot
-    read is not a list the other may pass over: a root manifest that is missing or is not valid
-    JSON, and a `workspaces` that is not a list or holds anything but non-empty strings, are
-    named rather than taken for an empty list, which would hold the table to nothing - and would
-    do it exactly where every read WORKSPACES feeds is wrong anyway, since a tree with no root
-    manifest runs no `bun install` the table could describe. An empty array is accepted, as that
-    script accepts it: a root that declares no workspace is consistent with a table that names
-    none, and a table that names one is caught below as an entry the manifest does not list. A
-    trailing slash is stripped on both sides, since `packages/x/` and `packages/x` are one
-    workspace to bun, and a rule that stripped it on one side alone would report the table as
-    missing a workspace it names in the other spelling."""
-    if not (REPO / MANIFEST).is_file():
-        problems.append(error(MANIFEST, f"the root manifest is missing, so {TABLE}'s WORKSPACES is held to "
-                                        f"nothing while every read it gives each Bun job names a manifest this tree does not have"))
-        return
-    try:
-        manifest = json.loads(read_repository_text(REPO / MANIFEST))
-    except json.JSONDecodeError as json_error:
-        problems.append(error(MANIFEST, f"the root manifest is not valid JSON ({json_error.msg} at line "
-                                        f"{json_error.lineno}), so its workspaces cannot be held to {TABLE}'s WORKSPACES"))
-        return
-    found = manifest.get("workspaces") if isinstance(manifest, dict) else None
-    if not isinstance(found, list) or not all(isinstance(w, str) and w for w in found):
-        problems.append(error(MANIFEST, "workspaces must be an array of workspace paths for "
-                                        f"{TABLE}'s WORKSPACES to be held to it"))
-        return
-    declared = [workspace.removesuffix("/") for workspace in found]
-    table = [workspace.removesuffix("/") for workspace in workspaces]
-    for workspace in declared:
-        if workspace in table:
-            continue
-        problems.append(error(MANIFEST, f"workspaces names {workspace}, which {TABLE}'s WORKSPACES does "
-                                        f"not: a frozen `bun install` reads that manifest in every Bun job, so until the table "
-                                        f"names it no filter has to select it, and a change to the package starts no job at all"))
-    for workspace in table:
-        if workspace in declared:
-            continue
-        problems.append(error(TABLE, f"WORKSPACES names {workspace}, which the root manifest's workspaces "
-                                     f"does not: every Bun job then declares a read of {workspace}/package.json that no install "
-                                     f"of this repository reads"))
-
-
 # ------------------------------------------------- the one workflow a merge group runs
 MERGE_GROUP = "merge_group"
 
@@ -1162,8 +1557,91 @@ def check_one_merge_group_workflow(problems: list) -> None:
                                     f"move it into {WORKFLOW}"))
 
 
+# ------------------------------------------------- the jobs that run the results action
+# Rule 18: a job of any workflow that runs the results action runs go test only as one of the
+# lines of REPORT_FORMS. Its reading of one job's lines, report_lines, is rule 19 (j)'s too,
+# which holds each job of ci-results.yaml that uploads its report to the same lines.
+#
+# The path of the step this rule looks for: a job with a step whose uses: names it is held to
+# REPORT_FORMS.
+RESULTS_ACTION = "./.github/actions/dispatch-results"
+
+
+def runs_results_action(steps) -> bool:
+    """Whether one of a job's steps, each a mapping, runs RESULTS_ACTION."""
+    return any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps)
+
+
+# The lines a job that runs RESULTS_ACTION, or a job of ci-results.yaml that uploads its report
+# (rule 19 (j)), may run go test with, each a whole line of a run: script, word for word. go test
+# -json runs the test binary with -test.v=test2json, whose frame lines carry a mark. A -v or
+# -test.v of any other value replaces it, so a test could print a line that reads as its own pass.
+# No line here passes one, and each value bash fills in stands in double quotes after the flag
+# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. The second line runs the
+# models command (tools/models/cmd/models), which writes the report's go test -json events itself:
+# a package models:<id> with a test per property, whose frame lines it marks, and the events of the
+# go test it runs for a model's Go comparison, which it starts with -json and no -v. Its `--` ends
+# its flags, so a model id a spec file names, each word of "${models[@]}", is never a flag. A job
+# that needs another command adds its line here, with a row of its own in
+# ci-workflow-rules.test.sh.
+REPORT_FORMS = (
+    'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
+    '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
+    '"$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" '
+    '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?',
+)
+# REPORT_FORMS as the refusals of rules 18 and 19 show it: each line in backticks, joined by "; ".
+REPORT_FORMS_SHOWN = "; ".join(f"`{form}`" for form in REPORT_FORMS)
+# A line that holds the word go and, after it, the word test is a go test this rule holds to
+# REPORT_FORMS. The rule reads each line as text, not as bash: it keeps the reporting command on the
+# list, and does not look for a go test that a script hides.
+GO_TEST = re.compile(r"\bgo\b.*\btest\b")
+
+
+def report_lines(steps) -> tuple:
+    """Of one job's steps, each a mapping: how many lines of its run: steps are lines of
+    REPORT_FORMS, and each other line that GO_TEST matches, but a comment, as (its step, the line
+    stripped), in the order the job runs them."""
+    listed, others = 0, []
+    for step in steps:
+        for line in str(step.get("run", "")).splitlines():
+            text = line.strip()
+            if text in REPORT_FORMS:
+                listed += 1
+            elif not text.startswith("#") and GO_TEST.search(text):
+                others.append((step, text))
+    return listed, others
+
+
+def check_report_steps(workflows: dict, problems: list) -> list:
+    """A job of any of workflows ({a repository-relative path: its parsed document}) that runs
+    RESULTS_ACTION runs go test only as a line of REPORT_FORMS: each other line of its run: steps
+    that GO_TEST matches, but a comment, is refused, and so is the job when no line of it is one of
+    REPORT_FORMS (report_lines reads both). A job that does not run the action is not read. Returns
+    its one report line, which says how many jobs and lines it read, so a run that read none says
+    so."""
+    jobs = listed = 0
+    for path, document in workflows.items():
+        for job_id, job in ((document or {}).get("jobs") or {}).items():
+            steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
+            if not runs_results_action(steps):
+                continue
+            jobs += 1
+            listed_in_job, others = report_lines(steps)
+            listed += listed_in_job
+            for step, text in others:
+                problems.append(error(path, f"{path} job {job_id} step \"{step_label(step)}\" runs `{text}`, "
+                                            f"which is not on the list of lines a job that runs "
+                                            f"{RESULTS_ACTION} may run go test with: {REPORT_FORMS_SHOWN}"))
+            if not listed_in_job:
+                problems.append(error(path, f"{path} job {job_id} runs {RESULTS_ACTION}, and no run: step of it "
+                                            f"runs a line of the list a job that runs it may run go test with: "
+                                            f"{REPORT_FORMS_SHOWN}"))
+    return [f"{RESULTS_ACTION}: run by {jobs} job(s), which run {listed} listed go test line(s)"]
+
+
 # ------------------------------------------------- the workflows that report CI results
-# Rule 27. .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name
+# Rule 19. .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name
 # one of its jobs, and each such job uploads its report as one run artifact named for the job;
 # Dispatch reads the run and the artifact with its own GitHub App and writes each result itself. It
 # is a reusable workflow: .github/workflows/ci-results-push.yaml, which runs on a push of a branch,
@@ -1234,7 +1712,7 @@ RESULTS_CALL = {
 }
 RESULTS_CALL_USES = re.compile(r"(?:\./|(?i:cybermonklabs/legion/))" + re.escape(CI_RESULTS) + r"(?:@.*)?", re.S)
 # Rule (q): the action that joins the tailnet, which no step of either file uses, as none uses
-# ci_report_rule.RESULTS_ACTION, which wrote results to Dispatch through the secrets broker.
+# RESULTS_ACTION, which writes results to Dispatch through the secrets broker.
 TAILNET_ACTION = "tailscale/github-action"
 # Why each letter holds what it holds, as each refusal of it says.
 RESULTS_WHY = {
@@ -1245,7 +1723,7 @@ RESULTS_WHY = {
           f"result (rule (p)), and every other trigger is one these rules have not read"),
     "c": (f"a run's saved cache entry is restored by later runs, every branch's for an entry a scheduled run saves on "
           f"main, so a save carries what a step of the job wrote, a branch's test code on a push run, into an entry "
-          f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11). "
+          f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 14). "
           f"The one save admitted is job {MODELS_JOB}'s step {CORPUS_SAVE}: actions/cache/save pinned by a full "
           f"commit SHA, under a key that starts with {CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step "
           f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
@@ -1268,7 +1746,7 @@ RESULTS_WHY = {
           f"uploads the one report, {REPORT_PATH}, under that exact name, with `retention-days: {REPORT_RETENTION}`, "
           f"the days Dispatch has to read it; steps tests and upload follow step checks with no step between them "
           f"that could change the report, and with no check to run each is skipped, so a push no check names uploads "
-          f"nothing; and each go test of the job is a line of ci_report_rule.py's REPORT_FORMS, and one is, since "
+          f"nothing; and each go test of the job is a line of ci_workflow_rules.py's REPORT_FORMS, and one is, since "
           f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
           f"replaces it, so a test could print a line that reads as its own pass; job {MODELS_JOB}'s line runs the "
           f"models command, which writes those go test -json events itself, with `--` before the model ids so no id "
@@ -1350,7 +1828,7 @@ def strings_of(node, path: tuple = ()):
 
 
 def results_place(file: str, document: dict, path: tuple) -> str:
-    """Where a string of one of rule 27's two files (file, parsed as document) stands, for a
+    """Where a string of one of rule 19's two files (file, parsed as document) stands, for a
     message, given the keys and indexes that lead to it (path): its job and step, when it is in
     one, and the keys that lead to it there."""
     def keys(parts: tuple) -> str:
@@ -1439,19 +1917,19 @@ def program_checks(refuse) -> list:
 
 
 def results_shown(value) -> str:
-    """A parsed value of one of rule 27's two files in a message: a mapping or a list as JSON,
+    """A parsed value of one of rule 19's two files in a message: a mapping or a list as JSON,
     anything else as the workflow spells it."""
     return json.dumps(value, default=str) if isinstance(value, (dict, list)) else spelt(value)
 
 
 def held_keys(value) -> str:
-    """What a key of one of rule 27's two files holds, for a message: a mapping's keys, else the
+    """What a key of one of rule 19's two files holds, for a message: a mapping's keys, else the
     value itself, as JSON."""
     return json.dumps(list(value) if isinstance(value, dict) else value, default=str)
 
 
 def same(value, wanted) -> bool:
-    """Whether a parsed value of one of rule 27's two files is exactly `wanted`, its types
+    """Whether a parsed value of one of rule 19's two files is exactly `wanted`, its types
     included: a mapping with the same keys, each holding the same value; a list with the same
     values in the same order; and anything else of wanted's own type and equal to it, so a
     boolean is compared as a boolean, and a 1 is no true and no "1"."""
@@ -1464,7 +1942,7 @@ def same(value, wanted) -> bool:
 
 
 def check_private_inputs(file: str, document: dict, refuse) -> None:
-    """Rules (d) and (q) over one of rule 27's two files (file, parsed as document): no expression
+    """Rules (d) and (q) over one of rule 19's two files (file, parsed as document): no expression
     of it, an `if:` read whole, reads the vars context or the secrets context; no `permissions:` of
     the file or of a job grants `id-token: write`, by that key or as write-all; and no step uses
     TAILNET_ACTION or RESULTS_ACTION."""
@@ -1633,13 +2111,13 @@ def check_results_workflow(document: dict, refuse) -> None:
             elif not same(upload["with"], wanted):
                 refuse("j", f"{where} step upload", f"has `with: {results_shown(upload['with'])}`, where it has "
                                                     f"exactly `with: {results_shown(wanted)}`")
-        # Rule 26's reading of a job's go test lines, held to the same list.
+        # Rule 18's reading of a job's go test lines, held to the same list.
         listed, others = report_lines(steps)
         for step, text in others:
             refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "
-                                                               f"ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
+                                                               f"ci_workflow_rules.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
         if not listed:
-            refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
+            refuse("j", where, f"runs no line of ci_workflow_rules.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
 
     for name, check_id, job in program_checks(refuse):
         if job not in reporting:
@@ -1649,7 +2127,7 @@ def check_results_workflow(document: dict, refuse) -> None:
 
 
 def check_ci_results_workflow(problems: list) -> None:
-    """Rule 27: .github/workflows/ci-results.yaml, the reusable workflow whose jobs upload their
+    """Rule 19: .github/workflows/ci-results.yaml, the reusable workflow whose jobs upload their
     reports, and .github/workflows/ci-results-push.yaml, which calls it on a push, hold the shape
     Dispatch takes a run of, and no stored secret, ID token or join of the tailnet, and each
     program check of the spec files names a job of ci-results.yaml that reports, each letter as
@@ -1666,8 +2144,8 @@ def check_ci_results_workflow(problems: list) -> None:
         step between them, tests and upload each with its one `if:` of RESULTS_IFS; step upload
         uses UPLOAD_ACTION pinned by a full commit SHA (UPLOAD_USES), and its `with:` is exactly
         upload_inputs of the job, compared with its types (same); and each line of the job's run:
-        steps that holds a go test is a line of ci_report_rule.REPORT_FORMS, and one is, as
-        ci_report_rule.report_lines, rule 26's reading, reads them;
+        steps that holds a go test is a line of REPORT_FORMS, and one is, as report_lines, rule
+        18's reading, reads them;
     (k) the triggers of ci-results.yaml are exactly the call, whose one key is inputs, the one
         input depth with DEPTH_KEYS and a description or none, and the one schedule
         RESULTS_CRON; those of ci-results-push.yaml are exactly the push with branches-ignore
@@ -1687,7 +2165,7 @@ def check_ci_results_workflow(problems: list) -> None:
     (q) in either file, no expression, an `if:` read whole, reads the secrets context, in any
         spelling (SECRETS_CONTEXT); no `permissions:` of the file or of a job grants `id-token:
         write`, by that key or as write-all; and no step uses TAILNET_ACTION, which joins the
-        tailnet, or ci_report_rule.RESULTS_ACTION, which writes results through the secrets
+        tailnet, or RESULTS_ACTION, which writes results through the secrets
         broker (check_private_inputs reads both files for (d) and (q)).
 
     It reads the files through directory_workflows, and passes, reading nothing more, when the
@@ -1699,7 +2177,7 @@ def check_ci_results_workflow(problems: list) -> None:
         return
 
     def refuse(letter: str, where: str, what: str, file: str = CI_RESULTS) -> None:
-        problems.append(error(file, f"{where} {what}: rule 27 ({letter}) of check-ci-filters.sh refuses it, since "
+        problems.append(error(file, f"{where} {what}: rule 19 ({letter}) of check-workflow-files.sh refuses it, since "
                                     f"{RESULTS_WHY[letter]}"))
 
     if caller is None:
@@ -1718,3 +2196,387 @@ def check_ci_results_workflow(problems: list) -> None:
             if RESULTS_CALL_USES.fullmatch(uses):
                 refuse("p", f"{name} job {job_id}", f"calls `{uses}`, where no workflow but {CI_RESULTS_PUSH} calls "
                                                     f"{CI_RESULTS}", name)
+
+
+# ------------------------------------------------- the jobs ci-ok's accounting reads
+# Rule 16. ci-ok.sh fails a job its classes say the first job selected unless the job succeeded,
+# and ci-ok-report.sh reads every selected job's result for the verdict it posts; both read each
+# job's class off its own if: (ci-ok-classes.jq). What they read only holds while ci.yaml's jobs
+# keep the shape below.
+#
+# Lists of ci-ok's four classes, one name for each, which nothing reads: ci-ok-classes.jq reads
+# each job's class off its own if:. A list of every job beside the jobs is the line two pull
+# requests that each add a job both edit, and a list nothing reads would stand beside the jobs
+# unremarked.
+OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_MERGE_GROUP_ONLY", "CI_OK_ALWAYS_RUN")
+# The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
+# rule refuses. Read from the tree checked, as every other input of the check is.
+CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
+# The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
+# it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
+# fixed.
+REPORT_ACTION = "./.github/actions/ci-ok-report"
+REPORT_CHANGES = "${{ toJSON(needs.changes) }}"
+REPORT_STATUS = "${{ job.status }}"
+# A report step's `job:` that reads an input of its file rather than naming the caller outright,
+# resolved through the calling job's `with:`.
+CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
+# The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
+# check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
+# joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
+# pr-title runs check-pr-text.sh on a pull request and a merge group. No other job of ci.yaml may
+# carry one of these names, since a job posts the check its display name gives and a skipped job
+# posts a passing one.
+#
+# Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
+# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
+# run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
+# refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
+# that sets it, which runs formal-models alone. pr-title runs on every run but
+# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
+# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
+# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
+# branch's own tree, not its merge with the base, and its check runs land on the branch's head,
+# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
+# another tree's verdict.
+#
+# Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
+# expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
+# for the branches refs/heads/Main and refs/heads/MAIN, which git accepts. The step writes
+# is_main=true only for exactly refs/heads/main, and the changes job hands it on as REF_OUTPUT.
+# pr-title needs no job, so it cannot read that output, and its name carries the event alone.
+#
+# A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
+# workflow, so its ci.yaml job runs on a merge group's first attempt and on a scheduled run
+# (MERGE_GROUP_CHECK_JOB_IF) and carries merge_group_check_name's expression, which is the check on
+# that attempt alone.
+VERDICT_JOB = "ci-ok"
+REF_OUTPUT = "ref_is_main"
+REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
+REF_STEP_ID = "ref"
+REF_STEP_NAME = "Read whether this run's ref is exactly refs/heads/main"
+REF_STEP_RUN = ('if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi '
+                '>> "$GITHUB_OUTPUT"')
+
+
+def limited_dispatch(deep_dispatch: bool) -> str:
+    """The expression true on a dispatch whose ci-ok must not be the required check's: one of a ref
+    other than exactly refs/heads/main, and, where the dispatch takes formal-models-deep, one that
+    sets it, which runs formal-models alone at the depth deep."""
+    off_main = f"needs.changes.outputs.{REF_OUTPUT} != 'true'"
+    scope = f"(inputs.formal-models-deep || {off_main})" if deep_dispatch else off_main
+    return f"github.event_name == 'workflow_dispatch' && {scope}"
+
+
+def dispatch_name(job_id: str, limited: str) -> str:
+    """The required check's name expression; a limited dispatch names its verdict separately."""
+    if job_id == VERDICT_JOB:
+        return f"${{{{ {limited} && 'ci-ok (dispatch)' || 'ci-ok' }}}}"
+    return ("${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || "
+            "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
+
+
+# pr-title's one `if:`: every event this file runs on, a draft's pull request apart, so its name is
+# evaluated on a dispatch and a scheduled run too.
+PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
+# The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
+# `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
+# dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
+# not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
+# where every ci-ok posted on the head is failure already and the hold must be the job's last
+# step (.github/scripts/ci-ok-hold.sh's header).
+RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
+HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
+
+
+def reconcile_condition(limited: str) -> str:
+    return f"${{{{ always() && !({limited}) && !({HOLD_TERM}) }}}}"
+
+
+# ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
+# doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
+# REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
+# that no merge group waits for (changelog-fragments).
+EXEMPT_LIST = "CI_OK_EXEMPT"
+
+
+def quoted_names(named: str) -> set:
+    """The single-quoted strings of a `name:` that is an expression, which are the names it can
+    evaluate to, and nothing for a plain name."""
+    return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
+
+
+def check_ci_ok(documents: dict, problems: list) -> None:
+    """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
+    tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
+    and fails a job in no class; this rule refuses each such job, and works no class out again.
+    The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
+    with the report step, or a merge-group run that job's failure decides posts no ci-ok until
+    the verdict job has waited for every other job, and a job that calls a workflow must hand that
+    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
+    file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
+    merge_group_check_name gives it, no other job carries it or a name expression that can
+    evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
+    VERDICT_JOB must need every job of the file but itself and the exempt ones: a job outside its
+    needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
+    all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
+    fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
+    workflow's report step reads.
+
+    It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
+    its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
+    one the report step of the called file names. What that called file owes is checked from here
+    all the same, through the caller's `uses:`, read out of the document set."""
+    import ci_ok_classes
+
+    document = documents[WORKFLOW]
+    dispatch = events(document).get("workflow_dispatch") or {}
+    deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
+    limited = limited_dispatch(deep_dispatch)
+    reconcile_if = reconcile_condition(limited)
+    jobs = document.get("jobs") or {}
+    env = document.get("env") or {}
+    for name in OLD_CLASS_LISTS:
+        if name in env:
+            problems.append(error(WORKFLOW, f"the env binds {name}, a list of ci-ok's classes, which ci-ok reads off "
+                                            f"each job's if: ({CLASSES_PROGRAM}): delete it"))
+    try:
+        exempt = json.loads(str(env.get(EXEMPT_LIST, "[]")) or "[]")
+    except json.JSONDecodeError as json_error:
+        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not JSON: {json_error}"))
+        return
+    if not (isinstance(exempt, list) and all(isinstance(j, str) for j in exempt)):
+        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not a JSON array of job names"))
+        return
+    for job_id in sorted(set(exempt) - set(jobs)):
+        problems.append(error(WORKFLOW, f"{EXEMPT_LIST} names {job_id}, which is no job of this file; "
+                                        f"drop it, or name the job it was meant for"))
+    try:
+        read = ci_ok_classes.classes(document, REPO / CLASSES_PROGRAM)
+    except ci_ok_classes.Unreadable as refusal:
+        problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq cannot read ci.yaml's jobs, so no reader of ci-ok's "
+                                               f"classes can: {one_line(str(refusal))}"))
+        return
+    for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
+        if len(outputs) > 1:
+            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
+                                            f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "
+                                            f"fails its result; gate it on one"))
+        else:
+            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output {', '.join(outputs)} of changes for not "
+                                            f"'true', which skips the job on a run that output selects, so ci-ok cannot "
+                                            f"judge it by a class and ci-ok.sh fails its result; gate it on an output "
+                                            f"tested for 'true', or name it in {EXEMPT_LIST}"))
+    for job_id, job in jobs.items():
+        named = str((job or {}).get("name", job_id))
+        if job_id in REQUIRED_CHECKS:
+            merge_group = job_id in MERGE_GROUP_CHECKS
+            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id, limited)
+            if named != want_name:
+                carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
+                kind = " that another workflow posts on a pull request's head" if merge_group else ""
+                others = (f"every other run that runs the job reports {job_id}" if job_id == VERDICT_JOB else
+                          f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
+                          f"and a scheduled run, which carry no pull request's text to check, report "
+                          f"{job_id} (dispatch) and {job_id} (schedule)")
+                dispatched = ("a workflow_dispatch run of any ref but exactly refs/heads/main, or any formal-models-deep "
+                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and deep_dispatch
+                              else "a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's "
+                                   "tree rather than a merge with the base,")
+                why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
+                       f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
+                       f"expression's text, never a passing {job_id}" if merge_group else
+                       f"{dispatched} reports under a name of its own and never sits beside "
+                       f"the pull request's {job_id} on the branch's head, while {others}")
+                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
+                                                f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
+            continue
+        if named in REQUIRED_CHECKS:
+            problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
+                                            f"requires, and is not the {named} job: a job posts its own check, and a skipped one "
+                                            f"posts a pass, so the job of that name is the only one that may carry it"))
+            continue
+        for check in sorted(quoted_names(named) & set(REQUIRED_CHECKS)):
+            problems.append(error(WORKFLOW, f"job {job_id} carries `name: {named}`, which evaluates to {check} on "
+                                            f"some run, a check main's ruleset requires, and is not the {check} job: a "
+                                            f"job posts its own check, and a skipped one posts a pass, so the job of "
+                                            f"that name is the only one that may carry it"))
+    verdict_steps = (jobs.get(VERDICT_JOB) or {}).get("steps") or []
+    for step in verdict_steps:
+        if isinstance(step, dict) and step.get("name") == RECONCILE_STEP and str(step.get("if", "")) != reconcile_if:
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB}'s step \"{RECONCILE_STEP}\" carries `if: "
+                                            f"{squash(str(step.get('if', '')))}`: give it `if: {reconcile_if}`, so that "
+                                            f"it runs after a failed verdict, on no limited workflow_dispatch run (one of "
+                                            f"a ref other than exactly refs/heads/main, or one that runs formal-models "
+                                            f"alone), since such a dispatch's verdict is no pull request's and must set "
+                                            f"none of a pull request's ci-ok check runs, and not after the hold step, "
+                                            f"which must end the job"))
+    # The output the name and the reconcile step read, and the one step that writes it.
+    changes = jobs.get(ROUTER_JOB) or {}
+    have_output = (changes.get("outputs") or {}).get(REF_OUTPUT)
+    why_shell = ("the shell's `=` is case-sensitive, where an expression's `==` and `!=` ignore case and read "
+                 "refs/heads/Main as main")
+    if str(have_output) != REF_OUTPUT_VALUE:
+        carried = f"has no output {REF_OUTPUT}" if have_output is None else \
+            f"carries `{REF_OUTPUT}: {squash(str(have_output))}`"
+        problems.append(error(WORKFLOW, f"the changes job {carried}: give it `{REF_OUTPUT}: {REF_OUTPUT_VALUE}`, the "
+                                        f"output job {VERDICT_JOB}'s name and its step \"{RECONCILE_STEP}\" read to tell "
+                                        f"a dispatch of exactly refs/heads/main from one of any other ref"))
+    ref_steps = [s for s in changes.get("steps") or [] if isinstance(s, dict) and s.get("id") == REF_STEP_ID]
+    exact = (len(ref_steps) == 1 and ref_steps[0].get("name") == REF_STEP_NAME and "if" not in ref_steps[0]
+             and str(ref_steps[0].get("run", "")).strip() == REF_STEP_RUN)
+    if not exact:
+        problems.append(error(WORKFLOW, f"the changes job holds {len(ref_steps)} step(s) with id {REF_STEP_ID}, and "
+                                        f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
+                                        f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
+    for check in REQUIRED_CHECKS:
+        if check in MERGE_GROUP_CHECKS and check not in jobs:
+            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset requires "
+                                            f"that another workflow posts on a pull request's head: its own check run "
+                                            f"is that check on a merge group, and the queue cannot merge a group nothing "
+                                            f"reports it on"))
+        elif check != VERDICT_JOB and check not in jobs:
+            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset "
+                                            f"requires: its own check run is that check on a pull request and on a merge group, "
+                                            f"and the queue cannot merge a group nothing reports it on"))
+    title = jobs.get("pr-title")
+    if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
+        problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
+                                        f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
+                                        f"named pr-title (dispatch), not the name expression's literal text, which "
+                                        f"GitHub writes for a job it skips"))
+    for check in MERGE_GROUP_CHECKS:
+        merge_job = jobs.get(check)
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
+            problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
+                                            f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
+                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
+                                            f"run, and nowhere else"))
+    verdict = jobs.get(VERDICT_JOB)
+    if verdict is None:
+        problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
+                                        f"requires: it needs every other job, fails when ci-ok.sh's verdict over their results "
+                                        f"is failure, and so carries that verdict in this run's own check suite, where a posted "
+                                        f"check run joins the first suite at the commit"))
+    else:
+        needed = verdict.get("needs") or []
+        needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
+        want = set(jobs) - {VERDICT_JOB} - set(exempt)
+        if VERDICT_JOB not in exempt:
+            problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
+                                            f"verdict to itself: every other job ends with the report step and is judged through "
+                                            f"this one's needs:, so add it there"))
+        for job_id in sorted(want - set(needed)):
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
+                                            f"verdict while that job is still running and says nothing about it; add {job_id} to "
+                                            f"its needs:"))
+        for job_id in sorted(set(needed) - want):
+            why = (f"{EXEMPT_LIST} holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job "
+                   f"in none of ci-ok's classes" if job_id in exempt else "it is no job of this file")
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {job_id}, but {why}; drop it from "
+                                            f"its needs:"))
+    for job_id, job in jobs.items():
+        job = job or {}
+        if job_id == ROUTER_JOB:
+            continue
+        if job_id in exempt:
+            # An exempt job must report nothing: ci-ok.sh fails a result for a job in no class,
+            # and the job is in none.
+            hands_changes = str((job.get("with") or {}).get("ci-ok-changes", "")) != ""
+            if hands_changes or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or []):
+                problems.append(error(WORKFLOW, f"job {job_id} is in {EXEMPT_LIST}, yet it reports to "
+                                                f"ci-ok, which fails a result for a job in none of its classes; drop the "
+                                                f"{REPORT_ACTION} step and any `ci-ok-changes`, or drop {job_id} from "
+                                                f"{EXEMPT_LIST}"))
+            continue
+        if "uses" in job:
+            if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:
+                problems.append(error(WORKFLOW, f"job {job_id} calls {job['uses']} without "
+                                                f"`ci-ok-changes: {REPORT_CHANGES}`, so the called job cannot report to ci-ok"))
+            # The called file is the set's: workflow_documents parsed every workflow ci.yaml calls,
+            # and a `uses:` the set does not hold is either a workflow of another repository or a
+            # path this repository has not got, which workflow_documents has already refused.
+            path = str(job["uses"]).removeprefix("./")
+            called = documents.get(path) or {}
+            callers = workflow_callers(document).get(path, [job_id])
+            # Only the jobs of that file this caller runs (called_job_owners): a file several
+            # jobs call holds one job per caller, each reporting under its own caller's id.
+            called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
+                           if job_id in called_job_owners(callers, name)}
+            # The job that reports is the called workflow's job whose last step is the report:
+            # always() first, so it runs after a failed step too, and ended only by the call's own
+            # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
+            # `job:` is the
+            # caller's id, written out or read from an input this caller passes it, which is how
+            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
+            passed = job.get("with") or {}
+
+            def reported_job(value: str) -> str:
+                named = CALLER_VALUE.fullmatch(value.strip())
+                return str(passed.get(named.group(1), "")) if named else value
+
+            reports = [((j or {}).get("steps") or [])[-1] for j in called_jobs.values() if (j or {}).get("steps")]
+            if not any(s.get("uses") == REPORT_ACTION and str(s.get("if", "")).startswith("always()")
+                       and reported_job(str((s.get("with") or {}).get("job", ""))) == job_id
+                       and str((s.get("with") or {}).get("changes", "")) == "${{ inputs.ci-ok-changes }}"
+                       and str((s.get("with") or {}).get("job-status", "")) == REPORT_STATUS for s in reports):
+                problems.append(error(WORKFLOW, f"{job['uses']}, which job {job_id} calls, has no job "
+                                                f"whose last step is `uses: {REPORT_ACTION}` with an `if:` that starts with "
+                                                f"`always()`, `job: {job_id}`, `changes: ${{{{ inputs.ci-ok-changes }}}}` and "
+                                                f"`job-status: {REPORT_STATUS}`, so a merge-group run {job_id}'s own result "
+                                                f"decides gets no failing ci-ok until the {VERDICT_JOB} job has waited for every "
+                                                f"other job of the run"))
+            continue
+        steps = job.get("steps") or []
+        last = steps[-1] if steps else {}
+        given = last.get("with") or {}
+        if (last.get("uses") != REPORT_ACTION or str(last.get("if", "")) != "always()"
+                or str(given.get("changes", "")) != REPORT_CHANGES or str(given.get("job-status", "")) != REPORT_STATUS):
+            problems.append(error(WORKFLOW, f"job {job_id}'s last step is not `uses: {REPORT_ACTION}` with "
+                                            f"`if: always()`, `changes: {REPORT_CHANGES}` and `job-status: {REPORT_STATUS}`, so a "
+                                            f"merge-group run {job_id}'s own result decides gets no failing ci-ok until the "
+                                            f"{VERDICT_JOB} job has waited for every other job of the run"))
+
+
+# ------------------------------------------------- what check-workflow-files.sh runs
+def check(documents: dict | None = None) -> tuple:
+    """Every rule of this module over the tree at the working directory, as (the refusals, the
+    report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
+    ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
+    others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
+    cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
+    and every rule here passes over a tree that holds one: what it would read of that file is
+    unknown, and a second refusal of the same fault would say nothing more. When `documents` is
+    given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
+    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow."""
+    global _PRELOADED_WORKFLOWS
+    problems: list = []
+    report: list = []
+    previous = _PRELOADED_WORKFLOWS
+    if documents is not None:
+        _PRELOADED_WORKFLOWS = {path: normalize_workflow(doc) for path, doc in documents.items()}
+    try:
+        workflows = directory_workflows()
+        router = workflows.get(WORKFLOW)
+        if isinstance(router, dict) and ROUTER_JOB in (router.get("jobs") or {}):
+            router_docs = workflow_documents(problems)
+            for rule in ROUTER_RULES:
+                rule(router_docs, problems)
+        check_one_merge_group_workflow(problems)
+        report += check_report_steps(workflows, problems)
+        check_ci_results_workflow(problems)
+    except RepositoryInputError as refusal:
+        if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
+            return [], report
+        return [refusal.annotation()], report
+    finally:
+        _PRELOADED_WORKFLOWS = previous
+    return list(dict.fromkeys(problems)), report
+
+ROUTER_RULES = (
+    check_push_conditions,
+    lambda documents, problems: check_rerun_guard(documents[WORKFLOW], problems),
+    check_cache_round_trip,
+    check_ci_ok,
+    lambda documents, problems: check_binaries_fill(BINARIES_FILLS, problems),
+)
