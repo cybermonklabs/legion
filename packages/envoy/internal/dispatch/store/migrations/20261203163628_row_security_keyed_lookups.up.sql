@@ -2,7 +2,7 @@
 -- function's predicate only on the row its key finds.
 --
 -- The id-keyed rule functions of row security (20261128165628_row_security_functions and
--- 20261202081226_row_security_controllers_search_records) look up a parent row by its key and
+-- 20261202081226_row_security_project_controllers) look up a parent row by its key and
 -- apply that parent's visibility rule. Each is declared at cost 0.0001 so generic plans keep the
 -- owner's scan choices. Where a function tests its rule in the WHERE clause beside the key
 -- equality (`exists (select 1 from T seen where seen.id = $1 and rule(...))`), the rule's
@@ -46,7 +46,7 @@
 -- rollback: the functions keep their signatures and answers, and the release before row security
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261208180235_dispatch_app_role.
 
 create or replace function public.dispatch_going_request_id_visible(request_id uuid) returns boolean
 language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public

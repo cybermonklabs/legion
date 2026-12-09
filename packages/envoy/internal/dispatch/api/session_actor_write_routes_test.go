@@ -106,6 +106,7 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	both(http.MethodPost, "/issues/{key}/messages", "201", actorWriteMessageCreate)
 	both(http.MethodPost, "/issues/{key}/results", "201", actorWriteResult)
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "200", actorWriteStatus)
+	both(http.MethodPost, "/issues/{key}/status-writes", "200", actorWriteMarkedStatus)
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "403", actorWriteStatusScopeConflict)
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", "409", actorWriteStatusRuleConflict)
 	add(http.MethodPatch, "/api/v2/issues/{key}", "400", actorWriteStatusDependencyFailure)
@@ -787,6 +788,16 @@ func actorWriteStatus(t *testing.T, w *actorAnswerWorld, login string, site sess
 	issue := actorWriteNewIssue(t, w, "")
 	actorWriteNewIssue(t, w, issue.Key)
 	return actorWriteAsSession(t, w, login, site, map[string]string{"key": issue.Key}, map[string]any{"status": "in_progress", "include_children": true})
+}
+
+func actorWriteMarkedStatus(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
+	issue := actorWriteNewIssue(t, w, "")
+	var sequence int64
+	if err := w.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, issue.Key).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	return actorWriteAsSession(t, w, login, site, map[string]string{"key": issue.Key},
+		map[string]any{"status": "in_progress", "expected_sequence": sequence, "write_id": uuid.NewString()})
 }
 
 func actorWriteMessageDelivery(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {

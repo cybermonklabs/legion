@@ -22,6 +22,7 @@ import (
 // listener-<id>~ and a 22-character suffix (consumernames.FreshName), which must fit the same 255
 // bytes, and whose refusal names the mode.
 func TestCheckMachineID(t *testing.T) {
+	t.Parallel()
 	const carry = ", which a hub's grant entries or the watchdog's files cannot carry"
 	const escape = " holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"
 	for _, row := range []struct {
@@ -57,6 +58,7 @@ func TestCheckMachineID(t *testing.T) {
 		{name: "the escape character in the fresh mode", mode: "fresh", id: "host%2Eexample%2Einternal", want: "users[0].machineId" + escape},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			checks := []func() error{func() error { return core.CheckMachineIDInMode("users[0].machineId", row.id, row.mode) }}
 			if row.mode == "" {
 				checks = append(checks, func() error { return core.CheckMachineID("users[0].machineId", row.id) })
@@ -81,6 +83,7 @@ func TestCheckMachineID(t *testing.T) {
 // of 223 bytes fits listener-<id>~<22 characters> and one of 224 does not. Env, which runs Check,
 // renders nothing for a config Check refuses.
 func TestListenerConfigCheckHoldsTheMachineIDToItsModesDurable(t *testing.T) {
+	t.Parallel()
 	const fixedTooLong = "machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
 	for _, row := range []struct {
 		mode  string
@@ -95,6 +98,7 @@ func TestListenerConfigCheckHoldsTheMachineIDToItsModesDurable(t *testing.T) {
 		{mode: "fresh", bytes: 224, want: "machineId makes the fresh durable name listener-<id>~<22 characters> 256 bytes long in the fresh naming mode (ENVOY_CONSUMER_NAMES=fresh), over NATS's 255-byte limit for a consumer name"},
 	} {
 		t.Run(fmt.Sprintf("consumerNames %q with an id of %d bytes", row.mode, row.bytes), func(t *testing.T) {
+			t.Parallel()
 			config := core.ListenerConfig{MachineID: strings.Repeat("a", row.bytes), Port: core.DefaultListenerPort, ConsumerNames: row.mode}
 			env, err := config.Env([]string{"nats://127.0.0.1:4222"})
 			if row.want == "" {

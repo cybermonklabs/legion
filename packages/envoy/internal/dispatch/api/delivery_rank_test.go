@@ -62,7 +62,7 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 		t.Fatalf("delivery rank changed the event count from %d to %d or stored request keys (%d)", eventCount, afterEvents, requestKeys)
 	}
 
-	seedExec(t, rig.database, "board rank alone", `update projects set rank_order = 'board_rank_alone' where key = $1`, key)
+	storeRankOrder(t, rig.database, key, "board_rank_alone")
 	var order []string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, request.Starting).Scan(&order); err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 		{deliveryrank.BoardRankAlone, []string{newer, p1}, newer, "returned before starting in the one band"},
 		{deliveryrank.BoardRankAlone, []string{p3, p1}, boardOrder[0], "the starting keys in the decision's order"},
 	} {
-		seedExec(t, rig.database, "rank order", `update projects set rank_order = $2 where key = $1`, key, string(tc.setting))
+		storeRankOrder(t, rig.database, key, string(tc.setting))
 		response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank",
 			deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}, Waiting: tc.waiting})
 		if response.Code != http.StatusOK {
@@ -111,7 +111,11 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	}
 }
 
-func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
+// A holder whose priority comes only through a lender of a project its caller does not see takes
+// none of it (R3: an object of a hidden project behaves as if it does not exist, as the issue read
+// gives such a holder no resolved priority and the priorities read counts it under none): the P1
+// waiter ranks above the P2 borrower, and the answer names nothing of the lender.
+func TestDeliveryRankRouteTakesNoPriorityThroughAHiddenLender(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
@@ -132,14 +136,14 @@ func TestDeliveryRankRouteComparesHoldersUsingHiddenInputs(t *testing.T) {
 		{Band: "P1", Returned: []string{}, Starting: []string{waiter}},
 		{Band: "P3", Returned: []string{low}, Starting: []string{}},
 	})
-	// The borrower inherits the hidden lender's P0, so the P1 waiter is not above it.
-	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: false}, {Issue: low, BelowFirst: true}}
+	// The borrower takes nothing from the hidden lender's P0, so the P1 waiter is above it.
+	want := []deliveryrank.Holder{{Issue: borrower, BelowFirst: true}, {Issue: low, BelowFirst: true}}
 	if got.First == nil || *got.First != waiter || !reflect.DeepEqual(got.Holders, want) {
 		t.Errorf("first %v, holders = %+v, want first %s and holders %+v", got.First, got.Holders, waiter, want)
 	}
-	if !got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
+	if got.HiddenInputs || len(got.ReadSet.Issues) != 3 || len(got.ReadSet.Projects) != 1 ||
 		got.ReadSet.Issues[borrower] != int64(issueLastSeq(t, rig.database, borrower)) {
-		t.Errorf("read set = %+v, hidden = %t; want the three visible issues and one project, with hidden inputs", got.ReadSet, got.HiddenInputs)
+		t.Errorf("read set = %+v, hidden = %t; want the three visible issues and one project, with no hidden input", got.ReadSet, got.HiddenInputs)
 	}
 	for _, secret := range []string{hidden, privateTestProject, "Hidden holder lender", "800003123"} {
 		if strings.Contains(response.Body.String(), secret) {
@@ -175,7 +179,10 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	}
 }
 
-func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
+// A lender of a public project raises the candidate's band and is named in the read set; once its
+// project is private the caller does not see it, so it lends nothing (R3) and the answer names
+// nothing of it.
+func TestDeliveryRankRouteUsesAPublicLenderAndNoHiddenOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	key := brokerTestProject
@@ -199,9 +206,10 @@ func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "private lender project sequence", `update projects set last_seq = 800002123 where key = $1`, privateTestProject)
 	response := read()
-	private := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst, want)
-	if !private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 1 {
-		t.Fatalf("private lender was not redacted: %+v", private)
+	private := requireDeliveryRank(t, response, key, deliveryrank.PriorityFirst,
+		[]deliveryrank.BandEntries{{Band: "P3", Returned: []string{}, Starting: []string{candidate}}})
+	if private.HiddenInputs || len(private.ReadSet.Projects) != 1 || len(private.ReadSet.Issues) != 1 {
+		t.Fatalf("private lender was not dropped: %+v", private)
 	}
 	for _, hidden := range []string{lender, privateTestProject, "800001123", "800002123"} {
 		if bytes.Contains(response.Body.Bytes(), []byte(hidden)) {

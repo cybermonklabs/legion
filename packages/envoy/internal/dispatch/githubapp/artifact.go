@@ -52,7 +52,7 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	if _, held := ctx.Value(heldRepositoryKey{}).(heldRepository); held {
 		return nil, 0, nil, fmt.Errorf("artifact %d of %s/%s: %w", id, owner, repo, ErrHeldArtifactDownload)
 	}
-	target := c.base + repoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
+	target := c.base + RepoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
 	body, status, header, err := c.requestVia(ctx, c.oneTrip, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err

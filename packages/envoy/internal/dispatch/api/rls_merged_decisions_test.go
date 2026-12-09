@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -173,7 +174,7 @@ func TestDecisionReadersKeepTheRequestRoleWithoutAuthorPredicates(t *testing.T) 
 	}
 	q := &authorlessDecisionRead{Tx: tx}
 	for _, key := range []string{w.issue, hiddenKey} {
-		rows, err := q.Query(ctx, decisionEntriesRead(), key, refs.VisibilityArg(model.BrowserActor(rlsMember)), entryFactKinds)
+		rows, err := q.Query(ctx, decisionEntriesRead(), key, refs.VisibilityArg(model.BrowserActor(rlsMember)), entryFactKinds, pmdoc.WaitingTypes())
 		if err != nil {
 			t.Fatal(err)
 		}

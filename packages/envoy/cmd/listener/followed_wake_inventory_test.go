@@ -257,8 +257,14 @@ func TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode %s's value: %v", project, err)
 	}
+	list, err := privatebucket.Encode(privatebucket.NewKeyList([]string{project}), 1<<20)
+	if err != nil {
+		t.Fatalf("encode the key list naming %s: %v", project, err)
+	}
 	privateProjectsCopy{v: answered.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
-	// The view watches the copy the put filled, confirmed now, so it answers PRIV private.
+	privateProjectsCopy{v: answered.privateProjects}.Apply(kvwatch.Entry{Key: privatebucket.KeyListKey, Revision: 2, Value: list, Op: kvwatch.OpPut}, kvwatch.Read{})
+	// The view watches the copy the puts filled, the key and the key list that names it, confirmed
+	// now, so it answers PRIV private.
 	answered.privateProjects.mu.Lock()
 	answered.privateProjects.state, answered.privateProjects.confirmedAt = privateProjectsWatched, answered.privateProjects.now()
 	answered.privateProjects.mu.Unlock()

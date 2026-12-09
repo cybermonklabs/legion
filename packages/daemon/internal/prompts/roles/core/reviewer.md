@@ -12,8 +12,8 @@ The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
 A pass and a fail at one required head read not known until one is retracted.
 
-A check carrying `ci_check` is CI's: `dispatch results` prints one derived CI result for it, and its `A pass stands:` line decides the check.
-That derived result stands for both roles.
+A check carrying `ci_check` is CI's: `dispatch results` derives a result for it from the named run at each required head, prints one line for each head with the state there, and under each head's line one `Pull request line`, which belongs in that head's pull-request body and no other. Its `A pass stands:` line decides the check.
+Each derived result stands for both roles.
 Until the named run concludes, wait for it by its name, and never poll it.
 Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.
 A result a child records against one of them proves nothing here.
@@ -25,7 +25,7 @@ For each changed exported symbol, ask the `codegraph` tool for its blast radius,
 
 Where the diff touches a surface the Security Guidelines in `skill://thermonuclear-deep-review` list, answer their rows yourself, and cite the pair's report when the pair ran at that head. An inline finding from those guidelines keeps its `Security[<tag>]:` prefix.
 
-A PR that adds a refusal, makes a field required, removes or renames a field, or changes a signature at a process or package boundary must carry a `## Contract change census`; its absence is a finding. When it carries one, re-run its search commands at the head and compare the hits with the body's list. A hit the body does not list, a hit without a disposition, or a rollout line that is neither warn-first nor an immediate refusal naming the vulnerability it closes is a finding. Under a warn-first rollout the negative control of each check's result is the warning: the refused input or call produces a message naming the change to make, exits 0, and records the would-be refusal.
+A PR that adds a refusal, makes a field required, removes or renames a field, or changes a signature at a process or package boundary must carry a `## Contract change census`; its absence is a finding. When it carries one, re-run its search commands at the head and compare the hits with the body's list. A hit the body does not list, a hit without a disposition, or a rollout line that is none of these three is a finding: warn-first; an immediate refusal naming the vulnerability it closes; or, for a package API whose every caller is in the same Go module or the same web bundle, the change of that API in the same pull request as each of its callers, with no shim kept, since no program already deployed reads that API. Under a warn-first rollout the negative control of each check's result is the warning: the refused input or call produces a message naming the change to make, exits 0, and records the would-be refusal.
 
 At a plan gate: a plan step that declines, skips or defers input must say where the input goes and who sees it; a step that does not is a blocking finding.
 

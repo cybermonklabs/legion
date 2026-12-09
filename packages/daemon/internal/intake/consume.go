@@ -325,6 +325,8 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
+	stageTiming *stageSample
+
 	mu       sync.Mutex
 	repos    []ghrepo.Repository
 	ranked   []string
@@ -418,13 +420,14 @@ func (s *catchUps) observe(consumer *tableConsumer, before catchUp, reading disp
 }
 
 // tableConsumer is one consumer of the project's table as Consumers keeps it: the table's row,
-// its progress (Lag), its JetStream handle once a create or an update of it went through, nil
-// before, and the error of its last create or update that did not go through. Run's opener sets a
-// private consumer's handle and error while the position and lag readings read them, so both are
-// kept under mu.
+// its progress (Lag), its share of the bounded stage-timing sample (newStageSample), its
+// JetStream handle once a create or an update of it went through, nil before, and the error of its
+// last create or update that did not go through. Run's opener sets a private consumer's handle and
+// error while the position and lag readings read them, so both are kept under mu.
 type tableConsumer struct {
 	natsgrant.DaemonConsumer
 	progress *consumerProgress
+	timing   *consumerSample
 
 	mu      sync.Mutex
 	handle  jetstream.Consumer
@@ -584,6 +587,8 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool Pool, spec 
 	for _, row := range rows {
 		consumers.table = append(consumers.table, &tableConsumer{DaemonConsumer: row, progress: &consumerProgress{}})
 	}
+	// Each row of the table takes its own share of the bounded timing sample.
+	consumers.stageTiming = newStageSample(consumers.table, intakeTimingFacts, spec.Logger)
 	if err := consumers.openPublic(ctx); err != nil {
 		consumers.Close()
 		return nil, err
@@ -1254,6 +1259,8 @@ func (c *Consumers) lagOf(ctx context.Context, consumer *tableConsumer) Consumer
 // admission's hold on it, are the daemon's boot-owned concern (workflowRuntime.pollHoldRelease),
 // not intake's: this loop knows nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
+	c.stageTiming.start()
+	defer c.stageTiming.stop()
 	group, consumeContext := errgroup.WithContext(ctx)
 	for _, consumer := range c.table {
 		group.Go(func() error {
@@ -1309,7 +1316,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, consumer: consumer.DaemonConsumer, repositories: c.repositories(), ranked: c.rankProjects(), pool: c.pool,
-			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped}
+			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped, timing: consumer.timing}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			consumer.progress.handle(c.spec.Now())
 		}
@@ -1613,16 +1620,19 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
+	timing := run.timing.take()
+	work = withFactTiming(work, timing)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
+	timing.mark(returnedStage)
 	took := time.Since(started)
 	stop()
+	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). So the daemon says when one did: this is the only line that reports how long a fact
-	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
-	// minutes late.
+	// above). The daemon reports every such fact, even after the bounded stage sample ends.
+	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising

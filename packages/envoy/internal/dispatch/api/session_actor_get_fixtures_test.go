@@ -25,7 +25,7 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 	}
 
 	// A document block reference uses the block-address grammar, not a heading anchor.
-	w.document(t, owner, "spec.md", driveSpec+"\n"+waveAsk+"\nThe lantern guide is dispatch://"+rlsOpen+"/artifact/"+w.values["guideSlug"]+".\n")
+	spec := w.document(t, owner, "spec.md", driveSpec+"\n"+waveAsk+"\nThe lantern guide is dispatch://"+rlsOpen+"/artifact/"+w.values["guideSlug"]+".\n")
 	w.document(t, owner, "choices.md", ":::decision{#covered-choice shaped=\"dispatch://"+w.issue+"/spec#b-r1\"}\nThe covered choice.\n:::\n")
 	awaitSettled(t, w.database, w.values["spec"])
 	blockAsks := indexedDecisionBlocks(t, w.handler, w.issue, w.values["spec"], map[string]string{"wave": "How many regions take the first wave?"})
@@ -33,14 +33,17 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 
 	// A plan review can name a session; an ordinary document review names a person.
 	plan := w.seedGETReviewedPlan(t, w.issue)
+	w.values["gatePlan"] = plan.Artifact.ID
 	both("/artifacts/{id}", "/artifacts/"+plan.Artifact.ID)
 	both("/artifacts/{id}/reviews", "/artifacts/"+plan.Artifact.ID+"/reviews")
 	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+plan.Artifact.Slug)
-	// A plan takes no person's approval, so T asks again for an ordinary document's.
-	reapproval, reapprovalAsk := w.seedGETReapprovalRequest(t, w.issue)
+	// Gates select the spec and Verification document, never the plan. Reuse the spec
+	// for the person's review through T and T's later request, so the gate carries
+	// by.act, requested_by and requested_by.act together.
+	reapprovalAsk := w.seedGETReapprovalRequest(t, spec.Artifact.ID)
 	w.seedGETAskThread(t, owner, reapprovalAsk)
-	both("/artifacts/{id}", "/artifacts/"+reapproval.Artifact.ID)
-	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+reapproval.Artifact.Slug)
+	both("/artifacts/{id}", "/artifacts/"+spec.Artifact.ID)
+	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+spec.Artifact.Slug)
 	for _, ask := range []string{reapprovalAsk, w.values["approvalAsk"]} {
 		both("/asks/{id}", "/asks/"+ask+"?include=thread")
 	}
@@ -187,19 +190,15 @@ func (w *actorAnswerWorld) seedGETReviewedPlan(t *testing.T, issue string) uploa
 	return plan
 }
 
-// seedGETReapprovalRequest is an ordinary document of issue that a person approved through T,
-// that T then changed, and whose approval T asked a person for again, with that request's ask: its
-// approval names T as the act of its review and as its requester. A plan takes no such request
-// (requestApproval refuses it with PLAN_APPROVED_BY_REVIEW), so this document is not one.
-func (w *actorAnswerWorld) seedGETReapprovalRequest(t *testing.T, issue string) (uploadedArtifact, string) {
+// seedGETReapprovalRequest approves a non-plan document through T, changes it as T, and
+// requests its approval again as T. Its approval keeps the person's review and act beside
+// T's requester actor and act. A plan takes no such request (PLAN_APPROVED_BY_REVIEW).
+func (w *actorAnswerWorld) seedGETReapprovalRequest(t *testing.T, document string) string {
 	t.Helper()
-	document := w.document(t, "/api/v1/issues/"+issue, "approval-notes.md", "# Approval notes\n\nA covered lantern passage.\n")
-	awaitSettled(t, w.database, document.Artifact.ID)
-	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
-	w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A new lantern paragraph needs approval."}}}, http.StatusOK)
-	awaitSettled(t, w.database, document.Artifact.ID)
-	ask := decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/approval-requests", nil, http.StatusCreated)).Ask.ID
-	return document, ask
+	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+	w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A new lantern paragraph needs approval."}}}, http.StatusOK)
+	awaitSettled(t, w.database, document)
+	return decodeBody[approvalRequestResponse](t, w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", nil, http.StatusCreated)).Ask.ID
 }
 
 func (w *actorAnswerWorld) seedGETAskThread(t *testing.T, owner, ask string) {
@@ -219,19 +218,27 @@ func (w *actorAnswerWorld) seedGETAskThread(t *testing.T, owner, ask string) {
 func (w *actorAnswerWorld) seedGETCommentThread(t *testing.T, owner string) (string, string) {
 	t.Helper()
 	root := idOf(t, "T's marked GET comment", w.writeT(t, http.MethodPost, owner+"/comments", map[string]any{"body": "The covered lantern comment."}, http.StatusCreated))
-	reply := idOf(t, "T's marked GET comment reply", w.writeT(t, http.MethodPost, owner+"/comments", map[string]any{"body": "The covered lantern reply.", "reply_to": root, "reply_to_block": "b1"}, http.StatusCreated))
 	for _, login := range []string{rlsMember, rlsOwner} {
 		w.asOK(t, login, http.MethodPost, owner+"/comments", map[string]any{"body": "The person's lantern reply.", "reply_to": root}, http.StatusCreated)
 	}
-	// A thread is in a person's inbox once another writer has written in it after them
-	// (user_threads_record), so the member writes once more after the owner: each person's inbox
-	// then holds T's thread, whose root T deletes below, which its row marks (deleted_by).
+	// A thread is in a person's Inbox once somebody else has written in it after them, and the
+	// person's own reply takes it out of their Inbox (user_threads_record, ownReplyDismissal). The
+	// owner's reply puts the thread in the member's Inbox; the member's second reply puts it in the
+	// owner's and takes it out of the member's. T's quoted reply, written last, is a session's
+	// write: somebody else's to both persons and neither person's own (directPersonLogin), so it
+	// brings the thread back to the member's Inbox and leaves it in the owner's. Each person's
+	// Inbox then holds T's thread, whose root T deletes below, which its row marks (deleted_by).
 	w.asOK(t, rlsMember, http.MethodPost, owner+"/comments", map[string]any{"body": "The person's second lantern reply.", "reply_to": root}, http.StatusCreated)
+	reply := idOf(t, "T's marked GET comment reply", w.writeT(t, http.MethodPost, owner+"/comments", map[string]any{"body": "The covered lantern reply.", "reply_to": root, "reply_to_block": "b1"}, http.StatusCreated))
 	for _, id := range []string{root, reply} {
 		w.writeT(t, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "The corrected lantern comment."}, http.StatusOK)
 		w.writeT(t, http.MethodPost, "/api/v1/comments/"+id+"/resolve", nil, http.StatusOK)
 	}
 	if owner == "/api/v1/issues/"+w.issue {
+		// A deleted post keeps its own node and state; only its blocks are tombstoned.
+		// The proposed read therefore carries this real author's made/changed actors
+		// and deletion mark, including each one's act, without inventing a graph row.
+		w.asOK(t, rlsOwner, http.MethodPost, statePath(w.issue, graphstore.KindComment+"/"+root, "state"), map[string]any{"state": graphstore.StateProposed}, http.StatusOK)
 		w.seedGETDeletedMeaningPost(t, "comment", root)
 	} else {
 		w.writeT(t, http.MethodDelete, "/api/v1/comments/"+root, nil, http.StatusOK)

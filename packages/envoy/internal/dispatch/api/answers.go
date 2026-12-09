@@ -196,7 +196,8 @@ var myAnswersStatement = `
 		       a.question, a.kind, a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
 		from mine m
-		join asks a on a.id = m.ask_id::uuid
+		cross join lateral (select m.ask_id::uuid as id offset 0) ask_address
+		join asks a on a.id = ask_address.id
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last

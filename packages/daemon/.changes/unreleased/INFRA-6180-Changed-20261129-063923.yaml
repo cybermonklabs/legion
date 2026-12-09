@@ -7,6 +7,7 @@ body: |-
   It preserves the prior consumers' positions during upgrade and retries private creates that fail.
   GitHub uses one filter for all repositories.
   The decoder filters by repository without a JetStream request.
+  The bounded intake stage-timing sample covers each of the seven durables, with a budget of its own: 429 fact lines for each of the first four in table order and 428 for each of the last three, 3,000 in total.
 
   The daemon uses short-lived consumer probes for the reconcile target and idleness, without calling the stream API.
   If a private Dispatch consumer and its probe do not answer, the daemon starts intake and applies public events.
