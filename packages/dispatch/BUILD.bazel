@@ -246,6 +246,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],

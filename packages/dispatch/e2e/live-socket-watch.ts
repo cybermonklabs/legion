@@ -56,3 +56,73 @@ export function watchLiveSockets(page: Page): LiveSockets {
   });
   return sockets;
 }
+
+/** One `GET /ws/live` upgrade attempt observed over Chromium CDP, including HTTP 4xx refusals that
+ *  close before a WebSocket opens and therefore carry no close frame or HTTP status on Playwright's
+ *  `page.on("websocket")` event. */
+export interface LiveSocketHandshakeAttempt {
+  readonly requestId: string;
+  readonly url: string;
+  status?: number;
+  statusText?: string;
+  errorMessage?: string;
+  closed: boolean;
+}
+
+export interface LiveSocketHandshakes {
+  readonly attempts: LiveSocketHandshakeAttempt[];
+  stop(): Promise<void>;
+}
+
+/** Records every `GET /ws/live` WebSocket creation and its HTTP handshake status through a direct
+ *  Chromium CDP session. Call before `page.goto`. */
+export async function watchLiveSocketHandshakes(page: Page): Promise<LiveSocketHandshakes> {
+  const cdp = await page.context().newCDPSession(page);
+  const byId = new Map<string, LiveSocketHandshakeAttempt>();
+  const attempts: LiveSocketHandshakeAttempt[] = [];
+  cdp.on("Network.webSocketCreated", (event) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(event.url);
+    } catch {
+      return;
+    }
+    if (!isLiveSocketUrl(parsed)) return;
+    const attempt: LiveSocketHandshakeAttempt = {
+      closed: false,
+      requestId: event.requestId,
+      url: event.url,
+    };
+    byId.set(event.requestId, attempt);
+    attempts.push(attempt);
+  });
+  cdp.on("Network.webSocketHandshakeResponseReceived", (event) => {
+    const attempt = byId.get(event.requestId);
+    if (attempt === undefined) return;
+    attempt.status = event.response.status;
+    attempt.statusText = event.response.statusText;
+  });
+  cdp.on("Network.webSocketFrameError", (event) => {
+    const attempt = byId.get(event.requestId);
+    if (attempt === undefined) return;
+    attempt.errorMessage = event.errorMessage;
+    if (attempt.status === undefined) {
+      const match = /Unexpected response code:\s*(\d{3})\b/.exec(event.errorMessage);
+      if (match?.[1] !== undefined) {
+        attempt.status = Number(match[1]);
+      }
+    }
+  });
+  cdp.on("Network.webSocketClosed", (event) => {
+    const attempt = byId.get(event.requestId);
+    if (attempt === undefined) return;
+    attempt.closed = true;
+  });
+  await cdp.send("Network.enable");
+  return {
+    attempts,
+    stop: async () => {
+      await cdp.detach().catch(() => undefined);
+    },
+  };
+}

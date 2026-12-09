@@ -1835,6 +1835,7 @@ with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
@@ -1851,6 +1852,10 @@ hold a complete build of the same commit, which the script leaves as it is. It t
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
 run the two-build test.
+
+`--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or
+the server floor-release check; `--repo <git-dir>` archives `--commit` from that repository instead
+of the checkout (for example, a shallow single-commit scratch fetch).
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys

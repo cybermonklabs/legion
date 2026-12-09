@@ -343,6 +343,10 @@ git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
 
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle older than `#6421` (commit `03f954138111f057bddf7dec881eeadbc4a57966`, which opens `/ws/live` without `web_build`).
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit into a private scratch repository under `$TMPDIR` on a shallow checkout).
+
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash

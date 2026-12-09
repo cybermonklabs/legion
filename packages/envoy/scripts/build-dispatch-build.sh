@@ -12,10 +12,14 @@
 # commit that needs another Go toolchain gets it.
 #
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
+# --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
+# bundle, or the server floor-release check. --repo <git-dir> reads --commit from that repository
+# (for example, a shallow single-commit scratch fetch) instead of this checkout.
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
 # builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
@@ -43,7 +47,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve)\n' "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> [--web-only] [--repo <git-dir>] | --previous-release) (--out <dir> | --resolve)\n' "$0" >&2
   exit 2
 }
 
@@ -59,6 +63,8 @@ note() {
 commit=
 previous_release=
 resolve=
+web_only=
+repo=
 out=
 while (($# > 0)); do
   case "$1" in
@@ -75,6 +81,15 @@ while (($# > 0)); do
     resolve=1
     shift
     ;;
+  --web-only)
+    web_only=1
+    shift
+    ;;
+  --repo)
+    (($# >= 2)) || usage
+    repo=$2
+    shift 2
+    ;;
   --out)
     (($# >= 2)) || usage
     out=$2
@@ -85,16 +100,22 @@ while (($# > 0)); do
 done
 [[ -n "$out" && -z "$resolve" || -z "$out" && -n "$resolve" ]] || usage
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
+[[ -z "$previous_release" || -z "$repo" ]] || usage
+[[ -z "$resolve" || -z "$web_only" ]] || usage
 
 required=(git)
-[[ -n "$resolve" ]] || required+=(tar go bun)
+if [[ -z "$resolve" ]]; then
+  required+=(tar bun)
+  [[ -n "$web_only" ]] || required+=(go)
+fi
 for command in "${required[@]}"; do
   command -v "$command" >/dev/null || fail "the command $command is necessary. Install it and run this script again."
 done
-
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
 readonly release_floor=legion-envoy-v30.11.0
+source_repo=${repo:-$root}
+readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
   git -C "$root" rev-parse --verify --quiet origin/main >/dev/null ||
@@ -107,15 +128,19 @@ if [[ -n "$previous_release" ]]; then
   note "the previous release is $commit (the newest legion-envoy-v* tag in the history of $base)"
 fi
 
-sha=$(git -C "$root" rev-parse --verify --quiet "$commit^{commit}") ||
-  fail "$commit is not a commit of this repository."
-git -C "$root" merge-base --is-ancestor "$sha" HEAD ||
-  fail "$commit ($sha) is not an ancestor of HEAD. Give a commit in the history of HEAD."
+sha=$(git -C "$source_repo" rev-parse --verify --quiet "$commit^{commit}") ||
+  fail "$commit is not a commit of $source_repo."
+if [[ -z "$repo" ]]; then
+  git -C "$root" merge-base --is-ancestor "$sha" HEAD ||
+    fail "$commit ($sha) is not an ancestor of HEAD. Give a commit in the history of HEAD."
+fi
 
-floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
-  fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
-git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-  fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
+if [[ -z "$web_only" ]]; then
+  floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
+    fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
+  git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
+    fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
+fi
 
 if [[ -n "$resolve" ]]; then
   printf '%s\n' "$sha"
@@ -134,7 +159,7 @@ fi
 
 note "building $commit ($sha) in $out/src"
 mkdir -- "$out/src"
-git -C "$root" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
+git -C "$source_repo" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
 readonly src=$out/src
 
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
@@ -150,21 +175,22 @@ readonly src=$out/src
 (cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
-cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
-[[ -f "$cli_script" ]] ||
-  fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
+if [[ -z "$web_only" ]]; then
+  cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
+  [[ -f "$cli_script" ]] ||
+    fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
+  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
-(cd -- "$src/packages/envoy" &&
-  GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
-  fail "go build ./cmd/dispatch of $sha failed."
+  (cd -- "$src/packages/envoy" &&
+    GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    fail "go build ./cmd/dispatch of $sha failed."
 
-readonly dispatch_dir=$src/packages/envoy/internal/dispatch
-mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
-cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
-cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
-cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
-
+  readonly dispatch_dir=$src/packages/envoy/internal/dispatch
+  mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
+  cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
+  cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
+  cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
+fi
 # The archive was only where the parts were built, and bun's install fills most of it. Every part
 # above is a copy out of it, so it goes before COMMIT marks the directory complete, and a cache of
 # <dir> carries the parts alone.
