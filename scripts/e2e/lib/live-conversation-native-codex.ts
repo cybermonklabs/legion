@@ -469,6 +469,9 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     const stillOurs = async (pid: number) => {
       const directory = await realpath(`/proc/${pid}/cwd`).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ESRCH") return "";
+        // Every process this installation starts runs as this user with a cwd it can read, so an
+        // unreadable cwd means the pid now names another process: one that reused it after exit.
+        if (error.code === "EACCES" || error.code === "EPERM") return "";
         throw error;
       });
       return directory.startsWith(`${codexHome}/plugins/`);
