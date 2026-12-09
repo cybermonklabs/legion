@@ -29,8 +29,9 @@ import (
 //
 // A KV write whose caller holds a deadline waits for the connection within it (bus.BoundedOn); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.
+//
+//nolint:paralleltest // the KV write's failure has a wall-clock bound of 1 s.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
-	// Not parallel: the KV write's failure has a wall-clock bound of 1 s.
 	const (
 		reconnecting    = "NATS is reconnecting"
 		key             = "written-while-reconnecting"

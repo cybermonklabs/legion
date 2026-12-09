@@ -35,7 +35,6 @@ go_test(
         "backfill_test.go",
         "bucket_name_length_test.go",
         "gcs_test.go",
-        "parallel_rule_test.go",
         "s3_server_test.go",
         "s3_test.go",
     ],
@@ -50,6 +49,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/tests3",
-        "//packages/envoy/testparallel",
     ],
 )

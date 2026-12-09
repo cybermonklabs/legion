@@ -232,9 +232,9 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 // An issue's close reaches its rooms on the room-sync lane (issueOpenChanged), whose context the
 // pool tracks as one caller holding at most one connection. Every closing document still records
 // its latest edit source and releases its state, however many documents the issue has.
+//
+//nolint:paralleltest // it sets the whole process's GOMAXPROCS to 4 and then to 16 for its subtests (runtime.GOMAXPROCS).
 func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.T) {
-	// Not parallel: it sets the whole process's GOMAXPROCS to 4 and then to 16 for its subtests
-	// (runtime.GOMAXPROCS).
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))

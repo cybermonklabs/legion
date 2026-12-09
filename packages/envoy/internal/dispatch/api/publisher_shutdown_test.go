@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	for _, row := range []struct {
 		name     string

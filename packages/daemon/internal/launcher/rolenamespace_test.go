@@ -185,8 +185,9 @@ func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleI
 // TestRoleInitHelper is role-init itself, as `legion launcher role-init` runs it: the launcher or
 // the stage clones it into a role's new namespaces, and it reads the flags it would have been
 // given on the command line from its environment.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitEnv)
 	if encoded == "" {
 		return

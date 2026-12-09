@@ -1756,10 +1756,9 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // The pull request was sent after the session's registration, so no tick comes sooner than 15 s
 // after it. The row therefore stores the message only within 15 s of the registration: a run that
 // took longer fails as one that did not hold the order, rather than passing a control.
+//
+//nolint:paralleltest // the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and the row must store its second message within 15 s of the registration.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
-	// Not parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server
-	// holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and
-	// the row must store its second message within 15 s of the registration.
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their
 	// own. The session's stand-in, the row's view of the consumers and the row's own stores reach

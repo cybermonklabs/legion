@@ -237,8 +237,9 @@ func writeKey(data []byte, perm os.FileMode) func(t *testing.T, path string) {
 // another user owns is one this CLI did not write, and it is refused with its path and its owner;
 // the control, the same file owned by this user, is used. The owner is one a test cannot make,
 // so fileOwner stands it in for the key file alone.
+//
+//nolint:paralleltest // swaps fileOwner
 func TestProxyTrustDirKeyRefusesAKeyAnotherUserOwns(t *testing.T) {
-	// Not parallel: swaps fileOwner
 	stranger := os.Getuid() + 4242
 	for _, row := range []struct {
 		name    string
@@ -287,8 +288,9 @@ func TestProxyTrustDirKeyRefusesAKeyAnotherUserOwns(t *testing.T) {
 // no hard link (some FUSE mounts answer EPERM or ENOTSUP) gets a refusal that names the root, the
 // reason and the way out, and leaves no key, no temporary key and no grant directory behind.
 // proxyTrustKeyLink stands the file system in.
+//
+//nolint:paralleltest // swaps proxyTrustKeyLink
 func TestProxyTrustDirKeyNamesTheReasonWhereTheRootTakesNoHardLink(t *testing.T) {
-	// Not parallel: swaps proxyTrustKeyLink
 	for _, row := range []struct {
 		name string
 		err  error

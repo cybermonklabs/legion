@@ -172,8 +172,9 @@ func useRoleSystemRoot(t *testing.T, cover RoleCover, root string) {
 // what it would have been given on the command line from its environment. It exits rather than
 // returning, so nothing of the test framework is written on the standard output the replies go
 // down.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestVolumeTrimDeleteHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(volumeTrimDeleteEnv)
 	if body == "" {
 		return
@@ -800,9 +801,9 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 // microVM pod's user, mount and IPC namespace, and a link the recursion follows to one of those
 // paths lands in what that child is shown there. A microVM pod's child is given an empty
 // filesystem at /proc, so there the link names a directory of nothing.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useFollowingContainedDeleter), which parallel tests read.
 func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (useFollowingContainedDeleter),
-	// which parallel tests read.
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
@@ -900,9 +901,9 @@ func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 // is a cover this deleter hides from itself (namespaceScratch, as the role namespace cases do
 // it). The volume the sweep deletes in needs no such thing: every removal is made through a
 // descriptor the listing opened and passed, and no path of the volume is resolved in the child.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
-	// parallel tests read.
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	f := newTrimFixture(t, 4)
@@ -944,9 +945,9 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 // PID namespace the deleter shares, each reach nothing. Behind the empty filesystem the user
 // namespace is a second bound: the stage's /proc/1/root is not the deleter's to open
 // (cap_ptrace_access_check), as no role's process opens another's.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (launchTestDeleter, useFollowingContainedDeleter), which parallel tests read.
 func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (launchTestDeleter,
-	// useFollowingContainedDeleter), which parallel tests read.
 	if !inMicroVMStage(t) {
 		return
 	}

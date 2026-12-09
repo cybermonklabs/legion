@@ -75,8 +75,7 @@
 -- does not apply again. Each delete names the project, <PROJECT>, which the operator replaces with
 -- its key, and leaves the rows of another project's daemon. The way back is the last paragraph of
 -- this header (migrations.WayBack). docs/kubernetes.md carries the same block under "Rolling back
--- the release that gives up on intake messages", as the step an operator runs: internal/textcheck's
--- TestTheIntakeGiveUpWayBackIsOneTextInTheHeaderAndTheGuide holds the two to one text, and
+-- the release that gives up on intake messages", as the step an operator runs.
 -- internal/store's TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads and
 -- TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run this one.
 --

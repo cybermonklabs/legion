@@ -58,9 +58,9 @@ const lapseSlack = 250 * time.Millisecond
 // in Postgres (duty.TryHold): a standby whose timer path ignores what its read found still takes
 // nothing, its take affecting no row, and one that also takes without that condition takes the
 // hold from the holder here, which this row fails.
+//
+//nolint:paralleltest // it forces an order of reads and a renewal on the wall clock, each moment within lapseSlack (250 ms) of one it reads off the hold, which load could break.
 func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *testing.T) {
-	// Not parallel: it forces an order of reads and a renewal on the wall clock, each moment within
-	// lapseSlack (250 ms) of one it reads off the hold, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -205,9 +205,9 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 // A standby that stops leaves no lapse timer to fire: it found the hold held live, armed its timer
 // to the lapse, and stopped before that lapse. Its run returns, every goroutine it ran returns, and
 // nothing of it reads the hold or makes an attempt at the lapse or after it.
+//
+//nolint:paralleltest // it counts every goroutine of the process (runtime.NumGoroutine, awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
-	// Not parallel: it counts every goroutine of the process (runtime.NumGoroutine,
-	// awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -259,9 +259,9 @@ func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
 // The other process's hold lapses an odd number of seconds after the row writes it, just before
 // the standby's run starts, so the lapse falls about halfway between two of the standby's polls
 // after the take. The row fails rather than prove nothing when its arrangement missed.
+//
+//nolint:paralleltest // it holds the standby's attempts to its polls within lapseSlack (250 ms) on the wall clock, which load could break.
 func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
-	// Not parallel: it holds the standby's attempts to its polls within lapseSlack (250 ms) on the
-	// wall clock, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)

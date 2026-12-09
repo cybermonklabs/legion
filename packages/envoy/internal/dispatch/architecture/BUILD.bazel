@@ -39,7 +39,6 @@ go_test(
         "importer_refusers_test.go",
         "importer_supersede_test.go",
         "importer_test.go",
-        "parallel_rule_test.go",
         "push_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
@@ -72,7 +71,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

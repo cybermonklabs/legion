@@ -792,8 +792,6 @@ and created again, a JetStream API request held while its server shuts down, rel
 packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
-packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
 ```
 

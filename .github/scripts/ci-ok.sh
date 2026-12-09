@@ -122,8 +122,7 @@
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... MERGE_GROUP_ONLY=... ALWAYS_RUN=... \
 #     GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
-# reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
-# ci-ok.test.sh, which ci.yaml's test job runs.
+# reads for the failing ci-ok it posts at once on a decided merge-group run.
 set -euo pipefail
 shopt -s inherit_errexit
 

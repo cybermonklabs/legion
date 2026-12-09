@@ -521,8 +521,9 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 // do"). So the stored row, the write's answer, which `dispatch result --project` prints into a
 // CI log, the read's answer and the write's access-log line each name the run and no person,
 // and the line names the run's session as the caller.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newSpecResultsRig(t)
 	person := resultsOnlyToken(rig.caller.jkt, specResultsProject).Person
 	logged := captureLog(t)

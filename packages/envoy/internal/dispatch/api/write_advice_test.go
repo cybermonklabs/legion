@@ -979,8 +979,9 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 // A session's write whose advice query cannot finish still commits, without its advice. The
 // query queues on a lock that is released at cleanup or at the shared wait's give-up.
 // The server must log that the savepoint's 500 ms statement_timeout ended the query first.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "FAIL")
 	spec := "# Failure isolation\n"

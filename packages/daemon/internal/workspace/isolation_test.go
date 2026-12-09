@@ -109,8 +109,9 @@ func requireAbsent(t *testing.T, sink, what string) {
 // runs: not in the credentialed fetch (reference-transaction), not in the workspace add
 // (post-index-change), not in any other step. Nor does one that provisioning's own environment
 // names through GIT_CONFIG_PARAMETERS (git's `-c`), which git reads after the pins.
+//
+//nolint:paralleltest // one row plants GIT_CONFIG_PARAMETERS with t.Setenv.
 func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
-	// Not parallel: one row plants GIT_CONFIG_PARAMETERS with t.Setenv.
 	for _, tc := range []struct {
 		name  string
 		plant func(t *testing.T, clone, sink string)
@@ -148,8 +149,9 @@ func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
 // the pin overrules. git's trace2 event target records every git process the second provision
 // starts and every child each of them starts; it is set after advanceRemote, so it holds that
 // provision's fetch and nothing the fixture ran.
+//
+//nolint:paralleltest // records git's trace through the process GIT_TRACE2_EVENT environment variable.
 func TestProvisionStartsNoGitMaintenance(t *testing.T) {
-	// Not parallel: records git's trace through the process GIT_TRACE2_EVENT environment variable.
 	trace := filepath.Join(t.TempDir(), "trace2.json")
 	err := provisionTwiceThen(t, func(t *testing.T, _ *recordingRunner, clone string) {
 		for _, pair := range [][2]string{{"gc.auto", "1"}, {"gc.autoPackLimit", "1"}, {"maintenance.auto", "true"}} {

@@ -950,9 +950,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 // the text itself: a text the store keeps as written is answered with itself, which a client
 // comparing the two passes, and the replacement stores it as written; a text the store respells
 // is answered respelled, which such a client refuses, and the replacement stores that spelling.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)
 	if err != nil {
 		t.Fatalf("stage a typed block this build reads and may not create: %v", err)

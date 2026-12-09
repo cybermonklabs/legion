@@ -114,8 +114,9 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 // The 24-hour window through the loop that keeps it: a pass of the maintenance loop deletes a key
 // past IdempotencyKeyTTL and keeps one inside it, so a repeat of a day-old press is still answered
 // from its key and one past the window is a new write.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newKeyedRig(t, answerRun)
 	for _, key := range []string{"inside", "past"} {
 		if response := rig.send(t, "a", nil, "alice", key); response.Code != http.StatusCreated {

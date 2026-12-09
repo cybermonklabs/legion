@@ -8,16 +8,15 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // storeTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. A test calls t.Parallel as its first statement unless its first line says
-// why it does not, in a `Not parallel:` comment (TestEveryTestCallsParallelOrSaysWhyNot fails a
-// test that does neither): each opens a database of its own and its own pools on it, and none
-// changes anything the whole process shares (the environment, the default logger, a package
-// variable, flags). A pool holds the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns
+// why it does not, in a `Not parallel:` comment: each opens a database of its own and its own
+// pools on it, and none changes anything the whole process shares (the environment, the default
+// logger, a package variable, flags). A pool holds the pool_max_conns LEGION_TEST_PG_DSN names, or
+// testpool.PoolConns
 // where it names none. Migrated fixtures share testdb.Template's admin pool; empty databases
 // have their own admin connections. Four concurrent tests is the CI runner's own count and
 // stays below the test server's connection limit on a large dev box.
@@ -49,11 +48,4 @@ func TestMain(m *testing.M) {
 		_, err = store.Migrate(ctx)
 		return err
 	}, m.Run))
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (storeTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }

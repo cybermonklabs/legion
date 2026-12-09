@@ -709,8 +709,9 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 // runs twice: once as it stands, and once with a person's sign-in, a sign-in client and a machine
 // cache planted in the test process's own home and state directory, as on a developer's machine
 // where someone ran `agent-secrets login`: the binary runAgentSecrets starts reads none of them.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.plantHostSignIn, its t.Setenv of HOME, XDG_STATE_HOME, XDG_CONFIG_HOME and AGENT_SECRETS_SIGNIN_DIR).
 func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, its t.Setenv of HOME, XDG_STATE_HOME, XDG_CONFIG_HOME and AGENT_SECRETS_SIGNIN_DIR).
 	binary := buildAgentSecrets(t)
 	socket, _ := fakeHelper(t, helper.Response{
 		Code:  helper.CodeSign,

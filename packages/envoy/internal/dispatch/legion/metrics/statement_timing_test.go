@@ -171,9 +171,9 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 //     where a new statement's buffers are not below main's under either plan.
 //  4. One summary table, in the markdown the pull request body takes, printed without the
 //     indentation the log gives a line.
+//
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	// Not parallel: its assertions compare two readings, and one beside another test's work is
-	// that test's reading too.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	runner := benchtime.Open(t, databaseURL)
 	commit := benchCommit(t)

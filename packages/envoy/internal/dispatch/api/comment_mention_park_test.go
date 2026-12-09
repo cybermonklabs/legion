@@ -232,9 +232,9 @@ func shortWaits(tries []time.Time) (waits []time.Duration, short []string) {
 // where the shared wait gives up on the bubble's clock, which costs no real time (awaitPark). The
 // lane is read after each park, once every goroutine of the bubble is blocked (awaitPark), which
 // is when a goroutine that slept a park's wait out on the lane would still be on it.
+//
+//nolint:paralleltest // serveStacks reads every goroutine of the process (runtime.Stack, all), so a lane loop of another test's sender counts as this lane's (envoy-go-race-api job 137408608768).
 func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
-	// Not parallel: serveStacks reads every goroutine of the process (runtime.Stack, all), so a
-	// lane loop of another test's sender counts as this lane's (envoy-go-race-api job 137408608768).
 	testwait.Bubble(t, func(t testing.TB) {
 		rig := newParkRig(t, 2)
 		first := rig.enqueue("parked-first", "session:parked")

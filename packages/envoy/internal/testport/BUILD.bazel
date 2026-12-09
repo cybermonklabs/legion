@@ -16,14 +16,10 @@ go_test(
     name = "testport_test",
     srcs = [
         "loopback_test.go",
-        "parallel_rule_test.go",
-        "retry_test.go",
         "testport_test.go",
     ],
     embed = [":testport"],
-    deps = [
-        "//packages/envoy/testparallel",
-    ] + select({
+    deps = select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",
         ],

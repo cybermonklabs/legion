@@ -764,8 +764,8 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces ghOpenAt to observe the exact request's lock open.
 func TestTheBudgetAndCacheLocksPermitRelayShutdown(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to observe the exact request's lock open.
 	for _, kind := range []string{"budget reservation", "budget refund", "cache invalidation"} {
 		t.Run(kind, func(t *testing.T) {
 			var sent atomic.Int32

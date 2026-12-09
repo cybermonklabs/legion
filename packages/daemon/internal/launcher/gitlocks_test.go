@@ -1321,9 +1321,9 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 // through the container's own /proc, so a lock a role is writing is kept whatever namespace its
 // writer is in. A comparison by the path the descriptor's link prints would be a comparison of
 // two different mount namespaces' names for one file.
+//
+//nolint:paralleltest // it writes the package variable roleHome (roleNamespaceHolder), which parallel tests read.
 func TestAClockPassKeepsALockAGitOfARoleNamespaceHoldsOpen(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (roleNamespaceHolder), which parallel
-	// tests read.
 	requireRoleNamespaces(t)
 	scratch := namespaceScratch(t, "")
 	c := newLockCloneUnder(t, filepath.Join(scratch, "issue"))

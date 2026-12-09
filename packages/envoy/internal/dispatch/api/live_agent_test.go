@@ -583,9 +583,9 @@ func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline 
 // socket's next frame is taken as the socket reads it (arrival), so neither view's end waits on the
 // test's read of the other's. The server's clock is a fake no one moves, so no re-arm of a view
 // runs here.
+//
+//nolint:paralleltest // it holds each view's end to agentViewLossBound's 2 s after the cut of the NATS connection, a wall-clock bound the load of the tests beside it could make it miss.
 func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testing.T) {
-	// Not parallel: it holds each view's end to agentViewLossBound's 2 s after the cut of the NATS
-	// connection, a wall-clock bound the load of the tests beside it could make it miss.
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
 	conn := dialShutdownAgentStream(t, proxy.URL())
@@ -660,8 +660,9 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 // that is not JSON is skipped, as a replay that is not is, rather than closing the page's socket
 // (the writer closes a socket with 1011 for a frame it cannot encode). The subscription counts what
 // it skipped in one WARN when it ends, the count alone and never the bytes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	source := agentstream.NewMemory()

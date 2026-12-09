@@ -77,8 +77,9 @@ func deployRows(t *testing.T, rig *afterMergeRig) int {
 // TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow: a roll of the same commit at a new
 // generation, with a new config fingerprint, records a new deploy, and a live check no longer
 // counts a pass recorded before it.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	for _, version := range deployVersions {
 		t.Run(version, func(t *testing.T) {
 			rig := newAfterMergeRig(t)

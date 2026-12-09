@@ -467,8 +467,9 @@ func TestSignInNamesThePersonByTheirUsernameNotTheEmailClaim(t *testing.T) {
 
 // Someone the pool vouches for but who is not in the group is told so in the browser and named in
 // the log; they get neither a session nor a recorded sign-in.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
@@ -703,9 +704,9 @@ func TestDomainSignInAdmitsAVerifiedAccountOfTheDomain(t *testing.T) {
 // An account outside the domain, one whose email Google has not verified, and one with no email
 // each reach Dispatch's refusal page with their reason; none gets a session or a recorded sign-in,
 // and each refusal is logged with the email and hd.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureRouterLogs).
 func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureRouterLogs).
 	for _, tc := range []struct {
 		name   string
 		change func(claims map[string]any)

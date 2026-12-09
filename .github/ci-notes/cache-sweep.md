@@ -40,8 +40,7 @@ The program lists the upload's runs on main of the last 90 days that ended `fail
 `timed_out` or `startup_failure`, and reads each one's ci.yaml run and attempt from its title, the
 upload's `run-name`. A failed run whose title names no run and attempt fails the sweep, named, so a
 change of `run-name` that the program does not read keeps the sweep red rather than leaving every
-failed upload behind; `TestTheUploadsRunNameIsTheTitleTheSweepReads` holds the program to the file,
-and a person clears a stray such run by deleting it.
+failed upload behind, and a person clears a stray such run by deleting it.
 
 The sweep cannot see an upload that never started. GitHub records the startup failure of a run that
 `workflow_run` started (an invalid workflow file, say) under a workflow of its own, named by the

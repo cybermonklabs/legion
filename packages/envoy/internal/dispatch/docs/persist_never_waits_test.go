@@ -29,8 +29,9 @@ func fillPersistBuffer(live *crdt.Doc) {
 // update to a worker that is behind without waiting for it (persistUpdate). Before that, the
 // commit blocked on the full buffer while the worker blocked on the lock the committer held, and
 // neither moved until the lock holder's database session was ended (INFRA-6061's lock path).
+//
+//nolint:paralleltest // settleWithin reads every goroutine's stack in the process when it fails.
 func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
-	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")
@@ -68,8 +69,9 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 // commit does not wait on the worker (persistUpdate). Before that, it blocked on the full buffer
 // while the worker waited on the slot only the blocked settlement could finish, and neither moved
 // until the room's slots were purged (INFRA-6061's slot path).
+//
+//nolint:paralleltest // settleWithin reads every goroutine's stack in the process when it fails.
 func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testing.T) {
-	// Not parallel: settleWithin reads every goroutine's stack in the process when it fails.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
@@ -117,9 +119,9 @@ func TestASettlementsSecondRepairDoesNotWaitOnAWorkerWaitingOnItsStamp(t *testin
 // buffer. The browser's next edit is not applied while the lock is held; once the lock is released,
 // the room applies it and stores it. A read loop that applied it at once would let every browser
 // grow the queue for as long as storage lags (INFRA-6061's R2).
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process to find the browser's read loop waiting in ygo.
 func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process to find the browser's read loop
-	// waiting in ygo.
 	service, room := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, room, "before")

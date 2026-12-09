@@ -27,8 +27,9 @@ import (
 // makes is caught however busy the machine is. Each arm first holds that the crowding did open
 // the gap on the clock past the bound, so a run that loaded nothing cannot pass for one that read
 // the load away.
+//
+//nolint:paralleltest // its subject is the machine's load, which the package's other tests would add to.
 func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
-	// Not parallel: its subject is the machine's load, which the package's other tests would add to.
 	storetest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name  string
@@ -280,10 +281,9 @@ func threadCPU(t *testing.T) time.Duration {
 // bound, and in the spinner arm the goroutine waited on the runtime past that 5 ms bound too. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 func TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 	storetest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name   string
@@ -364,10 +364,9 @@ const xidHandoffNice = 5
 // niceness; that goroutine reports its failures to the test's, which alone may stop the test. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
+//
+//nolint:paralleltest // it measures with the xid window rig (XidTracer.Measure), which sets the whole process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 	storetest.RequireXidGapJudgment(t)
 	_, database, tracer := xidService(t)
 	crowded := crowdACPU(t)

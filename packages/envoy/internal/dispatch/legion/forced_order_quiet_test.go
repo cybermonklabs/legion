@@ -29,9 +29,9 @@ import (
 // With the signal held it checks that quiet answers false, once, and then lets the step settle
 // (signalHeld's finish). With rigState.received taken out of rigState.idle, quiet answers true
 // while the signal is held, and the test fails there.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, in signalHeld), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, in signalHeld), a
-	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
 	m, stored, finish := signalHeld(t)
 	if state, quiet := m.rig.quiet(); quiet {
 		t.Fatalf("the rig is quiet while the stream holds the message it acknowledged at stream sequence %d and has not signalled the intake's durable of: %+v",
@@ -48,9 +48,9 @@ func TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted(t *testin
 // With the signal held it checks that judgedOrWaiting answers false, once, and then lets the step
 // settle (signalHeld's finish). With its delivered stream sequence's condition taken out,
 // judgedOrWaiting answers true while the signal is held, and the test fails there.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, in signalHeld), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, in signalHeld), a
-	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
 	m, stored, finish := signalHeld(t)
 	if read, judged := m.rig.judgedOrWaiting("INFRA"); judged {
 		t.Fatalf("judgedOrWaiting answers that every message is judged or waiting on INFRA's runner while the stream holds the message it acknowledged at stream sequence %d and has not signalled the intake's durable of: %s",

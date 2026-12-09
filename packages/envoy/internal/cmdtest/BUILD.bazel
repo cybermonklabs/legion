@@ -57,7 +57,6 @@ go_test(
     srcs = [
         "build_test.go",
         "cmdtest_test.go",
-        "parallel_rule_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
@@ -68,7 +67,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/testexec",

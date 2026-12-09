@@ -137,15 +137,12 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # Every row without the tag runs on the full lane, which `ci.yaml` runs for every
 # merge group and the nightly runs daily, so `main` is gated exactly as it was and what
 # a displaced row loses is feedback on the pull request itself
-# (dispatch://INFRA-1407, departure 1). `e2e/__tests__/pull-request-lane.test.ts` holds
-# the lane to its budget by listing the config with this same grep.
+# (dispatch://INFRA-1407, departure 1).
 case "$lane" in
   pull-request)
     projects="--project=chromium --project=iphone --project=stub --project=stub-phone"
-    # Anchored as `tagged("pr")` is (e2e/configurations.ts), which is what
-    # e2e/__tests__/pull-request-lane.test.ts lists this lane with: a bare `@pr`
-    # would also take a row titled `@prototype`, and the two readings of this lane
-    # must select the same rows or the budget test measures another lane.
+    # Anchored as `tagged("pr")` is (e2e/configurations.ts): a bare `@pr`
+    # would also take a row titled `@prototype`.
     lane_grep="--grep=(^|\\s)@pr(\\s|$)"
     lane_files=""
     ;;

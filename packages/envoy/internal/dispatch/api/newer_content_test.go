@@ -19,8 +19,9 @@ import (
 // not to replace or rebuild the document, and an upload over the document is refused, so the
 // element stays. Each refusal writes one WARN line, which names the elements the document holds
 // and carries nothing of the error (requireNewerContentWarnings).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, resident := range []bool{true, false} {
 		name := "stored"
 		if resident {

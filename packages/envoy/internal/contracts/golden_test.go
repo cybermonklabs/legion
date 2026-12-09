@@ -17,9 +17,8 @@ type githubEnvelopeGolden struct {
 	Payload        any    `json:"payload"`
 }
 
+//nolint:paralleltest // under -update it rewrites the goldens, which TestGithubTopicKindsHoldEveryTokenAfterTheRepository reads.
 func TestGithubEnvelopeGoldens(t *testing.T) {
-	// Not parallel: under -update it rewrites the goldens, which
-	// TestGithubTopicKindsHoldEveryTokenAfterTheRepository reads.
 	fixtures := []struct {
 		name  string
 		event string

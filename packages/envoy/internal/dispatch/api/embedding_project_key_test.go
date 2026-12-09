@@ -322,8 +322,9 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 // What it holds is the stopping and the saying once: the loop returns, and over many retry
 // intervals it writes one error line and no more. A loop that still tried would write one per
 // interval and never return.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 	fillStopsWhenItsProgressIsGone(t, "delete from embeddings_project_key_backfill")
 }
 
@@ -332,8 +333,9 @@ func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 // both absences with one sentinel (store.ErrEmbeddingProjectKeyProgressGone), because the fill
 // wants the same thing of both: nothing it can do brings either back. Until this was matched,
 // the loop stopped on the row and tried the table every interval for the life of the process.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 	fillStopsWhenItsProgressIsGone(t, "drop table embeddings_project_key_backfill")
 }
 

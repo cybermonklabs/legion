@@ -75,10 +75,9 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //     vectors as its pass exists to, so those are not read;
 //   - a process whose pass names the other identity active dropped nothing;
 //   - both passes name one active identity, and embedder_active records it.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break: it deletes the peer's row by releaseBy, before each process's give-up try processes.LiveWindow and one processes.HeartbeatInterval after its first refusal, and a process that gives up never registers.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break: it deletes the peer's row by
-	// releaseBy, before each process's give-up try processes.LiveWindow and one
-	// processes.HeartbeatInterval after its first refusal, and a process that gives up never registers.
 	database := storetest.Open(t)
 	fake := startAzureEmbeddingsFake(t)
 	ctx := context.Background()

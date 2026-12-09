@@ -30,8 +30,8 @@ const (
 	blockPathProbeRan = "counted block path: "
 )
 
+//nolint:paralleltest // builds and runs a separate coverage binary for the resident document.
 func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
-	// Not parallel: builds and runs a separate coverage binary for the resident document.
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
@@ -133,8 +133,9 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 }
 
 // TestBlockPathCountedChild prepares the same fixture with and without the measured call.
+//
+//nolint:paralleltest // measures process-wide allocations with runtime.ReadMemStats.
 func TestBlockPathCountedChild(t *testing.T) {
-	// Not parallel: measures process-wide allocations with runtime.ReadMemStats.
 	arg := os.Getenv(blockPathProbeEnv)
 	if arg == "" {
 		t.Skip("the child process that counts BlockPath visits")

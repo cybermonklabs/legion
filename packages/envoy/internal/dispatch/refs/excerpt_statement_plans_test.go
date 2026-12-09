@@ -45,9 +45,9 @@ import (
 // (model.Actor{}) reads it, the reader every other measurement of this package binds
 // VisibilityArg(model.Actor{}) for. Every row, and each subject's line, carries
 // "reference excerpts: ", so one grep reads them out of a run's log.
+//
+//nolint:paralleltest // it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken beside another test's work is that test's reading too.
 func TestExcerptStatementPlans(t *testing.T) {
-	// Not parallel: it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken
-	// beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	ctx := context.Background()
 	var freshness bool

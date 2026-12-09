@@ -387,8 +387,8 @@ func (c *labelCheck) Write(p []byte) (int, error) {
 	return os.Stderr.Write(p)
 }
 
+//nolint:paralleltest // it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 func TestPromptJobHelper(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 	if os.Getenv("AGENT_SECRETS_JOB_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}

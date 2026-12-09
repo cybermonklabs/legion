@@ -64,8 +64,9 @@ func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 // also counts what the runner does before that wait begins, so a slow start lets a shorter wait
 // pass. The writer commits in the pause the runner arms on the store's clock once its first
 // attempt has timed out (awaitThePause), and the test then moves the clock past that pause.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt lines.
 func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	fake := underLocking(store, 0)
@@ -115,8 +116,9 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 //
 // The store runs under production's Timeout on a fake clock: the error's writer is what the lock
 // watch read, and its reading must land inside the wait (everyAttemptTimesOut).
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read and count the runner's attempt lines.
 func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read and count the runner's attempt lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	fake := underLocking(store, 0)

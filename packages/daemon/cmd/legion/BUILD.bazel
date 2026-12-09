@@ -332,7 +332,6 @@ go_test(
         "//packages/envoy/clitest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",

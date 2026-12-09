@@ -1544,9 +1544,9 @@ var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * tim
 // not 0, and the proxy records no request at all from the refusal on.
 //
 // It takes about fifteen minutes, so it runs only when LEGION_E2E_TOKEN_RENEWAL=1.
+//
+//nolint:paralleltest // its clients write at fixed moments of a 420 s token's life (k3Writes after its start, k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
-	// Not parallel: its clients write at fixed moments of a 420 s token's life (k3Writes after its start,
-	// k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 	if os.Getenv("LEGION_E2E_TOKEN_RENEWAL") != "1" {
 		t.Skip("LEGION_E2E_TOKEN_RENEWAL is not 1: this check waits out three token lifetimes, about fifteen minutes, so it runs only when that variable asks for it")
 	}
@@ -2312,10 +2312,9 @@ type proxyClientRun struct {
 // and sends Dispatch nothing.
 //
 // It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
+//
+//nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to 1 + T / (L - 300 s), wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
-	// Not parallel: it holds each renewal to the half life of a 420 s token (proxyLifetime, within
-	// proxyHalfLifeSlack) and the run's trades to 1 + T / (L - 300 s), wall-clock bounds the load of a rig
-	// beside it could push past.
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}

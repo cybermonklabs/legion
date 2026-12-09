@@ -4071,10 +4071,9 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 // elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
 // whose spans took the render's whole budget would make some 400,000, and their upload is refused
 // when it is parsed, before any ask is checked.
+//
+//nolint:paralleltest // it holds what the whole process allocates across the asks' check (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would add to.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
-	// Not parallel: it holds what the whole process allocates across the asks' check
-	// (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would
-	// add to.
 	var source strings.Builder
 	for index := range 20 {
 		fmt.Fprintf(&source, ":::ask{#ask-%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich %d?\n\n- A\n- B\n:::\n\n", index, index)

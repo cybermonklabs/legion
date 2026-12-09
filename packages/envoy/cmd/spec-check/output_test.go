@@ -67,7 +67,6 @@ func TestEachSubcommandReportsAStandardOutputThatTakesNoText(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
 	valid := fixture(t, "trees", "valid")
 	approvedText := fixture(t, "compare", "approved-text")
-	clean := ciFiles(t, "clean")
 	printed := t.TempDir()
 	for _, row := range []struct {
 		args           []string
@@ -82,7 +81,6 @@ func TestEachSubcommandReportsAStandardOutputThatTakesNoText(t *testing.T) {
 			passLine(filepath.Join(approvedText, "spec"), "3 of 3"), ""},
 		{[]string{"print", "--approved", filepath.Join(approvedText, "approved.json"), "--id", "order", "--dir", printed},
 			"spec-check: wrote order to " + filepath.Join(printed, "terms.yaml") + ":1\n", ""},
-		{[]string{"guard", "--root", clean}, "spec-check: " + clean + ": no line of 4 CI files names the command that compares the files\n", ""},
 	} {
 		name := row.args[0]
 		var stdout, stderr strings.Builder

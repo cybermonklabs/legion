@@ -65,8 +65,9 @@ func isolateAWS(t *testing.T) {
 // line's fields are, and its debug line is not written; grpc's error is an ERROR, cut as a call
 // line's fields are and with no newline at its end, its info and its warning are not written, and
 // its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 	placeholder := placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"
 	out := &logtest.Buffer{}
 	logtest.Keep(t)

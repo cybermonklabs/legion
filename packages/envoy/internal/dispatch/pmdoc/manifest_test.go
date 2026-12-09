@@ -466,8 +466,9 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
 // the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
 // build is 15 or later.
+//
+//nolint:paralleltest // it installs the process-wide manifest at five versions.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at five versions.
 	const n, creates = 13, 16
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
@@ -616,8 +617,9 @@ func planTaskWithMerges(value string) string {
 
 // Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
 // tasks, but it cannot read or write one that holds merges.
+//
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at two versions.
 	const reads, creates = 11, 12
 	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
@@ -780,8 +782,9 @@ const (
 // stored check that names a repository and edits a document that holds one, and refuses a write
 // that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
 // reads and writes a check, but it cannot read or write one that holds ci_repo.
+//
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at two versions.
 	const reads, creates = 14, 16
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {

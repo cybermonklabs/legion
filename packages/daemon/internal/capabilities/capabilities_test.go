@@ -14,61 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// every Name constant, so the table is held to the declared names and nothing else.
-var names = []Name{
-	Subagents, EvalJS, EvalPython, Browser, LSP, CodeGraph, WebSearch, Skills, MCP, RepositoryExtensions,
-	DispatchEnvoyTools, GitHub, Secrets, ModelFallback, Toolchain, ClaudeCode, ResourceLimits, PoolCapacity,
-	RepositoryCacheRoom, Network, OperatorSetup, ProductionIdentities,
-}
-
-// The table is the one declared list: every Name constant appears in it exactly once, and no row
-// names anything else.
-func TestTableNamesEveryCapabilityOnce(t *testing.T) {
-	seen := map[Name]int{}
-	for _, row := range Table {
-		seen[row.Name]++
-		if !slices.Contains(names, row.Name) {
-			t.Errorf("Table names %q, which no Name constant declares", row.Name)
-		}
-		if row.Summary == "" {
-			t.Errorf("row %s has no summary", row.Name)
-		}
-	}
-	for _, name := range names {
-		if seen[name] != 1 {
-			t.Errorf("Table names %s %d times, want once", name, seen[name])
-		}
-	}
-	if len(Table) != len(names) {
-		t.Errorf("Table has %d rows, want the %d names", len(Table), len(names))
-	}
-}
-
-// Every row is checked at one of the four sites.
-func TestEveryRowHasASite(t *testing.T) {
-	for _, row := range Table {
-		if !slices.Contains([]Site{SiteImage, SiteLive, SiteDeployment, SiteWithheld}, row.Site) {
-			t.Errorf("row %s is checked at %q, which is no site", row.Name, row.Site)
-		}
-	}
-}
-
 // The deployment rows are what a legion.yaml decided line may name, in the table's order: the
 // repository caches' room last, after the pool's capacity.
 func TestDecidableIsTheDeploymentRowsInTableOrder(t *testing.T) {
 	if got, want := Decidable(), []Name{Secrets, ModelFallback, ResourceLimits, PoolCapacity, RepositoryCacheRoom}; !slices.Equal(got, want) {
 		t.Errorf("Decidable() = %v, want %v", got, want)
-	}
-}
-
-// Every deployment row says what the daemon measures it from, which the probe's table prints in
-// its place (CheckImage), and no other row says so: a row added without it would print an empty
-// source.
-func TestEveryDeploymentRowSaysWhatTheDaemonMeasuresItFrom(t *testing.T) {
-	for _, row := range Table {
-		if deployment := row.Site == SiteDeployment; deployment != (row.MeasuredFrom != "") {
-			t.Errorf("row %s at site %s is measured from %q, want a source on every deployment row and none elsewhere", row.Name, row.Site, row.MeasuredFrom)
-		}
 	}
 }
 

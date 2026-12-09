@@ -37,10 +37,8 @@ _LANE_DATA = glob(
 ]
 
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
-# files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
-# (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
-# script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
+# files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them,
+# and the base script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
 # merge-group row's repository.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
@@ -48,7 +46,6 @@ _WEB_DATA = _LANE_DATA + glob([
 ]) + [
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-depth-if-shallow.sh",
-    "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
@@ -503,19 +500,6 @@ filegroup(
     name = "reads_scripts",
     srcs = glob(["web/src/fonts/inter/**"]),
     visibility = ["//scripts:__pkg__"],
-)
-
-# The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
-# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
-# scroll site of which the reader's-place check's harness holds to its module
-# (//.github/scripts:check_readers_place_test).
-filegroup(
-    name = "reads_github_scripts",
-    srcs = glob([
-        "web/src/**/*.ts",
-        "web/src/**/*.tsx",
-    ]),
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,

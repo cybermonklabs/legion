@@ -495,8 +495,8 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its subtests swap the default logger (logtest.SetDefault).
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
-	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
 	for _, row := range []struct {
 		name          string
 		expired       bool
@@ -1131,8 +1131,8 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	stream := agentstream.NewMemory()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
@@ -1330,8 +1330,8 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {

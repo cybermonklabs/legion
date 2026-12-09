@@ -83,4 +83,4 @@ Until then, the release before takes a report's look from the turn the claim is 
 
 `internal/store`'s `TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain` runs the header's block over queued rows of two projects with and without the two keys, `retire_look` rows, and the checks, each with a look id, of a child that runs again, of a done child, of a parked child, of a root in the workflow, of a child whose check closed already, of a done root whose check is open, of a done root whose check closed, and of another project's done root and child.
 It holds that the block keeps the look id of every check of both projects, open or closed, the done and parked issues' among them.
-`internal/textcheck`'s `TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide` holds the header's block to this block, so change the two in one commit.
+Change the header's block and this block in one commit.

@@ -271,9 +271,9 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 // has written no row, no cursor row and no hold, then and after a span of 5 s (notServingWhy).
 // Once Serving closes, as it does once the server listens and is admitted to the registry of live
 // server processes, the rows come.
+//
+//nolint:paralleltest // it holds a span of 5 s of real time with Serving open (notServingWhy), in which a write the parallel tests' load delayed past the span would pass.
 func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
-	// Not parallel: it holds a span of 5 s of real time with Serving open (notServingWhy), in which
-	// a write the parallel tests' load delayed past the span would pass.
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
@@ -330,10 +330,9 @@ func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 // fire. A renewal that left the deadline where it was would let the hold lapse 13 s in, and the
 // fill release it and take it again. Then, with the fake standing still, the fill sends no
 // statement at all, renewals included, over a span of 19 s (caughtUpWhy).
+//
+//nolint:paralleltest // it holds a span of 19 s of real time over every statement of the fill (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would pass.
 func TestACaughtUpFillSendsNoStatement(t *testing.T) {
-	// Not parallel: it holds a span of 19 s of real time over every statement of the fill
-	// (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would
-	// pass.
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
@@ -476,10 +475,9 @@ const (
 // rule decides, and ends: a round that took the left rows would take them again in each batch and
 // never end. The left rows stay unmarked, and the fill, caught up, sends no statement
 // (caughtUpWatch.requireQuiet).
+//
+//nolint:paralleltest // it holds a span of 19 s of real time over every statement of the fill (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would pass.
 func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
-	// Not parallel: it holds a span of 19 s of real time over every statement of the fill
-	// (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would
-	// pass.
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
 	broker := events.NewBroker()

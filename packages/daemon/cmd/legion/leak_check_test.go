@@ -579,8 +579,9 @@ func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
 // A call the command cannot read is a usage error, exit 2, and no write is checked by it: a hook
 // or a script that called it wrongly has cleared nothing. A help request is the one call that
 // prints the usage, on standard output, and exits 0.
+//
+//nolint:paralleltest // it sets the package variable leakCheckStdin (leakCheck).
 func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
-	// Not parallel: it sets the package variable leakCheckStdin (leakCheck).
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -617,8 +618,9 @@ func TestLeakCheckRefusesACallItCannotRead(t *testing.T) {
 // answer's own Error() (leakguard's errors.go) and the URL rule on every command's stderr
 // (newRoot), and these rows hold the two together; leakguard's
 // TestNoAnswerPrintsACredentialThePushsNameCarries holds the first alone.
+//
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory; it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 	const token = "FAKEtok3nZQ9x"
 	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
 	// The push as the command names it (leakguard.PushName), through the URL rule.

@@ -516,8 +516,9 @@ func TestSessionsImportRefusesNamedPipes(t *testing.T) {
 
 // The claims list is the one `legion claims list --json` prints, read from stdin with `-`; anything
 // else is refused before the database is opened, as is a missing flag.
+//
+//nolint:paralleltest // it replaces os.Stdin of the whole process.
 func TestSessionsImportRefusesWhatIsNotAClaimsList(t *testing.T) {
-	// Not parallel: it replaces os.Stdin of the whole process.
 	r := newSessionsImportRig(t, nil)
 	if err := os.WriteFile(r.claims, []byte(`[{"token":"legion-legion-legion-1-architect"}]`), 0o600); err != nil {
 		t.Fatal(err)

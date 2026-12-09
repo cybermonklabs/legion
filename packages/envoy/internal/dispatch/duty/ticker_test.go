@@ -45,9 +45,9 @@ func (c *passClock) times() []time.Time {
 // every gap is longer than the lease period a leased pass hands Exclusive (duty.LeasePeriod), so no
 // tick lands inside a period its own previous pass served. Each pass is handed the moment its timer
 // fired as its due time, the moment a leased pass buckets its period by (Exclusive).
+//
+//nolint:paralleltest // its rows fix duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t *testing.T) {
-	// Not parallel: its rows fix duty.JitterN (fixJitter), the package variable every jittered
-	// wait reads.
 	const interval = 5 * time.Minute
 	period := duty.LeasePeriod(interval)
 	for _, tc := range []struct {

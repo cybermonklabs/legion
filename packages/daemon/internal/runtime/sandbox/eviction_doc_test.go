@@ -17,9 +17,7 @@ import (
 // are charged leaves the operator to guess why a claim failed.
 //
 // These checks do not read the guide. They read eviction_doc_extract.txt, this package's own copy
-// of the regions in the guide's bytes, which internal/textcheck's
-// TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds to the guide's lines between the same
-// markers. The copy names each region by the two markers below, and internal/testdoc fails a
+// of the regions in the guide's bytes. The copy names each region by the two markers below, and internal/testdoc fails a
 // check whose markers name no region of it, so a reworded
 // paragraph is its markers changed here, in the copy and in the guide in one commit. The AWS
 // paragraph's start marker is built from doNotDisruptAnnotation, so a changed annotation key is

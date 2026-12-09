@@ -235,9 +235,9 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 // review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
 // event. The pull request's own message is decoded, once. (A window repository's review, checks
 // and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+//
+//nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would count in decodes.
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
-	// the process decodes with, so another test's intake would count in decodes.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	var decodes atomic.Int64
@@ -624,9 +624,9 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 // A message NATS has delivered into the client's buffer, but the subscription's callback has not
 // yet routed when the intake stops, is negatively acknowledged rather than handled, and the next
 // process to bind the durable handles it.
+//
+//nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would hold its first decode.
 func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
-	// the process decodes with, so another test's intake would hold its first decode.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	// The first decode, the workflow run's in the callback, waits until unblock: the messages

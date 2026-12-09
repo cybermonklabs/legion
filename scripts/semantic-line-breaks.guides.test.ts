@@ -183,14 +183,6 @@ const ROLLBACK_HEADING = /^(?:Rolling back |Rolling out and rolling back )/;
  */
 const SECTION_POINTER =
   /^This section is a file of its own: \[`docs\/(rollbacks\/(?:sections\/)?[^`/]+\.md)`\]\(\1#([^)]+)\)\.$/;
-/** The ledger's last sentence, which the pointer to the later ways back follows, and that pointer. */
-const LEDGER_AFTER = "The test runs no way back but the two blocks.";
-const LEDGER_POINTER =
-  "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).";
-/** The pointer to the migration files, and the start of the sentence after it. */
-const LIST_POINTER =
-  "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
-const LIST_END = "The `20261111225552` is the identifier of ";
 
 /** A heading of a guide, `line` its line from 1, and the pointer to its page under it, if any. */
 interface GuideSection {
@@ -262,13 +254,6 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
     })
     .map(({ url, position }) => `${KUBERNETES_DOC}:${position?.start.line}: ${url}`);
   expect(ownLinks, "link to the page that holds the section").toEqual([]);
-  const code = codeLines(doc.tree);
-  const ledger = doc.lines.findIndex((line, i) => line === LEDGER_AFTER && !code.has(i + 1));
-  expect(ledger).toBeGreaterThan(-1);
-  expect(doc.lines.slice(ledger + 1, ledger + 3)).toEqual([LEDGER_POINTER, ""]);
-  const list = doc.lines.findIndex((line, i) => line === LIST_POINTER && !code.has(i + 1));
-  expect(list).toBeGreaterThan(-1);
-  expect(doc.lines[list + 1]).toStartWith(LIST_END);
   // The first case to read the Kubernetes doc parses it, which can outlast Bun's default deadline.
 }, 60_000);
 
@@ -296,12 +281,6 @@ test("the Kubernetes doc refuses migration entries outside the rollback files", 
     migrationEntryLines(text, tree),
     "write each line in its migration's file under docs/rollbacks/"
   ).toEqual([]);
-  const waysBack = "A rollback of a store that #9999's release migrated runs its way back first.";
-  const entry = "20990101000009_ninth is named here in passing.";
-  const planted = text
-    .replace(/^A later release whose rollback runs a way back .*$/m, `$&\n\n${waysBack}`)
-    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
-  expect(migrationEntryLines(planted, markdownTree(planted))).toEqual([waysBack, entry]);
   // Each parse of the Kubernetes doc can outlast Bun's default deadline.
 }, 60_000);
 

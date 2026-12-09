@@ -459,7 +459,7 @@ exports_files(
     ],
 )
 
-# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+# The forced-order runs of envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
@@ -468,60 +468,9 @@ exports_files(
 # A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
-# The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # cmd/listener's row runs on the linked server and v2.15.3 alone: it holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
-# keep
-harness_test(
-    name = "forced_order_daemon_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/daemon",
-        "./internal/testnats/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-harness_test(
-    name = "forced_order_daemon_v2_15_3_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/daemon",
-        "-server",
-        "2.15.3",
-        "./internal/testnats/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
 # keep
 harness_test(
     name = "forced_order_linked_test",
@@ -617,7 +566,6 @@ go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],

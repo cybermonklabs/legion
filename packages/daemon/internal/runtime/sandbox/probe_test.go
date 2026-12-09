@@ -1522,9 +1522,9 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 // Secret, or the key, is missing is the answer, a refusal naming the container and the kubelet's
 // message, given once rather than retried to the budget. A CreateContainerConfigError saying
 // anything else is left to the budget, whose detail quotes the waiting reason.
+//
+//nolint:paralleltest // its last row's 300 ms attempts must read the status the row planted before they run out, and other tests' load could delay that read past them.
 func TestProbeImageRefusesAContainerTheKubeletCannotConfigure(t *testing.T) {
-	// Not parallel: its last row's 300 ms attempts must read the status the row planted before they
-	// run out, and other tests' load could delay that read past them.
 	for _, testCase := range []struct {
 		name, message string
 		refused       bool
@@ -1912,9 +1912,9 @@ const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 
 // the retry's attempts; the next attempt's pod schedules and passes, and the report counts the one
 // wait with the scheduler's reason. A pod Unschedulable for less than the boot timeout is a pool
 // still adding a node: the attempt waits on it to its budget, as it does any Pending pod.
+//
+//nolint:paralleltest // its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before they run out, and other tests' load could delay that read past them.
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
-	// Not parallel: its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before
-	// they run out, and other tests' load could delay that read past them.
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
@@ -1985,9 +1985,9 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 // creation (age 0) and, after a real delay standing in for the boot timeout's wall-clock cost,
 // jumps the rig's clock once and nudges the pod so the attempt's wait notices without waiting on
 // the recheck interval; a budget shorter than that delay can never observe the jump.
+//
+//nolint:paralleltest // it moves the rig's clock after 600 ms of wall clock against attempt budgets of 300 ms and 1.6 s, spans other tests' load would move.
 func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing.T) {
-	// Not parallel: it moves the rig's clock after 600 ms of wall clock against attempt budgets of
-	// 300 ms and 1.6 s, spans other tests' load would move.
 	const bootTimeout = 600 * time.Millisecond
 	ageOutAfter := func(t *testing.T, g *probeRig, delay time.Duration) {
 		t.Helper()

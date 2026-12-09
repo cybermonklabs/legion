@@ -65,8 +65,9 @@ import (
 // sweeps (three units, 150 ms at this row's sweep) gives that gap back at its next beat
 // (enroll.ServingClock.Beat), and a row that read such a move as a renewal read the renewer as
 // renewing moments after the renewal before it.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
 func TestABrokerOutageLongerThanALease(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")

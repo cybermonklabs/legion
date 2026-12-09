@@ -66,8 +66,9 @@ func (s *fakeAssetStore) GetAsset(_ context.Context, keys []string) (string, []b
 // Nothing but a store failure logs an ERROR. Go's client asks for gzip itself on a GET it sends
 // without an Accept-Encoding (http.Transport's DisableCompression), so a JavaScript file's store
 // call names its gzip copy before it; a HEAD asks for no encoding.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerRetainedAssets(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	const retained = "console.log('previous build')"
 	for _, tc := range []struct {
 		name         string
@@ -342,8 +343,9 @@ func TestStaticHandlerAnswers503ForARetainedAssetThatStallsPastTheFetchBound(t *
 
 // A failing store is otherwise invisible from inside the task: the browser fails the chunk as it
 // would a 404. Each failure leaves one ERROR record naming the key and the store's error.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
@@ -440,8 +442,9 @@ func stallRetainedReaders(t testing.TB, handler http.Handler, n int) []*stalledC
 // A retained object stays in memory until its client has read it, and nothing bounds how long a
 // client takes, so the bytes held at once are capped. A request that finds no room before its
 // fetch bound runs out is refused without asking the store: 503, not kept, retried after a second.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerCapsRetainedBytesHeldAtOnce(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
@@ -629,8 +632,9 @@ func TestStaticHandlerHoldsOnlyEachRetainedObjectsSize(t *testing.T) {
 // context carries a deadline shorter than retainedAssetFetchTimeout, standing in for a bound that
 // ran out mostly waiting on the memory cap, so the fetch's shared ctx expires in milliseconds
 // rather than the full three seconds.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
@@ -706,8 +710,9 @@ func (w *neverWrittenResponseWriter) Write(p []byte) (int, error) {
 // refusal: the cap can be entirely empty, there is nobody left to answer, and the handler writes
 // nothing and logs no WARN (the cap-refusal line would otherwise double as a false capacity alarm
 // on every ordinary aborted page load).
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -738,8 +743,9 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemor
 // while the store reads its object is answered nothing and logs no ERROR: the store did not fail,
 // and a store failure line on every navigation would be a false alarm. The read it started still
 // finishes, for the next request of the same chunk.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	testwait.Bubble(t, func(t testing.TB) {
 		var logs bytes.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))

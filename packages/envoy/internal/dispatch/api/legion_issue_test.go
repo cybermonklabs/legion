@@ -789,9 +789,9 @@ func TestAnIssuesLegionRead(t *testing.T) {
 // one whose gateVersion is a string and one that names no kind (TestAnIssuesLegionRead's W-3 and
 // W-4), logs one warning that names the issue and holds no value of the object
 // (dispatch://INFRA-4870's D3): the daemon chooses those values, and a log is no place to keep them.
+//
+//nolint:paralleltest // it makes a recorder the default logger's handler (logtest.SetDefault), which every test of the process logs through.
 func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
-	// Not parallel: it makes a recorder the default logger's handler (logtest.SetDefault), which
-	// every test of the process logs through.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	handler, database := newTestHandlerWithStore(t)

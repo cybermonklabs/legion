@@ -154,8 +154,9 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 // sweep, which finds it below the consumer's ack floor: with the retention margin at a nanosecond
 // the early give-up does not take it first, and the consumers are stopped while the stream
 // deletes it, so no delivery finds it gone.
+//
+//nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
-	// Not parallel: it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})

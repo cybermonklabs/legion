@@ -3972,8 +3972,9 @@ func assertUnread(t *testing.T, check model.CheckBlock, words ...string) {
 // test ends the bound its context carries (holdCIReadBounds), as ciReadDeadline would, so that
 // bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
 // call (githubapp.RequestTimeout) is left as production sets it.
+//
+//nolint:paralleltest // it swaps the package variable ciReadBound through holdCIReadBounds.
 func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
-	// Not parallel: it swaps the package variable ciReadBound through holdCIReadBounds.
 	handler, database, fake := resultsGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Unread")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))

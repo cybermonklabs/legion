@@ -91,8 +91,9 @@ func TestTheDeletersRemovalFollowsNoLinkWithNoContainment(t *testing.T) {
 // removal opening that name with an open that follows a link (`O_RDONLY|O_DIRECTORY` with no
 // O_NOFOLLOW in openElementAt's place), which emptied the bait and answered the last unlinkat's
 // ENOTDIR.
+//
+//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T) {
-	// Not parallel: it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 	for _, swap := range []struct {
 		name string
 		put  func(t *testing.T, path, bait string)
@@ -160,9 +161,9 @@ func TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen(t *testing.T)
 // case stages the race again, up to filledTries times, until the writer stayed ahead; a removal
 // with no bound on its passes never answers while the writer runs, which the helper fails on.
 // On 2026-11-15 one run of the package in this pod met that nil once (round 23's surface run).
+//
+//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
-	// Not parallel: it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which
-	// parallel tests read.
 	const filledTries = 20
 	dir := t.TempDir()
 	held, err := os.Open(dir)
@@ -192,8 +193,9 @@ func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 // its open (betweenUnlinkAndOpen): each subdirectory of the entry the removal reaches has the next
 // made beside it there, so every pass meets one new name, and the passes are counted by the
 // subdirectories it reached. Two is written out rather than read off the constant.
+//
+//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.T) {
-	// Not parallel: it writes the package variable betweenUnlinkAndOpen, which parallel tests read.
 	const passes = 2
 	dir := t.TempDir()
 	held, err := os.Open(dir)
@@ -235,8 +237,9 @@ func TestARemovalMakesTwoPassesOverADirectoryWhoseNamesKeepAppearing(t *testing.
 // the passes, and the removal answers errStillFilling of the entry after volumeRemovalPasses+1
 // rmdirs; and an ENOTEMPTY that the next read finds no name for, which beforeRemoveDir answers in
 // the rmdir's place as a name no read lists, uses up no pass and is answered as it is.
+//
+//nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain(t *testing.T) {
-	// Not parallel: it writes the package variable beforeRemoveDir, which parallel tests read.
 	for _, tc := range []struct {
 		name string
 		// refill is the window before the entry's rmdir number rmdir.
@@ -334,8 +337,9 @@ func writeLate(t *testing.T, entry string, n int) {
 // holding the name nor the entry above it is ever rmdir'd, and the answer is the name's own error,
 // not errStillFilling, with no writer to blame. The name is a file in a directory made 0500, whose
 // unlink fails with EACCES on every pass; beforeRemoveDir counts the rmdirs the removal reaches.
+//
+//nolint:paralleltest // it writes the package variable beforeRemoveDir, which parallel tests read.
 func TestARemovalOfANameItCannotRemoveAnswersThatNamesErrorBeforeAnyRmdir(t *testing.T) {
-	// Not parallel: it writes the package variable beforeRemoveDir, which parallel tests read.
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -388,9 +392,9 @@ func lockedDirHolding(t *testing.T, dir, name string) {
 // directory made 0500 holding a file, whose unlink fails with EACCES on every pass. The negative
 // control is removeDir answering errStillFilling at its bound whatever its passes' names had
 // failed with.
+//
+//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T) {
-	// Not parallel: it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which
-	// parallel tests read.
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -420,9 +424,9 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 // EACCES. Each order is the negative control of one way to get the choice wrong: with the
 // filling subdirectory listed first, removeDir keeping the first error its pass met answers
 // errStillFilling, and with it listed last, removeDir keeping the last error it met does.
+//
+//nolint:paralleltest // it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which parallel tests read.
 func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T) {
-	// Not parallel: it writes the package variable betweenUnlinkAndOpen (removeWhileFilling), which
-	// parallel tests read.
 	if os.Geteuid() == 0 {
 		t.Skip("root unlinks in a directory whatever its mode, so a directory made 0500 is no failure that lasts for it")
 	}
@@ -839,8 +843,9 @@ const ownHoldSwept = "the sweep ran as PID"
 
 // TestASweepsOwnDeleterIsNoHoldHelper is one sweep of that case, as PID 1 of the namespaces it
 // was cloned into.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestASweepsOwnDeleterIsNoHoldHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	sweep := os.Getenv(volumeTrimOwnHoldEnv)
 	if sweep == "" {
 		return
@@ -974,9 +979,9 @@ func holdOpen(t *testing.T, dir string) {
 // the launcher's pidGuard, the deleter is one of those: a pass of the reaper made after the
 // deleter has exited and before the remover's close waits on it leaves the exit to that wait,
 // which reads the deleter's own exit status, and the guard forgets the pid once it has.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
-	// parallel tests read.
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	guard := &pidGuard{}
@@ -1022,9 +1027,9 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 // over that guard reads a scan of a /proc whose only processes are the test's and the deleter's,
 // each a link to the process's own directory in the machine's /proc, as
 // TestMemoryGuardOnRealRoleNamespaces reads its role's processes.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
-	// parallel tests read.
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	guard := &pidGuard{}
@@ -1058,9 +1063,9 @@ func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 // is asked for last and goes, so the refusals left the deleter answering. The negative control is
 // the child answering `removed` for a removal that failed, which every deleter case before this
 // one left green.
+//
+//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
-	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
-	// parallel tests read.
 	requireRoleNamespaces(t)
 	useContainedDeleter(t)
 	dir := t.TempDir()

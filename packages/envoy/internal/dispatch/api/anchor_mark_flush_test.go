@@ -29,8 +29,9 @@ const skippedFlushLog = "the flush is skipped"
 // The request answers exactly as it did: 201, the browser's own mark, a pinned version holding
 // it, and nothing orphaned - on a closed issue too, where this branch takes the version from the
 // stored document.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, test := range []struct {
 		name   string
 		closed bool

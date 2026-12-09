@@ -608,8 +608,9 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 // finds it as a pending attempt under a live claim that no sender holds. The window is held open
 // at reportLate's WARN, which the lane logs inside it; the control row hands off while the try is
 // in flight, which claimedDuring catches.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name  string
 		atLog bool

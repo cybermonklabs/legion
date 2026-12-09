@@ -1336,8 +1336,9 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 // A deploy that reads markdown differently moves an issue's references validator, however the
 // answer itself comes out: the display parser version is hashed into it, so no ETag the build
 // before it gave is matched by this one.
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
-	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 	handler, issueKey, _ := issueReferencesNameFixture(t)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	before := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target)

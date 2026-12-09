@@ -280,9 +280,9 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 // Negative control: a FillPriorityMembersFields that skips its wait records itself done while the
 // older transaction is still open, and the test fails with
 // `PriorityMembersFieldsFillDone = true (<nil>) while a transaction older than the migration was still open, want false`.
+//
+//nolint:paralleltest // it reads the fill's log through the default logger (logtest.SetDefault), which a fill in another test of this package writes to as well.
 func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testing.T) {
-	// Not parallel: it reads the fill's log through the default logger (logtest.SetDefault), which a
-	// fill in another test of this package writes to as well.
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
 

@@ -236,9 +236,9 @@ func liveProcess(t *testing.T, database *store.Store, id string) Process {
 // write, its embedder's identity, whether it stores files in a bucket and whether it reads the
 // excerpts a document owes from the document's owed row - read back as the process registered
 // them, and again after a heartbeat writes a pruned row back.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration, err := Register(context.Background(), database.Pool, Instance{
@@ -267,9 +267,9 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 // socket admission reads them, and a row written again after a prune carries the refreshed numbers
 // rather than the ones the process registered with. A refresh to the numbers it last wrote writes
 // nothing: the process's own record of its row is what it compares with, not the row.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -367,9 +367,9 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
 // live, one 16 seconds before it is not, whatever this process's clock says.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
 	fresh := mustRegister(t, database, "c1", "K0")
@@ -384,9 +384,9 @@ func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T
 
 // The heartbeat keeps a registered process live: a row the database dates past the live window
 // is live again within a heartbeat, since no live process disagrees with its key set.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
@@ -403,9 +403,9 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 
 // Deregister deletes the row and stops the heartbeat, so the process is neither live nor written
 // again.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestDeregisterDeletesTheRow(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
@@ -426,9 +426,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
 // and keeps every newer one, live or not.
+//
+//nolint:paralleltest // it writes the package variables HeartbeatInterval and PruneInterval (setInterval), which every registration's heartbeat and every prune loop read.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
-	// Not parallel: it writes the package variables HeartbeatInterval and PruneInterval
-	// (setInterval), which every registration's heartbeat and every prune loop read.
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	setInterval(t, &PruneInterval, 200*time.Millisecond)
 	database := storetest.Open(t)
@@ -677,9 +677,9 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 
 // Beside a peer that keeps heartbeating, Register's wait ends in the refusal: the peer's row stays
 // live past LiveWindow and one HeartbeatInterval after the first refusal, and nothing is recorded.
+//
+//nolint:paralleltest // it writes the package variables HeartbeatInterval and LiveWindow (quickRegistry), which every registration reads.
 func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T) {
-	// Not parallel: it writes the package variables HeartbeatInterval and LiveWindow
-	// (quickRegistry), which every registration reads.
 	quickRegistry(t)
 	database := storetest.Open(t)
 	peer := mustRegister(t, database, "c1", "K9")
@@ -700,9 +700,9 @@ func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T
 
 // Register's wait ends with its context: a process stopped (SIGTERM) while it waits for a refusing
 // peer to lapse stops then, registered nowhere, not once the wait is over.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestRegistersWaitEndsWithItsContext(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 100*time.Millisecond)
 	database := storetest.Open(t)
 	peer := mustRegister(t, database, "c1", "K9")
@@ -829,9 +829,9 @@ func requireRefusal(t *testing.T, database *store.Store, registration *Registrat
 // A process whose heartbeat lapsed beside a process registered meanwhile with a key set it does
 // not share is refused by its next heartbeat, which reports it (Lost) and records nothing; beside a
 // process that shares its keys it rejoins, and its row is the one it registered.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	for _, c := range []struct {
 		name, peer string
@@ -875,9 +875,9 @@ func TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive(t *testi
 // A process whose row was pruned is written again by its next heartbeat, as it registered, when no
 // live process disagrees with its key set; beside one that does, the heartbeat reports the refusal
 // and writes nothing.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	t.Run("no live peer disagrees", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -917,9 +917,9 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 // A live row's heartbeat stamps it and checks nothing: the keys were checked when the process
 // registered, and every process registered since checked its own against them. A peer that
 // disagrees, written past Register's check, refuses nothing while this process's row stays live.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K1 K0")
@@ -960,9 +960,9 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 // The interleaving is arranged, not raced for: the refresh is held inside the function that
 // reads the numbers, which it calls under the lock, and the heartbeat is started and given the
 // pool's connection before the refresh is let go.
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
@@ -1042,9 +1042,9 @@ func waitForConnectionHeld(t *testing.T, registration *Registration) {
 // (public.owner_lock_fleet) finds no earlier build in the fleet. A row at the column's default, 0,
 // would fire owner_lock_legacy_registration and put every owner lock of the database beside an
 // earlier build for store.OwnerLockMarkWindow (migration 20261115200014).
+//
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
-	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
-	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})

@@ -184,8 +184,9 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 
 // A GitHub sender that goes away partway through its body fails the read, and the failure is
 // logged with what the delivery was and how far its body got.
+//
+//nolint:paralleltest // it swaps the log package's output (log.SetOutput).
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
-	// Not parallel: it swaps the log package's output (log.SetOutput).
 	logged := &lockedBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)

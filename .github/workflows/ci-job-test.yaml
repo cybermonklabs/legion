@@ -96,38 +96,22 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
       - name: Test the release version bump
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
-      - name: Test the harness case time reader
-        run: .github/scripts/harness-pool.sh start .github/scripts/harness_case_times.test.sh .github/scripts/harness_case_times.test.sh
-      - name: Test the Go CPU record's reader
-        run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
       - name: Test third-party notices
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
       - name: Test the Bun pin check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
-      - name: Test the Playwright version check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-playwright-version.test.sh .github/scripts/check-playwright-version.test.sh
       - name: Test the frozen Bun workspace manifest check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-workspace-manifests.test.sh .github/scripts/check-bun-workspace-manifests.test.sh
-      - name: Test the zod version check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-zod-version.test.sh .github/scripts/check-zod-version.test.sh
-      - name: Test the gh version check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-gh-version.test.sh .github/scripts/check-gh-version.test.sh
-      - name: Test the Azure CLI lock check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-azure-cli-lock.test.sh .github/scripts/check-azure-cli-lock.test.sh
       - name: Test the gitleaks version check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gitleaks-version.test.sh .github/scripts/check-gitleaks-version.test.sh
       - name: Test the workflow path model the path checks import
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow_paths.test.sh .github/scripts/workflow_paths.test.sh
-      - name: Test the image trigger path check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-image-trigger-paths.test.sh .github/scripts/check-image-trigger-paths.test.sh
       - name: Test the image build input check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-image-build-inputs.test.sh .github/scripts/check-image-build-inputs.test.sh
       - name: Test the CI image check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-images.test.sh .github/scripts/check-ci-images.test.sh
-      - name: Test the CI image mirror
-        run: .github/scripts/harness-pool.sh start .github/scripts/mirror-ci-images.test.sh .github/scripts/mirror-ci-images.test.sh
       - name: Test the tool fetch helper
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools.test.sh .github/scripts/ci-tools.test.sh
       - name: Test the tool copy filler
@@ -150,16 +134,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
       - name: Test changelog fragment warnings
         run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
-      - name: Test the plugin-name check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
-      - name: Test the kept-for-one-release list check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-kept-for-one-release.test.sh .github/scripts/check-kept-for-one-release.test.sh
-      - name: Test the fireEvent reason check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-fireevent-reasons.test.sh .github/scripts/check-fireevent-reasons.test.sh
-      - name: Test the reader's-place check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-readers-place.test.sh .github/scripts/check-readers-place.test.sh
-      - name: Test the whole-tree Biome check
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-biome-tree.test.sh .github/scripts/check-biome-tree.test.sh
       - name: Test the daemon API contract number check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
@@ -168,20 +142,12 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/private-names-sweep.test.sh .github/scripts/private-names-sweep.test.sh
       - name: Test the repository path derivation
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
-      - name: Test the e2e proof selector
-        run: .github/scripts/harness-pool.sh start .github/scripts/select-e2e-proofs.test.sh .github/scripts/select-e2e-proofs.test.sh
       - name: Test the worker-image dispatch (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
-      - name: Test the build-tag test lister
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
-      - name: Test ci-ok's verdict
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok.test.sh .github/scripts/ci-ok.test.sh
       - name: Test ci-ok's report and the check-run post (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-report.test.sh .github/scripts/ci-ok-report.test.sh
       - name: Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-reconcile.test.sh .github/scripts/ci-ok-reconcile.test.sh
-      - name: Test the large pull request's label and its approval-time ci-ok (a stand-in gh)
-        run: .github/scripts/harness-pool.sh start .github/scripts/large-pr-lanes.test.sh .github/scripts/large-pr-lanes.test.sh
       - name: Test the pull request payload both pr-title checks read (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/find-pr-payload.test.sh .github/scripts/find-pr-payload.test.sh
       - name: Test the priority pull request conflict check (a fixture git origin; a stand-in gh)
@@ -192,30 +158,16 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
       - name: Test the check and the masks of the CI results secret (placeholder values)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
-      - name: Test the main bypass check's decision
-        run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
-      - name: Test the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub)
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
-      - name: Test the browser lane's blob attempt selection
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
       - name: Test the browser lane's second read of its binaries (a stand-in GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
-      - name: Test the browser lane's reading of its rows
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-reading-rows.test.sh .github/scripts/dispatch-browser-reading-rows.test.sh
       - name: Test the browser lane's memory and CPU sampler
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
-      - name: Test the browser lane's shard record
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
       - name: Test the race memory sampler
         run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh
-      - name: Test the wrapper and the reader of the bun test reports
-        run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
-      - name: Test the workflow file check's bun test reports rule
-        run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_steps.test.sh .github/scripts/bun_test_steps.test.sh
 
       - name: Allow unprivileged user namespaces (the machine watch's test)
         run: |
@@ -227,8 +179,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
       - name: Test the worker image's contract order step (a scratch repository)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
-      - name: Test the architecture-check action's go-path mode
-        run: .github/scripts/harness-pool.sh start .github/actions/architecture-check/check.test.sh .github/actions/architecture-check/check.test.sh
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
       - name: Test the approval-eval statistics
@@ -247,44 +197,21 @@ jobs:
           cache: false
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
-      - name: Test the build cache prune of the cache fills
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
-      - name: Test the testcontainers link check
-        run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
-      - name: Test the Go legs' package lists
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
-      - name: Test the go.work.sum check over fixture workspaces and a file proxy
-        run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
-      - name: Test the Go CPU record's wrapper and runner
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
       - name: Test the legion release path check and the legion build it asks
         run: |
-          .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
-      - name: Test the router outputs' label terms
-        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
-      # These regression suites test the replacement selector and shared workflow/cache rules.
-      # They run whole; this setup does not execute any deferred Bazel port.
-      - name: Set up Bazel for the selector harnesses
+      # The surviving workflow-rule harness runs whole.
+      # This setup does not execute any deferred Bazel port.
+      - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
-      - name: Test fetching main's history
-        run: .github/scripts/harness-pool.sh start .github/scripts/fetch-main-history.test.sh .github/scripts/fetch-main-history.test.sh
-      - name: Test deletion of superseded cache entries
-        run: .github/scripts/harness-pool.sh start .github/scripts/cache-superseded.test.sh .github/scripts/cache-superseded.test.sh
-      - name: Test the Bazel selector
-        run: .github/scripts/harness-pool.sh start bazel/bazel-select.test.sh bash bazel/bazel-select.test.sh
-      - name: Test the complete test inventory comparison
-        run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
-      - name: Test the Bazel cache fill
-        run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)

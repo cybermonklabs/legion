@@ -33,12 +33,9 @@ import (
 // ends stops the judgment: it answers the context's error at the next text, and judges no text
 // after it. Each subtest judges what it compares, so each runs alone (`-run`) as it runs among the
 // others.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (heapAllocated, runtime/metrics' /gc/heap/allocs:bytes) around each judgment, which every goroutine's allocations move, collects the whole process's heap first (runtime.GC), and holds the judgment's CPU time to a ratio (cputest.OnThread under boundWorkTimes), which the package's parallel tests' load on the cores moves.
 func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
-	// Not parallel: it reads the whole process's heap statistics (heapAllocated, runtime/metrics'
-	// /gc/heap/allocs:bytes) around each judgment, which every goroutine's allocations move, collects
-	// the whole process's heap first (runtime.GC), and holds the judgment's CPU time to a ratio
-	// (cputest.OnThread under boundWorkTimes), which the package's parallel tests' load on the cores
-	// moves.
 	tree := newSpecFormTree(t, testServerOptions{})
 	served := tree.deps.SpecForm
 	statements := (boundDocumentBytes - len("# Bound\n")) / len(boundStatements(boundBroken, 1))

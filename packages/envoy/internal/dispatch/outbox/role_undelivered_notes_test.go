@@ -346,8 +346,9 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 // noteUndelivered logs one Info line naming the event, the role and the document, and no Error
 // line. With noteUndelivered's project-document branch taken out, the event falls to its Error
 // line and the row fails.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := context.Background()

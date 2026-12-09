@@ -507,9 +507,7 @@ run keeps that run's id, so no two scheduled runs share a group either. No run o
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
 a commit, and a dispatch of any other ref on that ref. ci-image-build.yaml's group keys a
 scheduled run on its run id the same way (`ci-image-build-<Dockerfile>-schedule-<run id>`), since a called
-workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the group of a
-scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
-schedule arm, which keys a scheduled run on its commit.
+workflow's `github` context is its caller's.
 A `formal-models-deep` dispatch is the exception to the dispatch rule above: of main or of another
 branch, it uses `ci-formal-models-deep-<run id>`.
 
@@ -522,9 +520,7 @@ pull request: find-pr-payload.sh, which reads one for a merge group alone, would
 check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
 `pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
 plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Rule 16 of
-check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) holds that name,
-and ci-router-outputs.test.sh holds the scope step's schedule arm, with a copy of this file
-without it, which selects no job on a scheduled run when `steps.select.outputs` are all false.
+check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#dispatch_name`) holds that name.
 
 private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
 tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
@@ -605,8 +601,7 @@ does so on a dispatch that names `two-builds-previous`, which selects the two-bu
 On every other run it writes each of them empty, which an expression reads as false; it never writes
 `false`, a non-empty string an expression reads as true. Every output that selects a job or a step opens with
 `steps.scope.outputs.every_job && 'true' ||`, and every Bazel step is skipped when `every_job`,
-`two_builds_alone` or `formal_models_deep` is set. `.github/scripts/ci-router-outputs.test.sh` evaluates ci.yaml's own
-steps and outputs (`.github/scripts/ci_router_outputs.py`) and holds them to this: a dispatch of
+`two_builds_alone` or `formal_models_deep` is set. A dispatch of
 main selects every job; a dispatch of a branch selects what a merge group with the same answer
 selects; a tag dispatch, `every-job` and a scheduled run select every job with no Bazel step.
 
@@ -624,13 +619,6 @@ commit under it, its merge base with main, which the script finds the same way.
 `bazel/affected.sh <base> <head>`.
 The base step stays off a dispatch of main, where `edited-migrations-base.sh` exits 2 for want of
 a `migration-base`, and comes before `plan` so `steps.base.outputs.sha` is already written.
-`ci-router-outputs.test.sh` holds the base handed to `plan` on each event (its `--group-base` is a
-merge group event's own base_sha, apart from the base step's commit), and the `migration-base`
-handed to the base step, and these copies of ci.yaml fail it: one whose plan step reads no
-`steps.base.outputs.sha`, one whose plan step reads the merge group event's own `base_sha` first,
-one whose plan step reads the pull request event's own `base.sha` first, one whose base step runs
-on no pull request, on no approval's run or on no merge group, one whose base step runs on a
-dispatch of main, and one whose base step comes after the plan step.
 
 ## A dispatch that selects as a pull request
 
@@ -669,11 +657,6 @@ It refuses a value that is no JSON array of label names too.
 A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
-`.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
-Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the two only a pull request runs, and each selection is that pull request's.
-It also holds the refusals, the two jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
-`bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
-`.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 `.github/scripts/ci_router_outputs.py#interpolate` reads step environments, concurrency keys and matrix values.
 It joins multiple expressions with literal text.
 A single whole expression keeps its native value, so a matrix array remains an array.
@@ -711,8 +694,7 @@ this run" are skipped, `bazel/bazel-select.sh plan` chooses `two-builds`, and `a
 after the every-job term. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
 `ci-ok (dispatch)` run as on any dispatch off main. The step refuses the input on a dispatch of
 main, whose `ci-ok` is the bypass check's and sets every other `ci-ok` on main's head, and beside
-`every-job`, which asks for the opposite. `ci-router-outputs.test.sh` and `bazel/bazel-select.test.sh`
-hold all of this.
+`every-job`, which asks for the opposite.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
@@ -737,7 +719,6 @@ starts even where the answer would leave it out, and the call passes `depth: dee
 models, so the job's select step gives one leg to each named model alone.
 The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
-`bazel/bazel-select.test.sh` holds the plan and the answer of such a dispatch.
 
 ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
 names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
@@ -806,10 +787,6 @@ mechanics, not checks of the change. The hold waits until the queue's branch is 
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
 branch. The changes job's event-fields artifact records that `base_sha` as a field of the event,
 and nothing selects by it.
-`bazel/bazel-select.test.sh` runs the base step's script, the plan and the answer over a group
-built on the head of the group ahead, whose payload names that head as its base_sha: the plan
-measures from main's commit, the target the entry ahead reached runs, and a workflow file the
-entry ahead changed runs every job whole.
 
 The lint job's Gazelle check compares the full checked-out tree with Gazelle's output on both
 pull requests and merge groups, without reading a changed-package list
@@ -915,8 +892,7 @@ hold a job to the same output.
 No reader works a job's class out a second way: rule 16 of check-workflow-files.sh
 (`.github/scripts/ci_workflow_rules.py#check_ci_ok`) refuses each job the program leaves in no
 class (one whose `if:` tests two outputs or one for not 'true') and refuses an env that still
-binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`, `CI_OK_MERGE_GROUP_ONLY` or `CI_OK_ALWAYS_RUN`, and
-`ci-ok-report.test.sh` holds the program to each shape of `if:`.
+binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`, `CI_OK_MERGE_GROUP_ONLY` or `CI_OK_ALWAYS_RUN`.
 ## The jobs that run on every change
 
 The jobs that run on every change: no `changes` output gates one, so ci-ok-classes.jq reads each
@@ -1297,10 +1273,7 @@ graph reach and any whole-job reason from `answer.json`, or complete native exec
 For a held-back native suite, it says that the merge queue runs the complete suite.
 For a modelled suite, it says the merge queue runs reached targets from its own base.
 Whether a line says its suite runs is the output's own expression, evaluated by `ci_router_outputs.py`'s
-evaluator over what the step is handed. `ci-router-outputs.test.sh` hands the script the env
-`ci.yaml`'s step evaluates to on pull requests with and without a label, a merge group, and
-dispatches of main and of a branch, checks that its `SELECT` is `steps.select.outputs` and its
-`ANSWER_FILE` is `answer.json`, and holds each suite's line to its output. The step writes no
+evaluator over what the step is handed. The step writes no
 notice, since `ci-ok`'s notice names the suites a run held back; it writes one `::error::` for an
 output it cannot evaluate, for a line that would contradict the output, or for an unreadable
 `answer.json`. A failure of the step is its own red mark and fails no job (`continue-on-error`):
@@ -1415,8 +1388,7 @@ workflow takes no `labeled` trigger. On a head with no new commit to push, close
 request and reopen it. For when to remove the label, see
 [How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
 A dispatch that selects as a pull request reads its labels from `as-pull-request-labels` instead (#a-dispatch-that-selects-as-a-pull-request).
-.github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
-(.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
+Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
 dispatch_browser_pr: `lane:dispatch_browser` turns it off when Bazel selects the full lane,
 since the full lane covers that subset. Bazel's selection still holds under a label. A label
@@ -1517,8 +1489,7 @@ Two workflows make it:
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
-    selector's verdict (its unit in `bazel_units`), as on a merge group. ci-router-outputs.test.sh holds a review run's
-    outputs equal to a merge group's for the same selection. This file's own ci-ok judges
+    selector's verdict (its unit in `bazel_units`), as on a merge group. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
     needs when it creates the run, and that of a job with needs only once they have ended: on
@@ -1905,7 +1876,6 @@ The mode script chooses the check by the event and by the diff from the first pa
 A move's map renames the generated entries and runs no `write`, so a move's head is held to the decisions, and a head that changes an output is held to the bytes.
 A manifest's name alone makes no move: `tools/moves/registry/registry_test.go#TestRegistryMoves`, which the text-checks job runs, holds each registry directory that a head adds to its map applied to the merge base, and without that test an ordinary pull request could add a manifest to skip `check --exact`.
 On a pull request the script fetches the first parent with `.github/scripts/fetch-depth-if-shallow.sh --depth=2`, as `.github/scripts/edited-migrations-base.sh` does, and fails with an `::error` when it cannot read that commit, rather than fall back to `check`.
-`.github/scripts/dispatch-modules-mode.test.sh`, the test job's target `//.github/scripts:dispatch_modules_mode_test`, holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
 
 To change a module note or the baseline, edit it, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed, rather than edit the generated sections of `.golangci-boundaries.yml` or the list by hand.
 A pull request that adds a Dispatch package or any `*test` package anywhere in `packages/envoy`, or renames one outside a move's map, runs `write` too, since `check` names the package, with `write` as the remedy, until it does: the test-support rule denies each package of test support in `packages/envoy`, whether a module holds it or not.
@@ -1959,7 +1929,7 @@ before), while it exits 0; the script fails naming each such file from that diag
 its severity mark. `--files-max-size` would not stand in for it: it does not change the limit of a
 nested biome.json that sets none (packages/claude-envoy's), which stays at Biome's default of
 1 MiB. With the mark read as one exact letter, the pinned Biome's `!` made the script blind to
-every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are what failed.
+every skipped file.
 
 ## Why Biome is pinned
 
@@ -1987,9 +1957,8 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
 - 2.5.15 panics ("path is expected to be under the root") on a file symlink that points outside
   the project while `vcs.useIgnoreFile` is on (biomejs/biome#12984, fixed in 2.6.9). No tracked
   file is such a link, so the panic is loud where it can happen: a change that adds one fails
-  every Biome step until it goes or the pin moves to 2.6.9. For this reason
-  .github/scripts/check-biome-tree.test.sh copies the script into its fixtures rather than linking
-  it. 2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
+  every Biome step until it goes or the pin moves to 2.6.9.
+  2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
   2,787 errors.
 - 2.5.15's launcher, the `bin/biome` script that `bunx biome` runs and that starts the native
   binary, exits 0 when a signal kills that binary: it takes its exit code from the child's exit
@@ -2345,9 +2314,8 @@ with no artifact covers the lost record. The one thing the pool changes for a co
 PYTHONUNBUFFERED=1, so that a Python program's lines reach the log when it prints them rather than
 when it ends and carry their own times.
 
-.github/scripts/harness-pool.test.sh and harness_case_times.test.sh, Bazel targets of the test
-job's unit (`//.github/scripts:harness_pool_test`, `//.github/scripts:harness_case_times_test`),
-hold the pool and the reader to this.
+.github/scripts/harness-pool.test.sh, Bazel target `//.github/scripts:harness_pool_test` of the test
+job's unit, holds the pool to this.
 
 ## Why the daemon's Go suite is a job of its own
 
@@ -2560,7 +2528,7 @@ which are the lane's); it carries `continue-on-error` too, so GitHub shows its f
 job's own red check, `dispatch-browser-pr / merge-references`, and lets the run of the called
 workflow pass: ci.yaml's dispatch-browser-pr job, and ci-ok through it, read no failure of it. What a
 required check runs is the repository owner's decision, and the `@pr` budget the pull-request lane is
-held to (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so these rows add
+held to stays as it is, so these rows add
 rows to no check that gates. A red here does not block a merge: it is a reading for the author and
 the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
 change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
@@ -2788,12 +2756,6 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
-It also hands ci-ok.sh
-each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
-caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
-passes.
 
 ## The gorilla/websocket hold
 
@@ -2978,8 +2940,7 @@ Go-test callers install the pinned Go before bazel-test.
 Non-Go callers need no Go toolchain.
 A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
-write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
-exit status unchanged.
+write no nested row.
 Two steps around each job's tests print what the rows add up to:
 
 - "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after

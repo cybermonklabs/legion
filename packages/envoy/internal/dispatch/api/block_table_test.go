@@ -82,9 +82,9 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 // places them; the second, past the budget, is listed under the headers GET /text draws it with,
 // Owner spanning nothing, so its Oct 1 is under Due where the first one's is under Owner; and
 // delete_row on one of its listed rows removes that row.
+//
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around its request, which every goroutine's allocations move.
 func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
-	// Not parallel: it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc)
-	// around its request, which every goroutine's allocations move.
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Spanned tables", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)

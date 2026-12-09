@@ -259,9 +259,9 @@ func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 // (dispatch://INFRA-5297 c-one-load-at-a-time): every stop the daemon makes of a claim waiting at
 // its pod's gate acts within a second while another role of the pod loads, through the executor
 // that makes it.
+//
+//nolint:paralleltest // each stop must act within podStopBound (a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
-	// Not parallel: each stop must act within podStopBound (a second) of real time, which the load
-	// of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 	for _, tc := range []struct {
 		name string
 		// lingers is whether the issue's tree lingers at generation 1, which a tree close is for.

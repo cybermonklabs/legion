@@ -50,8 +50,9 @@ if [ -e %q ]; then printf '{' > "$(printf '%%s' "$out" | sed 's/{seq}/1/')"; fi
 
 // A Quint run that succeeds and writes no traces fails with Quint's own output, with or without
 // the cache, since that output is where the reason no trace exists is.
+//
+//nolint:paralleltest // the cache location is a process-wide test input (t.Setenv below).
 func TestASuccessfulRunWithNoTracesShowsQuintsOutput(t *testing.T) {
-	// Not parallel: the cache location is a process-wide test input (t.Setenv below).
 	quint := fakeQuint(t)
 	pinned, err := exec.LookPath("quint")
 	if err != nil {

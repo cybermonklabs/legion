@@ -1052,8 +1052,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // limit: the wait for the runner's first pause gives up at the test binary's deadline less
 // testwait's margin, naming it. Remove the retry, and the third row fails on the first attempt's
 // timeout, and the first two find no pause armed.
+//
+//nolint:paralleltest // it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
-	// Not parallel: it holds prepareVersionTable's give-up to a bound on the database's clock, every attempt's lock_timeout and 5 s more, which the package's tests beside it could stretch; its three rows, each idle in a lock wait, run beside each other.
 	attempts := time.Duration(pgmigrate.LockTimeoutAttempts)
 	// Every attempt waits out the lock timeout, which the server counts from the moment that
 	// attempt's wait began; the pauses between them run on the store's fake clock.

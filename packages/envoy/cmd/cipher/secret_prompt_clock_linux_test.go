@@ -193,8 +193,9 @@ func awaitTerminalInput(t *testing.T, terminal, n int, what string) {
 // watcher's stop answers, whether a death or a stop: the deadline's byte neither ends nor hides it.
 // Alone it is no signal at all. The watcher's next answers it as sig 0, which the reader's signal
 // takes as the deadline's wake: it answers nil, and records no death, stop or resume.
+//
+//nolint:paralleltest // it changes the process's signal handling (watchPromptSignals, signal.Notify until the watcher's stop).
 func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
-	// Not parallel: it changes the process's signal handling (watchPromptSignals, signal.Notify until the watcher's stop).
 	start := func(t *testing.T) (w *promptWatch, stop func() promptSignal) {
 		t.Helper()
 		w, _, err := watchPromptSignals(func() error { return nil })
@@ -255,8 +256,9 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 // the reader reads on to the line's end, and only then answers errValueTimedOut, nothing left
 // unread. The deadline is on a fake clock (promptClock), which the wrapper moves to the deadline,
 // on the reader's goroutine, as it returns the read of the head.
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
 	// The deadline's timer writes its byte as the move fires it, and the move waits for that.
@@ -280,8 +282,9 @@ func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd
 // ends the line. The drain's read after the one that answered the byte is held until the terminal
 // holds what follows the line (awaitTerminalInput), so its quiet window, on the real clock, starts
 // with it there.
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
 	controller, terminal := openPTY(t)

@@ -24,8 +24,7 @@
 -- stays on this release: each delete names the project, <PROJECT>, which the operator replaces
 -- with its key, and leaves the rows another project's daemon still sends. The way back is the last
 -- paragraph of this header (migrations.WayBack). docs/kubernetes.md carries the same block under
--- that heading, as the step an operator runs, and the two say the same thing: internal/textcheck's
--- TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide holds them to one text, and
+-- that heading, as the step an operator runs.
 -- internal/store's TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads and
 -- TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run this one.
 --

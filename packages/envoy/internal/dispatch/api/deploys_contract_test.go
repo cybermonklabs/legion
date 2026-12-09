@@ -31,8 +31,8 @@ func TestADeployRecordNamesItsWriter(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "A named program", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")
@@ -73,8 +73,8 @@ func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "One program", ":::check{#live when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
@@ -87,8 +87,8 @@ func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
 	requireLiveDecision(t, "the only program is unambiguous", readLiveCheck(t, rig.handler, issue, ""), "yes", "", afterMergeC1, &deploy)
 }
 
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	var issues []string
@@ -165,8 +165,8 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 	postDeploy(t, handler, deployBody("worker", afterMergeC1), http.StatusCreated)
 }
 
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "The deployed commit predates the merge", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")

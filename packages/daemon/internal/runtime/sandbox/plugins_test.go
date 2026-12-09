@@ -679,9 +679,9 @@ func overlapped(lines []string) (overlap bool, err error) {
 // happened not to overlap would pass vacuously. The control is given a few attempts, since it is
 // a race it must win rather than a certainty, and a control that never interleaves is a broken
 // harness, failed here rather than reported green.
+//
+//nolint:paralleltest // its unlocked control needs two shells' 300 ms stand-in installs to overlap, which other tests' load could keep apart.
 func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
-	// Not parallel: its unlocked control needs two shells' 300 ms stand-in installs to overlap, which
-	// other tests' load could keep apart.
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no /bin/sh in this environment")
 	}

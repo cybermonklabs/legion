@@ -83,8 +83,9 @@ type agentPlan struct {
 
 // TestRoleNamespaceProbeHelper is the probe itself: cloned into a role's namespaces, it does the
 // first thing role-init does there. A machine may allow the namespaces and refuse the mounts.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleNamespaceProbeHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	dir := os.Getenv(roleProbeEnv)
 	if dir == "" {
 		return
@@ -332,8 +333,9 @@ func reported(output string) map[string]string {
 // root and a home inside a memory filesystem of its own, gives the home a mount of its own to
 // carry, starts a process outside the role's namespaces, runs role-init over that layout, and
 // reports what the container can see once the role is gone.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitStageEnv)
 	if encoded == "" {
 		return
@@ -1255,8 +1257,9 @@ func procStat(pid string) (string, string, error) {
 // TestRoleInitAgentHelper is the worker shim's stand-in: the process role-init starts inside the
 // role's namespaces, which reports what the role can reach and leaves a detached process behind.
 // Every line it prints carries its generation's label, so the stage's two runs read apart.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitAgentEnv)
 	if encoded == "" {
 		return
@@ -1896,9 +1899,9 @@ func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 // refusals are unchanged behaviour: a new link at the component's name is refused, and so is a
 // directory where a file's mount point goes. No walk here, refused or not, leaves a descriptor
 // behind.
+//
+//nolint:paralleltest // it reads every descriptor of the whole process (descriptorsKept), so a parallel test's open file would read as a descriptor the walk left behind.
 func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
-	// Not parallel: it reads every descriptor of the whole process (descriptorsKept), so a parallel
-	// test's open file would read as a descriptor the walk left behind.
 	dir := t.TempDir()
 	root, elsewhere := filepath.Join(dir, "home"), filepath.Join(dir, "elsewhere")
 	for _, path := range []string{root, elsewhere} {

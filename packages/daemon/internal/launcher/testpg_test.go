@@ -88,8 +88,9 @@ func TestEveryGenerationIsToldTheDSNItsOwnLauncherServes(t *testing.T) {
 // the DSN the roles are told, the cluster's directory under the roles directory and the server's
 // log in it, which is a file before the first `ensure` runs: every role started after it has the
 // log to bind, whatever that `ensure` came to.
+//
+//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.T) {
-	// Not parallel: it writes the package variable testPGInterval, which parallel tests read.
 	calls := stubTestPG(t)
 	testPGInterval = 20 * time.Millisecond
 	t.Cleanup(func() { testPGInterval = 15 * time.Second })
@@ -127,8 +128,9 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 // run leaves that server's lines where every role reads them. And a log that cannot be made is
 // logged and nothing else, as a script that fails is: the script still runs, and the pod still
 // runs its roles.
+//
+//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
-	// Not parallel: it writes the package variable testPGInterval, which parallel tests read.
 	calls := stubTestPG(t)
 	testPGInterval = time.Hour
 	t.Cleanup(func() { testPGInterval = 15 * time.Second })
@@ -175,8 +177,9 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 // A script that fails is logged and nothing else: a pod whose test database cannot start still
 // runs its roles, where a launcher that failed its container would cost the issue every role it
 // serves.
+//
+//nolint:paralleltest // it writes the package variable testPGInterval, which parallel tests read.
 func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
-	// Not parallel: it writes the package variable testPGInterval, which parallel tests read.
 	calls := stubTestPG(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(calls), "exit"), []byte("1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -197,8 +200,9 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 
 // The guard holds a running child out of the reaper's pass and forgets it once its own wait has
 // read its exit, so nothing of the launcher's own is left in the skip list between calls.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stubTestPG).
 func TestTheGuardForgetsAChildOnceItsWaitHasRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stubTestPG).
 	calls := stubTestPG(t)
 	guard := &pidGuard{}
 	if err := runTestPG(context.Background(), Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{}, guard, ensureRun()); err != nil {

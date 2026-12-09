@@ -192,20 +192,20 @@ and the race build of five packages, whose objects are cache entries of their ow
 the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
 internal/sessionproxy and internal/shimwire) and of the
 `daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
+whose objects Bazel's own caches hold. The host-go race cache was read by daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
-`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
+`legs` unit), which no longer run. They ran `go test -tags odatrace -race ./internal/testnats/` in the
 daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
 odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
+standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` named, test
+variant and test main included, 37 neither belonged to nats-server nor imported it: they and the race
+standard library, with their vet facts, were what the reader took from this fill, and all of them
+were in the five packages' race build (`go list -race -deps -test` of both). That
+race build compiled 1,474 packages outside the standard library, so most of it was read by no host
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
 service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
@@ -213,12 +213,12 @@ daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; the
 Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
 `export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
 
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
+Earlier measurements of a narrower race fill. A fill of only what those former targets shared, `go build -race -tags
 odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
+list named, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
 trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
 writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
+The former reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh built
 it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
 them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
 its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
@@ -227,8 +227,8 @@ reads from go's build and from one run (after a `go test -c` in the checkout tha
 dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
 cached), and the download the smaller entry would save on a runner. A change to what an entry
 holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
-the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
-requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
+the former `v2.15.3` target, which raised four modules to the releases nats-server v2.15.3's go.mod
+required, 11 of the 37 packages (those in or importing the raised modules) compiled again in that
 run whichever fill.
 
 ## What the go-notices fill builds

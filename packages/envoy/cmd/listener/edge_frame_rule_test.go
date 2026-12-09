@@ -285,10 +285,9 @@ func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
 // each closed at the frame: a frame another NATS user publishes on the session's relay subject, a
 // role claim naming the session as the holder of another project's role, and another project's
 // subject added to the session's own consumer.
+//
+//nolint:paralleltest // it holds quiet windows: no further frame reaches the socket within 1 s (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none (relayTopics).
 func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
-	// Not parallel: it holds quiet windows: no further frame reaches the socket within 1 s
-	// (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none
-	// (relayTopics).
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue." + scopeOtherProject + ".PUB-1.comment.created"
 

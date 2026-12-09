@@ -132,8 +132,7 @@
 #
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under
-# $RUNNER_TEMP (or $TMPDIR). Run from the root of the checkout at the head. Its harness is
-# bazel/bazel-select.test.sh.
+# $RUNNER_TEMP (or $TMPDIR). Run from the root of the checkout at the head.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

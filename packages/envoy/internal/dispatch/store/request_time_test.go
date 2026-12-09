@@ -52,8 +52,9 @@ func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 // so db_ms is at least 140 however fast the machine is: each of the two concurrent reads adds its
 // own time. A statement on a context that carries no line, a background one or one detached from
 // the line, counts nowhere, and a request that reads no roster has a roster_wait_ms of 0.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	database := openEmptyTestStore(t)
 	logged := captureRequestLines(t)
 	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
@@ -146,8 +147,9 @@ func (requestAcquires) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.T
 // it does 30 ms after the request began to wait, as a tracer of the test's own, run after the
 // store's, reports; so db_wait_ms is at least 30, and the request's one statement is its db_calls.
 // The other caller's acquire, on a context that carries no line, counts nowhere.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const held = 30 * time.Millisecond
 	opened := openEmptyTestStore(t)
 	config := opened.Pool.Config()

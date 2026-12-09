@@ -951,7 +951,6 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

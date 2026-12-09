@@ -263,8 +263,9 @@ var refusalsNoFixtureDrives = map[string]string{
 // by either; the bare key names such a cell also quotes (`daemon_url`, `advertise_host`) hold no
 // space and are no texts. A row in neither table fails naming the row, as does a table row naming
 // no row of the copy.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (refusalFixtures).
 func TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (refusalFixtures).
 	rows := troubleshootingRows(t)
 	named := make(map[string]bool, len(rows))
 	compared := 0

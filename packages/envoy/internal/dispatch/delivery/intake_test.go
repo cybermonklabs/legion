@@ -37,8 +37,7 @@ import (
 // shortens (decodeEnvelope), t.Setenv, the process's goroutines, a select on
 // a short time.After or a quiet window close to what it waits for, a measurement of the machine's
 // speed, or a read of Postgres's whole-server views. Each test that stays serial says why on its
-// first line, in a `// Not parallel:` comment, which TestEveryTestCallsParallelOrSaysWhyNot
-// (parallel_rule_test.go) checks through testparallel.Require. No test reads the default logger: an
+// first line, in a `// Not parallel:` comment. No test reads the default logger: an
 // intake's own timers, hooks and logger are its tuning (tuningFor, captureIntakeLogs), which no
 // other test's intake reads, the duty leases and holds an intake takes write to that logger too,
 // and a NATS client's logger is the one the test gives it (bus.WithLogger, captureTestLogs).

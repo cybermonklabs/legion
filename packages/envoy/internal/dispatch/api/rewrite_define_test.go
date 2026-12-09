@@ -517,8 +517,9 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 // and the rewrite goes on without it. The test shortens the wait and lets every run it started end
 // before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in
 // parallel with another test of the package.
+//
+//nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
-	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
 	t.Cleanup(func() { sideQuestionWait = kept })
@@ -1704,8 +1705,9 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 // A Define version is a whole number from 1 to maxIntegerColumn: 0, negative numbers and numbers
 // past the integer column are refused 400 DEFINITION_INPUT before any query or model call, on
 // both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	blockID := rig.uploadBlock(rewriteDocument("Wait."))
 	document := rig.primaryDocument()

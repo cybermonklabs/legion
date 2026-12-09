@@ -210,8 +210,9 @@ func pickQueued(scenario, arm, runs string) (queuedPick, error) {
 // attempt prints its own run line: the last line of a number is the run's, and the outcome of the
 // last attempt that ran is the run's. Every other run is made whatever an earlier run ended with,
 // and the test fails at its end naming each head run that did not pass.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
 func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
 	fixtureenv.Live(t)
 	pick, err := pickQueued(os.Getenv(queuedScenarioEnv), os.Getenv(queuedArmEnv), os.Getenv(queuedRunsEnv))
 	if err != nil {

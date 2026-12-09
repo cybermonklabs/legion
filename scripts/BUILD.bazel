@@ -144,14 +144,6 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The live proofs under scripts/e2e, which the e2e proof selector's harness holds to
-# .github/e2e-scripts.json (//.github/scripts:select_e2e_proofs_test).
-filegroup(
-    name = "e2e_proofs",
-    srcs = glob(["e2e/*.sh"]),
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
 # pack writes into its manifest (daemon-contract.sh); the image builds that copy them too

@@ -1705,9 +1705,9 @@ func someIDs(ids []int64) string {
 // ran in 0.434 to 0.448 ms on an idle pod and in 0.749 to 0.799 ms on the same pod under 48 busy
 // loops. No one wall-clock bound separates a healthy claim from a broken one on every machine
 // that runs this row, so the row asserts the counts and only logs the time.
+//
+//nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
-	// Not parallel: building both backlogs occupies the same Postgres server
-	// as the other tests. Run this fixture before the parallel tests resume.
 	costs := make([]claimCost, 2)
 	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
 	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so

@@ -26,8 +26,9 @@ import (
 // (mentionOrderRetry), so the fourth park, 350 ms after the three were queued, finds them past the
 // 200 ms threshold, and five more parks find them past it again. Each park logs its WARNs before
 // its timer is armed, so the timer of the park after them says they have run.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	lifetime, stop := context.WithCancel(context.Background())
@@ -88,8 +89,9 @@ func TestEverySendHeldPastTheThresholdIsReportedOnce(t *testing.T) {
 // comment, s1, event 42 and the wait the sender's fake moved through since the two were queued.
 // The test fires the park on the fake and moves it past the threshold while the retry is held in
 // flight.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	lifetime, stop := context.WithCancel(context.Background())
@@ -193,8 +195,9 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 // WARN it logs as it goes, what its lane waits behind (reportLate) - or, when the lane has no wait
 // recorded, what the send itself last waited behind: here s1 and event 42, where a read of the
 // lane alone would log an empty session and event 0. It has waited a minute on the sender's clock.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	fake := fakeMentionClock()
@@ -372,8 +375,9 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 // makes no try and parks as a send that waited does, but it waited behind no earlier event: it is
 // no held copy, so the held gauges count nothing of it and no WARN names an earlier event of its
 // owner, which would be event 0. The control row's read answers, and the send is tried.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendParkedForAFailedClaimReadIsNoHeldCopy(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name     string
 		readFail bool
@@ -462,8 +466,9 @@ const heldWaitBehindEvent42 = 1200 * time.Millisecond
 // the send that joined unstamped (park), so each WARN as they go names event 42 and the wait the
 // test moved the sender's fake on since that park, heldWaitBehindEvent42 at slog's rounding: never
 // the age of a send stamped at no time, nor a wait measured backwards.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name     string
 		readFail bool

@@ -180,8 +180,8 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger.
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	logged := captureLog(t)
 	registry := metrics.New()
 	live := true
@@ -289,8 +289,8 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger.
 func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	logged := captureLog(t)
 	live := true
 	var sent []map[string]any

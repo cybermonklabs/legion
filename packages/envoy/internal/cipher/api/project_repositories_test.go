@@ -244,8 +244,9 @@ func TestTheRepositoryAnswerIsOnlyForTheEdgeOfThatProject(t *testing.T) {
 // Dispatch's 503, a Dispatch that stalls past projectrepos.Timeout (the broker gives it 2 s,
 // driven on a fake clock), a body it cannot read, a project Dispatch does not hold, a Dispatch
 // refusing the broker's own token and a broker that reads no Dispatch at all.
+//
+//nolint:paralleltest // it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
 func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
-	// Not parallel: it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
 	type repoAnswer struct {
 		status int
 		body   []byte
@@ -387,8 +388,9 @@ func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 // TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock: projectrepos.New (the constructor
 // cmd/cipherd uses) arms projectrepos.Timeout on the real clock through http.DefaultClient, so
 // every outbound read to Dispatch carries a context deadline within projectrepos.Timeout.
+//
+//nolint:paralleltest // it replaces http.DefaultTransport, which the reader's default client reads.
 func TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock(t *testing.T) {
-	// Not parallel: it replaces http.DefaultTransport, which the reader's default client reads.
 	dispatch := repositoriesDispatch(t)
 	parsed, err := url.Parse(dispatch.URL)
 	if err != nil {

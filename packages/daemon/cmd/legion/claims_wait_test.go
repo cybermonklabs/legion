@@ -123,8 +123,9 @@ func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
 // one every suspendPoll, so a call held to its 400 ms makes at most 400 ms / suspendPoll of them
 // and the two at its ends, and a slow machine makes fewer, never more; a call held to a later
 // bound, such as the one-minute default, makes more.
+//
+//nolint:paralleltest // its call has 400 ms to list the claims and be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
 func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
-	// Not parallel: its call has 400 ms to list the claims and be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
 	port, lists := heldSuspendDaemon(t, heldWorking)
 
 	answer := answerOf(t, "legion claims suspend with --wait 400ms while its suspension stays held", []string{"legion", "claims", "suspend",

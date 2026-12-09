@@ -107,8 +107,9 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 // The two forms do not mix: a roles directory holds every role's own token and private
 // directory, and the controller pod's single form names one role. Each mixture is a usage error
 // before anything is dialled.
+//
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAMixOfItsTwoForms(t *testing.T) {
-	// Not parallel: it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
 	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
 		t.Fatal(err)
@@ -160,8 +161,9 @@ func TestTheLauncherCommandRefusesAWordItDoesNotKnowByTheWord(t *testing.T) {
 // instance, the database and the login refuses before it dials anything. A launcher that did not
 // know the flag would exit 2 on its usage, and one that parsed it and dropped it would take the
 // configuration for the other stores and dial the unreachable daemon until its context ends.
+//
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAServiceAccountWithoutItsSessionDatabase(t *testing.T) {
-	// Not parallel: it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
 	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
 		t.Fatal(err)
@@ -186,8 +188,9 @@ func TestTheLauncherCommandRefusesAServiceAccountWithoutItsSessionDatabase(t *te
 // refuses before it dials anything, and names the roles-dir form. A launcher that did not know
 // the flag would exit 2 on its usage, and one that parsed it and dropped it would dial the
 // unreachable daemon until its context ends.
+//
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAWriterAudienceInTheSingleRoleForm(t *testing.T) {
-	// Not parallel: it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
 	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
 		t.Fatal(err)
@@ -226,8 +229,9 @@ func TestTheLauncherCommandRefusesAWriterAudienceInTheSingleRoleForm(t *testing.
 // own, which means nothing without the test database: in either form, an issue pod's or the
 // controller's, the flag without --test-postgres is refused. That refusal is launcher.Config's,
 // read from the field the flag sets.
+//
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAFlagWithoutTheOneItNeeds(t *testing.T) {
-	// Not parallel: it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
 	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
 		t.Fatal(err)
@@ -685,11 +689,9 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 // frame). A cut made before the URL rule would stop inside a URL's userinfo, before its "@", where
 // the rule finds no userinfo in what is left and keeps the start of the user name and the password
 // as the URL's host. The launcher writes no part of either.
+//
+//nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs). The user name and the password go into the URL as the other tests of this package build one, so the pre-push leak check reads no credential in the source. The line's first 80 runes end inside the password, before the "@".
 func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
-	// Not parallel: it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
-	// The user name and the password go into the URL as the other tests of this package build one,
-	// so the pre-push leak check reads no credential in the source. The line's first 80 runes end
-	// inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
 	connect := notADaemon(t, strings.Replace("moved to https://d.example/launch", "://", "://"+user+":"+pass+"@", 1))
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")

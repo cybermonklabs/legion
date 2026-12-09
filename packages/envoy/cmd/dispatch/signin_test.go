@@ -28,8 +28,9 @@ import (
 // at its own bound and the next token goes, so the pool gets the second token at 10 s and the third
 // at 20 s, and at 30 s the retirement's bound ends the retirement with the third held, so the
 // fourth is never sent.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool := signInPool(t, "dispatch-client", "client-secret")
 	pool.DelayRevocation(stagedPastTheRun)
@@ -106,8 +107,9 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 
 // The boot's retirement against a sign-in pool that cannot be discovered fails every token
 // without a revocation sent, leaves each in its row for the next boot, and the start goes on.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool := signInPool(t, "dispatch-client", "client-secret")
 	pool.FailDiscovery(http.StatusServiceUnavailable)

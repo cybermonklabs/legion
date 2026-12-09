@@ -395,8 +395,9 @@ func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 // NOT_FOUND, ending nothing. Over his nine calls the broker writes the WARN line that says so
 // (api.MachineLoginsOwnOnlyMessage) once, since it writes it at most once per person per minute.
 // The control: once Dispatch answers him a full member, his list holds the daemon's login again.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, stand := restrictedStand(t)
 	tokenLogin, _ := ts.mintServiceLauncherCredential(t)
@@ -456,8 +457,9 @@ func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testin
 // so (api.MachineLoginsOwnOnlyMessage) is written once per person per minute, however often they
 // call: Dispatch's page reads the list each time it opens. While Dispatch is down, bob lists his
 // machine logins three times and carol once: one line names bob and one names carol.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const bob = "bob@example.com"
 	ts, access, _ := restrictedStand(t)
 	down := projectaccesstest.NewServer(t, nil, nil)
@@ -495,8 +497,9 @@ func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 // does not go ahead as it would while Dispatch does not answer: it ends nothing, writes no ERROR
 // line, and is counted cancelled (answer.Recorder.NoteCallerEnded), as every route counts a caller
 // that hung up.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)
@@ -564,8 +567,9 @@ func (h hangsUpAfterKinds) MemberKind(ctx context.Context, person string) (strin
 // begins. A caller that hung up says nothing of the broker or of Dispatch, so the revoke writes no
 // ERROR line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a hang-up during the
 // read is; it ends nothing, since its transaction never began.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	box, boxKey := ts.newSessionEnrollment(t, "hang-up-after-box-"+t.Name(), "operator@example.com")
 	grant := ts.approveAs(t, ts.requestAs(t, boxKey, box, "DEEL_API_KEY"), testApprover)

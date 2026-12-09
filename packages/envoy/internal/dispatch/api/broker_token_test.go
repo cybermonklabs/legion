@@ -1498,8 +1498,9 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // as its actor, the job's identity as the service it acted for, and no owner; each write's
 // access-log line names that session as its caller and the broker token as its credential, with
 // the identity under the `service:` prefix. It captures the default logger, so it runs alone.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"

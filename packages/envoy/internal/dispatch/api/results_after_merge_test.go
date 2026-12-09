@@ -75,8 +75,9 @@ func branchBasis(branch, merge string) afterMergeBasis {
 // newest that counts decides; a `default_branch` check of an issue with no merged pull request
 // counts any commit of the default branch. It is serial: its live case raises the block schema's
 // manifest, which parallel tests read.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	issue := rig.issue(t, "A merged change", afterMergeChecks)
 	rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1)

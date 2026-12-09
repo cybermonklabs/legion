@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // the oversized-envelope diagnostic must return within 1 s on the wall clock.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
-	// Not parallel: the oversized-envelope diagnostic must return within 1 s on the wall clock.
 	testnats.RequireSocketQueues(t)
 	client, hold := heldHandshakeClient(t, WithConnectInBackground())
 	conn := client.Connection()
@@ -45,8 +45,8 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
-	// Not parallel: each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -123,9 +123,8 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the connected flag must be set within 1 s on the wall clock while the payload read is held. Dial without the bus callbacks, so only the event below can set the flag.
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
-	// Not parallel: the connected flag must be set within 1 s on the wall clock while the payload read is held.
-	// Dial without the bus callbacks, so only the event below can set the flag.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -183,8 +182,8 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the background install must return within 1 s on the wall clock during the held handshake.
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
-	// Not parallel: the background install must return within 1 s on the wall clock during the held handshake.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
 	if err != nil {

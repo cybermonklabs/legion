@@ -40,9 +40,9 @@ import (
 // takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
 // past pull request 4, which then never reaches the standby.
+//
+//nolint:paralleltest // it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval (17 s) after the cut-off holder's last renewal, on the wall clock, which load could break.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
-	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
-	// (17 s) after the cut-off holder's last renewal, on the wall clock, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)

@@ -36,8 +36,9 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 // version before the one that reads its attribute: plan_task's merges at 10, its parent at 6,
 // ask's shaped at 11, the version of the release before the one that took an ask's answer out of
 // the markdown, and check's ci_repo at 13.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version.
 	fixtures := loadFixtures(t)
 	trees := make([]*Node, len(fixtures))
 	for i, fx := range fixtures {

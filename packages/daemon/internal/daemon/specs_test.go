@@ -351,8 +351,9 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 // controller is, with the deployment's instructions and launch secrets, and with no repository,
 // no git identity and neither App login: it works Dispatch, never a checkout or GitHub, and
 // commits nothing.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (Unset).
 func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)

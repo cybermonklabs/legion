@@ -805,8 +805,9 @@ func (r *modeRows) Scan(dest ...any) error {
 // TryLockOwners. A process of an earlier build whose heartbeat and mark are older than the window,
 // or a live process of this build, makes it take no row. Each lock's mode is read as the process
 // recorded it (lastOwnerLockMode) and as its own statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
 	locks := []struct {

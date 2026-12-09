@@ -61,7 +61,6 @@ GROUPS = [
         "TestEmbeddingsMigrationsLockOneTableAtATime",
         "TestEveryMigrationFromTheCensusRuleOnDeclaresACensus",
         "TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin",
-        "TestEveryTestCallsParallelOrSaysWhyNot",
         "TestGraphEdgesCarryBlockMentionsAndPartOf",
         "TestGraphEdgesUnionsMentionsWithEveryStructuralRelation",
         "TestHealthyAnswersWhileCloseWaitsForAConnectionInUse",

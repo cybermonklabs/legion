@@ -178,8 +178,9 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 // finds the same state again writes nothing, a pass that finds another state that is not ready
 // writes it once more, and the pass that finds the client ready again writes
 // clientCheckReadyMessage once, naming the state it leaves, after which ready writes nothing.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -205,8 +206,9 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 // all, so a token written as its user name reaches the check. The line that names a provider
 // nothing answers for holds no 10-character run of the token, in the issuer or in the error. The
 // token is made up.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const token = "madeUpIssuerToken0123456789"
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -243,8 +245,9 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 // once, after which a write writes nothing. Every pass finds the client ready, so no line of the
 // check's own state is written beside them. The store that fails is a pool on the test's own
 // database, closed before it runs a statement, as a database that stopped answering fails.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))

@@ -19,9 +19,8 @@ import (
 
 // stepVariantWayBackExtract is the copy of the way back
 // docs/rollbacks/sections/rolling-back-the-release-that-names-the-variant-on-each-step-record.md
-// gives under "Rolling back the release that names the variant on each step record", which
-// internal/textcheck's TestTheStepVariantWayBackExtractIsTheGuidesBlock holds to that page's
-// block, byte for byte. This file reads the copy beside it rather than the page.
+// gives under "Rolling back the release that names the variant on each step record".
+// This file reads the copy beside it rather than the page.
 const stepVariantWayBackExtract = "step_variant_way_back_extract.txt"
 
 // stepVariantWayBack is the block the extract carries: everything under its run of `#` lines, with

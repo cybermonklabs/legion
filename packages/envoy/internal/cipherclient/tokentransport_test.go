@@ -168,8 +168,9 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 // its request on http.DefaultTransport, the default its nil base stands for, and the request
 // reaches the server carrying the token the broker minted as `Authorization: DPoP <token>` beside
 // a DPoP proof of the request's own URL, rather than failing for want of a transport.
+//
+//nolint:paralleltest // it writes http.DefaultTransport, the default NewTokenTransport's nil base stands for
 func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
-	// Not parallel: it writes http.DefaultTransport, the default NewTokenTransport's nil base stands for
 	const minted = "token-for-the-default-transport"
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": minted, "token_type": "DPoP", "expires_in": 3600}

@@ -761,8 +761,9 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 // rather than as fast as the page can resubscribe. Before it waits it warns that it could not read,
 // and the row requires that warning: it carries the read's error, and the page is told only that
 // the feed is behind, so it is the server's one record of why the feed ended.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
@@ -1081,9 +1082,9 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 // the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
 // on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
 // that text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	frame := liveFixtureEventFrame(t)
 	var carried struct {
 		Trees map[string]json.RawMessage `json:"trees"`

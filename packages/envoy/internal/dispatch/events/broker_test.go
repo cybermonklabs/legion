@@ -691,9 +691,9 @@ func issueUpdated(key string) model.Event {
 // A write on one issue must never wait for an open write on another: Append locks only its
 // owner's row (Broker.Append). The second write here must commit while the first is still open,
 // and its own backend must never queue behind a lock the first holds.
+//
+//nolint:paralleltest // the second write must commit within its 5 s deadline, and load could hold a correct write past it.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
-	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
-	// correct write past it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)

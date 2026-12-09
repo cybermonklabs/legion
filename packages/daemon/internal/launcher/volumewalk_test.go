@@ -1105,8 +1105,9 @@ func TestTheWalkKeepsTheLargestSizesInTheOrderItMeasuredThem(t *testing.T) {
 // before the walk. The negative control is the level read whole, as fs.ReadDir read it at
 // 8a30be78, which held every name's entry and lstat for as long as the walk was below that
 // level.
+//
+//nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
-	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	const names, sample, bound = 20000, 2000, 1 << 20
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "target", "wide")

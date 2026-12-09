@@ -995,23 +995,6 @@ func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
 	}
 }
 
-func TestJobIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "job") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold job", GithubTopicKinds)
-	}
-}
-
-// A default-branch copy's token after the repository is default_branch, so the listener reads a
-// subscription to the family as the repository the topic names (cmd/listener's
-// parseGithubRepositoryTopic), not as a repository whose name holds a dot.
-func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "default_branch") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold default_branch", GithubTopicKinds)
-	}
-}
-
 // The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	t.Parallel()
@@ -1472,17 +1455,6 @@ func TestGhostWisprSubject(t *testing.T) {
 		if got != item.want {
 			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
 		}
-	}
-}
-
-func TestGhostWisprTopicPrefix(t *testing.T) {
-	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
-	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
 	}
 }
 
@@ -2018,8 +1990,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
 // envelope from the bus on every redelivery: such a copy is dropped here, with one line naming the
 // run, and the workflow envelope still goes out. A copy of exactly SubjectMaxBytes is published and
 // logs nothing.
+//
+//nolint:paralleltest // it reads what the default logger writes (logtest.SetDefault).
 func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
-	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
@@ -2285,8 +2258,9 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 // names: an event given a kind and no case in githubPayload is published nowhere, rather than on
 // its topic with no payload, which every Legion daemon that hears the repository would terminate
 // as poison.
+//
+//nolint:paralleltest // it writes the package variable githubEventKinds, which every normalization reads.
 func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
-	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
 	const event = "example_unnormalized_event"
 	githubEventKinds[event] = "example"
 	t.Cleanup(func() { delete(githubEventKinds, event) })

@@ -45,8 +45,9 @@ func TestTheServerRefusesTheOldUserFile(t *testing.T) {
 
 // A checkout's .opencode/envoy.json is not read: the server starts on the user file and logs one
 // WARN naming the rename.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheServerWarnsOfTheOldCheckoutFile(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	home := t.TempDir()
 	cwd := t.TempDir()
 	oldPath := filepath.Join(cwd, ".opencode", "envoy.json")

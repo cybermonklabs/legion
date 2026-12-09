@@ -2641,8 +2641,9 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 // row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
 // (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
 // can shorten neither.
+//
+//nolint:paralleltest // it sets the package variable visibilityAnswerBound.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
-	// Not parallel: it sets the package variable visibilityAnswerBound.
 	if visibilityAnswerBound != 15*time.Second {
 		t.Fatalf("visibilityAnswerBound is %v, want 15s: the lookup's gh must stop well inside the 20 s the check gives each try", visibilityAnswerBound)
 	}

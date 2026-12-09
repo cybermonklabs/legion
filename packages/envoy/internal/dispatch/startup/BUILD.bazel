@@ -15,10 +15,7 @@ go_library(
 
 go_test(
     name = "startup_test",
-    srcs = [
-        "parallel_rule_test.go",
-        "started_test.go",
-    ],
+    srcs = ["started_test.go"],
     data = [
         "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",  # keep
     ],
@@ -30,6 +27,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
     ],
 )

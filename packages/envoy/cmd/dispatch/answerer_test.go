@@ -184,8 +184,9 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 // answers, and logs exactly one line naming the place and that identity and no credential: the
 // key to reading the boot of a deployment that answers questions. A deployment that configured
 // no model builds none and says so, and boots.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestNewAnswererBuildsEachPlaceAndLogsTheOneLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	for place, env := range map[string]map[string]string{
 		placeAnswererAzure:    azureChatEnvironment(nil),
 		placeAnswererEndpoint: endpointChatEnvironment(nil),

@@ -587,8 +587,9 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 // would send the operator to, and the one log line it writes names the setting that holds the
 // file and why it could not be read, never the path: the path here is a made-up token, as one
 // pasted where the path goes would be.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newFakeBrokerRig(t)
 	const pasted = "madeUpAccountToken0123456789abcdef"
 	missing := filepath.Join(t.TempDir(), pasted)

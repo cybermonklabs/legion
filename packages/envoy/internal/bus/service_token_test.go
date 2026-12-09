@@ -234,9 +234,9 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // control is the keeper stopped by ClosedCB alone, as at ac2334299e: one keeper is left, parked
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")
 	tokenFile := filepath.Join(t.TempDir(), "token")

@@ -1878,9 +1878,9 @@ func topLevelAskElement(t *testing.T, fragment *crdt.YXmlFragment) *crdt.YXmlEle
 // replica has started (pauseCollections), since the replica holds the rendering only weakly and a
 // collection in between would otherwise decide the counts; the collector runs again before the
 // shadow renders, so a race build's memory does not grow through the whole test.
+//
+//nolint:paralleltest // it turns the whole process's collector off (debug.SetGCPercent in pauseCollections) and forces a collection (runtime.GC).
 func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
-	// Not parallel: it turns the whole process's collector off (debug.SetGCPercent in
-	// pauseCollections) and forces a collection (runtime.GC).
 	t.Run("the first commit takes the load's rendering", func(t *testing.T) {
 		service, artifactID, sh := newRenderReuseService(t)
 		m := sh.measure()

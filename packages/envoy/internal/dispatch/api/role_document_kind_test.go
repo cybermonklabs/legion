@@ -310,8 +310,9 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // for bringing back the refusal of a replacement that names no token (unguarded_replacements.go).
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)

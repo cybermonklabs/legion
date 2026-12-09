@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -29,8 +27,7 @@ import (
 const testTimeout = 30 * time.Second
 
 // workspaceTestParallelism bounds concurrent tests independently of the host's CPU count.
-// Every default-build test calls t.Parallel first or states why not on its first line
-// (TestEveryTestCallsParallelOrSaysWhyNot, testparallel.Require).
+// Every default-build test calls t.Parallel first or states why not on its first line.
 // They mostly wait for git and jj children; eight lets those waits overlap on a four-CPU runner.
 // m.Run parses flags afterwards, so an explicit -parallel still wins.
 const workspaceTestParallelism = 8
@@ -54,11 +51,6 @@ func TestMain(m *testing.M) {
 	}
 	fixtureenv.MustGuard()
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
-}
-
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }
 
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the

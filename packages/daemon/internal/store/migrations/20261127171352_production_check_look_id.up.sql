@@ -27,9 +27,7 @@
 -- .down.sql file exists. The release's whole way back is the section of docs/kubernetes.md
 -- "Rolling back the release whose look report gives its look id", which says what its block does
 -- and why, and when and how an operator runs it. That block is the last paragraph of this header
--- (migrations.WayBack). internal/textcheck's
--- TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide holds the guide's block and this one to one
--- text, and internal/store's
+-- (migrations.WayBack). internal/store's
 -- TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain and
 -- TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses run this one.
 --

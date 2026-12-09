@@ -106,9 +106,9 @@ func commentingIssue(t *testing.T, handler http.Handler, project, body string) s
 // stands in exactly the state a restart leaves every text in. The body below is written by this
 // test alone and made unshown (unshownText), and the write that stored its tree read it through
 // pmdoc.DisplayTreeToStore, which fills no cache.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	handler, database := newTestHandlerWithStore(t)
 	commentBody := unshownText("The **restart** read's own body: stored once, read back as bytes.")
 	key := commentingIssue(t, handler, "RSTRT", commentBody)
@@ -128,9 +128,9 @@ func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 // by the request that answered it; the next read of that text builds nothing. The rows are
 // dropped after the write to stand for a text written before there was a table, which is what
 // every text on the server is until the backfill reaches it.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body *no* row holds a tree of yet, read the long way.")
 	key := commentingIssue(t, handler, "UNSTR", commentBody)
@@ -166,9 +166,9 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
 // row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest) and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
-	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
-	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body whose stored tree another **parser** version read.")
 	key := commentingIssue(t, handler, "OLDVR", commentBody)
@@ -302,9 +302,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 // markdown where it does not, storing what it read. The two arms are two sends, because the
 // first read leaves its body's tree in this process's display cache, which stands in front of
 // the table for every later read of that text.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	storedBody := unshownText("The **deploy** is held: send status, please.")
 	unstoredBody := unshownText("The *rollback* is rehearsed: carry on, all of you.")
 	listener, _ := newBroadcastListener(t, broadcastSessions)

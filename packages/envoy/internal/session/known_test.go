@@ -1189,8 +1189,8 @@ const knownSessionMemoryBound = 128 << 20
 // of magnitude a publish count must answer against (~100,000 sessions in 30 days).
 const knownSessionMemoryRecords = 100_000
 
+//nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.
 func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
-	// Not parallel: runtime.ReadMemStats reads the heap of the whole process.
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)

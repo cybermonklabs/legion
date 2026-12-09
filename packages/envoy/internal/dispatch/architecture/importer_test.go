@@ -808,9 +808,9 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 // WaitGroup forbids. The counter holds stop open while a flight is
 // outstanding, returns once the last one ends, and refuses every flight that
 // begins after it, so a goroutine that starts late does nothing.
+//
+//nolint:paralleltest // it holds that stop waits by a 200 ms window in which stop must not return, which the load of tests beside it can pass before stop has run at all.
 func TestTheFlightCounterWaitsForEveryFlightAndThenRefusesMore(t *testing.T) {
-	// Not parallel: it holds that stop waits by a 200 ms window in which stop must not return, which
-	// the load of tests beside it can pass before stop has run at all.
 	var flights syncCount
 	if !flights.begin() {
 		t.Fatal("the first flight was refused by a counter nobody has stopped")

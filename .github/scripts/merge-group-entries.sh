@@ -42,7 +42,7 @@
 # Run inside the repository whose HEAD is the group's head:
 #   .github/scripts/merge-group-entries.sh <number>
 # Its tests are in find-pr-payload.test.sh, beside those of that caller, whose fixture origin and
-# checkout they share.
+# checkout they share; priority-conflicts.test.sh runs it through its own caller.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

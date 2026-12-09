@@ -317,7 +317,6 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

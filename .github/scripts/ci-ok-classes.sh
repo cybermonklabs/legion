@@ -12,7 +12,6 @@
 # CI_OK_EXEMPT is not a JSON array.
 #
 # Run from anywhere: .github/scripts/ci-ok-classes.sh <workflow> [--outputs]
-# Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

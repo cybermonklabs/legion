@@ -1900,8 +1900,9 @@ func TestSpecWriteChecksAMovedSubtreeWithinItsProject(t *testing.T) {
 // own chain, naming M, its spec, C's tester and M's architect, and M stays a root. That refusal
 // does not say that the writer must also be an architect of C or of an issue above it, since the
 // check of C's chain did not judge the move.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestSpecWriteJudgesARowUnderAParentOfAnotherProjectAsARoot(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	server := newSpecWriterServer(t, testServerOptions{})
 	rig := server.rig(t, specWriterRigShape{secondProject: true, noVerification: true, noWorkerAsks: true})
 	m := rig.fileIn(t, rig.q, "labelled", "", []string{"legion"})

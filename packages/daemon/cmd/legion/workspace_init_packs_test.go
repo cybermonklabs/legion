@@ -233,8 +233,9 @@ func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr st
 // /tar's summary, and sends the double nothing. A provision with no cache named prints the line it
 // did before the bucket and no source. No provision prints the cache's bearer, the provisioning
 // token, or a signed address's query or signature.
+//
+//nolint:paralleltest // its cache rows set STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
 func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
-	// Not parallel: its cache rows set STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
 	t.Run("a bucket whose every object holds fills the clone", func(t *testing.T) {
 		v := newIssueVolume(t).withRemote(t, "main")
 		cache, _ := v.startPacksCache(t, true)

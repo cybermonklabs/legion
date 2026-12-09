@@ -598,8 +598,9 @@ func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
 // stamped staleAge before it stale, whatever the wall clock says, and a helper that never answers
 // is given up on once the row moves the clock to the deadline the row expects, silentWait, which
 // the notice's "i/o timeout" says ended the read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.runIdentityCase, main.identityCases' t.Setenv).
 func TestIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runIdentityCase, main.identityCases' t.Setenv).
 	for _, mode := range []string{"named", "defaults"} {
 		for _, tc := range identityCases() {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {

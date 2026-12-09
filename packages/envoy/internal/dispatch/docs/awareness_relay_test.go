@@ -135,10 +135,9 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // change it came from touched, so a relay that sent what that lane handed it would drop the
 // cursors it superseded until each client's next heartbeat - 15 s in a browser, and never for
 // the readers here, which send none.
+//
+//nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
-	// Not parallel: it holds five readers' cursors to reaching a reader on the other process within
-	// one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers
-	// job 137379091221).
 	pair := newProcessPair(t)
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)

@@ -123,8 +123,9 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 //     NATS answers a user without the grant, and as a loaded server can), the poller's reading
 //     (DispatchPosition) keeps the counts' idle and a reconcile's (ReconcilePosition) reads not
 //     idle, each saying so at Warn.
+//
+//nolint:paralleltest // its reading holds only while the stored message's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
-	// Not parallel: its reading holds only while the stored message's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
@@ -309,8 +310,9 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 // the shared handle: createConsumer's beside Lag's GetMsg, and DispatchTarget's beside the other
 // goroutine's and Lag's. CI's daemon-go job runs this package under -race (its race unit,
 // --config=race).
+//
+//nolint:paralleltest // each Lag it reads has to answer within consumerOldestBound, 1 s, and consumerLagBound, 2 s, wall-clock bounds the load of tests beside it can cross.
 func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
-	// Not parallel: each Lag it reads has to answer within consumerOldestBound, 1 s, and consumerLagBound, 2 s, wall-clock bounds the load of tests beside it can cross.
 	ctx := context.Background()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)

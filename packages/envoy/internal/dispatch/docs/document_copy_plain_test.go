@@ -28,9 +28,9 @@ import (
 // decoding it (refuseUpdateItemCap), and ygo's check of the broadcast takes no pending queue
 // (reearth/ygo#268, in the pinned fork); a decode of it at ygo's default queue refuses it, which
 // fails the room on every reload, and the document is never stamped.
+//
+//nolint:paralleltest // run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor pod), and beside the package's other tests it would add that heap to theirs.
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
-	// Not parallel: run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor
-	// pod), and beside the package's other tests it would add that heap to theirs.
 	service, artifactID := newTestService(t)
 	// The settlement runs below, once, on the test's own goroutine.
 	service.settle = time.Hour

@@ -155,10 +155,9 @@ const runnerGivesUpAfter = pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout +
 // (awaitThePause), which the test moves past and which takes no wall time, and after the last, its
 // error. A runner whose lock waits nothing bounds never arms that pause, and the test's wait for it
 // gives up at the test binary's deadline less testwait's margin, naming it.
+//
+//nolint:paralleltest // it holds migrate's give-up to a bound on the database's clock, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch. Every attempt waits out the lock timeout, which the server counts from the moment that attempt's wait began; the pauses between them run on the store's fake clock.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
-	// Not parallel: it holds migrate's give-up to a bound on the database's clock, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch.
-	// Every attempt waits out the lock timeout, which the server counts from the moment that
-	// attempt's wait began; the pauses between them run on the store's fake clock.
 	gaveUp := pgmigrate.LockTimeoutAttempts * pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)

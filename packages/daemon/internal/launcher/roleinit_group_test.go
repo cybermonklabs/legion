@@ -389,8 +389,9 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 // under the plan's directory, runs one generation over it whose shim is the stand-in, stops it
 // where the plan says so, and reports the shim's status and the files the stand-in leaves in the
 // role's own /tmp once the role's namespace is gone.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleGroupStageEnv)
 	if encoded == "" {
 		return
@@ -512,8 +513,9 @@ func awaitPath(path string, ended <-chan struct{}, deadline time.Time) bool {
 // roleGroupShimEnv. Each stand-in that waits for a fact of the role gives up at its own
 // beforeDeadline, read once as it starts, under the -test.timeout the stage gives it
 // (runRoleGroupStage).
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupShimHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	var code int
 	switch mode := os.Getenv(roleGroupShimEnv); mode {
 	case "":

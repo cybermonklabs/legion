@@ -330,9 +330,9 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 // read keeps waiting after the cancel, and once it answers the stopped gate starts no pass, gives
 // the lease back with its unlock, and returns the connection to the lease pool. A first gate
 // leaves the period read prepared on that connection, as a running process's earlier ticks do.
+//
+//nolint:paralleltest // load beside the 500 ms quiet span could delay a wrong gate's cancel until after the span and the rollback, letting the defect pass.
 func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T) {
-	// Not parallel: load beside the 500 ms quiet span could delay a wrong gate's cancel until
-	// after the span and the rollback, letting the defect pass.
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
 	var logs bytes.Buffer

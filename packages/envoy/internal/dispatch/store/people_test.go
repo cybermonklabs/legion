@@ -191,8 +191,9 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 // text. Each read answers none, so the person signs in again, and logs that, naming the person and
 // never the value; the read writes nothing and asks the pool nothing. The person's next sign-in
 // replaces the value, revoking one in plain text first; a sealed value is never sent to the pool.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 	ctx := context.Background()
 	database := openTestStore(t)
 	for name, unopened := range map[string]struct {
@@ -267,8 +268,9 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 // A boot retires every refresh token people holds in plain text: it revokes each at the sign-in
 // pool, then forgets it with its confirmation, keeping the person. A sealed token is never sent to
 // the pool and stays, as does a person holding none, and a second boot finds nothing to do.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read that the retirement logs no token.
 func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read that the retirement logs no token.
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	pool, flow := revokingPool(t)
@@ -318,8 +320,9 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 // A token the sign-in pool does not revoke stays in its row, for the next boot to try again: the
 // boot logs one ERROR naming the person and the pool's HTTP status, never the value, and counts
 // it. The next boot the pool answers retires it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the ERROR the retirement logs.
 func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the ERROR the retirement logs.
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	pool, flow := revokingPool(t)
@@ -390,8 +393,9 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 // not revoke it, the sign-in proceeds (the person just signed in at the pool) and logs a line of its
 // own, apart from the boot's, naming the person to sign out at the pool and the status, never the
 // value: no later boot will see that token.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line a sign-in logs for a token the pool did not revoke.
 func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line a sign-in logs for a token the pool did not revoke.
 	ctx := context.Background()
 	database := openTestStore(t)
 	for _, status := range []int{0, http.StatusBadRequest} {
@@ -461,8 +465,9 @@ func sessionGeneration(t *testing.T, sessions *PgSessionStore, login string) (in
 // given to a new account) ends every session of the address and records the new subject, logging
 // the address. A sign-in under a group neither reads nor writes the subject, and ending a sign-in
 // keeps it, so the next account's sign-in is still compared with it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the WARN a sign-in under another subject logs.
 func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the WARN a sign-in under another subject logs.
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)

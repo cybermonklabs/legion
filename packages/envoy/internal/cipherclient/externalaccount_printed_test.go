@@ -281,8 +281,9 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 // with a subject token file is spent at its service_account_impersonation_url, IAM Credentials'
 // generateAccessToken, and a refusal there names IAM Credentials, its status and its registered
 // code, and never the rest of its body, as it did before Google's library read the file.
+//
+//nolint:paralleltest // t.Setenv through externalAccountFile
 func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
-	// Not parallel: t.Setenv through externalAccountFile
 	const secret = "hunter2pw-impersonation-4be7"
 	sts, _ := federatedExchange(t)
 	impersonation := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {

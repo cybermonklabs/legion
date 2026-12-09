@@ -48,8 +48,9 @@ type cacheRemakeLive struct {
 
 // TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive launches two issues with the same cache token.
 // After it remakes the cache, only Kubernetes and the restarted runtime can bring their pods up.
+//
+//nolint:paralleltest // fixtureenv.Live restores environment variables to the process.
 func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores environment variables to the process.
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_EXPECT"} {

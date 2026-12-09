@@ -6,8 +6,7 @@
 # that reads it back, grants each workflow it calls of this repository every scope that
 # workflow declares, and writes one condition in a job's name and in every `if:` beside it; and
 # that no action file under .github/actions holds `${{` outside `runs`, an input's `default` and
-# an output's `value` (rule 11). Rule 10, the bun test reports rule, has a harness of its own:
-# .github/scripts/bun_test_steps.test.sh.
+# an output's `value` (rule 11).
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into it, so the script under test is the file CI runs.

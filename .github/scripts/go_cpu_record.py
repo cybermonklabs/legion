@@ -280,7 +280,7 @@ through the gh CLI and gh's own credentials, holds every response in memory but 
 `kept` reads, which it reads a line at a time as gh prints them, and writes no file but the
 artifacts gh downloads into its temporary directory, each removed once read.
 
-Standard library only. Its tests are in go_cpu_record.test.sh.
+Standard library only.
 """
 
 import argparse

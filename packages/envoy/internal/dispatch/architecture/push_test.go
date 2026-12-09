@@ -178,9 +178,9 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 // alone cannot show that check, because the count that refuses a worker once Close has begun
 // (syncCount.begin) keeps every worker out without it. The push is not dropped silently: Pushed
 // logs one WARN line naming its repository and branch, and no project, since it read no source.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushAfterCloseStartsNothing(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, _ := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
@@ -213,9 +213,9 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 // (importAfterPushFailedMessage), since the error syncAfter answered it is the stop's own. Close
 // waits for the worker, so the lines are logged once Close has returned. It fails where
 // importPushes logs the failure line of an import the stop cut short.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake, importer, database, before := movedSource(t)
 	logged := capturePushLogs(t)
 
@@ -262,9 +262,9 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 // (coverPushes), so the worker returns with no push left and logs no line of uncovered pushes.
 // The failure is on the source row too, as the five-minute import's failures are. It fails where
 // importPushes logs no failure line for an import that failed while the process ran.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake := &fakeSource{t: t, files: validFiles(), branchMissing: true}
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
@@ -349,9 +349,9 @@ func TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush(t *testing.T) {
 // and repository and the push's branch. Pushed checks Close before it reads a source, so the test
 // calls recordPush itself, as a Pushed that Close began behind, once it had read the sources,
 // would. It fails where recordPush drops such a push with no line.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	importer := NewImporter(nil, nil, nil)
 	logged := capturePushLogs(t)
 	importer.Close()

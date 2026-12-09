@@ -397,8 +397,9 @@ func TestAClaudeFinalSaveAtTheFloorGraceLandsOrKeepsTheLastPeriodicSave(t *testi
 
 // Under a session database of the pod's own the launcher keeps the session through its
 // generation's proxy socket, the one the child's URL file names in the agent's spelling.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_claude_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	g := newSessionRig(t, Config{SessionDatabase: database, SessionDialer: dialer.build})
@@ -424,8 +425,9 @@ const launcherProcessEnv = "LEGION_LAUNCHER_TEST_PROCESS"
 // (processRig), so the end of that pipe, whether the binary returned, panicked at its deadline or
 // was killed, ends the launcher too: no launcher outlives its test to redial the next listener on
 // its port with a hello the daemon end takes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherProcess(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(launcherProcessEnv) != "1" {
 		return
 	}
@@ -754,8 +756,9 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 // is taken as an extension of the row and left as it is, with no more of it read than one byte
 // past the row: the restore allocates a small fraction of what a read of the whole file would
 // hold in memory.
+//
+//nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T) {
-	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	ctx := context.Background()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_keeper_test")
 	conn, err := ompsessions.Connect(ctx, dsnFile)

@@ -14,8 +14,9 @@ import (
 // leaves the room no entry of it: the next read answers the commit's version. The test holds the
 // build in its render, on the render recorder's lock, until the commit's note has run, so the
 // build ends after the commit in every run.
+//
+//nolint:paralleltest // holds documentRenders, as countRenders does.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
-	// Not parallel: holds documentRenders, as countRenders does.
 	const read = "The overtaken build reads this target."
 	const overtaking = "The commit that overtakes the build wrote this target."
 	prose := residentLead + proseFixture100KiB(t)
@@ -77,8 +78,9 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 // A commit that changes the fragment drops the rendering the room kept for the version before
 // it, with that version's entry: a read after a browser edit whose update observer has not
 // drained answers the edit, not the agent edit before it whose rendering the room had kept.
+//
+//nolint:paralleltest // countRenders installs documentRenders.
 func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders.
 	const agent = "The agent changed the target."
 	const browser = "The browser then changed the agent's target."
 	prose := residentLead + proseFixture100KiB(t)

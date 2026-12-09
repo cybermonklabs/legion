@@ -135,9 +135,9 @@ func resumesTold(t *testing.T, told string) []string {
 // the first 30 characters, written later, and neither is taken. A table holding no row of the
 // session answers that it holds no such session (shimwire.SessionGone), and one that cannot be
 // asked answers so (shimwire.SessionStoreUnreachable); neither starts a child.
+//
+//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
-	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
-	// parallel tests read.
 	const (
 		sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
 		folder   = sessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -349,9 +349,9 @@ func TestAReviewersResumeIsToldWhetherItsIssuesWorkspaceWasRecreated(t *testing.
 // A session database that cannot be reached for a moment does not fail the launch: the lookup is
 // asked again after each backoff wait, reading the URL file afresh, until the table answers. One
 // that stays unreachable past resumeLookupTimeout refuses the start, naming how often it asked.
+//
+//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T) {
-	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
-	// parallel tests read.
 	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_retry_test")
 	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0003.jsonl")
 	conn, err := ompsessions.Connect(context.Background(), dsnFile)
@@ -433,9 +433,9 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 // OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does, and that file
 // holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
 // would reach no database at all.
+//
+//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
-	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
-	// parallel tests read.
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	shortenResumeLookup(t)
@@ -512,8 +512,9 @@ func (s *identityStub) present() error {
 // refresh-ahead certificate cache, which is the library's behaviour and is tested there; the stub
 // here mints on demand instead. The agent's own client is Bun's, and pgx through the same socket
 // stands in for it, which is also the client the launcher itself looks a resume up with.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_expiry_test"))
 	identity := &identityStub{}
 	identity.mint()
@@ -558,8 +559,9 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 // paths, so the connection file the agent reads names the socket where the agent finds it: under
 // the fixed root its own namespaces bind the role's private directory back at, and never the
 // launcher's path under the roles directory, where the socket is really bound.
+//
+//nolint:paralleltest // it writes the package variable roleFixedRoot, which parallel tests read.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
-	// Not parallel: it writes the package variable roleFixedRoot, which parallel tests read.
 	fixed := t.TempDir()
 	saved := roleFixedRoot
 	roleFixedRoot = fixed

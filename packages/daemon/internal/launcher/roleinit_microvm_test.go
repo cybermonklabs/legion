@@ -447,8 +447,9 @@ func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall
 
 // TestMicroVMRoleStageHelper is the stage of the microVM cases: it builds a role layout on a memory
 // filesystem of its own under the plan's directory and runs the plan's case over it.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMStageEnv)
 	if encoded == "" {
 		return
@@ -825,8 +826,9 @@ func (s *microVMStage) byHand() error {
 
 // TestMicroVMRoleAgentHelper is the stand-in shim the stage's role-init starts in microVM mode: it
 // reports what its case reads of the role, each line under its plan's label.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMAgentEnv)
 	if encoded == "" {
 		return

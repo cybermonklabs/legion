@@ -329,7 +329,6 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
-      - testparallel
       - testpool
       - testexec
       - programfile

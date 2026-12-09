@@ -272,9 +272,9 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 // soon as that pass returns, while the lock is still held: no verdict reads the 50 ms, and the
 // second pass runs at the production bound. Once the lock is released, that pass logs its ordinary
 // line with the coverage it leaves.
+//
+//nolint:paralleltest // it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package variable every coverage report reads, and sets the default logger (logtest.SetDefault).
 func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
-	// Not parallel: it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package
-	// variable every coverage report reads, and sets the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")

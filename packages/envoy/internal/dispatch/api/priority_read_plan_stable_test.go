@@ -33,10 +33,9 @@ const prioritiesReadPlanRatio float64 = planBuffersRatio
 // BUFFERS). The test prints the shared buffers of each statement's top node, hit and read, and
 // its time on both plans, their ratio, and both plans. Buffers are what a plan reads, not how
 // fast the machine reads them, so the bound holds on any machine.
+//
+//nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time, as TestPrioritiesReadKeepsItsPlans says.
 func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts of its own statements to a ratio, and the
-	// shared buffers and their caching are the whole Postgres server's, which the package's
-	// parallel tests use at the same time, as TestPrioritiesReadKeepsItsPlans says.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -131,11 +130,9 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // scan of priority_tuples below it, 41 against 38, and 38 when the same plan ran again on that
 // connection (PostgreSQL 18.6, 2026-11-25). Those three were neither the relations' read nor the
 // walk's, and the hold counted them as the walk's.
+//
+//nolint:paralleltest // it holds shared-buffer counts, as the two other corpus tests that hold them (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison holds none and runs in parallel.
 func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts, as the two other corpus tests that hold them
-	// (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
-	// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison
-	// holds none and runs in parallel.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)

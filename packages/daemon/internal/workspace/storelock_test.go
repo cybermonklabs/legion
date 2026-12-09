@@ -531,12 +531,9 @@ func TestProvisionDeletesWhatIsRenamedAsideWithTheStoreLockLetGo(t *testing.T) {
 // a removal that opens the fifo plainly fails the row by name as soon as the fifo watch beside
 // that wait reads the open from the kernel (testfifo.WatchBeside), or at the deadline where it
 // cannot.
+//
+//nolint:paralleltest // the fifo watch reads what every thread of this process is asleep in (testfifo.WatchBeside), so another test's open could read as this removal's. The verdict needs the kernel's record of what each thread is asleep in; where it keeps none, as gVisor keeps none, the row fails under CI and skips elsewhere (testfifo.RequireWatch).
 func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
-	// Not parallel: the fifo watch reads what every thread of this process is asleep in
-	// (testfifo.WatchBeside), so another test's open could read as this removal's.
-	// The verdict needs the kernel's record of what each thread is asleep in; where it keeps
-	// none, as gVisor keeps none, the row fails under CI and skips elsewhere
-	// (testfifo.RequireWatch).
 	testfifo.RequireWatch(t)
 	run := newLocalRunner(t)
 	working, err := Provision(context.Background(), run, provisionRequest(t))

@@ -353,8 +353,9 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // can come back once no client sends one without a token. A replacement
 // naming the live token is checked and taken and is not counted, and a first upload replaces
 // nothing and is not counted either.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()

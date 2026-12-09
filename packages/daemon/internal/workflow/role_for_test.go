@@ -14,8 +14,7 @@ import (
 // its running step (record.Issue.RunningAt). The architect works two of them: admitted, where a root's own architect reads its
 // spec and decomposes its tree, and accepting, where it signs the work off. No row of the table
 // starts either (Table), and every site that starts, resumes or reports a phase's worker skips
-// the architect, which internal/textcheck's TestEveryReaderOfRoleForLeavesTheArchitectUnchanged
-// holds for every reader of RoleFor in the daemon. No role works awaiting_children: a parent
+// the architect. No role works awaiting_children: a parent
 // waiting on its open children holds the start of the phase it stopped, and no role of it is
 // woken until the admission pass gives that start back (dispatch://INFRA-3320 R11).
 var roleForAnswers = map[phase.Phase]claim.Role{

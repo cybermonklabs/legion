@@ -313,8 +313,9 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 // behind and logs no ERROR about the key - the unlock is told the connection was closed before
 // it and says so instead. The records are read by the key they carry rather than by their level
 // alone, because an unrelated ERROR somewhere else on a boot's path says nothing about this one.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read what the runner logs about the migration key.
 func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read what the runner logs about the migration key.
 	store := openEmptyTestStore(t)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -466,8 +467,9 @@ func migrationKeyLockPids(t *testing.T, store *Store) []int32 {
 // The migration records the pid it ran on, so this can say what happened to that connection: its
 // session ends (FreeSessionLock hijacks and closes it), rather than going back to the pool where
 // the next caller would take and release a key this session may still hold.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
 func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	records := &logtest.Recorder{}
@@ -500,8 +502,9 @@ func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {
 // keeps the only one), and the connection it may have been granted the key on serves nobody
 // else, which is its session ending. Nothing is logged at ERROR about the key here: this path
 // does not reach an unlock at all.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read that the runner logs no ERROR about the key.
 func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read that the runner logs no ERROR about the key.
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	records := &logtest.Recorder{}
@@ -629,8 +632,9 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // has armed its pause (awaitTheMigrationKeyFree), so the test waits until no session holds the key
 // before it moves the store's clock past the pause: the retry's try for the key is then granted,
 // and it arms no pause of lockMigrations that the test would not move.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	store.locking.IndexBuildTimeout = pgmigrate.LockTimeout
@@ -885,8 +889,9 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // in the poll. That order holds whatever lockMigrations' pauses are: no length of
 // migrationLockMaxPause lets the key come free on fewer than two runners in the poll, and no
 // runner waits a pause out on the wall clock.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose records are the only sign that each runner waits for the key.
 func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records are the only sign that each runner waits for the key.
 	ctx := context.Background()
 	first, databaseURL := migratedToOne(t)
 	// The runners' own records are what says they are waiting for the key: their wait is a

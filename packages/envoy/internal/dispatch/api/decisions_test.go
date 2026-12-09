@@ -383,8 +383,9 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND. A heading's node is
 // a plain block and no decision, so the Keep's read of a decision node leaves it out without
 // logging it as a decision whose stored value does not parse.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	logs := captureLogs(t)
 	ctx := context.Background()
@@ -659,8 +660,9 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 // drops it: the read answers 200 with every other open question of the spec, and logs a warning
 // that names the ask it left out, its issue and the value that does not decode, so an operator can
 // find the row. Of two open asks, one row holds an author written by hand that is no actor.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
 	logs := captureLogs(t)
 	createReferenceAPIProject(t, handler, "CORE")

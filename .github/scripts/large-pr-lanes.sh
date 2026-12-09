@@ -71,8 +71,7 @@
 #          (optional, 300 by default).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
-# Run from anywhere: large-pr-lanes.sh label|lead|hold. Its tests are in large-pr-lanes.test.sh,
-# which ci.yaml's test job runs.
+# Run from anywhere: large-pr-lanes.sh label|lead|hold.
 set -euo pipefail
 shopt -s inherit_errexit
 

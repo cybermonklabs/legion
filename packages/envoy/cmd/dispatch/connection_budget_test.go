@@ -79,10 +79,9 @@ const budgetTakeOverWithin = 15 * time.Second
 //     Both must bind within budgetTakeOverWithin of the release.
 //
 // None of the processes' logs may show the server out of connections (53300).
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within
-	// which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take
-	// every slot of dispatchSlots.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)

@@ -90,8 +90,9 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 // live_entry, the entry chunk of the build the fleet serves. A socket that is served writes no
 // such line: the live build's own, one naming no build, and one naming an entry chunk longer than
 // 256 bytes, which retiredBuild never retires, so no retired page's build is long enough to cut.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARetiredSocketsLineNamesItsOwnBuild(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const retiredLine = "dispatch: live socket closed: its page's build is retired"
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

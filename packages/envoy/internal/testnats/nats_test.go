@@ -81,10 +81,9 @@ const shortDeadline = 4 * time.Second
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
 // the deadline and not before, naming what it waited for and testDeadline.
+//
+//nolint:paralleltest // a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away, and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it can.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
-	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
-	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
-	// can.
 	began := time.Now()
 	short := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: began.Add(shortDeadline)}
 	if giveUp, _ := testwait.GiveUpAt(short); giveUp.After(began) {
@@ -886,8 +885,9 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 // the lock, and the Reload reloads once the test lets it go. A Reload that waited for the lock with
 // its clients held would hold that request until the test's waits end, and the test would fail
 // naming it.
+//
+//nolint:paralleltest // it holds flagsMu, which every server start and reload in the process waits for.
 func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing.T) {
-	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
 	server, uri := Start(t)
 	conn := Connect(t, uri)
 	defer conn.Close()

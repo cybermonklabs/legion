@@ -22,8 +22,9 @@ const (
 // TestExpertPressRoutesOnSeededCorpus writes to a fresh, private clone of the
 // expert-press seed. It does not use the API suite's scratch database or migrate
 // or reset anything. Run it once per clone, with PostgreSQL timings captured separately.
+//
+//nolint:paralleltest // concurrent tests can skew request and PostgreSQL timings by competing for CPU and I/O.
 func TestExpertPressRoutesOnSeededCorpus(t *testing.T) {
-	// Not parallel: concurrent tests can skew request and PostgreSQL timings by competing for CPU and I/O.
 	dsn, optedIn := os.LookupEnv(expertPressDatabaseEnv)
 	if !optedIn {
 		t.Skipf("set %s to opt in on a disposable expert-press clone", expertPressDatabaseEnv)

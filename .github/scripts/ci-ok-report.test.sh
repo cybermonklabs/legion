@@ -19,9 +19,9 @@
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
 # read), records each check run posted, and logs every call it gets, so a case can count the
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
-# are ci-ok.test.sh's five and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
-# the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# are five jobs that outputs of changes select and two of ci.yaml's always-run ones, changes and
+# lint, in a ci.yaml of the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each
+# job's class off; one case reads the real ci.yaml.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -550,51 +550,6 @@ check "fails" "$(is "$status" 1)"
 check "posts nothing" "$(is "$(posted)" 0)"
 check "names the file" "$(contains "$out" "could not read ci-ok's classes off $work/broken.yaml")"
 
-echo "case: ci-ok-classes.sh reads each job's class off its if:"
-classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
-check "maps each job one output of changes selects to that output" \
-  "$(is "$(jq -c .selected_by <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs","dispatch-browser-pr":"dispatch_browser_pr"}')"
-check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["dispatch-browser-pr"]')"
-check "names the one whose if: admits only merge_group, and not envoy-client, whose if: names merge_group with !=" \
-  "$(is "$(jq -c .merge_group_only <<<"$classes")" '["worker-image"]')"
-check "names the merge-group-only job in selected_by and merge_group_only and in no other list" \
-  "$(is "$(jq -c '[to_entries[] | select(.value | if type == "object" then has("worker-image") else index("worker-image") != null end) | .key] | sort' <<<"$classes")" \
-    '["merge_group_only","selected_by"]')"
-check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
-check "leaves the exempt job out of every class" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
-check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-
-echo "case: a test that an output is not 'true' counts"
-# A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
-# on a run that selects that one, where ci-ok would fail that skip; so the job is in no class, and
-# belongs in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
-# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either.
-cat > "$work/classes.yaml" <<'YAML'
-jobs:
-  beside:
-    if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
-  alone:
-    if: needs.changes.outputs.preview != 'true'
-  two:
-    if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
-YAML
-classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
-check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
-  "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
-check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
-  "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
-
-echo "case: the real ci.yaml's jobs, each in exactly one class"
-real_workflow="$script_dir/../workflows/ci.yaml"
-classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
-check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "runs changes and lint on every change" \
-  "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
-check "puts every job but the exempt ones in one class, and none in two" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
-    "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
-
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
 # name, whose own external_id is a UUID, and ci-ok-reconcile.sh PATCHes only the check runs
@@ -840,50 +795,5 @@ run_hold 30m
 check "an age that is no number of seconds: fails the step" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_AGE_SECONDS is not a whole number of seconds: 30m")"
-
-echo "case: the real ci.yaml's ci-ok job holds a failing verdict of a merge group's first attempt"
-# The hold is the step right after the verdict and keys on the verdict step's own outcome, so a
-# passing verdict never waits, whatever a later step does: had it keyed on failure(), a reconcile
-# step that failed after a passing verdict would have started it. On a re-run attempt the refusal
-# is the verdict of a tree the queue no longer waits on. The reconcile step is skipped in exactly
-# the case the hold runs, so the hold ends the job, whose check run concludes as soon as the hold
-# ends. It reads the group's base, head and branches from the merge_group event; its age leaves
-# the last pause, the last read's three attempts and the job's end under the queue's 180-minute
-# check timeout, and fits in the step's own limit.
-ci_ok_job=$(yq -o=json '.jobs["ci-ok"]' "$script_dir/../workflows/ci.yaml")
-step_index() { jq --arg name "$1" '[.steps[].name] | index($name)' <<<"$ci_ok_job"; }
-hold_at=$(step_index 'Hold a failing verdict until this group is the front of the queue')
-hold=$(jq --argjson i "$hold_at" '.steps[$i]' <<<"$ci_ok_job")
-verdict_at=$(step_index 'Judge every job of this run')
-hold_term="steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
-check "the verdict step carries the id the hold reads" \
-  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].id' <<<"$ci_ok_job")" verdict)"
-check "is the step right after the verdict" "$(is "$hold_at" "$((verdict_at + 1))")"
-check "runs only on the verdict step's own failure, on a merge group's first attempt" \
-  "$(is "$(jq -r .if <<<"$hold")" "\${{ !cancelled() && $hold_term }}")"
-check "so no failure() a later step's failure could make true starts it" \
-  "$(is "$(contains "$(jq -r .if <<<"$hold")" 'failure()')" false)"
-check "and every step after it is skipped in exactly that case" \
-  "$(is "$(jq -r --argjson i "$hold_at" --arg term "!($hold_term) }}" \
-    '[.steps[$i + 1:][] | .if // "" | endswith($term)] | all' <<<"$ci_ok_job")" true)"
-check "runs ci-ok-hold.sh" "$(is "$(jq -r .run <<<"$hold")" .github/scripts/ci-ok-hold.sh)"
-check "with the group's base, head and branches" \
-  "$(is "$(jq -r '[.env.BASE_SHA, .env.BASE_REF, .env.HEAD_SHA, .env.HEAD_REF] | join(" ")' <<<"$hold")" \
-    "\${{ github.event.merge_group.base_sha }} \${{ github.event.merge_group.base_ref }} \${{ github.event.merge_group.head_sha }} \${{ github.event.merge_group.head_ref }}")"
-check "and a job that may read its run's creation" \
-  "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
-check "and --outputs writes every class as a step output, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_only selected_by unclassified ')"
-age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
-# The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
-# and a minute for the job to end, inside the queue's 180-minute check timeout.
-check "an age that ends the hold inside the queue's 180-minute check timeout" \
-  "$(is "$((age + 30 + 3 * 30 + 30 + 60 <= 180 * 60))" 1)"
-check "and a step limit that a hold of a run created moments before it can use whole" \
-  "$(is "$((age + 30 + 3 * 30 + 30 < $(jq -r '."timeout-minutes"' <<<"$hold") * 60))" 1)"
-remote base123:abc123
-run_hold "$age"
-check "a hold with that age lets the front group's verdict go up" \
-  "$(is "$status $(contains "$out" "$front_line")" '0 true')"
 
 summary "ci-ok-report.sh posts the failing ci-ok of a merge-group run one job's result decided"

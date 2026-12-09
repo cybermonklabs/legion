@@ -140,10 +140,9 @@ import (
 // The fixture is written after every other pair, so they measure the seed as it is, and through
 // a connection of its own, since the runner's connection is for reading (benchtime.Runner.Conn);
 // it is committed and analyzed for its pairs, and t.Cleanup deletes it.
+//
+//nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	// Not parallel: its assertion compares two timings. Each pair fails unless the after text's
-	// median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it
-	// (PairWithin), and a reading taken beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
 

@@ -28,8 +28,9 @@ import (
 // restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
 // because a sample of the production database's locks found graph_edges with no holder in 66.5% of
 // samples, with gaps up to 9.2 s.
+//
+//nolint:paralleltest // it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
-	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")

@@ -46,8 +46,6 @@ CAPTURE
 
 - `artifact-versions.json`: `dispatch api --path /api/v1/artifacts/<one document open at the peak>`.
 
-- `cgroup-sample.txt`: one block of the cgroup sampler's output (`SAMPLE_SCRIPT` of `cluster/cluster.sh`) from the Dispatch container of a copy whose Dispatch has a 32Gi limit, `kubectl -n <copy namespace> exec <the copy's Dispatch pod> -c envoy-dispatch -- sh -c '<SAMPLE_SCRIPT with its loop run once and its sleep left out>'` (`memory_max 34359738368`, 32 GiB).
-
 ## How each file was scrubbed
 
 The scrub replaced each value below with a placeholder, the same placeholder for the same value in every file, and changed nothing else: field names, their order, their types, the room ids and Cloud Logging's paging tokens are as captured. Cloud Monitoring's paging tokens in `monitoring-used-bytes-paged.json` are synthetic, `page-2` to `page-12` in page order: a Cloud Monitoring `nextPageToken` is base64 of a message that holds the project's number and a pod name as plain text, and the reader only sends each token back for the next page.

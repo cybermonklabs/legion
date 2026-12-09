@@ -15,14 +15,13 @@ name: CI job daemon-go
 # pins of internal/supervise, which the text-check job runs by name and this step skips by name,
 # internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
 # the shape gate of internal/api a second time, stamped with HEAD's merge order, the race steps
-# over those five packages, the forced-order steps over the daemon's TestForcedOrder
-# tests on two hooked nats-servers, and the Stage 1 live proof, which builds ./cmd/legion
+# over those five packages and the Stage 1 live proof, which builds ./cmd/legion
 # and boots it against this job's Postgres. The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the
-# race-impossible ones, the session client's left-setting test, the forced-order tests and
-# Stage 1; daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
+# race-impossible ones, the session client's left-setting test and Stage 1;
+# daemon-go-race-legs internal/daemon's race tests; and daemon-go-race-rest, one runner,
 # the race tests of the other four packages and the stamped shape gate. Each leg runs its share
 # of its unit's reached targets, which bazel/bazel-select.sh splits across the legs in contiguous
 # runs with no target dropped, so every leg of a kind runs under one Bazel configuration, and a
@@ -109,12 +108,10 @@ jobs:
     # most, the plain step's 15.0 and its 15 minutes, the race-impossible step's 0.5 and its 10,
     # then Stage 1's 0.2 and the report. The stamped shape gate, new since, adds its fetch and its
     # link, under 1 minute (a whole blobless clone of this repository from GitHub took about 30 s
-    # on 2026-11-24), and its 1-minute -timeout. That is under 45 minutes. Each of the two
-    # forced-order steps adds its compile of a hooked nats-server under the detector, up to 5
-    # minutes, and forced-order.sh's 10-minute -timeout, so 75. The session client's left-setting
+    # on 2026-11-24), and its 1-minute -timeout. The session client's left-setting
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
-    # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
-    # step, so no leg needs more.
+    # PostgreSQL 16, 13 s there, and its 10-minute -timeout. The 88-minute limit covers these
+    # steps; a leg runs a share of the plain step, so no leg needs more.
     timeout-minutes: 88
     services:
       postgres:
@@ -156,8 +153,6 @@ jobs:
       BAZEL_UNIT: daemon-go/legs[3]
       BAZEL_TARGETS: >-
         //packages/daemon/...
-        //packages/envoy/scripts:forced_order_daemon_test
-        //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
         //scripts:stage1_skeleton_test
         -//packages/daemon/internal/daemon:all
         -//packages/daemon/internal/intake:all
@@ -251,8 +246,7 @@ jobs:
           export-go-env: 'true'
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
-      # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
-      # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof.
+      # ompsessions' left-settings test and the Stage 1 proof.
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:
@@ -342,8 +336,7 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
-      # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
+      # go-daemon, for the host go this job's tests and its ceiling step run.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -21,12 +21,6 @@
 //
 // Any wait event reads nothing while a signal wakes its backend, a lock's or not: an idle holder's
 // Client/ClientRead too.
-//
-// # The check
-//
-// Envoy's internal/textcheck holds the three Go modules (Envoy, Envoy's infra and the daemon) to
-// this. TestEveryTestReadsALockWaitThroughLockwaittest's doc comment, in lock_wait_reads_test.go,
-// lists the forms it names and the forms it does not see.
 package lockwaittest
 
 // Waiting is the condition, on a row of pg_stat_activity, that its backend waits on a lock:

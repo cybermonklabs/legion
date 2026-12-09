@@ -1124,9 +1124,9 @@ func issueArtifactCount(t *testing.T, database *store.Store, issueKey string) in
 // issue's 20 MB upload was written out in full only to be refused. The body is read off the
 // connection and discarded before the refusal (drainBeforeAnswer). Nothing is stored and no key is
 // claimed.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	closeArtifactIssue(t, handler, issue.Key)
@@ -1278,9 +1278,9 @@ func (s *heldFileStore) Put(ctx context.Context, sha, mime string, body []byte) 
 // decides, under the issue's lock, whether the upload lands, and once it has answered the repeat is
 // given that answer. Here the first request reaches the issue after the close, so its answer, and
 // the repeat's, is its own 409 ISSUE_CLOSED.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
 	handler, database, _ := newTestServer(t, testServerOptions{files: held})
 	release, releaseOnce := heldUntilReleased(t)
@@ -1327,9 +1327,9 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 // upload and is still running is KEY_IN_FLIGHT, unspooled; if it died before its answer was
 // kept, the layer replays the stored version once it has read the repeat's digest. Each case
 // lands an upload, closes the issue, and rewrites the key's row into the state it names.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	for _, state := range []struct {
 		name      string
 		set       string

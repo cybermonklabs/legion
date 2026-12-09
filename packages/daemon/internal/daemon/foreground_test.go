@@ -112,8 +112,9 @@ func terminalAttempt(t *testing.T) (*terminalJob, *exec.Cmd) {
 // /proc/<pid>/status's SigIgn, and requires the release to leave every signal as it was before the
 // attempt; only a kernel that keeps that record can show it (testkernel.RequireSignalMasks), and
 // the build cluster's gVisor keeps none.
+//
+//nolint:paralleltest // it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
-	// Not parallel: it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 	requireStartedAtDefault(t, "TTOU")
 	job, attempt := terminalAttempt(t)
 	job.attach(attempt)

@@ -377,8 +377,9 @@ func TestIntakeStageTimingEarlyOutcomes(t *testing.T) {
 
 // This is the diagnostic's real PG/NATS sample, not a replay or a direct ApplyFact call. Run with
 // -v to retain its actual log lines in go test's output on success.
+//
+//nolint:paralleltest // this sample must contain a real fact under five seconds, a wall-clock bound other tests' load can consume.
 func TestIntakeStageTimingSample(t *testing.T) {
-	// Not parallel: this sample must contain a real fact under five seconds, a wall-clock bound other tests' load can consume.
 	raw := migratedPool(t)
 	createWrites(t, raw)
 	js, stream := testJetStream(t)

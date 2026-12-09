@@ -28,8 +28,9 @@ func TestProbeBootRefusesAnArgument(t *testing.T) {
 // probe-boot over a cluster without Agent Sandbox refuses as boot does, naming the CRD, after
 // reading the configuration without running either App's private_key_command; it only reads the
 // cluster, and prints no OK line.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	var mu sync.Mutex
 	var requested []string
@@ -87,8 +88,9 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 // the one reader of a prompt file): a missing or an empty one is refused in a hook's words, naming
 // the key and the path beside the file, before anything of the cluster is read, and no OK line
 // is printed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	for _, tc := range []struct {
@@ -124,8 +126,9 @@ func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
 // stderr through the URL rule (redact.URLCredentials): the refusal names the CRD and the server's
 // address, and no part of the URL's userinfo. The address is one the test holds bound and never
 // listening (testport.Refused), so no other program on the machine can take it and answer the read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestProbeBootWritesARefusalWithNoUserNameOfTheURLItFailedToRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	address := testport.Refused(t)
 	config := kubernetesCheckConfig(t, "")

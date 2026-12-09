@@ -82,10 +82,9 @@ const referencesGrowthBound = 6.5
 // budget: the runs referencesGrowthBound's comment names.
 // TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the in statement's plan
 // to the anti-join, so it fails on the array whatever the machine's speed.
+//
+//nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound) and refs.Closure's read times to a ratio (referencesGrowthBound), wall clock that the load of the tests beside it can push past.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
-	// Not parallel: it holds the route's reads to their 2 s budget (referencesClosureBound) and
-	// refs.Closure's read times to a ratio (referencesGrowthBound), wall clock that the load of the
-	// tests beside it can push past.
 	small := seedLinkedIntoIssue(t, 8, 100)
 	large := seedLinkedIntoIssue(t, 40, 500)
 	const reads = 3

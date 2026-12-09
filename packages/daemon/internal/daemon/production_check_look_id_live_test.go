@@ -204,9 +204,9 @@ type lookIDLive struct {
 // TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
 // order of the Verification document. `id hidden` stays last, since it searches every look id the
 // steps before it saw.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the
-	// file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}

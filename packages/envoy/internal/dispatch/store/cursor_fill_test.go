@@ -184,9 +184,9 @@ var cursorFillCases = []cursorFillCase{
 // several batches writes the projection of every issue it lacks, logs its start, intermediate
 // progress lines, and its finish with issue and batch counts and duration, and that the exported
 // pass logs its single nothing-to-do line when called again after done is true.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads, and so does each of its subtests.
 func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
-	// does each of its subtests.
 	for _, fill := range cursorFillCases {
 		t.Run(fill.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -273,9 +273,9 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 // wait, and that it then makes its pass at its batch constant. The store is migrated to the version
 // before the fill's first migration, as a deployment stands before its release, and the fixture
 // written there fires no trigger of the fill's projection.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose waiting line it reads, and so does each of its subtests.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose waiting line it reads,
-	// and so does each of its subtests.
 	for _, fill := range cursorFillCases {
 		if fill.seedWaiting == nil {
 			continue

@@ -409,8 +409,9 @@ func installationsOf(lines []map[string]any) []string {
 // afresh, and each installation's repository is listed once and remembered. A last case reads one
 // pass over two installations whose resets differ: only the line of the one in the last minute
 // before a reset of its own says before_reset.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 40, graphQLLimit: 5000,

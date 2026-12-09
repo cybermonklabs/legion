@@ -145,20 +145,14 @@ filegroup(
 
 filegroup(
     name = "reads_daemon_textcheck",
-    srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go reads the rollback index and its per-section pages.
-        "deploy/kubernetes/daemon/legion.yaml.example",
-        "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/**/*.md"]),
+    # way_back_doc_test.go reads the rollback index and its per-section pages.
+    srcs = glob(["docs/rollbacks/**/*.md"]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
@@ -1101,7 +1095,6 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
-        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",

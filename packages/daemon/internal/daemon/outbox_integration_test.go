@@ -847,8 +847,9 @@ const probeStatusRowKind = record.StatusRowKind("probe")
 // fails on that resolution, which is where a kind with no rule stops the row on that path. The
 // list and the switch are made to disagree from this file rather than in the production list, so
 // the hole is probed without one being left open.
+//
+//nolint:paralleltest // it writes the package variable record.StatusRowKinds, which parallel tests read.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
-	// Not parallel: it writes the package variable record.StatusRowKinds, which parallel tests read.
 	listed := record.StatusRowKinds
 	record.StatusRowKinds = append(slices.Clone(listed), probeStatusRowKind)
 	t.Cleanup(func() { record.StatusRowKinds = listed })

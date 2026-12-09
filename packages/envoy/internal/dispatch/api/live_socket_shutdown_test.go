@@ -200,8 +200,8 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
@@ -248,8 +248,8 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	t.Logf("shutdown continued %s after the exit deadline with the NATS write still held: %s", continued.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	_, url := testnats.Start(t)
 	conn := dialShutdownAgentStream(t, url)
 	release, finish := heldUntilReleased(t)

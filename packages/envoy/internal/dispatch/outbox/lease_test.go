@@ -874,8 +874,9 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // taken the hold, published the event and stopped. How soon the other process publishes is
 // TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)

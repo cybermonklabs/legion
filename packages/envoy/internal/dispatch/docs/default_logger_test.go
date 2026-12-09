@@ -26,8 +26,9 @@ import (
 // when the service or the review was built fails a row: a New that keeps slog.Default() as it is
 // then fails the first, a Ledger.QueueReview that hands its warning no logger the second, and a
 // QueueReview whose warning goes anywhere but the default the third.
+//
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault), which is what it tests.
 func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault), which is what it tests.
 	ctx := context.Background()
 	// setDefault makes a log of the row's own the default logger's, at WARN, until the row ends.
 	setDefault := func(t *testing.T) *storetest.LockedLog {

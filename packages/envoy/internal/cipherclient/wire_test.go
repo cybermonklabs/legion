@@ -120,8 +120,9 @@ func readCorpus(t *testing.T) corpus {
 
 // TestTheWireCorpusHoldsThisClient drives this client through every exchange the corpus names and
 // asserts the request it made and the answer it took, whole.
+//
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through metadataSource
 func TestTheWireCorpusHoldsThisClient(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through metadataSource
 	read := readCorpus(t)
 	for _, exchange := range read.Exchanges {
 		t.Run(exchange.Name, func(t *testing.T) {

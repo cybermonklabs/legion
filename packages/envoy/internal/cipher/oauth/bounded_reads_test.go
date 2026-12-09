@@ -94,8 +94,9 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 // the first of the person, as on a broker that has not asked about them within the hour.
 //
 // Control: approverKind's read on the request's context, and the trade is 500 server_error.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -120,8 +121,9 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 // at the route's bound less exchangeReadReserve, so the transaction has its time.
 //
 // Control: ListAllowed's read on the request's context, and the trade is 500 server_error.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	d := newSilentDispatch(t)
@@ -184,8 +186,9 @@ func newHangingKeySet(t *testing.T, issuer string) *hangingKeySet {
 // key source's ten-second FetchTimeout ends.
 //
 // Control: the key lookup on context.Background(), and the trade waits FetchTimeout, past the bound.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet

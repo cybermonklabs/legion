@@ -33,8 +33,9 @@ import (
 // (in startMentionSender or newMentionSender) or when its log writes its first line, fails the
 // second, whose later lines then go to the default as it was before the row set it again; and a
 // line of sendCommentMention that does either fails the row that reads it.
+//
+//nolint:paralleltest // it sets the process's default logger (captureLogs), which is what it tests.
 func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEachLine(t *testing.T) {
-	// Not parallel: it sets the process's default logger (captureLogs), which is what it tests.
 	ctx := context.Background()
 	// written is message as the text handler writes it, so a line that is merely similar does not
 	// stand in for it.

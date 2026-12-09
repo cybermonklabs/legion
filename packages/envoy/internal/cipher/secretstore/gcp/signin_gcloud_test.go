@@ -199,10 +199,9 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // The `hang` stub's `exec sleep 30` ends by itself when the read's bound does not reach the gcloud
 // run, so an armed deadline alone cannot tell that read from a correct one.
 // Nothing is left armed once the sign-in has returned.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv). settingsDeadline is the bound of the settings read, written here and never read from the code under test, so a changed bound fails the row.
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv).
-	// settingsDeadline is the bound of the settings read, written here and never read from the code
-	// under test, so a changed bound fails the row.
 	const settingsDeadline = time.Second
 	start := time.Date(2026, time.November, 29, 9, 0, 0, 0, time.UTC)
 	for _, mode := range []string{"fail", "hang"} {
@@ -303,8 +302,8 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)
@@ -321,8 +320,8 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 	fake := gcptest.NewFake(map[string]gcptest.Stored{
 		gcptest.SettingsPrefix + "demo-deploy-token": {Annotations: map[string]string{policy.TagOwner: "grace@example.com", policy.TagTier: policy.TierAgent}},
 	})
@@ -346,8 +345,9 @@ func TestWithNoApplicationDefaultCredentialsEveryCallRunsUnderTheGcloudLogin(t *
 // read succeeds under a token that lacks the scope that call needs; on a machine whose gcloud holds
 // a login beside the machine's own identity, it runs under that login, the active gcloud account,
 // which comes before the metadata server.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 func TestAReadUnderTheGcloudLoginMakesNoUserinfoCall(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)

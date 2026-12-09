@@ -572,10 +572,7 @@ count the same way, and the split by row time (packages/dispatch/e2e/shard-repor
 from that `--shard`, so a change to the matrix moves all three and no line holds a count that can
 disagree with it. A denominator other than the jobs that run would leave the rows the placement
 gives the missing legs on no leg, and the merge job's reading one would name each of them
-(packages/dispatch/e2e/tools/leg-rows.ts). packages/dispatch/e2e/__tests__/shard-split.test.ts
-reads the matrix (`shardLegs`) to list the split at the job's count, and refuses a matrix other
-than the one key `shard` listing 1 to N: an `include` or a second key changes how many jobs
-GitHub starts without changing that list.
+(packages/dispatch/e2e/tools/leg-rows.ts).
 
 Why six and not four, measured on 2026-11-27 with the row placement at both counts, the two arms
 of one tree differing only in the leg count (then written in the shard matrix, the `--shard`
@@ -1172,8 +1169,7 @@ runs one project on one stack
 (`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
 whole of what the bus project asks. Its rows read no clock. Like the three clock projects, it
 downloads the binaries and the dashboard, builds the contracts, and starts one stack's Postgres
-without a file store. `packages/dispatch/e2e/__tests__/shard-split.test.ts#shardSuiteScript`
-holds the shard job's lanes to naming no bus project, and the shard split places none of its
+without a file store. The shard job's lanes name no bus project, and the shard split places none of its
 rows. The merge job reads the leg as it reads every alone leg, `alone-share (chromium-bus)` becoming
 `alone-chromium-bus`, so the artifact key does not change.
 
@@ -1424,7 +1420,7 @@ the budget stays at 4 minutes.
 
 The bounded loop of the dispatch-two-builds jobs' step of the same name
 (.github/workflows/ci-job-dispatch-two-builds.yaml), one script both run,
-.github/scripts/fetch-main-history.sh (its test: fetch-main-history.test.sh), for the reason the comment
+.github/scripts/fetch-main-history.sh, for the reason the comment
 above that job's checkout gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main,
 the legion-envoy-v* tags and the history that joins them to HEAD, and the checkout takes this
 commit alone. The step fetches main and the release tags with their history but no file contents
@@ -1687,7 +1683,7 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
+The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at 150 rows, so they carry no `@pr` and the pull-request lane runs them here.
 On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
 Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
 The router admits this native job's pull-request caller even when Bazel reaches no browser target.

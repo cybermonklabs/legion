@@ -54,8 +54,9 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 // warning that the machine is not logged in, what the session's secrets calls do until it is, and
 // the login command. The time check rules out the 10 s wait: the command waits for nothing, timed
 // against no deadline, allowing for the time this process was held up (requireOnTime).
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	binary := buildAgentSecrets(t)
 	sock, _ := realHelper(t)
 	cmd := exec.Command(binary, "register", "--wait", "10", "--exec", "--", "sh", "-c", "echo ran")

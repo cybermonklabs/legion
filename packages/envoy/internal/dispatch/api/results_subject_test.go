@@ -33,8 +33,9 @@ const subjectChecks = ":::check{#k5 when=\"after_merge\" subject=\"production\" 
 // version reads them and which writes them.
 //
 // It stays serial: the manifest is the package's, and every other test reads it.
+//
+//nolint:paralleltest // it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESSP", "Subject and program", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key

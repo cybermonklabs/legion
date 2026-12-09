@@ -50,9 +50,9 @@ import (
 // save timed while one ran would count the wait for it; and the test server's shutdown, which
 // would otherwise spend its drain budget settling 1 MiB documents, finds no document loaded and
 // leaves each to resume.
+//
+//nolint:paralleltest // it holds wall-clock save times to a growth ratio (growsLinearly over time.Since), which the package's parallel tests would share the machine with.
 func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
-	// Not parallel: it holds wall-clock save times to a growth ratio (growsLinearly over time.Since),
-	// which the package's parallel tests would share the machine with.
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createArtifactIssue(t, handler)
 	documents := 0

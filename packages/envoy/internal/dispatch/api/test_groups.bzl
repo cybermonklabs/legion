@@ -2791,7 +2791,6 @@ GROUPS = [
         "TestTheGoingSweepEndsARunOverdueByMoreThanADay",
         "TestTheGraphListsTheCommentAReplyAnswers",
         "TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead",
-        "TestTheInboxRouteDescriptionStatesTheRule",
         "TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem",
         "TestTheIssueChildrenReadEveryIssueThroughTheParentIndex",
         "TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch",

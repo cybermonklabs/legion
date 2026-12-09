@@ -27,7 +27,7 @@
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's).
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
-# leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
+# leaves unclassified.
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
 # .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,

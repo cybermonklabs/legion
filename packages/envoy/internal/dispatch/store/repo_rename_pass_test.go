@@ -259,8 +259,9 @@ func readText(t *testing.T, store *Store, query string) string {
 // sjawhar/legion-smoke and sjawhar/dotfiles as they are. It logs each field it wrote, and a second
 // run writes nothing. It leaves the mapping, the event log and updated_at as they were, and
 // appends no event. A run it moves keeps every other column.
+//
+//nolint:paralleltest // it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
-	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	untouched := readText(t, store, untouchedByThePass)
@@ -337,8 +338,9 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 // written database meets a trigger that refuses every statement on each table of the pass, even
 // one that meets no row, and is not refused: it reports its pair, no row, no failure and none
 // left.
+//
+//nolint:paralleltest // it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
@@ -458,8 +460,9 @@ const renameCollisionsSeed = `
 // old name with one key, one stays and takes the new name. A deploy whose program and generation
 // the new name holds moves with no generation, so no deploy is deleted, and the pull request's
 // attribution under the new name stays.
+//
+//nolint:paralleltest // it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
-	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
 	logs := capturePassLogs(t)
@@ -568,8 +571,9 @@ const linkReadsSelected = `
 // first count finds the rows though no other field names the old name; the pass counts each among
 // the rows it wrote and logs no deletion; and sjawhar/legion-smoke#9 stays as it was, still ended
 // by a read that selected it.
+//
+//nolint:paralleltest // it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
-	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	const seeded = "cybermonklabs/legion#7 40 00:01:00 | cybermonklabs/legion#8 43 00:00:30 | sjawhar/legion#7 41 00:00:00 | " +
@@ -717,8 +721,9 @@ func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 // A line whose table refuses its writes fails alone: the pass logs it at ERROR with its field,
 // counts it a failure and the rows it left, and writes every other line. The pass after the
 // table takes writes again writes that line, and nothing is left.
+//
+//nolint:paralleltest // it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
-	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
 	if _, err := store.Pool.Exec(ctx, `

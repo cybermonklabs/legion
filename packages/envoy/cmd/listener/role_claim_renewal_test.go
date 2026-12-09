@@ -468,9 +468,9 @@ const reduceAllocsPerTopic = 3
 // tests leave servers and watchers running that allocate meanwhile. The run that starts it only
 // waits, as role_frame_test.go's does, and runs alone with it: one marker then holds for both
 // runs, and the rule needs no reading of a branch.
+//
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
 func TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair(t *testing.T) {
-	// Not parallel: its run alone counts allocations with testing.AllocsPerRun, which panics
-	// during a parallel test.
 	if !alonetest.Child(reduceAllocsChildEnv) {
 		alonetest.Run(t, reduceAllocsChildEnv, 2)
 		return

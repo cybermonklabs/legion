@@ -201,8 +201,9 @@ func processBatchOnQueueClock(t *testing.T, queueClock *clocktest.Fake, calls fu
 // An Azure 429, through the real AzureClient, is a throttle: the whole batch is retried as one
 // request - never bisected, never confirmed with a canary - however many times it recurs, and
 // nothing is dead-lettered; once Azure answers, the batch is embedded under the Azure identity.
+//
+//nolint:paralleltest // it reads the throttled-group lines through the default logger (logtest.SetDefault).
 func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
-	// Not parallel: it reads the throttled-group lines through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	ids := []string{"AZTH-1", "AZTH-2", "AZTH-3"}
 	for _, id := range ids {
@@ -301,8 +302,9 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 // scheduled, and the row still held its old attempt count when the second cycle's line was written.
 // The retry is counted from the queue's clock (Deps.Clock, retryRows), a fake that never moves
 // here, so the row falls due exactly retryIn past the fake's moment.
+//
+//nolint:paralleltest // it reads the throttled-group warning through the default logger (logtest.SetDefault).
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
-	// Not parallel: it reads the throttled-group warning through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	seedIssue(t, database, "THWR", "THWR-1", "Title of THWR-1")
 	queueClock := newQueueClock(t, database)

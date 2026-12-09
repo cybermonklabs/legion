@@ -431,9 +431,9 @@ func (w *roomLoads) count() int {
 // been. Two writers stand in for two browser peers (ygo applies a peer's update in that peer's
 // goroutine and fires the observer there), and a third is the service projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
+//
+//nolint:paralleltest // its fixed 2 s window gets too few projections beside other tests: 198 peer writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
-	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
-	// writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
 	logs, logger := testLogger(slog.LevelWarn)
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
@@ -544,9 +544,9 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 // the room, in the collection that takes the room's document: it holds a whole copy of the
 // document, so a listing that held it past the room would keep that copy for a collection more
 // for every room the server evicts, and one that outlived the room would keep it for good.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
-	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -614,9 +614,9 @@ func listedReplica(t *testing.T, service *Service, artifactID string) (weak.Poin
 // failRoomLoad, reached from onLoadDocument and from the socket's load path), which an eviction
 // does not take. A running Dispatch process keeps one service for its whole life, so a record
 // the cleanup fails to take is one more for every room the process ever loads.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
-	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -941,10 +941,9 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 // The close's CloseRoom waits for the publish's Apply to leave the room before it closes it; the
 // commit returns either way. The longer the document, the longer its room's update observer
 // renders, and the wider that window.
+//
+//nolint:paralleltest // each trial orders its issue's close onto the owner lock before the write's commit by a 30 ms time.Sleep, which the load of the tests beside it could outlast, so a trial would pass without the interleaving it is for.
 func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
-	// Not parallel: each trial orders its issue's close onto the owner lock before the write's
-	// commit by a 30 ms time.Sleep, which the load of the tests beside it could outlast, so a trial
-	// would pass without the interleaving it is for.
 	markdown := func(paragraphs int, tag string) string {
 		var text strings.Builder
 		for index := range paragraphs {

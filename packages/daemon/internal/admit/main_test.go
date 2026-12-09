@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -22,8 +20,7 @@ import (
 // a thing, or that holds a wall-clock bound the parallel tests' load could make it miss, says why
 // in a `Not parallel:` comment on its first line instead, and go test runs it alone, before the
 // parallel ones.
-// TestEveryTestCallsParallelOrSaysWhyNot fails a test that does neither. Four is the CI runner's
-// own core count, the one internal/intake and internal/workflow run at.
+// Four is the CI runner's own core count, the one internal/intake and internal/workflow run at.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const admitTestParallelism = 4
@@ -37,11 +34,4 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(testpg.Main("legion_admit_test", func() int { return testnats.Main(m) }))
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (admitTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }

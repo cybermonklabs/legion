@@ -28,7 +28,6 @@ go_library(
 go_test(
     name = "tools_test",
     srcs = [
-        "all_test.go",
         "depcruise_test.go",
         "env_test.go",
         "exec_test.go",

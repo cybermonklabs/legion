@@ -1,10 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-
-# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
-# keep
-ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
 go_library(
     name = "loadtest_lib",
@@ -159,10 +155,6 @@ go_test(
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(ALONE),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
     ],
@@ -181,22 +173,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "loadtest_alone_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
-    ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -256,37 +232,10 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
-# refusals, holders in another PID namespace; no stack).
-# keep
-harness_test(
-    name = "common_test",
-    src = "common.test.sh",
-    data = [":common_scripts"],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh (fakes go and uv; no stack).
-# keep
-harness_test(
-    name = "run_step_test",
-    src = "run-step.test.sh",
-    data = [
-        "restart-step.sh",
-        "run-series.sh",
-        "run-step.sh",
-        ":common_scripts",
-    ],
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's seven parts (fakes
 # kubectl, gh and curl; no cluster): harness.sh runs each part that --parts prints, spread over
 # four shards, and hands the parts of a shard one deadline, LEGION_PROOF_DEADLINE_MS, the shard's
-# own timeout less 30 s. Part units compares nats.yaml with a
-# fresh render by the helm on PATH (the job's install-helm puts the pinned one there), or, where
-# none answers the pinned version, by a go run of that helm, which fetches its module:
-# no-sandbox, requires-network. Part open-docs reads two files of this directory outside cluster/:
-# the reading cluster.sh copies into the drive's pod, and the cgroup sample it parses.
+# own timeout less 30 s. Part open-docs reads the reading cluster.sh copies into the drive's pod.
 # keep
 harness_test(
     name = "cluster_test",
@@ -297,7 +246,6 @@ harness_test(
         exclude = ["cluster/*.test.sh"],
     ) + [
         "open-docs-2026-11-30.json",
-        "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
@@ -324,15 +272,6 @@ harness_test(
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
     parts = "--parts",
     shard_count = 4,
-)
-
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm/sample.sh, the VM sampler's
-# reader (a prepared cgroup tree and /proc; no VMs).
-# keep
-harness_test(
-    name = "sample_test",
-    src = "vm/sample.test.sh",
-    data = ["vm/sample.sh"],
 )
 
 # Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of

@@ -176,9 +176,9 @@ const boardComputeRuns = 20
 // least one card, and no time is held to a wall-clock bound (docs/testing.md: a wall-clock bound
 // in api trips on a loaded runner, and k14 measures the board's recompute cost at root R14's
 // size).
+//
+//nolint:paralleltest // the median it records is one board read's wall-clock time, which the package's parallel tests would share the machine with.
 func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
-	// Not parallel: the median it records is one board read's wall-clock time, which the
-	// package's parallel tests would share the machine with.
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 

@@ -367,9 +367,9 @@ func (f *fakeLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Leases
 // own runs, with no wake: the process holding the lease may have read before the change that woke
 // this loop. Once it has run, the loop is idle again. Every attempt goes through the lease named
 // for the loop, with no period and no due time.
+//
+//nolint:paralleltest // it fixes duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
-	// Not parallel: it fixes duty.JitterN (fixJitter), the package variable every jittered wait
-	// reads.
 	const retry = 2 * time.Second
 	fixJitter(t, func(n time.Duration) time.Duration { return n - 1 })
 	synctest.Test(t, func(t *testing.T) {

@@ -40,8 +40,7 @@ import (
 // the state before the block, which the same reads hold to the fixtures.
 //
 // docs/kubernetes.md carries the same block under "Rolling back the release whose look report gives
-// its look id", and internal/textcheck's TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide holds
-// the two to one text. This file reads the header alone.
+// its look id". This file reads the header alone.
 func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

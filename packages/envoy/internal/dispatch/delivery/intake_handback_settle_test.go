@@ -268,11 +268,9 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 // pending: the second subtest fails there, since no sever comes and the wait for its reset gives up.
 // A sever whose line is logged well before its reset (a sleep between the two) fails the row as it
 // was, which went on at the line, with a -NAK after the creation, and passes this one.
+//
+//nolint:paralleltest // the second subtest reads the process's sever hook (bus.AfterSeverResetForTest), which every Sever in the test binary calls, so the row runs in the serial phase, where no other test runs to sever while it reads the hook. Its two subtests run beside each other: the first severs nothing, its hold being released with its hand-back confirmed.
 func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *testing.T) {
-	// Not parallel: the second subtest reads the process's sever hook (bus.AfterSeverResetForTest),
-	// which every Sever in the test binary calls, so the row runs in the serial phase, where no
-	// other test runs to sever while it reads the hook. Its two subtests run beside each other: the
-	// first severs nothing, its hold being released with its hand-back confirmed.
 	for _, tc := range []struct {
 		name string
 		lose bool

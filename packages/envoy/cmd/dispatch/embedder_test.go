@@ -225,8 +225,9 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 
 // Either Azure credential builds the Azure client, named by the endpoint's host and the
 // deployment, and logs one line naming the place and the identity, never the key.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	for credential, env := range map[string]map[string]string{
 		"key":     azureEmbedEnvironment(nil),
 		"keyless": azureEmbedEnvironment(azureKeyless),
@@ -258,8 +259,9 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 // The dev embedder embeds by hashing words, so a deployment that set it would answer meaning
 // search with vectors that mean nothing and never know: it is read only by a local harness,
 // which is what DISPATCH_DEV_SIGNIN=1 marks, and it reads no setting of a model service.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	refusedWith(t, map[string]string{"DISPATCH_DEV_EMBEDDER": "1"},
 		"DISPATCH_DEV_EMBEDDER is read only with DISPATCH_DEV_SIGNIN=1")
 	refusedWith(t, map[string]string{"DISPATCH_DEV_EMBEDDER": "yes"},

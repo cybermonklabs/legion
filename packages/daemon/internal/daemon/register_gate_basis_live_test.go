@@ -138,10 +138,9 @@ var registerGateSent = []string{"POST /legion/v1/grants", "POST /legion/v1/gates
 
 // TestRegisterGateBasisToolLive drives the proof's steps against one booted daemon and one
 // Dispatch; across projects, two more.
+//
+//nolint:paralleltest // a live proof whose daemon and scratch Dispatch run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestRegisterGateBasisToolLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
-	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log beside it, which a proof beside it would share.
 	r := newRegisterGateBasisLive(t)
 	r.step("world", "P is approved with requirement blocks, and R is a view under it", r.world)
 	r.step("registration", "the tool registers R's spec step on P's approval, and the daemon records the basis", r.registers)

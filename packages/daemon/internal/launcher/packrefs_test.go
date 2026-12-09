@@ -69,8 +69,9 @@ func usePackHelper(t *testing.T) {
 // what it would have been given on the command line from its environment. Its standard output
 // and error are git's, which it hands git as they are. It exits rather than returning, so nothing
 // of the test framework is written on the output the pack's line quotes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestPackRefsHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(packRefsEnv)
 	if body == "" {
 		return

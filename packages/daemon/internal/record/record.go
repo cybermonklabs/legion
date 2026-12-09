@@ -2909,8 +2909,7 @@ const (
 //
 // The type lives in this package rather than beside the `gates.design` list that declares it,
 // because internal/classify answers the questions the steps raise and may import no package of
-// this module but this one (TestClassifyImportsArePure in internal/textcheck, which reads
-// internal/classify's source).
+// this module but this one.
 type DesignStep string
 
 const (
@@ -3693,8 +3692,7 @@ type Store interface {
 	//
 	// PullRequest is the issue's own pull request, its row on the issue's branch
 	// (claim.IssueBranch): the one pull request of an issue of one task. It is the read of each
-	// reader that a later part moves to the pull request of the task it must read
-	// (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
+	// reader that a later part moves to the pull request of the task it must read.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
 	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).

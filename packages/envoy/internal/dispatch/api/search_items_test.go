@@ -329,8 +329,9 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // search_items fails its kind's first write on the lock; a node the row does not name (a document
 // row naming its uuid) fails the visibility row; and a worker that drained every 5 s
 // (searchItemsWorkerInterval) fails the latency, its p95 near 5 s. Each seen failing so.
+//
+//nolint:paralleltest // the latency below is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
-	// Not parallel: the latency below is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)
@@ -752,8 +753,9 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 //
 // Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
 // (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
 }
 
@@ -762,8 +764,9 @@ func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 // sentinel (store.ErrSearchItemsFillGone).
 //
 // Negative control: as the row's above; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
 }
 

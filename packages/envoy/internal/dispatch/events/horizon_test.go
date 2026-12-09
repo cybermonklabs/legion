@@ -319,9 +319,9 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 // several at once would queue for those two connections, and the observation the waiting reader
 // needs would queue behind them. So one diagnosis is in flight at a time, and the next is due
 // once it has ended.
+//
+//nolint:paralleltest // it gives a second stall diagnosis 100 ms to start while the first is in flight, a quiet window the parallel tests' load could make vacuous.
 func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
-	// Not parallel: it gives a second stall diagnosis 100 ms to start while the first is in
-	// flight, a quiet window the parallel tests' load could make vacuous.
 	ctx := context.Background()
 	// The diagnosis hands over and then holds: it is in flight from the send until release
 	// closes, so a second one started meanwhile shows up as a second receive below.
@@ -483,9 +483,9 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 
 // A write that drew a lower id and is still open keeps the horizon below it however often a reader
 // asks, while a higher id beside it has committed; once it commits, Await reaches past both.
+//
+//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
-	// Not parallel: requireHorizonBelow reads Await running out of a 300 ms context as Await
-	// waiting behind the writer, a window load could spend before Await waits at all.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -520,9 +520,9 @@ func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
 // one in Dispatch's own database that holds a transaction id and writes another table. An event
 // committed while both stay open is final at once: one observation proves it, and Await answers it
 // well inside the time a stall takes to be reported.
+//
+//nolint:paralleltest // Await must answer within horizonStallAfter (5 s), the time a stall takes to be reported, which is the subject.
 func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
-	// Not parallel: Await must answer within horizonStallAfter (5 s), the time a stall takes to be
-	// reported, which is the subject.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -569,9 +569,9 @@ func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 // quiet the log is, and an event that committed before that write even drew its id waits for it,
 // since the read cannot tell which ids a writer holds. H moves once the write ends and a later
 // observation runs.
+//
+//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.T) {
-	// Not parallel: requireHorizonBelow reads Await running out of a 300 ms context as Await
-	// waiting behind the writer, a window load could spend before Await waits at all.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -604,9 +604,9 @@ func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.
 // event id: an observation of that writer's committed event proves itself beside it. Once the
 // session inserts an event it is an event writer, holding a transaction id below every later
 // observer's, and the next event committed beside it waits for it.
+//
+//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
-	// Not parallel: requireHorizonBelow reads Await running out of a 300 ms context as Await
-	// waiting behind the writer, a window load could spend before Await waits at all.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -693,9 +693,9 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 // dispatch_events (the events_notify trigger), and Postgres refuses to prepare a transaction that
 // has notified, so only an event write that bypassed that trigger can prepare: the writer here
 // bypasses it as a logical replication apply worker does (session_replication_role = replica).
+//
+//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) {
-	// Not parallel: requireHorizonBelow reads Await running out of a 300 ms context as Await
-	// waiting behind the writer, a window load could spend before Await waits at all.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -892,10 +892,9 @@ func (r *pausedResults) QueryRow() pgx.Row {
 // T and closes the hole. So the scenario is built again, up to a bound, until a snapshot shows the
 // hole, and the test logs whether it did. The horizon must stay below T's id either way: its read
 // of the event writers finds T, whatever the snapshot lists.
+//
+//nolint:paralleltest // the xmax hole it builds shows only while no other transaction on the instance ends between T2's commit and the snapshot read; the parallel tests' writes would close it on most attempts, and the row would then test only the case without the hole.
 func TestHorizonDoesNotPassAWriterAboveTheSnapshotXmax(t *testing.T) {
-	// Not parallel: the xmax hole it builds shows only while no other transaction on the instance
-	// ends between T2's commit and the snapshot read; the parallel tests' writes would close it on
-	// most attempts, and the row would then test only the case without the hole.
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

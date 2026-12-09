@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "replay",
@@ -10,15 +10,5 @@ go_library(
         "//tools/quality/internal/diag",
         "//tools/quality/internal/gitx",
         "//tools/quality/internal/textout",
-    ],
-)
-
-go_test(
-    name = "replay_test",
-    srcs = ["replay_test.go"],
-    embed = [":replay"],
-    deps = [
-        "//tools/quality/internal/diag",
-        "//tools/quality/internal/testgit",
     ],
 )

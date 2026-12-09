@@ -29,8 +29,9 @@ import (
 // takes the connection and never answers TLS (tlstimeouttest.Silent) for every address, and the
 // record's own Go probe goes to the proxy TestMain sets, which closes the connection at once, so
 // nothing reaches the network.
+//
+//nolint:paralleltest // it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	var stderr logtest.Buffer
 	dir := t.TempDir()
 	base := &http.Transport{

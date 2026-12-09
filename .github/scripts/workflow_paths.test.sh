@@ -4,11 +4,6 @@
 # `paths` list where the last match wins and `!` negates, a workflow's events, the patterns the
 # model refuses to read rather than guess, and the walk of the repository's files.
 #
-# Only what the model does. What each checker makes of it — its verdicts, its reading of a
-# workflow — stays in that checker's own suite:
-# check-image-trigger-paths.test.sh and check-ci-images.test.sh, each of which symlinks this same
-# module rather than reimplementing it.
-#
 # The module is symlinked into a temporary directory and imported the way the checks import it
 # (PYTHONPATH, no bytecode), so the code under test is the file CI runs. It needs a python3 with
 # PyYAML, which the events cases parse their workflow with.

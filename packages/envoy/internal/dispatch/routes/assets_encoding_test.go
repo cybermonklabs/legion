@@ -23,8 +23,9 @@ import (
 // browser refuses to run as a module script. A build published before its siblings were written
 // holds none, so its asset goes out as it is after that one call, and a second request for it asks
 // the store nothing.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerSendsARetainedAssetInTheEncodingTheCallerTakes(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	const plain, brotli = "console.log('previous build')", "previous build in brotli"

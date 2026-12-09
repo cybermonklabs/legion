@@ -28,8 +28,9 @@ import (
 // The least gap between two calls is read from the listener's own record of when each call
 // arrived: it is the process's pacing, which the rows hold to the pause the answer asked for, and
 // no bound of the test's.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv in idleRigBusyListener.start).
 func TestTheIdleRigRoleProcessRegistersThroughABusyListener(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in idleRigBusyListener.start).
 	subscribe := func(p *idleRigRoleProcess) error { return p.subscribe(nil) }
 	claimRole := func(p *idleRigRoleProcess) error { return p.claimRole() }
 	const (

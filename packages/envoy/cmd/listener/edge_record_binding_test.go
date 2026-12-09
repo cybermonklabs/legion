@@ -251,9 +251,9 @@ func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, session
 // the server writes a stream info answer over another PRIV session's row (A2): read plainly that
 // row named the session id "", and every later registration was refused naming key "". The next
 // registration replaces it.
+//
+//nolint:paralleltest // it holds a quiet window: no second frame reaches S_priv's stand-in within 1 s of its PRIV event (sessionStandIn.none).
 func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
-	// Not parallel: it holds a quiet window: no second frame reaches S_priv's stand-in within 1 s
-	// of its PRIV event (sessionStandIn.none).
 	rig := newEdgeRig(t)
 	conn := rig.harness.client.Conn
 	ctx := context.Background()

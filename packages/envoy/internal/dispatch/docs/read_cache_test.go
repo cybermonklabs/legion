@@ -270,11 +270,9 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // A history whose updates merge past ygo's item cap does not decode: LoadDocument names it as the
 // one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
 // the unavailable service any failed room or store answers.
+//
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary toward the step's RACE_MEM_LIMIT_KB.
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout (letTheColdFoldFinish).
-	// It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse
-	// without the race detector; the detector multiplies that, and beside the package's other
-	// tests that would take the binary toward the step's RACE_MEM_LIMIT_KB.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
@@ -566,9 +564,8 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
+//nolint:paralleltest // it writes the package variable coldReadTimeout, 20 ms here, which bounds every cold read in the process.
 func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
-	// cold read in the process.
 	database := storetest.Open(t)
 	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")

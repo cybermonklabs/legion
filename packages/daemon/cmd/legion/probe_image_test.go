@@ -269,8 +269,9 @@ func tableLines(stdout string) []string {
 // declared list, in its order, every image row present, codegraph with the CLI on PATH and the
 // plugin enabled in profile's lock — and then the OK line the daemon's probe Sandbox reads,
 // carrying the capabilities and model-fallback marks, with nothing between them.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImagePrintsTheTableAndTheOKLineWithThisBinarysContract(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 
@@ -302,8 +303,9 @@ func TestProbeImagePrintsTheTableAndTheOKLineWithThisBinarysContract(t *testing.
 }
 
 // The daemon's probe Sandbox passes its own contract, which the image's plugin must declare.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, "2", omp)
 
@@ -326,8 +328,9 @@ const lastContractWithoutDefaultBranch = 25
 // An image built before the init container named the repository's default branch carries a
 // pi-legion declaring that older contract, so the daemon's probe Sandbox, asking for this binary's
 // own, refuses it by both numbers before any issue pod runs that image's `workspace-init`.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	if api.DaemonAPIVersion() <= lastContractWithoutDefaultBranch {
 		t.Fatalf("DaemonAPIVersion is %d: the pod's --default-branch needs a contract above %d, or an image whose workspace-init rejects the flag passes the probe",
 			api.DaemonAPIVersion(), lastContractWithoutDefaultBranch)
@@ -350,8 +353,9 @@ const lastContractWithoutGhBundles = 29
 // An image built before per-owner gh bundles carries a pi-legion declaring that older contract, so
 // the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
 // issue pod runs that image's git.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	if api.DaemonAPIVersion() <= lastContractWithoutGhBundles {
 		t.Fatalf("DaemonAPIVersion is %d: per-owner gh bundles need a contract above %d, or an image without legion gh and legion git-credential passes the probe",
 			api.DaemonAPIVersion(), lastContractWithoutGhBundles)
@@ -371,8 +375,9 @@ const lastContractWithoutRepositoryCache = 31
 // An image built before the repository cache carries a pi-legion declaring that older contract, so
 // the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
 // cache pod runs that image's `legion workspace-init cache` and exits 2 on the unknown subcommand.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageWithoutTheRepositoryCache(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	if api.DaemonAPIVersion() <= lastContractWithoutRepositoryCache {
 		t.Fatalf("DaemonAPIVersion is %d: the cache pod's workspace-init cache needs a contract above %d, or an image without it passes the probe",
 			api.DaemonAPIVersion(), lastContractWithoutRepositoryCache)
@@ -385,8 +390,8 @@ func TestProbeImageRefusesAnImageWithoutTheRepositoryCache(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageProbesTheOmpItIsGiven(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, "/nonexistent/omp")
 
@@ -485,8 +490,9 @@ func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
 
 // The image build's probe, which has none of the operator's model configuration, skips the agents'
 // models, and its OK line says so, which the daemon's probe Sandbox refuses at boot.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageWithSkipAgentModelsSaysSoOnTheOKLine(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 
@@ -501,8 +507,9 @@ func TestProbeImageWithSkipAgentModelsSaysSoOnTheOKLine(t *testing.T) {
 // --skip-browser the probe refuses it on the browser row, and with the flag it passes, its table's
 // browser row unchecked and its OK line's capabilities mark browser-skipped, which the daemon's
 // probe Sandbox refuses (bootprobe.Capabilities is not CapabilitiesAll).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	img.without(t, "chromium")
@@ -609,8 +616,9 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionID(t *testing.T) {
 // $LEGION_TEST_NO_PYTHON says so with python3 on PATH, so the row is the answer, not the PATH — the
 // browser by running what PUPPETEER_EXECUTABLE_PATH names, as Oh My Pi would, CodeGraph by the
 // profile's plugin lock, the toolchain by PATH.
+//
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageMissingACapability(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	for name, testCase := range map[string]struct {
 		setup   func(t *testing.T, img image)
 		missing []string
@@ -1046,8 +1054,9 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 // A --role-config-files value no role could carry is refused as the flags are read, before any
 // probe runs: a name outside the role grammar and the controller, a relative file, a value with no
 // files.
+//
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesARoleConfigFilesValueNoRoleCarries(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	for _, tc := range []struct {
@@ -1184,8 +1193,9 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 // contract the Legion plugin is, and a pin a pod can install and verify. The image carries no
 // `claude` — the stubbed bin holds none — and the lane passes without one, the claude-code row
 // saying the same two facts with the npm and node a pod's install runs, and the OK line following.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	if _, err := os.Stat(filepath.Join(img.bin, "claude")); !errors.Is(err, fs.ErrNotExist) {
@@ -1214,8 +1224,9 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 // not install from or could not verify what it installed against: either file absent, a lockfile
 // that is not JSON, a range rather than one version, a lockfile out of step with it, one that
 // locks no linux-x64 package, locks it at another version, or carries no sha512 integrity for it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	pinned := `"@anthropic-ai/claude-code": "` + capabilitiestest.ClaudeCodeVersion + `"`
 	platform := `"node_modules/@anthropic-ai/claude-code-linux-x64": {
       "version": "` + capabilitiestest.ClaudeCodeVersion + `"`
@@ -1284,8 +1295,9 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 // With neither Claude flag, as the daemon's probe Sandbox runs it, the lane checks the paths the
 // worker image carries the claude-envoy root and the Claude Code pin at; an empty flag names no
 // directory, and is a usage error naming both flags before any probe runs.
+//
+//nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageChecksTheImagesClaudePathsUnlessToldOthers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	img := inImage(t, thisBinarysContract, imageOmp(t))
 
 	code, stdout, stderr := probeImage("--plugin-root", img.legion, "--envoy-plugin-root", img.envoy)

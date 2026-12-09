@@ -74,8 +74,7 @@ With --no-rows, the envoy-go-checks job's, which runs no go test, `report` print
 alone, without new_cache_entries and postgres_cpu, and reads no row and no container.
 
 A third mode, `parse`, kept out of the help as `sample` is, prints what `start` and `report` read
-from files named on its command line rather than from the machine, so that go-cpu.test.sh can hold
-the parsers to files captured from real runners:
+from files named on its command line rather than from the machine:
 
     .github/scripts/go-cpu-runner.py parse lscpu <lscpu output>
     .github/scripts/go-cpu-runner.py parse cpuinfo <copy of /proc/cpuinfo>

@@ -336,8 +336,9 @@ func (*throttled) Error() string {
 // TestARereadNoCallerWaitsOnLogsTheStoresFailure: a reread run after its 202, whose store fails,
 // has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
 // "broker: reread secret failed", which reports the broker's own failures, naming the secret.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	local := memory.New()
 	loader := policytest.Loader(failingDescriber{Store: local})
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -371,8 +372,9 @@ func (panickingDescriber) Describe(context.Context, string, secretstore.ReadOpti
 // goroutine of its own, outside net/http's handler goroutine and the recover net/http gives it,
 // so a panic there would stop the whole broker. It recovers the panic, identifies the reread
 // step and the panic in one ERROR line, and the broker goes on answering.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	local := memory.New()
 	loader := policytest.Loader(panickingDescriber{Store: local})
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -398,8 +400,8 @@ func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	local := memory.New(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
