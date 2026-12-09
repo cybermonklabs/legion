@@ -84,6 +84,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     return;
   }
   const open = readingViewOf(page, askId);
+  await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],
