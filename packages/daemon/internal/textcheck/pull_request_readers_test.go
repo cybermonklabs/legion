@@ -183,6 +183,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"},
 	{file: "internal/workflow/standing.go", fn: "Engine.standingPart"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-5910",
 		test: "TestEachRolesTaskNamesEachOpenPullRequest"},
+	{file: "internal/workflow/steps.go", fn: "Engine.taskHead"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
+		test: "TestAPlannerBeforeAnyPullRequestNamesNoStartCommit"},
 	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {reads: []string{"scopePullRequest"}, class: itsScope, part: "P4",
 		test: "TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne"},
 }

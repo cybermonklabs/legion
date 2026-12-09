@@ -175,7 +175,7 @@ func TestACommentNodeCarriesItsProject(t *testing.T) {
 
 func requireCommentProject(t *testing.T, database *store.Store, id, project string) {
 	t.Helper()
-	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindComment, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindComment, id)
 	if err != nil || !held {
 		t.Fatalf("the store holds no node of comment %s (held %t, %v)", id, held, err)
 	}

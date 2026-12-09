@@ -96,7 +96,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			Base: child.DefaultBranch, MergeSHA: "merge-43", Failing: []string{}})
 		openCheck(t, pool, child)
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.leave(ctx, tx, issue, record.DoneStatus)
+			return engine.leave(ctx, tx, issue, record.DoneStatus, "a test")
 		})
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindIssueSuspend)); len(rows) != 1 {
 			t.Fatalf("the leave queued %d issue suspensions, want one because no claim was spared", len(rows))

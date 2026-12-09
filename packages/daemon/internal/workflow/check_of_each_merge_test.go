@@ -154,7 +154,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				})
 				leave := func() {
 					factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-						return rig.engine.leave(ctx, tx, child, "done")
+						return rig.engine.leave(ctx, tx, child, "done", "a test")
 					})
 				}
 				leave()
