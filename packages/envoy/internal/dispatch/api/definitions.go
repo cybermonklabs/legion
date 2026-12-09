@@ -643,8 +643,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 // the block where it draws that version. An ask that is no decision block's has no version, 400
 // DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
 // that declares a schema version this build does not read, one that holds no such block, none that
-// reads as a decision, or markdown the parser cannot read, holds no words of it: the wording
-// answered is empty, so the selection is defined from the record with no side question.
+// reads as a decision, or markdown the parser cannot read, holds no words of it.
 func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
 		return nil, errorf(apicode.DefinitionInput,
