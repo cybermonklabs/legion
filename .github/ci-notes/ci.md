@@ -316,7 +316,6 @@ It keeps fetched repositories and toolchain caches and never uses expunge.
 After configuration flags it adds `--config=audit`, an empty `--disk_cache=`, `--noremote_accept_cached` and, for tests, `--nocache_test_results`, so an explicit configuration disk cache cannot override the audit.
 Each shard entry writes timestamped runner `MemAvailable` and available disk space for the checkout filesystem to live stderr before its groups and every 15 seconds while they run.
 The sampler joins before the driver returns; a sampling or live-log write error fails the job.
-The lint job runs one extra step: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents.
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
 `arm64-timeout-900` uses `--jobs=1` to keep its full API test-package archive compilations from overlapping other Bazel actions in the same invocation.
@@ -342,7 +341,6 @@ Each shard configuration states a `--test_timeout`, each of whose values is unde
 arm64-race-3000 gives the API's race tests 3000 seconds, about twice the 1,517.6 s that the longest of them, api_test, took in #6877's run 47738906071, and arm64-race-docs and arm64-memory give 1800, against 555.9 s for docs_test and 356.8 s for dispatch_test in that run (dispatch://INFRA-7803/comment/54d5d73e-10ca-4264-8d73-75b3c85300e5).
 The shard configurations that stated none take `--test_timeout=60,300,900,1800`: Bazel's own 60, 300 and 900 seconds for a short, moderate and long test, and 1800 for an eternal one, against 1,017 s for the longest test the cold-seconds file records of them, e2e_full_shard_5 of x86-64-browser-full (dispatch://INFRA-7803/comment/081ac675-0c1a-49e1-aea1-94faf39a33cc).
 The one exception is x86-64-worker-image, whose image build has no passing time on record in this layout: it takes `--test_timeout=60,300,900,1200`, 2.1 times the longest "Build and push" step of the 20 newest successful runs of worker-image.yaml on main, 566 s in run 41058486970 (then 491 s in run 41783484645 and 460 s in run 42082057976), and 2.0 times the longest of release.yaml's 20 newest successful calls of it, 589 s in run 47712476578.
-Lint has a 30-minute job limit.
 The `arm64-release-builds` and `arm64-release-notices` configurations each declare an `entry` of the same name and run `bazel build` outside lint.
 The plan keeps each configuration whole in its dedicated shard entry, after the numbered entries of its architecture, without changing ordinary labels' placement.
 Configurations may share a dedicated entry only on the same architecture; browser and lint configurations cannot declare `entry`, and numbered shard names are reserved.
@@ -359,33 +357,7 @@ Complete cold-job timing remains unproven.
 ## What the lint job runs
 
 The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
-The entry requests every native lint target from this catalog, alongside the checks that were steps of the lint job before, the public private-name scan of the packed Claude Code plugin, and the census of the Dispatch web package's guides and scripts.
-Manual tags keep the native checks out of other configurations' wildcards; the guides target has no other catalog request.
-The native actions read committed files exported by the collector, not the caller's checkout or Git state (#native-checks-of-committed-files).
-Other checks declare the files they read, with checkout access only where their existing wrappers require it.
 So the remote cache serves a check's result only for the files it read, and in an audit-mode run the lint job runs every check again and compares, as the shards do.
-
-The step `.github/scripts/ci-lint-inputs.sh` runs after the shared history step and before `bazel-shards run`.
-It takes H from the actual checkout and B from the downloaded plan's `ci_base_sha`, the changes job's resolved base.
-ShellCheck keeps a separate S: `github.event.pull_request.base.sha` on a pull request; B on a merge group or workflow dispatch; no S on a schedule, which requests the whole shell class.
-The boundary comparison P is H's actual first parent on a pull request, independent of B and S.
-The called approval run keeps its supplied pull-request S and uses the collector's `workflow_call` event, so its boundary mode remains `check`.
-
-The preparation step fetches any missing B, S and P commits through `fetch-depth-if-shallow.sh`, one commit deep and without blobs in the shallow CI checkout.
-It reads B's root attributes, S's root and nested attributes and checker manifest, and P's generated boundary outputs and move manifests while Git can fetch missing promisor blobs.
-H's complete source blobs came from the unfiltered checkout.
-Only then does it run `bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect`, passing H, B, optional S, the event, the checked-out mode helper and `$RUNNER_TEMP/lint-inputs`.
-The isolated collector disables lazy fetch; a missing required object fails preparation.
-The script exports `LEGION_LINT_INPUTS_DIR` through GITHUB_ENV only after collection succeeds.
-Only `lint` and `lint-base` declare `--repo_env=LEGION_LINT_INPUTS_DIR`, so `bazel-shards run` forwards that environment value to their native actions and no other configuration.
-The directory is per-run local repository state, never a repository-contents cache entry.
-Planner queries and cache-fill `--nobuild` analyses can load the repository's explicit preparation-error inputs without collecting facts; executing an unprepared native target fails instead of passing.
-
-The `lint` configuration requests census, Biome, gofmt, actionlint, the guides and `//:check_tool_pins`.
-The `lint-base` configuration requests ShellCheck and the boundary, alongside its other base readers.
-Each native target has one catalog placement: actionlint is no longer in `ci-filters/ci-filters`, and the guides are no longer in `tooling-checks/tooling-checks`.
-`//tools:module_build_check`, `//tools:module_vet_check` and `//tools:module_tidy_check` already run through `arm64-timeout-900`'s `text-checks/text-checks` pattern `//tools/...`; none is manual.
-Lint failures fail the job and `ci-ok`, and block merging.
 
 | Target | The step it was |
 | --- | --- |
@@ -401,7 +373,6 @@ Lint failures fail the job and `ci-ok`, and block merging.
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
 | `//.github/scripts:check_legion_release_paths` | the legion release's version paths |
 | `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
-| `//.github/scripts:actionlint`, `//scripts:bun_test_semantic_line_breaks_guides`, `//:check_tool_pins` | the committed workflows, recursive guides and native tool bindings |
 | `//.github/scripts:check_private_names_public` | the public private-name scan, the lint job's second job before |
 | `//packages/claude-envoy:check_private_names_public` | the public private-name scan of the Claude Code plugin's built dist/ and legion/, the claude-envoy job's private-names job before, which scanned them in the packed tarball |
 | `//packages/dispatch:census_names`, `:check_editor_imports` | the names census and the editor import rule of the Dispatch web package |
@@ -410,9 +381,7 @@ Lint failures fail the job and `ci-ok`, and block merging.
 | `//.github/scripts:dispatch_envoy_boundary` (`lint-base`) | Dispatch reaches Envoy through public packages |
 | `//.github/scripts:check_daemon_api_contract`, `:shellcheck_check` (`lint-base`) | the daemon API contract, and ShellCheck over the shell files the change adds or edits |
 
-`lint-base` holds the checks that read comparison facts and `//packages/dispatch:check_clones` (the dispatch-ui job's clone ratchet).
-It keeps `--test_env=CI_BASE_SHA` for the checkout-based daemon API and clone checks.
-The native ShellCheck and boundary actions instead read the S/event and P/mode projections the collector prepared; neither fetches Git objects during execution.
+The step that found main's commit under a merge group left with it: CI_BASE_SHA is that base now.
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
@@ -705,9 +674,6 @@ A newer run can replace a pending run of the same ref and entry, but never a run
 
 ## The commit a change is measured against
 
-Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
-the move registry, the daemon API contract, ShellCheck, the clone gate, browser recipe admission
-and the Dispatch boundary target's choice of check.
 The changes job runs `.github/scripts/ci-find-base.sh`, which calls `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole commit, and appends `sha` and `registry_mode` to GITHUB_OUTPUT.
 The job gives that commit to `bazel-shards plan --base`; each job exports it from the plan.
 edited-migrations-base.sh is the only base policy:
@@ -732,8 +698,6 @@ Its Head and MergedRange operations stay unchanged.
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head.
 MergedRange reads that commit, and Head mode must report that same head:
 two histories with the same final tree can have different committed-move results, so the tree and base alone cannot key the check.
-The Dispatch boundary target alone inherits GITHUB_EVENT_NAME, the event name and no event file:
-its mode script chooses `check --exact` only on a pull request, and there reads the base as the checked-out commit's first parent, which is CI_BASE_SHA by the policy above (#dispatch-reaches-envoy-through-public-packages).
 The migration target builds and runs the existing edited-migrations command against that base, with both stores' migrations declared as data.
 The clone target runs the existing check:clones command in the checkout with the pinned Bun/install and its inherited four-minute bound.
 
@@ -993,54 +957,34 @@ Bun installs typescript itself into its own cache, at the version the root packa
 ## The census of file classes and the ShellCheck error gate
 
 The root .gitattributes gives every tracked path one value of the attribute `quality-class`: its class.
-Git, not a program of this repository, decides a path's class: `git check-attr` and the pathspec `:(attr:quality-class=NAME)` read the file, and the last line of it that matches a path sets that path's value, so each path has exactly one.
-The root declarations supply the class set until the root ARCHITECTURE.md defines a table.
+Git, not a program of this repository, decides a path's class:
+`git check-attr` and the pathspec `:(attr:quality-class=NAME)` read the file, and the last line of it that matches a path sets that path's value, so each path has exactly one.
 
-Three fallback lines class a file by its directory: a file in a `bin/` directory or under packages/daemon/docker/ is `shell`, and a file under packages/dispatch/e2e/ is `text`.
+Three fallback lines class a file by its directory:
+a file in a `bin/` directory or under packages/daemon/docker/ is `shell`, and a file under packages/dispatch/e2e/ is `text`.
 Every line of a file kind comes after them, so a file whose kind a line names takes that kind's class.
-A file of a kind no line names, under one of those directories, keeps the fallback's class: under packages/daemon/docker/ that is `shell`, which ShellCheck then reads.
+A file of a kind no line names, under one of those directories, keeps the fallback's class:
+under packages/daemon/docker/ that is `shell`, which ShellCheck then reads.
 So a new kind of file there needs its own line.
 
-The lint configuration's `//.github/scripts:quality_class_check` refuses a path with no class value and names it: `git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line `x -quality-class`) or set with no value (a bare `quality-class`).
+The lint configuration's `//.github/scripts:quality_class_check` refuses a path with no class value and names it:
+`git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)'
+':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line `x -quality-class`) or set with no value (a bare `quality-class`).
 The ShellCheck gate below reads the `shell` class, and a shell file with no class is one it would never read.
-The check also refuses a tracked .gitattributes outside the root: one could move files into or out of `shell` where the gate's sweep trigger, which watches the root file alone, cannot see it.
-The collector `//tools/bazelci/cmd/lint-inputs` supplies the policies under `rules/conftest/census` with Git's NUL-separated committed paths and attribute answers, the nested attribute inventory, and the root declarations at H and B.
-Those policies also refuse incomplete Git answers, valueless declarations and any change to the declared class set, including a declaration that no tracked path currently uses.
+The check also refuses a tracked .gitattributes outside the root:
+one could move files into or out of `shell` where the gate's sweep trigger, which watches the root file alone, cannot see it.
 
-The `lint-base` configuration's `//.github/scripts:shellcheck_check` runs the declared ShellCheck over its committed S/event projection with `--norc --severity=error`.
-On a pull request S is the event's `pull_request.base.sha`; on a merge group S is B, the main ancestor under the whole group.
-A workflow dispatch and a schedule request the whole shell class.
-The changed-file projection uses `git diff --name-only --no-renames --diff-filter=d` from S to H and H's committed shell membership.
-An edit or deletion of a ShellCheck definition, or a change in the selected ShellCheck pin records, widens the scan to the whole class.
-The collector reads S's attributes and checker manifest before deciding that scope.
-These are committed inputs; caller attributes, index entries and environment variables cannot reclassify them.
+When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
+When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
 
-The native check reads no caller Git state and fetches nothing.
-Its inputs include the deciding S/event/scope facts and selected H blobs, so changes in those facts change the action key.
-Preparation failure is not a clean verdict.
-An absent comparison in changed-file scope is incomplete and fails, and an empty shell membership prints UNKNOWN and fails.
-With a valid comparison and no changed shell file, the check runs no ShellCheck process and passes.
-Each selected file runs in its own ShellCheck process, with `--` before the file name.
-Findings use gcc form; a status above 1 names the file and status, and the launcher returns the highest status.
+The script runs one ShellCheck process per file, with `--` before the file's name.
+One ShellCheck process holds the memory of every file it read, so a process over many files grows past what the runner holds and is killed with no finding printed.
+A file with a finding prints it in gcc form, and its status 1 needs no other line; any other status prints an error naming the file and the status.
 
-## Native checks of committed files
+The configured target `//scripts:bun_test_semantic_line_breaks_guides` runs the guide tests with Bun, and `//scripts:typecheck_guide_layout` type-checks the checker and its tests.
 
-`//.github/scripts:biome_tree_check`, `gofmt_check`, `actionlint`, `dispatch_envoy_boundary` and `//scripts:bun_test_semantic_line_breaks_guides` run native Bazel actions, not checkout wrappers.
-The `lint-inputs collect` preparation writes `tree.tar` from every committed H path, with `export-ignore` and `export-subst` disabled for that private archive.
-This includes paths that `.bazelignore` excludes from package discovery.
-The schema version remains 1; the `tree` input group also holds H's private Git index, HEAD and configuration, with no object alternate.
-The actions extract those declared files into private directories.
-They read neither the caller's Git state nor an ambient `node_modules`.
-Their PATH contains only the declared native runtime's `bin/`, including the selected Go, Bun and Node programs.
-The runtime holds their executable and shared-library bytes.
-
-Biome runs the retained `check-biome-tree.sh` with the patched launcher and native binary from the frozen Bun install.
-It still fails on ordinary errors, size skips and a missing or zero checked-file summary; existing warnings stay warnings.
-Each payload unpacks the tree under the action's `TMPDIR`, or under `/tmp` where that path holds a name Biome's scanner skips (`.cache`, `.git` and the other `DEFAULT_SCANNER_IGNORE_ENTRIES` of `crates/biome_configuration/src/lib.rs`): Bazel's default Linux output root is `~/.cache/bazel`, and below it Biome loads no nested `biome.json`, so `packages/claude-envoy` and `packages/test-fixtures` would be checked with the root configuration alone.
-Gofmt uses `//bazel/tools:gofmt` over `packages/daemon`, `tools`, the two skill-scenario Go files and `.github/scripts/ci_citations_code.go`.
-Actionlint receives every committed workflow, `.github/actionlint.yaml`, an explicit ShellCheck executable and `SHELLCHECK_OPTS=--severity=warning`; pyflakes is disabled because no workflow uses a Python run shell.
-The guide action runs the existing Bun test with its full recursive committed guide, E2E document, testing-rule, rollback and anchor inputs, and keeps its JUnit report.
-No action installs a tool, downloads a module, uses Docker or inherits a secret.
+The tools module's unit-test targets belong to the `arm64-timeout-900` configuration's `text-checks/text-checks` pattern set and block like any test.
 
 ## Dispatch reaches Envoy through public packages
 
@@ -1065,20 +1009,7 @@ While `run.tests` is false, the `path` scope rule matches no finding (and `path-
 It is a target of the existing lint job, not a job of its own, so it adds no checkout or runner.
 The plan requests it on pull requests and merge groups, and Bazel's cache decides whether it runs.
 An audit-mode run runs it again, as it does the other lint targets.
-Its comparison mode is a declared `boundary.json` input from committed preparation, not an inherited event or base variable.
-Preparation runs `dispatch-modules-mode.sh` with the explicit event and required comparison objects.
-The action accepts only `check` or `check_exact`.
 
-The target executes the compiled `//packages/envoy/cmd/dispatch-modules` binary and the release golangci-lint resolved from `.github/ci-tools.yaml`.
-The same configured files and commands supply `QualityCheckInfo` for `//:check_tool_pins`.
-The action extracts the frozen `@go_modules` preparation into private scratch and sets read-only Go module mode, `GOPROXY=off`, `GOSUMDB=off` and `GOTOOLCHAIN=local`.
-It never builds the checker from source or downloads at action time.
-
-From `packages/envoy`, it runs `dispatch-modules check` or `check --exact`, then `prove --golangci-lint <resolved executable> --expected-version <resolved version>`.
-It obtains nonempty package patterns from `dispatch-modules patterns` and runs the release linter with `.golangci-boundaries.yml`.
-It records every part's status and continues after a failed check or proof, then fails the aggregate.
-A failed or empty patterns result never becomes a lint pass.
-Missing mode, version or prepared inputs fail before the corresponding command can pass.
 `prove` runs golangci-lint over two scratch trees before the lint itself, so the target takes Bazel's long timeout.
 
 Each Dispatch Go package belongs to one module note, `.dispatch/architecture/dispatch-<module>.md`: the most specific claim of the note's `paths`, or of a note under it, holds the package, and the note's `depends_on` names the modules that its packages may import, directly or through their own `depends_on`.
@@ -1088,10 +1019,9 @@ It fails on the notes' order problems, on a Go file that does not parse, on a Go
 It warns, and its status stays, on what a move leaves and the next `write` drops: a pattern of the list that covers no package that the lint must load, and a line of the baseline that no import needs.
 `check --exact` also fails where a byte of a generated section, of the list or of the sorted baseline differs from `write`'s.
 `prove` plants the proof's rows, each a fixture package of one import (an import for each ordered pair of modules, each nest of claims and each fixed rule among them), in two scratch trees copied from the notes and the tracked files of `packages/envoy`, makes each tree's rules with `write`'s code, checks with `go list` that each planted file loads, runs the given `golangci-lint` over the fixture packages, and fails where a reported refusal differs from the one its row expects.
-It requires an explicit expected version when executing a linter and accepts stock and custom builds of that release; `prove --rows` still executes no linter.
 The lint runs over the patterns of the list that cover a package: for a pattern whose directory a move left absent, `go list` gives an error package, which golangci-lint would report as a load error.
 
-The mode script chooses the check by the event and by the diff from the first parent P of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base it merges onto (#the-commit-a-change-is-measured-against):
+The mode script chooses the check by the event and by the diff from the first parent of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base, the commit CI_BASE_SHA names (#the-commit-a-change-is-measured-against):
 
 | Event | The change | The check |
 | --- | --- | --- |
@@ -1102,9 +1032,6 @@ The mode script chooses the check by the event and by the diff from the first pa
 
 A move's map renames the generated entries and runs no `write`, so a move's head is held to the decisions, and a head that changes an output is held to the bytes.
 A manifest's name alone makes no move: `tools/moves/registry/registry_test.go#TestRegistryMoves`, run by `//tools/moves/registry:registry_test` in the `arm64-registry` configuration, holds each registry directory that a head adds to its map applied to the merge base, and without that test an ordinary pull request could add a manifest to skip `check --exact`.
-`lint-inputs collect` runs the script before Bazel runs any check, in its private repository of H with lazy fetch off, and sets `GITHUB_EVENT_NAME` from its own `--event`: the script refuses to run without one.
-On a pull request the preparation step fetches P first (#what-the-lint-job-runs), and a P the clone still lacks fails the collection rather than fall back to `check`.
-The target reads the chosen mode from `boundary.json` and inherits no event, so a run outside CI takes the mode of its own `collect --event local`, which is `check` (`README.md`, "Development").
 `.github/scripts/dispatch-modules-mode.test.sh`, the target `//.github/scripts:dispatch_modules_mode_test` that the arm64 configuration's `test/test` set holds (`//.github/scripts:all`), holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
 
 To change a module note or the baseline, edit it, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed, rather than edit the generated sections of `.golangci-boundaries.yml` or the list by hand.
@@ -1120,10 +1047,7 @@ A move puts each package under a path that its own module claims, or that no mod
 The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
-The target reads H's whole committed tree from the collector's `tree.tar`, the mode facts from `boundary.json` and the frozen Go modules, and nothing of the checkout.
-`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, and the test-support rule denies each package of test support there, so a package added anywhere in the module changes what `check` decides.
-`boundary.json` holds the event, the generated outputs that the diff from P changes, the move manifests that it adds and whether H holds `tools/moves/registry/registry_test.go`: the facts the mode script chooses by, so a cached result's check is the one its head chooses.
-A change to any committed file gives the target a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
+A change to any file the target holds gives it a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
 
 ## Why every Biome step prints every warning and error
 
@@ -1652,14 +1576,13 @@ The job runs every scenario of the script: reread, interrupt (stop and restart),
 
 ## The checks the ci-filters job runs
 
-Runs two workflow and repository checks as Bazel targets of the `arm64` configuration, whose pattern set comes from `ci-filters/ci-filters`:
+- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
+  holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
+  `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it
+  a second time in a file small enough to start when `ci.yaml` is too large to.
 
-- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`), holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group, `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to.
-
-- `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries of the daemon and envoy modules so none links `testcontainers-go`.
-
-Actionlint is no check of this pattern set: `//.github/scripts:actionlint` runs once, in the lint configuration (#what-the-lint-job-runs).
-The workflow-files workflow runs the size and structure check alone.
+- `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries
+  of the daemon and envoy modules so none links `testcontainers-go`.
 
 ## What the proof editor's offline proof shows
 
@@ -2036,30 +1959,11 @@ The commit, the job and the check of each result are read from GitHub's record o
 
 ## Where a job's tools come from, and the steps that became targets
 
-A job that builds, tests or lints prepares its runner with the checkout, `.github/actions/setup-bazel` and the service containers its tests reach, and no other step installs a tool (R8 of dispatch://INFRA-7803/spec).
-The lint job's `--runner-worker` case of `.github/scripts/gh-read.test.sh` stays a step because it reads the real Runner.Worker process; it installs nothing.
 Each tool a test runs that the runner image does not carry is in the data of the target that runs it:
 a `ci_tool` repository of a `.github/ci-tools.yaml` row (`bazel/tools/repositories.bzl`), a Debian package that `bazel/deb/packages.lock.json` pins, the Chromium that `bazel/playwright/browsers.lock.json` pins, or the Go SDK Bazel fetched for go.work.
 A target names them in `tools` (`bazel/tools/defs.bzl`), and `.bazelrc`'s run-under command, `//bazel/tools:with_tools`, puts each one's directory first on PATH, makes its variables absolute (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_UV, PGBIN, PLAYWRIGHT_BROWSERS_PATH and the rest), and places `@bun_deps`' install in the checkout for a target that runs there and holds `bun_checkout`.
 A configuration whose tests run under a command of their own (its `run_under`) names that command after `//bazel/tools:with_tools`, since a second `--run_under` replaces the first.
-`setup-bazel` puts the Go SDK on PATH for the host go of the steps and targets that run one, and writes LEGION_RUNNER_TOOLS, the SHA-256 of the execution platform line and the runner image's version lines together, which `.bazelrc`'s ci configuration passes to every test beside LEGION_SERVICE_IMAGES, the workflows' service images, and LEGION_SERVICE_SETTINGS, the settings the jobs start those services and ci.yaml's port-5433 Postgres with (`.github/scripts/check-ci-images.sh`'s rule 11 holds each string to the workflows).
-`//.github/scripts:setup_bazel_runner_tools_test` runs that first step whole and holds the key to 64 hexadecimal characters that a changed probe or another platform changes and an unchanged runner keeps.
 `setup-bazel` also turns Ubuntu's AppArmor restriction on unprivileged user namespaces off before Bazel runs a test, since the machine watch's test and the daemon launcher's role-namespace tests fail under GITHUB_ACTIONS where the kernel refuses one.
-
-The Mac quality proof lanes instead run `.github/scripts/bootstrap-bazel-macos.sh` from the source checkout.
-They use neither `setup-bazel` nor `ci-tools.sh`, because the runner's Bash is 3.2 and its Python lacks PyYAML.
-
-The script reads `.github/ci-tools.yaml` with the runner's `yq`.
-If the host has a Bazelisk row, the script downloads its declared release and checks it with `shasum -a 256`.
-Otherwise it uses the runner's Bazelisk.
-In both cases, `bazel version` records the Bazelisk version.
-
-The script requires the host's Bazel row to match `.bazelversion`.
-It sets `USE_BAZEL_VERSION` to that version and `BAZELISK_VERIFY_SHA256` to the row's digest.
-Bazelisk checks the Bazel download itself, with no manually seeded cache layout.
-The script exports the launcher directory through `GITHUB_PATH` and the Bazelisk and Bun cache settings through `GITHUB_ENV`.
-
-Linux platform and isolation proof jobs keep `setup-bazel` with `restore-cache: "false"`.
 
 The steps that ran a tool a job installed became targets, and stay targets:
 `//.github/actions/architecture-check:action_run` and `//.github/actions/spec-check:action_run` (the composite-action runs and their count checks), `//packages/envoy/internal/dispatch/pmdoc/gen:differential` (the pmdoc differential, which reads CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (the local acceptance run), `//packages/envoy/infra:provider_schema_test` (the provider schema check), `//tests/models:airlock_ci_test` and `:fixture_ci_test` (each model's leg at the depth ci, with Lean, or Quint, Java and Apalache, from ci_tool repositories), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check` and `:image_build_inputs_check`.
