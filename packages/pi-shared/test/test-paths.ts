@@ -12,7 +12,8 @@
 //     `moduleScratch`, `moduleBase`, `moduleDirectory`);
 //   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
 //     command line whose form a parser under test reads (AskGate's grammar, score.ts's skill
-//     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`);
+//     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`), which refuses a `\` as
+//     well: in an unquoted word the shell reads a `\` as an escape;
 //   - a path a script takes only when it is plain: rig.sh and the model route installers it runs
 //     write a path into a `!command` or a mount, or split a list of them on blanks. Those hold none
 //     of PLAIN_WORD_REFUSES; the rig tests put theirs under @legion/test-fixtures' memoryRoot, or
@@ -32,9 +33,9 @@ export function shellQuote(value: string): string {
 export const MODULE_PATH_REFUSES = /[?\\]/g;
 
 /** What a path kept as one unquoted word must not hold: a blank, which splits it, a `'`, which
- * opens a quote, and a `?`, which globs. Module paths also refuse a `\` (MODULE_PATH_REFUSES),
- * because Bun reads it as a separator. */
-export const UNQUOTED_WORD_REFUSES = /[ '?]/g;
+ * opens a quote, a `?`, which globs, and a `\`, which the shell reads as an escape. The `?` and the
+ * `\` are MODULE_PATH_REFUSES too, so Bun loads a module from such a path as well. */
+export const UNQUOTED_WORD_REFUSES = /[ '?\\]/g;
 
 /** What rig.sh and scripts/e2e/lib's model route installers refuse in a path they are given:
  * anything but `[A-Za-z0-9/._-]` (rig.sh's judge_keys, install-key-file-model-route.sh,
@@ -216,7 +217,9 @@ export function outsideModuleDirectory(prefix: string): string {
   return directoryWithout(MODULE_PATH_REFUSES, [outsideModuleBase()], prefix);
 }
 
-/** `directoryWithout` for a directory whose paths a test keeps as unquoted words. */
+/** `directoryWithout` for a directory whose paths a test keeps as unquoted words: its path holds
+ * no character of UNQUOTED_WORD_REFUSES, a `\` among them, which the shell reads as an escape in an
+ * unquoted word. */
 export function wordDirectory(from: string, prefix: string): string {
   return directoryWithout(UNQUOTED_WORD_REFUSES, packageBases(from, UNQUOTED_WORD_REFUSES), prefix);
 }

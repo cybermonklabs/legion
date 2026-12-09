@@ -2113,7 +2113,7 @@ describe("dispatch CLI calls", () => {
   // would post under ASKGATE_POSTED, so the gate tests compare reviewed content with sent content.
   // The stand-in's shebang is bun, and the rows below write this directory's paths as unquoted
   // words of commands whose form the grammar reads (an absolute program word, a leading `cd`, an
-  // absolute `--path`), so its path holds no blank, `'` or `?` (test-paths.ts).
+  // absolute `--path`), so its path holds no blank, `'`, `?` or `\` (test-paths.ts).
   const work = wordDirectory(import.meta.dir, "askgate-cli-");
   const bin = path.join(work, "bin");
   beforeAll(() => {
@@ -3193,8 +3193,8 @@ console.log(JSON.stringify(args, null, 2));
     // The stand-in's shebang is bun, so its directory's path holds no '?' (test-paths.ts).
     const argvBin = moduleDirectory(import.meta.dir, "argv-dispatch-");
     /** Where a rebuttal that ran would leave its mark; no row may create one. Each rebuttal shape
-     * writes the path as an unquoted word inside its own quotes, so it holds no blank, `'` or `?`
-     * (test-paths.ts): quoting it would turn a rebuttal into another of the shapes below. */
+     * writes the path as an unquoted word inside its own quotes, so it holds no blank, `'`, `?`
+     * or `\` (test-paths.ts): quoting it would turn a rebuttal into another of the shapes below. */
     const sentinels = wordDirectory(import.meta.dir, "sentinel-");
     beforeAll(() => {
       fs.writeFileSync(
