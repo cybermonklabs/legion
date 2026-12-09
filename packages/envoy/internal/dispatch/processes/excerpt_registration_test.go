@@ -537,6 +537,27 @@ func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) 
 	}
 }
 
+func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
+		t.Fatalf("make the registration count fail: %v", err)
+	}
+	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
+	if code != 1 {
+		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
+	}
+	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
+		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
+	}
+	for _, claim := range []string{"registration check passed", "registration check skipped"} {
+		if strings.Contains(out, claim) {
+			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
+		}
+	}
+}
+
 // processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
 // refuses its import of auth, and registers MainProcessID with it. The value must be auth's
 // fingerprint of that key, or a head process registered with the key is refused beside the main
