@@ -256,6 +256,51 @@ func TestFamilyReportsTakeTheNewestCompleteSourceAndKeepOlderFailures(t *testing
 	}
 }
 
+func TestFamilyReportsKeepEachOlderSourceFailure(t *testing.T) {
+	f := setup(t)
+	// Each source runs the same marker spec for the same target.
+	pass := f.blob(t, "first", true, 0)
+	failure := f.blob(t, "first", false, 0)
+	failed, intermediate, own := t.TempDir(), t.TempDir(), t.TempDir()
+	f.packAs(t, failed, 7, "browser-first", "first-0000", "//browser:first", 1, failure)
+	f.packAs(t, intermediate, 9, "browser-first", "first-0000", "//browser:first", 1, pass)
+	f.packAs(t, own, 12, "browser-first", "first-0000", "//browser:first", 1, pass)
+
+	for _, tc := range []struct {
+		name    string
+		sources []string
+	}{
+		{"failure then pass", []string{"7=" + failed, "9=" + intermediate}},
+		{"pass then failure", []string{"9=" + intermediate, "7=" + failed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, text, code := f.mergeWith(t, tc.sources, own)
+			if s := statsOf(t, out); s != (stats{Expected: 1}) {
+				t.Fatalf("the selected newest source's passing row: exit %d, %+v:\n%s", code, s, text)
+			}
+			if !strings.Contains(text, "//browser:first: attempt 1 of run 12") {
+				t.Fatalf("the selected target must come from run 12:\n%s", text)
+			}
+			if code != 1 || !strings.Contains(text, "a later run clears no test failure") {
+				t.Fatalf("run 7's failure must survive run 9's pass beside run 12's selected pass: exit %d:\n%s", code, text)
+			}
+		})
+	}
+
+	t.Run("newest attempt within an older source", func(t *testing.T) {
+		rerun := t.TempDir()
+		f.packAs(t, rerun, 7, "browser-first", "first-0000", "//browser:first", 1, failure)
+		f.packAs(t, rerun, 7, "browser-first", "first-0000", "//browser:first", 2, pass)
+		out, text, code := f.mergeWith(t, []string{"7=" + rerun}, own)
+		if s := statsOf(t, out); code != 0 || s != (stats{Expected: 1}) {
+			t.Fatalf("run 7's passing attempt 2 supersedes its failed attempt 1: exit %d, %+v:\n%s", code, s, text)
+		}
+		if !strings.Contains(text, "//browser:first: attempt 1 of run 12") || strings.Contains(text, "a later run clears no test failure") {
+			t.Fatalf("run 12 stays selected without retaining run 7's superseded failure:\n%s", text)
+		}
+	})
+}
+
 func TestPackedReportsKeepDistinctRowsAndNewestAttempts(t *testing.T) {
 	f := setup(t)
 	downloads := t.TempDir()
