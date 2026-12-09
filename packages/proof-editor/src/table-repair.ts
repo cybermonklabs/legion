@@ -63,11 +63,7 @@ export const tableRepairPlugin = $prose(() => {
   let view: EditorView | undefined;
   let queued = false;
   let historyRepair:
-    | {
-        manager: Y.UndoManager;
-        stack: Y.UndoManager["undoStack"];
-        item: Y.UndoManager["undoStack"][number];
-      }
+    | { manager: Y.UndoManager; item: Y.UndoManager["undoStack"][number] }
     | undefined;
   let recordingHistory = false;
   const flush = () => {
@@ -81,7 +77,13 @@ export const tableRepairPlugin = $prose(() => {
       const tr = view.state.tr.setMeta(repairKey, false).setMeta("addToHistory", false);
       const history = historyRepair;
       historyRepair = undefined;
-      if (!history?.stack.includes(history.item)) {
+      // The item is gone where a Redo or Undo before this microtask popped it, or a clear
+      // replaced the stacks.
+      const stacks = history?.manager;
+      if (
+        !history ||
+        !(stacks?.undoStack.includes(history.item) || stacks?.redoStack.includes(history.item))
+      ) {
         view.dispatch(tr);
         return;
       }
@@ -191,12 +193,11 @@ export const tableRepairPlugin = $prose(() => {
         const manager: Y.UndoManager | undefined = yUndoPluginKey.getState(state)?.undoManager;
         if (manager && (manager.undoing || manager.redoing)) {
           recordingHistory = true;
-          const stack = manager.undoing ? manager.redoStack : manager.undoStack;
           // Observers repair the view before UndoManager records the Undo or Redo transaction.
           // Its event identifies the item this repair belongs to, even if another key follows
           // before the microtask runs.
           manager.once("stack-item-added", ({ stackItem, origin }) => {
-            if (origin === manager) historyRepair = { manager, stack, item: stackItem };
+            if (origin === manager) historyRepair = { manager, item: stackItem };
           });
         }
       }
