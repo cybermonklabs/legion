@@ -78,11 +78,13 @@ export const JUDGE_DOCKER_CALL: Wait = {
 export const JUDGE_STANDIN_OMP: Wait = { part: "the judge's stand-in omp", boundMs: 120_000 };
 
 /**
- * The process wait for rig.test.ts's judge-omp row: normal work (JUDGE_ROW_WORK) and one Docker
- * call's bound, the largest of them, the run's, which is the daemon's part (JUDGE_DOCKER_CALL)
- * and omp's own (JUDGE_STANDIN_OMP). A call that exceeds its bound ends the judge at once with
- * rig.sh's refusal, with no further call or pull. The row's Docker stand-in stalls run to
- * exercise the combined bound.
+ * The wait of one row of judge-omp's describe in rig.test.ts, and of each judge it starts: the
+ * row's normal work (JUDGE_ROW_WORK) and one Docker call's bound, the largest of them, the run's,
+ * which is the daemon's part (JUDGE_DOCKER_CALL) and omp's own (JUDGE_STANDIN_OMP). A call its
+ * bound ends ends the judge at once with rig.sh's refusal, with no further call and no further
+ * pull, and the row at once with that refusal, starting no judge after it; each later row of the
+ * describe that needs Docker fails at once with the same refusal. So a stalled daemon costs the
+ * describe one call's bound, not the sum of every call's.
  */
 export const JUDGE_OMP: Wait = {
   part: "rig.sh judge-omp",
@@ -93,6 +95,33 @@ export const JUDGE_OMP: Wait = {
 export const JUDGE_OMP_ENVIRONMENT: Readonly<Record<string, string>> = {
   SKILL_SCENARIOS_DOCKER_TIMEOUT: String(JUDGE_DOCKER_CALL.boundMs / 1000),
   SKILL_SCENARIOS_TIMEOUT: String(JUDGE_STANDIN_OMP.boundMs / 1000),
+};
+
+/**
+ * One Docker call of `rig.sh judge-image`, the pull judge-omp's describe in rig.test.ts makes once,
+ * in a hook, so that no row waits for it: the image's inspect, or one pull of it. Its bound is at
+ * least twice the slowest pull CI read, 119,329.07 ms, so a pull a row's JUDGE_DOCKER_CALL would
+ * refuse is made here. JUDGE_IMAGE_ENVIRONMENT gives it to rig.sh as SKILL_SCENARIOS_DOCKER_TIMEOUT.
+ */
+export const JUDGE_IMAGE_CALL: Wait = {
+  part: "a Docker call of rig.sh judge-image",
+  boundMs: 240_000,
+};
+
+/**
+ * The wait of `rig.sh judge-image`: the image's inspect and up to three pulls, each at
+ * JUDGE_IMAGE_CALL's bound, and the two 2-second pauses between the pulls. A call its bound ends
+ * ends the pull at once with rig.sh's refusal, so a stalled daemon costs the hook one call's bound;
+ * the sum is what calls that each end just inside their bound can take.
+ */
+export const JUDGE_IMAGE: Wait = {
+  part: "rig.sh judge-image",
+  boundMs: 4 * JUDGE_IMAGE_CALL.boundMs + 2 * 2_000,
+};
+
+/** The environment that gives `rig.sh judge-image` the bound JUDGE_IMAGE counts, in seconds. */
+export const JUDGE_IMAGE_ENVIRONMENT: Readonly<Record<string, string>> = {
+  SKILL_SCENARIOS_DOCKER_TIMEOUT: String(JUDGE_IMAGE_CALL.boundMs / 1000),
 };
 
 /**
