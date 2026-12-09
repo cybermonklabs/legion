@@ -306,12 +306,16 @@ every host package they need under /ms-playwright - where its PLAYWRIGHT_BROWSER
 points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.5.1, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
-runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
-install falls back to a source build, and a DejaVu core font added. So this job downloads
-no browser and installs no browser host package from Ubuntu's mirror pool at run time
-(dispatch://INFRA-1443). The digest is written out as a literal rather than through an
+runs before any browser step here - flock and a DejaVu core font.
+The `textsearch-build` stage keeps `build-essential` at build time; the runtime stage omits it.
+This job downloads no browser and installs no browser host package from Ubuntu's mirror pool at run time.
+The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
 the parsed YAML and refuses one holding a `${{ }}`, which it cannot resolve to a row.
+
+Run 48190749295 published the compiler-less image `browser-ae226ef8` with digest
+`sha256:ae226ef83d263d0ce1ecded6a62d8a2faf609bfacd28f54ad91a478c7a3c288e`.
+Its 15 layers total 1,080,996,530 bytes (1,030.92 MiB) compressed.
 
 --user 1001 is the image's own pwuser, and the uid the runner owns $GITHUB_WORKSPACE and
 every bind mount with: initdb refuses to run as root and refuses a uid with no passwd
@@ -1020,16 +1024,28 @@ projects whose rows are read from the wall clock, so a slower machine moves them
 than it moves a parallel row. The 15 per cent the rule adds is what carries that, and a
 leg that outran it fails the browser step by name, which is a reading of its own.
 
-The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, read on sha256:ba003193 and not on the
-digest this file pins, for the reason the shard job's head gives, which also says why a
-reading taken on that build carries across the rebuilds after it: the figures it replaces
-were read at 99bdf09cf435, which pinned the image from before build-essential was added to it
-(dispatch://INFRA-1443), over three legs of one run. The two steps that moved most are
-`./.github/actions/setup-bun`, 2 -> 20 s, and `Initialize containers`, 38 -> 45 s, the
-larger image to pull; neither carries a budget of its own, so both land in the sum that
-is this job's whole margin, and the old one left it below what the rule gives.
+The alone job's `timeout-minutes` was derived from the historical sha256:ba003193 sample below,
+not the current image.
+In that sample, `./.github/actions/setup-bun` rose from 2 s at 99bdf09cf435 to a maximum of 20 s.
+Neither that step nor `Initialize containers` carries a budget of its own, so both count toward
+the job's whole margin.
 
-This reading is the jobs API over every leg of this job at the two heads that pin
+At `ed40899070bd553462cef7206c0751b7b9c92e14`, `Initialize containers` took 30–45 s across the six
+shard jobs and 29–46 s across the four alone jobs using `browser-ae226ef8`:
+
+  job                           Initialize containers (s)
+  shard (1)                                            38
+  shard (2)                                            30
+  shard (3)                                            36
+  shard (4)                                            40
+  shard (5)                                            39
+  shard (6)                                            45
+  alone (chromium-alone)                               30
+  alone (firefox-alone)                                29
+  alone (webkit-alone)                                 38
+  alone (chromium-bus)                                  46
+
+The historical budget sample uses the jobs API over every leg of this job at the two heads that pin
 sha256:ba003193, every attempt: nine legs, the three legs of the full lane in each of
 workflow_dispatch runs 42481269619, 42483357068 and 42487610878 of
 dispatch-browser-nightly.yaml. The pull-request lane runs no leg of this job, so CI runs

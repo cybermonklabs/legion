@@ -446,7 +446,7 @@ The lint job's quality report runs it in each tree it prepares
 commits the module instead.
 The producer is `packages/contracts/scripts/gen-api.ts`, which reads both
 schemas/dispatch-openapi.json and schemas/dispatch-openapi-v2.json.
-For local refreshes and direct compiler or editor use, see `packages/contracts/README.md#generated-files`.
+For local refreshes and direct compiler or editor use, see `packages/contracts/README.md` ("Generated files").
 dispatch-api.ts and dispatch-api-v2.ts re-export the modules with `export type *`, and every
 production import is type-only, so Bun execution, `bun build`, Vite and Astro erase those imports.
 A change to an input changes what a typecheck compiles, so the gate of every such job declares
