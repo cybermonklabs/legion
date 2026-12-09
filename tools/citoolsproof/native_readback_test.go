@@ -3,9 +3,7 @@
 package citoolsproof
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -85,32 +83,6 @@ func spField(t *testing.T, row map[string]any, field string) string {
 	return value
 }
 
-// spPack writes one executable member into a gzip-compressed tar archive, the layout of the
-// Conftest release tarball.
-func spPack(t *testing.T, member string, body []byte) []byte {
-	t.Helper()
-	var raw bytes.Buffer
-	archive := tar.NewWriter(&raw)
-	if err := archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: member, Mode: 0o755, Size: int64(len(body)), ModTime: time.Unix(0, 0)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := archive.Write(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := archive.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var packed bytes.Buffer
-	compressed := gzip.NewWriter(&packed)
-	if _, err := compressed.Write(raw.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-	if err := compressed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return packed.Bytes()
-}
-
 // spLines splits captured text into newline-delimited lines, dropping the final newline.
 func spLines(data []byte) []string {
 	text := strings.TrimSuffix(string(data), "\n")
@@ -118,13 +90,6 @@ func spLines(data []byte) []string {
 		return []string{}
 	}
 	return strings.Split(text, "\n")
-}
-
-func spWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func spMkdir(t *testing.T, path string) {
@@ -189,7 +154,10 @@ func (origin *mprOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestModelPrerequisiteReadback(t *testing.T) {
 	host := spNewHost(t)
 	row := host.row(t, "conftest"+host.Suffix)
-	payload := spPack(t, "conftest", mprConftest)
+	release := t.TempDir()
+	procWrite(t, filepath.Join(release, "conftest"), mprConftest, 0o755)
+	ppArchive(t, filepath.Join(release, "conftest.tar.gz"), filepath.Join(release, "conftest"))
+	payload := regRead(t, filepath.Join(release, "conftest.tar.gz"))
 	dir := t.TempDir()
 	tree := filepath.Join(dir, "tree")
 	// prepare-conftest.sh reads the manifest beside its own directory, so the fixture tree holds
@@ -198,8 +166,8 @@ func TestModelPrerequisiteReadback(t *testing.T) {
 		spMkdir(t, filepath.Join(dir, sub))
 	}
 	script := filepath.Join(tree, ".github/actions/install-model-tools/prepare-conftest.sh")
-	spWrite(t, script, regRead(t, filepath.Join(host.Root, ".github/actions/install-model-tools/prepare-conftest.sh")), 0o755)
-	spWrite(t, filepath.Join(tree, ".github/scripts/ci-tools.sh"), regRead(t, filepath.Join(host.Root, ".github/scripts/ci-tools.sh")), 0o644)
+	procWrite(t, script, regRead(t, filepath.Join(host.Root, ".github/actions/install-model-tools/prepare-conftest.sh")), 0o755)
+	procWrite(t, filepath.Join(tree, ".github/scripts/ci-tools.sh"), regRead(t, filepath.Join(host.Root, ".github/scripts/ci-tools.sh")), 0o644)
 	name, primary := spField(t, row, "name"), spField(t, row, "primary")
 	digest := regSHA(payload)
 	fixed := maps.Clone(row)
@@ -208,7 +176,7 @@ func TestModelPrerequisiteReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spWrite(t, filepath.Join(tree, ".github/ci-tools.yaml"), manifest, 0o600) // JSON is a YAML document.
+	procWrite(t, filepath.Join(tree, ".github/ci-tools.yaml"), manifest, 0o600) // JSON is a YAML document.
 	address, ok := strings.CutPrefix(primary, "https://github.com/")
 	if !ok {
 		t.Fatalf("%s's primary is no GitHub release asset: %s", name, primary)

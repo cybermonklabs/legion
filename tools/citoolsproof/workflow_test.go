@@ -194,6 +194,21 @@ func wfExec(t testing.TB, bound time.Duration, dir string, extra []string, args 
 	return procRun(t, procSpec{Args: args, Dir: dir, Env: append(os.Environ(), extra...), Timeout: bound})
 }
 
+// wfCopyCheckout copies each listed path of the checkout at root to the same path under
+// fixture with cp -R, each copy inside bound.
+func wfCopyCheckout(t testing.TB, root, fixture string, bound time.Duration, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		target := filepath.Join(fixture, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if result := wfExec(t, bound, root, nil, "cp", "-R", filepath.Join(root, path), target); result.Status != 0 {
+			t.Fatalf("cp -R %s: %s", path, result.Stderr)
+		}
+	}
+}
+
 // wfOutcomeExit reads the actual step status when the carrier supplies it, and keeps
 // the independent Actions outcome consistent. Direct fixtures can supply the outcome alone.
 func wfOutcomeExit(t testing.TB) int {
@@ -225,11 +240,8 @@ func wfSHA256(path string) (string, error) {
 		return "", err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	digest, _, err := regSHAReader(file)
+	return digest, err
 }
 
 func wfAppendJSON(path string, value any) error {
@@ -1448,17 +1460,8 @@ func TestModelConsumers(t *testing.T) {
 func wfConsumerControl(t *testing.T, r *wfReading, tree *PayloadTree, models, warm string) {
 	_, _, crow, _ := wfModelRows(r.machine)
 	fixture := t.TempDir()
-	// The disposable checkout holds what the models consumer and its installer read, each copied
-	// with cp -R to the same path under the fixture.
-	for _, path := range []string{"tools/go.mod", ".github/ci-tools.yaml", ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools", "rules/conftest/quint-pairing"} {
-		target := filepath.Join(fixture, path)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if result := wfExec(t, time.Minute, r.root, nil, "cp", "-R", filepath.Join(r.root, path), target); result.Status != 0 {
-			t.Fatalf("cp -R %s: %s", path, result.Stderr)
-		}
-	}
+	// The disposable checkout holds what the models consumer and its installer read.
+	wfCopyCheckout(t, r.root, fixture, time.Minute, "tools/go.mod", ".github/ci-tools.yaml", ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools", "rules/conftest/quint-pairing")
 	actions := filepath.Join(fixture, ".github/actions/install-model-tools")
 	prerequisites := filepath.Join(fixture, "model-tools/.prerequisites")
 	prepare := func() string {

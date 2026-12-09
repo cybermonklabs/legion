@@ -34,7 +34,9 @@ type PayloadRow struct {
 // VerifiedPayloadProvider returns a regular file containing verified source bytes.
 // For PrimaryMember rows it returns the primary archive, not a separately fetched
 // member. For every other row it returns the bytes pinned by Digest. The provider
-// retains ownership of its file; staging copies it once and rechecks the digest.
+// retains ownership of its file and leaves it unchanged once staged: staging hard-links
+// it where it can, so the staged file may share the fetched file's inode, copies it
+// where it cannot, and rechecks the digest.
 type VerifiedPayloadProvider func(context.Context, PayloadRow) (string, error)
 
 // PayloadTree holds immutable payload files and their routing contracts. Build
@@ -143,7 +145,7 @@ func BuildPayloadTree(ctx context.Context, dir string, rows []PayloadRow, provid
 			return nil, err
 		}
 		stagedPath := staged.Name()
-		err = payloadCopySource(source, staged)
+		err = payloadStageSource(source, staged)
 		closeErr := staged.Close()
 		if err == nil {
 			err = closeErr
@@ -231,7 +233,10 @@ func BuildPayloadTree(ctx context.Context, dir string, rows []PayloadRow, provid
 	return tree, nil
 }
 
-func payloadCopySource(source string, dest *os.File) error {
+// payloadStageSource puts the bytes of the regular file at source in dest, with source's
+// permission bits. Where it can, it replaces dest's name with a hard link to source, so
+// staging writes no byte a second time; elsewhere it copies the bytes into dest.
+func payloadStageSource(source string, dest *os.File) error {
 	file, err := os.Open(source)
 	if err != nil {
 		return err
@@ -244,10 +249,32 @@ func payloadCopySource(source string, dest *os.File) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("source %s is not a regular file", source)
 	}
+	if linked, err := payloadLinkSource(source, info, dest.Name()); linked || err != nil {
+		return err
+	}
 	if _, err := io.Copy(dest, file); err != nil {
 		return err
 	}
 	return dest.Chmod(info.Mode().Perm())
+}
+
+// payloadLinkSource replaces staged with a hard link to source and reports whether it did.
+// It links only the regular file info describes, never a symlink to it, and never a file
+// with a setuid, setgid or sticky bit: a copy drops those bits, and clearing them on the
+// shared inode would change the provider's file. Its error is a link it made and could not
+// remove.
+func payloadLinkSource(source string, info os.FileInfo, staged string) (bool, error) {
+	if info.Mode() != info.Mode().Perm() {
+		return false, nil
+	}
+	link := staged + ".link"
+	if err := os.Link(source, link); err != nil {
+		return false, nil
+	}
+	if linked, err := os.Lstat(link); err == nil && os.SameFile(info, linked) && os.Rename(link, staged) == nil {
+		return true, nil
+	}
+	return false, os.Remove(link)
 }
 
 func payloadVerify(file, digest string) error {

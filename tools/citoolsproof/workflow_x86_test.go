@@ -77,11 +77,10 @@ func TestSingleSourceInstall(t *testing.T) {
 		if !ok || !row.Declined {
 			t.Fatalf("no declined inventory row %s", declined.row)
 		}
+		// The declined inventory row's primary URL is its manifest entry's url (inventory.jq).
 		digest := ""
 		for _, entry := range wfManifest(t, wfParse(t, wfConftest(t, r.root), r.root, "yaml", ".github/ci-tools.yaml")).Declined {
-			name, _, _ := strings.Cut(entry.URL[strings.LastIndexByte(entry.URL, '/')+1:], "_")
-			name, _, _ = strings.Cut(name, "-")
-			if "no_second_source:"+name == row.Row {
+			if entry.URL == row.PrimaryURL {
 				digest = entry.Digest
 			}
 		}

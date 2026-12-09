@@ -6,8 +6,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -266,6 +264,8 @@ func ppEnvironment(t *testing.T, root string) []string {
 	return []string{"PATH=" + filepath.Join(root, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + filepath.Join(root, "home"), "TMPDIR=" + filepath.Join(root, "tmp"), "RUNNER_TEMP=" + filepath.Join(root, "tmp"), "LC_ALL=C", "PYTHONDONTWRITEBYTECODE=1", "MISE_OFFLINE=1", "MISE_TASK_RUN_AUTO_INSTALL=false", "MISE_DATA_DIR=" + filepath.Join(root, "mise-data"), "MISE_CACHE_DIR=" + filepath.Join(root, "mise-cache"), "MISE_CONFIG_DIR=" + filepath.Join(root, "mise-config"), "MISE_STATE_DIR=" + filepath.Join(root, "mise-state")}
 }
 
+// ppArchive writes the file at executable as the one member, conftest at mode 0755, of a
+// gzip-compressed tar archive at path: the layout of the Conftest release tarball.
 func ppArchive(t *testing.T, path, executable string) {
 	t.Helper()
 	input, err := os.Open(executable)
@@ -305,11 +305,11 @@ func ppDigest(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	digest, _, err := regSHAReader(file)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return digest
 }
 
 func ppCopy(t *testing.T, source, destination string) {
