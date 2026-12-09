@@ -161,7 +161,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"worker", redact.URL(boot.MergeWindowWorkerURL))
-		go bot.Run(ctx)
+		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)

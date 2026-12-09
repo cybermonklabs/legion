@@ -55,3 +55,14 @@ func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Po
 		Log:        slog.Default(),
 	}
 }
+
+// startMergeBotLoop launches the existing loop only for a configured print-mode repository.
+// Construction and evaluator hooks remain installed even when every repository is off.
+func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+	for _, repo := range repos {
+		if bot.WantsJudgement(repo) {
+			start()
+			return
+		}
+	}
+}

@@ -61,3 +61,29 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 		t.Fatalf("the evaluator judges %v; want %v", evaluator.Repos, repos)
 	}
 }
+
+func TestMergeBotLoopStartsOnlyForConfiguredPrintRepos(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		repos  []string
+		modes  mergebot.Modes
+		starts int
+	}{
+		{"no configured repositories", nil, mergebot.Modes{"other/repo": mergebot.ModePrint}, 0},
+		{"omitted modes default off", []string{"owner/repo"}, nil, 0},
+		{"every mode is off", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModeOff, "owner/b": mergebot.ModeOff}, 0},
+		{"only an unconfigured repository is print", []string{"owner/repo"}, mergebot.Modes{"other/repo": mergebot.ModePrint}, 0},
+		{"configured print repository", []string{"owner/repo"}, mergebot.Modes{"owner/repo": mergebot.ModePrint}, 1},
+		{"print after an off repository", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModeOff, "owner/b": mergebot.ModePrint}, 1},
+		{"two print repositories share one loop", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModePrint, "owner/b": mergebot.ModePrint}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			starts := 0
+			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
+			if starts != row.starts {
+				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
+			}
+		})
+	}
+}
