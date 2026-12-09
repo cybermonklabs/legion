@@ -1175,13 +1175,12 @@ type ClaimView struct {
 	Stopping bool
 	// SendInFlight is whether a prompt of the claim's pending task is on its way to the agent:
 	// the send's own goroutine is running, between startSend and the outcome that ends it
-	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
-	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
-	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
-	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
-	// who may adopt that working copy counts a send in flight as a turn (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue that each read the other
-	// as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
+	// (fenceOutcome), so the prompt's adoption or its frame may be running right now.
+	// The claim still reads ready or idle because the requested turn has not started.
+	// A reader deciding who may adopt the shared working copy counts a send in flight
+	// when ClaimHoldsAdoption says it holds adoption (the daemon's claimInTurn,
+	// supervise's Deps.IssueInTurn). Two adopting roles that read each other as idle
+	// would otherwise adopt the working copy at the same moment.
 	SendInFlight bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
@@ -1409,15 +1408,12 @@ type Deps struct {
 	// Legacy processes without current launch evidence still protect the shared checkout
 	// (ClaimUsesSharedWorkspace). Nil uses the built-in deployment policy.
 	RoleCommits func(claim.Role) bool
-	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
-	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
-	// so the adoption a phase task makes of its working copy is not a private act: one run while
-	// another role is in a turn moves that role's worker onto a commit of this role's
-	// (dispatch://INFRA-714), and a task that would adopt waits instead (sendPending). The daemon
-	// answers it from the state its machines publish — a claim is StateWorking from its turn's
-	// start to its turn's end, and carries a send in flight from the moment its own prompt and
-	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
+	// IssueInTurn names a claim of issue other than except that holds adoption
+	// (ClaimHoldsAdoption), and reports whether there is one. The daemon answers it from the state
+	// its machines publish — a claim is StateWorking from its turn's start to its turn's end, and
+	// carries a send in flight from the moment its own prompt and that prompt's adoption go out
+	// (ClaimView.SendInFlight) — which is read without waiting on any decision in flight
+	// (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits holds a pending task for an external daemon reason not recorded on the claim.
 	// All isolated review roles need clone-capable pods. The built-in reviewer requires the
@@ -1611,10 +1607,9 @@ type Deps struct {
 	// BranchStarted reads whether the issue's mark that its start of the working copy at its branch
 	// ran stands at d's generation (Delivery.StartAt, the daemon's issues.branch_started_generation),
 	// and MarkBranchStarted raises that mark to d's generation, answering nil only once the mark is
-	// durable. Every phase worker's task of a next change written before the mark stands names the
-	// branch, so more than one task of a generation can carry a start, and every role of the issue
-	// works the one working copy: the send that runs the generation's start moves it, and the turn
-	// of that send's worker then works in it.
+	// durable. A phase task that adopts the shared working copy and was written before the mark
+	// stands names the branch, so more than one task of a generation can carry a start. The send
+	// that runs the generation's start moves that copy, and its worker then works in it.
 	//
 	// So a send that still owes its start reads the mark before the start, and starts nothing
 	// where the mark stands at its task's generation: another task of the generation started the

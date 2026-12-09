@@ -1,16 +1,21 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -280,6 +285,17 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	}
 }
 
+func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, project string, at time.Time) bool {
+	t.Helper()
+	due, err := store.ReadOnly(t.Context(), pool, "read whether a deferred review is due", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return HasDeferredReviewDue(ctx, tx, records, project, at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return due
+}
+
 // Stored review joins use the serial technical-review deadline, in either order. The tester's
 // report must never carry the reviewer's deferred decision, even at the same conflicting head.
 func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
@@ -311,19 +327,7 @@ func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 			if got := capNotices(t, pool, "review-stuck"); got != 0 {
 				t.Fatalf("joined review-stuck notices before the bound = %d, want none", got)
 			}
-			tx, err := pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			due, err := HasDeferredReviewDue(t.Context(), tx, engine.store, root.Project, firstConflictRead.Add(bound))
-			rollbackErr := tx.Rollback(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rollbackErr != nil {
-				t.Fatal(rollbackErr)
-			}
-			if !due {
+			if !deferredReviewDue(t, pool, engine.store, root.Project, firstConflictRead.Add(bound)) {
 				t.Fatal("the joined review's expired wait leaves the entry-sweep gate closed")
 			}
 			for _, elapsed := range []time.Duration{bound, bound + time.Minute} {
@@ -364,23 +368,7 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	issue.Phase = phase.Testing
 	seedIssue(t, pool, issue)
 	bound := time.Minute + classify.NullMergeableTellAfter
-	hasDue := func() bool {
-		t.Helper()
-		tx, err := pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		due, err := HasDeferredReviewDue(t.Context(), tx, engine.store, issue.Project, firstConflictRead.Add(bound))
-		rollbackErr := tx.Rollback(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rollbackErr != nil {
-			t.Fatal(rollbackErr)
-		}
-		return due
-	}
-	if hasDue() {
+	if deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
 		t.Fatal("unrelated serial testing opened the deferred-review sweep gate")
 	}
 	applyRefusingNothing(t, pool, readsAfter(bound), intake.EntrySweep{})
@@ -392,7 +380,7 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	}
 	issue.Phase = phase.Reviewing
 	seedIssue(t, pool, issue)
-	if !hasDue() {
+	if !deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
 		t.Fatal("the resumed serial review did not open its deferred-review sweep gate")
 	}
 	applyRefusingNothing(t, pool, readsAfter(bound+time.Minute), intake.EntrySweep{})

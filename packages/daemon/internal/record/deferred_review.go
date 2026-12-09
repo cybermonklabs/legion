@@ -10,18 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// dueReviewRows is the from and where of the read of due technical reviews, with the project as
-// $1, the reviewer's role as $2 and the latest completion as $3. Testing includes stored review
-// joins; workflow's deferredReviews leaves a wait in serial testing for its serial review.
-const dueReviewRows = ` from (select distinct on (issue) * from phases
+func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
+	rows, err := tx.Query(ctx, `select `+phaseColumns+` from (select distinct on (issue) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase in ('reviewing', 'testing')
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
-	and role = $2 order by issue, ` + phaseRowNowOrder + `) phases
-	where completed_at <= $3 and decision ? 'deferredStuck'`
-
-func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
-	rows, err := tx.Query(ctx, `select `+phaseColumns+dueReviewRows+` order by issue`, project, claim.RoleReviewer, completedBy)
+	and role = $2 order by issue, `+phaseRowNowOrder+`) phases
+	where completed_at <= $3 and decision ? 'deferredStuck' order by issue`, project, claim.RoleReviewer, completedBy)
 	if err != nil {
 		return nil, fmt.Errorf("list due technical reviews: %w", err)
 	}

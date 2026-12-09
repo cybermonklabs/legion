@@ -286,10 +286,6 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 	}
 }
 
-// Every role of an issue works one jj workspace, so the start of the working copy at the branch
-// waits while another claim of the issue is in a turn, as an adoption does: the architect's turn
-// holds the implementer's task of the next change, written before the generation's start at the
-// branch ran, and its end lets the start and the task go, once.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	architectInTurn := true
 	h := identityHarness(t, func(deps *Deps) {

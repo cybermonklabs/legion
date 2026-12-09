@@ -91,30 +91,20 @@ func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, 
 	if err != nil {
 		return false, err
 	}
-	for i := range reviews {
-		if !reviews[i].skip {
-			return true, nil
-		}
-	}
-	return false, nil
+	return len(reviews) > 0, nil
 }
 
-func deferredReviewCutoff(at time.Time) time.Time {
-	return at.Add(-classify.NullMergeableTellAfter)
-}
-
-// A nil issue means clear the wait; skip retains a matching wait for its serial review.
+// A nil issue means clear the wait; otherwise expire it.
 type deferredReview struct {
 	row   *record.PhaseRow
 	issue *record.Issue
 	pr    record.PullRequest
-	skip  bool
 }
 
 // The gate and sweep must share eligibility: a matching wait in serial testing belongs to the
 // serial review that follows, while a dead wait is cleared even there.
 func deferredReviews(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) ([]deferredReview, error) {
-	due, err := records.DeferredReviewRows(ctx, tx, project, deferredReviewCutoff(at))
+	due, err := records.DeferredReviewRows(ctx, tx, project, at.Add(-classify.NullMergeableTellAfter))
 	if err != nil || len(due) == 0 {
 		return nil, err
 	}
@@ -134,16 +124,18 @@ func deferredReviews(ctx context.Context, tx pgx.Tx, records record.Store, proje
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
-	reviews := make([]deferredReview, len(due))
+	var reviews []deferredReview
 	for i := range due {
-		review := &reviews[i]
-		review.row = &due[i]
+		review := deferredReview{row: &due[i]}
 		issue := byKey[review.row.Issue]
 		review.pr = pulls[review.row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(*review.row, &review.pr) == nil {
-			continue
+		if issue != nil && record.InWorkflow(*issue) && deferredReviewOf(*review.row, &review.pr) != nil {
+			if !issue.ReviewOpen() {
+				continue
+			}
+			review.issue = issue
 		}
-		review.issue, review.skip = issue, !issue.ReviewOpen()
+		reviews = append(reviews, review)
 	}
 	return reviews, nil
 }
@@ -157,9 +149,6 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	}
 	for i := range reviews {
 		review := &reviews[i]
-		if review.skip {
-			continue
-		}
 		if review.issue == nil {
 			if err := e.clearDeferredReview(ctx, tx, *review.row); err != nil {
 				return err

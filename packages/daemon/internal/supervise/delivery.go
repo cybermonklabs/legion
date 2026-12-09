@@ -1040,8 +1040,8 @@ func (c Claim) openRoundHoldsTask() bool {
 // from the record), a task carrying news of the approved design still has some to say
 // (currentNews, which renders it again from the record), the root of a root architect's task of a
 // run has an architect to hear it, the claim's connection is registered, and — for a
-// task that adopts the working copy the issue's roles share (adopts) — no other claim of the
-// issue is in a turn or has a prompt on its way to one. A missing connection is not a failure —
+// task that adopts the shared working copy (adopts) — no other claim holds its adoption
+// (Deps.IssueInTurn). A missing connection is not a failure —
 // the shim's next hello sends it. A delivery an earlier daemon may have sent is sent again only
 // after the agent says it is not already in a turn; if it is, that turn is taken as the
 // delivery's — except for a root architect's task of a run, which may be a task nobody has sent at
@@ -1383,14 +1383,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// A phase task that adopts its working copy
-	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
-	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld).
-	//
-	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
-	// held the same way, whatever adopts answers: the start moves that one working copy too, and
-	// the branch moved whether or not this daemon mints the role's identity.
+	// A task that must still start the working copy at its issue's branch (Delivery.StartAt)
+	// waits on adoptionHeld, whatever adopts answers: the start moves the shared checkout
+	// whether or not this daemon mints the role's identity.
 	if m.adopts(*p) || p.StartAt.owed() {
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
@@ -2535,8 +2530,8 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && d.Phase != "" && RoleCommitsInPhase(m.deps.RoleCommits, m.claim.Role)
 }
 
-// issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose
-// prompt is on its way to one, when there is such a claim. The answer is the state those claims'
+// issueInTurn names another claim of this claim's issue that holds adoption (ClaimHoldsAdoption).
+// The answer is the state those claims'
 // machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
 // clears, and the send in flight those machines publish beside it) rather than a second record of
 // who is in a turn kept beside them: the machines' own state is the only account that moves with

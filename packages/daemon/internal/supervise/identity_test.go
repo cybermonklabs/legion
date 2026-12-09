@@ -205,11 +205,8 @@ func testerClaim() Claim {
 	}
 }
 
-// The roles of an issue work one jj workspace, so the adoption a phase task makes of its working
-// copy is not the adopting claim's own act: run while another role is in a turn, it moves that
-// role's worker onto a fresh commit mid-write, and the work it goes on to do lands authored by
-// this role (dispatch://INFRA-714). The tester's task therefore waits while the implementer's
-// turn is open, and is adopted and sent when that turn ends — once, whatever arrives after it.
+// Adopting the shared working copy during another role's turn moves that worker onto a fresh
+// commit mid-write and gives its later work the adopting role's author.
 func TestATesterPhaseTaskWaitsForTheImplementersTurnToEnd(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	for _, tc := range []struct {
