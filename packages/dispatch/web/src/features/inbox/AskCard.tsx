@@ -195,8 +195,9 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
-  // The element whose place says whether the card is near the screen: an open card's own, and a
-  // settled card's record (`recordRef` below), since a settled card draws no element of its own.
+  // The elements whose places say whether the card is near the screen: an open card's own, and a
+  // settled card's record and thread (`settledRef` below), since a settled card draws no element of
+  // its own.
   useEffect(() => nearRef(article), [article, nearRef]);
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
@@ -271,9 +272,10 @@ export function AskCard({
       ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
       : null
   );
-  // The record's Quote reply ref, which the body puts on the record's element, and with it the
-  // card's watch of where that element stands.
-  const recordRef = useCallback<QuoteRef>(
+  // The Quote reply ref of a settled card's record and of its thread, which the body and the
+  // thread put on their elements, and with it the card's watch of where each stands: a long
+  // thread can stand on screen while its record stands far above it.
+  const settledRef = useCallback<QuoteRef>(
     (element) => {
       const unwatch = nearRef(element);
       const unquote = answeredQuoteRef(element);
@@ -286,7 +288,7 @@ export function AskCard({
   );
   const threadQuote = {
     key: replyQuoteKey,
-    ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
+    ref: completed === null ? openThreadQuoteRef : settledRef,
   };
   // The two mounts share no spread, because the composer census reads each mount's address
   // props as they are written here (`__tests__/composer-census`).
@@ -336,7 +338,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
-      quote={{ answer: answerQuoteKey, record: recordRef }}
+      quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
     />

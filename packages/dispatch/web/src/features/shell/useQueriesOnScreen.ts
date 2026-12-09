@@ -48,8 +48,17 @@ function watch(element: Element, listener: NearListener): () => void {
 }
 
 /** The callback ref `useQueriesOnScreen` returns: it watches the element it is given and returns
- *  the cleanup that stops the watch, which React 19 calls when the element detaches. */
+ *  the cleanup that stops that element's watch, which React 19 calls when the element detaches.
+ *  One component may put it on several elements at once. */
 export type OnScreenRef = (element: Element | null) => (() => void) | undefined;
+
+/** Whether any element in `near` stood near the screen at its last report. */
+function anyNear(near: ReadonlyMap<Element, boolean>): boolean {
+  for (const isNear of near.values()) {
+    if (isNear) return true;
+  }
+  return false;
+}
 
 /** Where the components that hold a query stand (`queryScreenState`). */
 export type QueryScreenState = "on" | "off";
@@ -112,24 +121,38 @@ function report(
 }
 
 /**
- * Whether the element the returned ref is on stands on screen or within `NEAR_MARGIN` of it, which
+ * Whether the elements the returned ref is on stand on screen or within `NEAR_MARGIN` of it, which
  * the component reports for each query of `queryKeys` it holds (`queryScreenState`) while it is
- * mounted, and no longer once it unmounts. It counts as near until the browser first reports
- * where it stands, and always where the browser has no `IntersectionObserver`, so a host that acts
- * on it does what it did with no watch at all until the browser says otherwise. An element the ref
- * moves to keeps the last answer until its own first report.
+ * mounted, and no longer once it unmounts. The ref may be on several elements at once, each a part
+ * of the component that draws its queries, such as a settled ask's record and the thread under it:
+ * the component stands near while any part the browser has reported stands near, so a part that
+ * stands off never hides one that stands near. It counts as near until the browser first reports
+ * where a part stands, and always where the browser has no `IntersectionObserver`, so a host that
+ * acts on it does what it did with no watch at all until the browser says otherwise. A part the
+ * ref moves to or adds keeps the last answer until its own first report. A part that detaches
+ * stops its own watch alone and takes its last report with it: the component then stands where
+ * the reported parts left stand, or keeps the last answer when no reported part is left.
  */
 export function useQueriesOnScreen(
   queryKeys: readonly QueryKey[]
 ): readonly [onScreen: boolean, ref: OnScreenRef] {
   const queryClient = useQueryClient();
   const [onScreen, setOnScreen] = useState(true);
+  // Where each part the ref is on stood at its last report; a part enters at its first report.
+  const [near] = useState(() => new Map<Element, boolean>());
   const ref = useCallback(
-    (element: Element | null) =>
-      element === null || typeof IntersectionObserver === "undefined"
-        ? undefined
-        : watch(element, setOnScreen),
-    []
+    (element: Element | null) => {
+      if (element === null || typeof IntersectionObserver === "undefined") return undefined;
+      const unwatch = watch(element, (isNear) => {
+        near.set(element, isNear);
+        setOnScreen(anyNear(near));
+      });
+      return () => {
+        unwatch();
+        if (near.delete(element) && near.size > 0) setOnScreen(anyNear(near));
+      };
+    },
+    [near]
   );
   const keysHash = hashKey(queryKeys);
   useEffect(() => report(queryClient, queryKeys, onScreen), [keysHash, onScreen, queryClient]);
