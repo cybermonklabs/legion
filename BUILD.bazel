@@ -393,7 +393,8 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# and the step targets of //.github/ci/jobs, whose steps read the same files. The tests of
+# packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's NATS image.
 # keep
 exports_files(
     [
@@ -420,6 +421,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
 
