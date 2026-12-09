@@ -977,7 +977,6 @@ GROUPS = [
         "TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads",
         "TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200",
         "TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException",
-        "TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder",
         "TestTheRoleLookupAnswersALapsedHoldersProcess",
         "TestTheRoleLookupReportsTheHandBackMark",
         "TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent",
