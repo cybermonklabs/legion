@@ -36,19 +36,11 @@ CI gives each job a server of its own; on a server that outlives runs, as a dev 
 `internal/store` cannot import `internal/testpg`, which imports it.
 Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy clones and waits for every drop:
 `testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
-The store's `migratedStore` takes a clone of that migrated schema for a test that only needs a migrated database.
-`emptyStore` makes an empty database and runs no migration, for tests whose subject needs an empty or earlier schema.
+The store's `migratedStore` takes a clone of that migrated schema.
+Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 Most of those tests then call `migrateThrough(t, store, N)` to bring the database to migration N.
-At the first call on a store `emptyStore` made, while its database holds no relation outside the server's schemas and its non-system catalog is unchanged since `emptyStore` made it, `migrateThrough` applies no migration.
-`emptyStore` records that catalog's fingerprint once it has made the database: its namespaces, functions and types outside the server's schemas, its extensions, event triggers and large objects, and the database's own role settings (`pg_db_role_setting`).
-So a schema, a function, a type, an extension or a database setting that a test made before `migrateThrough` keeps the call on the migrations, and the replacement loses nothing a test made.
-The replacement drops the empty database and creates one under the same name as a file copy of a template migrated through N, with JIT off, and the store's pool, reset before the drop, opens its next connections on the copy.
-Every other call, on a database that holds a relation or whose catalog changed, or at a second call on one store, applies the migrations as before.
-A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from the nearest template below it by the migrations between, and the package's `TestMain` drops them when the run ends, each through `testdb.DropTemplate`, the bounded, retrying drop of `testdb.Drop`.
-On the pod's PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through migration 1 and 12.0 MB through the newest of 235, and the tests named at most 136 versions in their first `migrateThrough` call, so a run's templates held at most 1.64 GB (1.52 GiB).
-A copy keeps its template's `applied_at` for each version, set before the template is copied into the test's database.
 `testdb` imports no package of the module except `internal/testwait`.
-A panic, timeout or kill can leave `legion_store_test_template_<hex>`, `legion_store_template_<hex>` and pending clones behind.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
 A pool writes its refusals, and `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test reads its own lines there (`captureLog`) and never swaps the default logger.
@@ -139,11 +131,7 @@ A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 
-`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables no list test reads.
-The build names each trigger it pauses and never runs `disable trigger user`, so the BEFORE triggers that compute columns the tests read (`issues_search` and `artifacts_ref_key`) stay on.
-The six write tables other than `issues` and `artifacts`.
-The corpus keeps the rows and computed columns the list tests read.
-The build turns the six on again before `settleSpeedCorpus`, so every clone holds each trigger the migrations made, on.
+`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses only the row triggers of the `priority_members` and `issue_resolved` projections while its rows go in, and its other row triggers run.
 `listCorpus.hold` fails each test that reads the corpus when a computed column is empty or stale, or a trigger of `issues`, `artifacts` or `priority_tuples` is off.
 `.github/scripts/list_corpus_census.py --before <path> --after <path>` compares the counts of the census line (`listCorpus.String`) that the runs of two heads logged, and fails on each count that differs or that the after side does not log.
 By default every census record on both sides must contain all 25 comparison fields, including all ten later additions, and the reader checks each record before aggregation.

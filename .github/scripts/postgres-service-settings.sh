@@ -93,17 +93,6 @@
 # fails its query with "could not resize shared memory segment" rather than slowing it.
 # --shm-size is a `docker create` option, not a server setting, so the read-back asks docker.
 #
-# The same `options:` mount an empty tmpfs on /var/lib/postgresql (`--tmpfs /var/lib/postgresql`),
-# the directory that holds the image's data directory (PGDATA, /var/lib/postgresql/18/docker), so
-# the server keeps its data in memory and not on the runner's disk. As for the settings above,
-# nothing a CI service holds outlives its job, and Docker removes the tmpfs and frees its memory
-# when the container stops. Like --shm-size, it is a `docker create` option: --command does not
-# print it, and the read-back does not check it. Over the 33 measured jobs with such a service,
-# the slower of each job's two attempts, summed, was 219 s less with it than without (runs
-# 47619658405 and 47619656376). One job, daemon-go leg 3, holds most of that, and the attempt-1
-# and attempt-2 totals were 314 s less and 221 s more, so these runs do not show that every job
-# is faster.
-#
 # The health check in the same `options:` probes every second until the server first answers
 # (--health-start-interval 1s, within a --health-start-period of 60 s) and every 10 s after that.
 # The runner's "Initialize containers" waits for the first healthy probe, so the probe's interval

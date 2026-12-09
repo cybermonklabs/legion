@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
-  Test-only: the priority-list corpus that `internal/dispatch/api`'s list tests read is now built with six row triggers paused, each by its name: the ones that write side tables other than `issues` and `artifacts`, which no list test reads.
-  The build turns them on again before the corpus settles, so every clone holds each trigger the migrations made, on.
+  Test-only: the census line of the priority-list corpus that `internal/dispatch/api`'s list tests read also counts the rows its six side-table row triggers write, the computed columns that are empty or stale, and the triggers that are off.
   `listCorpus.hold` fails each test that reads the corpus unless it holds the census counts and width floors, the heap page range and the TOAST page floor.
   It also fails on an empty or stale column that `issues_search` or `artifacts_ref_key` computes, and on a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
 time: 2026-12-05T21:29:46Z

@@ -60,8 +60,6 @@ func testDSN(t *testing.T) string {
 // emptyStore opens a store on a database of its own, so "an empty database" in a
 // test means one, and tests never see each other's rows. The create and the turn of JIT off are
 // timed as one create span of t's (testdbcost), and the drop in the cleanup as testdb.Drop times it.
-// The store and its initial non-system catalog fingerprint stay in emptyStores until
-// migrateThrough's first call, which replaces the database only if the test changed nothing.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -113,12 +111,6 @@ func emptyStore(t *testing.T) *Store {
 		t.Fatalf("open %s: %v", name, err)
 	}
 	t.Cleanup(store.Close)
-	var catalog string
-	if err := store.pool.QueryRow(ctx, nonSystemCatalog).Scan(&catalog); err != nil {
-		t.Fatalf("read the initial non-system catalog of %s: %v", name, err)
-	}
-	emptyStores.Store(store, emptyDatabase{name: name, base: *base, admin: admin, catalog: catalog})
-	t.Cleanup(func() { emptyStores.Delete(store) })
 	return store
 }
 
@@ -812,17 +804,9 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough brings store's database to every embedded migration up to and including version,
-// as an older daemon's database stands. The call is timed as one migrate span of t's (testdbcost)
-// on the store's database.
-//
-// At its first call on a store emptyStore made, while the database holds no relation
-// (cloneSource), it applies no migration: it replaces the database with a file copy of a template
-// migrated through version, under the same name (cloneInto), and the store's pool reconnects to
-// it. The copy's drop and create are spans of their own inside the migrate span, so the migrate
-// span counts only the migrations applied, none here. The template is built before the span
-// starts, once per version in the test binary, with spans of its own (migratedTemplate). Every
-// other call applies the migrations up to version one by one, each a store run of its own.
+// migrateThrough applies every embedded migration up to and including version, as an older
+// daemon's database stands. The call is timed as one migrate span of t's (testdbcost) on the
+// store's database; each migration applied is a store run of its own.
 func migrateThrough(t *testing.T, store *Store, version int) {
 	t.Helper()
 	ctx := context.Background()
@@ -830,18 +814,9 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	template, empty := cloneSource(t, store, all, version)
 	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough")
 	if span != nil {
 		span.Set(testdbcost.DB(store.pool.Config().ConnConfig.Database))
-	}
-	if template != "" {
-		err := cloneInto(t, store, empty, template)
-		span.End(err)
-		if err != nil {
-			t.Fatalf("replace %s with a clone of the template migrated through %d: %v", empty.name, version, err)
-		}
-		return
 	}
 	for _, migration := range all {
 		if migration.Version > version {

@@ -170,7 +170,7 @@ type listCorpusCensus struct {
 	labelsAvg        float64
 	createdByAvg     float64
 	claimedByAvg     float64
-	// The rows each paused trigger's function writes, counted in the table it writes them to and
+	// The rows each side-table trigger's function writes, counted in the table it writes them to and
 	// of the kind it writes them with: issues_embeddings_enqueue's embeddings_enqueue_issue an
 	// issue's row of kind issue in embeddings; search_coverage_issues_rows's
 	// search_coverage_issues_refresh the issue's row of search_coverage_issues; issues_search_items_queue's
@@ -542,39 +542,17 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Two kinds of row trigger are paused while the rows go in, each by its name and never with
-	// `disable trigger user`, so the BEFORE triggers that compute the columns the tests read stay
-	// on: issues_search (search and title_lexemes) and artifacts_ref_key (ref_key).
-	//
-	//   - The triggers of priority_members and issue_resolved, so 17,646 issues and 1,034 tuples do
-	//     not recompute row by row: on again right after the COPYs, and the batched boot fills
-	//     (fillPriorityMembers, fillIssueResolved) populate both projections so each matches its
-	//     sources, as a deployment's stands once both fills are done.
-	//   - The six that write side tables no list test reads (issue_queries.go and
-	//     priority_queries.go name none of them): on issues, issues_embeddings_enqueue (an
-	//     embeddings row of kind issue), search_coverage_issues_rows (the issue's
-	//     search_coverage_issues row), issues_search_items_queue and issues_search_term_queue (a
-	//     queue row of kind issue at each insert and each update of search); on artifacts,
-	//     search_coverage_artifacts_rows (the search_coverage_issues row of a primary artifact's
-	//     issue) and artifacts_search_items_queue (a search_items_queue row of kind document).
-	//     They are on again after the artifacts' insert and before settleSpeedCorpus, so every
-	//     clone holds each trigger the migrations made, on.
-	//
-	// hold checks corpus counts, width floors, the heap page range and TOAST page floor.
-	// It also checks computed columns and that no trigger of issues, artifacts or priority_tuples is disabled.
+	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
+	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
+	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
+	// projection matches its sources, as a deployment's stands once both fills are done.
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
-		`alter table issues disable trigger issues_embeddings_enqueue`,
-		`alter table issues disable trigger search_coverage_issues_rows`,
-		`alter table issues disable trigger issues_search_items_queue`,
-		`alter table issues disable trigger issues_search_term_queue`,
-		`alter table artifacts disable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts disable trigger artifacts_search_items_queue`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("pause the row triggers for bulk seed: %w", err)
+			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
 		}
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
@@ -645,18 +623,6 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
-		}
-	}
-	for _, stmt := range []string{
-		`alter table issues enable trigger issues_embeddings_enqueue`,
-		`alter table issues enable trigger search_coverage_issues_rows`,
-		`alter table issues enable trigger issues_search_items_queue`,
-		`alter table issues enable trigger issues_search_term_queue`,
-		`alter table artifacts enable trigger search_coverage_artifacts_rows`,
-		`alter table artifacts enable trigger artifacts_search_items_queue`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable the side-table triggers after bulk seed: %w", err)
 		}
 	}
 	settleSpeedCorpus(t, database)

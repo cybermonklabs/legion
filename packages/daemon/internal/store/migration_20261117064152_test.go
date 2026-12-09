@@ -121,7 +121,11 @@ type rollBackStore struct {
 
 func newRollBackStore(t *testing.T) rollBackStore {
 	t.Helper()
-	return rollBackStore{t: t, store: migratedStore(t)}
+	store := emptyStore(t)
+	if _, err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return rollBackStore{t: t, store: store}
 }
 
 func (s rollBackStore) exec(sql string) {
@@ -688,7 +692,10 @@ func TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain(t *testi
 func TestTheWayBackOfTheStepRecordsKeepsEveryOtherRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	for _, seed := range []string{
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'testing', 1, 'testing', 'A', 1)`,
