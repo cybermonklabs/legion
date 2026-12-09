@@ -35,6 +35,7 @@ type botWindow struct {
 
 func newBotWindow(t *testing.T, mode string) *botWindow {
 	t.Helper()
+	requireDatabaseInCI(t)
 	database := storetest.Open(t)
 	h := mergewindowtest.NewHarness(t, database)
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}

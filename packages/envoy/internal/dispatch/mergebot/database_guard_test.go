@@ -105,3 +105,32 @@ func runDatabaseTestProcess(t *testing.T, name string, values map[string]string)
 	}
 	return text, err
 }
+
+func TestStandaloneDatabaseWitnessesRequireServerInCI(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"TestMergeBotRetractedResultsChangeTheNextGroup",
+		"TestTruncatedChangesPublishUnknownWithoutRetry",
+		"TestCauseReadsRetryUntilOutcomeReachEnds",
+		"TestUnreadableArtifactCanRecoverBeforeReachEnds",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, ci := range []string{"true", "false"} {
+				t.Run("GITHUB_ACTIONS="+ci, func(t *testing.T) {
+					text, err := runDatabaseTestProcess(t, name, map[string]string{
+						storetest.DatabaseURLEnv: "", storetest.DatabaseURLFromEnv: "",
+						databaseGuardURL: "", databaseGuardChild: "", "GITHUB_ACTIONS": ci,
+					})
+					skipped := strings.Contains(text, "--- SKIP:")
+					if ci == "true" {
+						if err == nil || skipped || !strings.Contains(text, "set "+storetest.DatabaseURLEnv) {
+							t.Fatalf("standalone CI witness did not refuse its missing database: error=%v\n%s", err, text)
+						}
+					} else if err != nil || !skipped {
+						t.Fatalf("standalone local witness did not skip its missing database: error=%v\n%s", err, text)
+					}
+				})
+			}
+		})
+	}
+}
