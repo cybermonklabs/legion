@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -400,8 +399,4 @@ func standaloneAfter(t *testing.T, ctx context.Context, database *store.Store, b
 		now := standaloneDatabaseTime(t, ctx, database)
 		return now, now.After(before)
 	})
-}
-
-func (fixture *standaloneReaderFixture) versionArgument(name, id string, number int) string {
-	return name + "=" + id + "@" + strconv.Itoa(number)
 }

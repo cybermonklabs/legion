@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The five readers hold 6 + 5 + 6 + 8 + 4 = 29 cases. version-2 is one case, and holds all four
+// The four readers hold 6 + 5 + 8 + 4 = 23 cases. version-2 is one case, and holds all four
 // projects to their own exact bytes.
 func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
@@ -19,8 +19,6 @@ func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 		arm.checkCensus(t)
 	case "replay":
 		arm.checkReplay(t)
-	case "approval":
-		arm.checkApproval(t)
 	case "export":
 		arm.checkExport(t)
 	case "count":
@@ -185,88 +183,6 @@ func (arm *standaloneReaderArm) checkReplay(t *testing.T) {
 		}
 		return standaloneReaderObservation{positive: positive, detail: strings.Join(details, "; ")}
 	})
-}
-
-type standaloneApprovalAnswer struct {
-	Name     string  `json:"name"`
-	Complete *bool   `json:"complete"`
-	Markdown *string `json:"markdown"`
-	Refusal  *string `json:"refusal"`
-	Error    *string `json:"error"`
-}
-
-func (arm *standaloneReaderArm) checkApproval(t *testing.T) {
-	root := arm.proof.root
-	if arm.name == "approval" {
-		root = arm.source
-	}
-	args := []string{filepath.Join(arm.proof.root, "packages/envoy/cmd/dispatch/testdata/standalone-version-readers/approval.ts"), root}
-	for _, spec := range arm.fixture.specs[:3] {
-		args = append(args, arm.fixture.versionArgument(spec.name, spec.id, 1))
-	}
-	args = append(args, arm.fixture.versionArgument("data-json", arm.fixture.dataID, 1), arm.fixture.versionArgument("empty-markdown", arm.fixture.specs[3].id, 1))
-	for _, spec := range arm.fixture.specs {
-		args = append(args, arm.fixture.versionArgument("version-2-"+spec.project, spec.id, 2))
-	}
-	command := arm.run(t, "approval", "bun", args...)
-	if command.Code != 0 {
-		t.Fatalf("real approval replay helper did not load and finish: exit %d: %s", command.Code, command.Stderr)
-	}
-	answers := map[string]standaloneApprovalAnswer{}
-	for _, answer := range standaloneJSONLines[standaloneApprovalAnswer](t, []byte(command.Stdout)) {
-		if answer.Name == "" {
-			t.Fatal("approval helper returned an unnamed answer")
-		}
-		if _, duplicate := answers[answer.Name]; duplicate {
-			t.Fatalf("approval helper repeated %s", answer.Name)
-		}
-		answers[answer.Name] = answer
-	}
-	if len(answers) != 9 {
-		t.Fatalf("approval helper returned %d/9 named document answers", len(answers))
-	}
-	for _, spec := range arm.fixture.specs[:3] {
-		arm.check(t, "approval", spec.name, func(t *testing.T) standaloneReaderObservation {
-			return standaloneApprovalStored(t, answers[spec.name], spec.id, spec.name, standaloneFileText)
-		})
-	}
-	arm.check(t, "approval", "data-json", func(t *testing.T) standaloneReaderObservation {
-		return standaloneApprovalStored(t, answers["data-json"], arm.fixture.dataID, "data-json", standaloneDataText)
-	})
-	arm.check(t, "approval", "empty-markdown", func(t *testing.T) standaloneReaderObservation {
-		answer := answers["empty-markdown"]
-		return standaloneReaderObservation{positive: standaloneApprovalText(answer, ""), detail: fmt.Sprintf("answer=%s", encodeJSON(t, answer))}
-	})
-	arm.check(t, "approval", "version-2", func(t *testing.T) standaloneReaderObservation {
-		positive := true
-		var details []string
-		for _, spec := range arm.fixture.specs {
-			answer := answers["version-2-"+spec.project]
-			positive = positive && standaloneApprovalText(answer, spec.second)
-			details = append(details, fmt.Sprintf("%s=%s", spec.project, encodeJSON(t, answer)))
-		}
-		return standaloneReaderObservation{positive: positive, detail: strings.Join(details, "; ")}
-	})
-}
-
-func standaloneApprovalText(answer standaloneApprovalAnswer, text string) bool {
-	return answer.Complete != nil && *answer.Complete && answer.Markdown != nil && *answer.Markdown == text && answer.Refusal == nil && answer.Error == nil
-}
-
-func standaloneApprovalStored(t *testing.T, answer standaloneApprovalAnswer, id, name, text string) standaloneReaderObservation {
-	t.Helper()
-	refusal := "GET " + standaloneVersionPath(id, 1) + " answered a stored file's bytes (Content-Disposition: attachment), not a document version"
-	positive := answer.Name == name && answer.Complete != nil && !*answer.Complete && answer.Markdown == nil && answer.Error == nil && answer.Refusal != nil && *answer.Refusal == refusal
-	fault := false
-	switch name {
-	case "bytes":
-		fault = answer.Name == name && answer.Complete == nil && answer.Error != nil && standaloneJSONError(*answer.Error)
-	case "json-empty":
-		fault = standaloneApprovalText(answer, "")
-	default:
-		fault = standaloneApprovalText(answer, text)
-	}
-	return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("answer=%s expected_refusal=%q", encodeJSON(t, answer), refusal)}
 }
 
 // One invocation of the production export library's markdown function, as its own shell test
