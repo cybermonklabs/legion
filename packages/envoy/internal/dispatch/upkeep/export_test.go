@@ -3,6 +3,7 @@ package upkeep
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,9 @@ type TestWorker struct{ runner }
 func NewTestWorker(leases *pgxpool.Pool, holder uuid.UUID) *TestWorker {
 	return &TestWorker{runner{Config: Config{Leases: leases, Logger: slog.Default()}, holder: holder}}
 }
+
+// ReleaseBound is how long Run's release of its hold may take under c (Config.releaseBound).
+func ReleaseBound(c Config) time.Duration { return c.releaseBound() }
 
 func (w *TestWorker) Batch(ctx context.Context) (bool, error)          { return w.batch(ctx) }
 func (w *TestWorker) Activate(ctx context.Context) error               { return w.activate(ctx) }

@@ -197,12 +197,15 @@ type bootConfig struct {
 	// resolveBootConfig refuses one longer than store.HealthProbeTimeout, which no probe runs past
 	// whatever its context, so the setting can only shorten a probe.
 	ShutdownProbe time.Duration
-	// SearchFillReleaseTimeout bounds the keyword fill's release of its hold as the process stops
-	// (textversions.Config.ReleaseTimeout), zero for the hold's renewal interval, five seconds; only
+	// SearchFillReleaseTimeout bounds the search holds' releases as the process stops: the keyword
+	// fill's (textversions.Config.ReleaseTimeout), search upkeep's (upkeep.Config.ReleaseTimeout)
+	// and the embedding queue's (embedqueue.Deps.ReleaseTimeout). Zero keeps each one's own bound:
+	// the fill's hold renewal interval, five seconds, and two seconds for search upkeep and the
+	// embedding queue, each of which cuts a longer value to its own bound. Only
 	// DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, under the test hooks, sets it, since a test whose
-	// database stops answering at shutdown waits the release out. resolveBootConfig refuses one
-	// longer than that interval (textversions.MaxReleaseTimeout), so it can only shorten the
-	// release.
+	// database stops answering at shutdown waits the releases out. resolveBootConfig refuses one
+	// longer than the fill's renewal interval (textversions.MaxReleaseTimeout), so it can only
+	// shorten a release.
 	SearchFillReleaseTimeout time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
 	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the

@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -78,8 +79,8 @@ const stagedPastTheRun = 24 * time.Hour
 // its request until the drain's line and reads that order from the process's lines. Two rows set
 // it: TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument, whose request waits
 // behind the issue's lock until the drain's line, and
-// TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget, whose keyword fill's release
-// on the frozen database (quickFillRelease) ends inside it, as a deployment's five-second release
+// TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget, whose search holds' releases
+// on the frozen database (quickFillRelease) end inside it, as a deployment's five-second release
 // ends inside its eleven-second drain.
 const quickHTTPDrain = 200 * time.Millisecond
 
@@ -197,7 +198,10 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // lock; for the timer's settlement beside it, which fails at once if that settlement committed
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
 // stopped it short of the lock. The row logs the time from the edit to the title change queued
-// behind the lock, which sizes inFlightSettleDelay.
+// behind the lock, which sizes inFlightSettleDelay. Before the edit, the row waits for search
+// upkeep to apply the marks the issue's create left (waitForSearchUpkeepToApplyTheIssue): its
+// worker takes the issue's lock to apply them, and behind the row's lock it would be one more
+// waiter, counted as the timer's settlement and gone at the signal, when its context ends.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	// Not parallel: the test must take the issue's lock before the edit's timer fires,
 	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
@@ -208,6 +212,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
+	waitForSearchUpkeepToApplyTheIssue(t, database, key)
 	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
 
@@ -1083,6 +1088,25 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 	return holder
 }
 
+// waitForSearchUpkeepToApplyTheIssue waits, through internal/testwait with no bound of its own,
+// for search upkeep to have activated and applied every mark of the issue key (upkeep.OwnSources).
+// Until then its worker takes the issue's owner lock - the activation's reconciliation of the
+// issue's pending text, or the batch that applies its marks (store.LockOwners) - so a row that took
+// that lock first would find the worker queued behind it among the writers it counts.
+func waitForSearchUpkeepToApplyTheIssue(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	testwait.Until(t, "search upkeep to activate and apply every mark of "+key, func() (bool, bool) {
+		var applied bool
+		if err := database.Pool.QueryRow(context.Background(), `select
+			coalesce((select activated_at is not null and marking from search_upkeep_state), false)
+			and not exists (select from search_upkeep_marks where source = any($1) and key = $2)`,
+			upkeep.OwnSources, key).Scan(&applied); err != nil {
+			t.Fatalf("read search upkeep's state and the marks of %s: %v", key, err)
+		}
+		return applied, applied
+	})
+}
+
 // waitForRenameBehind waits for the title change's backend to queue behind holder's lock on the
 // issue (storetest.WaitForStatementBehind, through testwait with no bound of its own; its give-up
 // names the backends it last read running the statement). The title change runs in the Dispatch
@@ -1153,11 +1177,12 @@ func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) 
 	}
 }
 
-// quickFillRelease bounds the keyword fill's release of its hold as the process stops
-// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, textversions.Config.ReleaseTimeout) in the row below,
-// in place of the hold's five-second renewal interval: against quickHTTPDrain it keeps a
-// deployment's five seconds against its eleven-second drain, 5 : 11, so on the frozen database the
-// release ends inside the drain, as it does in a deployment.
+// quickFillRelease bounds the search holds' releases as the process stops
+// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT) in the row below: the keyword fill's
+// (textversions.Config.ReleaseTimeout), in place of the hold's five-second renewal interval, and
+// search upkeep's (upkeep.Config.ReleaseTimeout), in place of its two seconds. Against
+// quickHTTPDrain it keeps a deployment's five seconds against its eleven-second drain, 5 : 11, so
+// on the frozen database each release ends inside the drain, as it does in a deployment.
 const quickFillRelease = 90 * time.Millisecond
 
 // quickShutdownProbe bounds each health probe by which the shutdown learns that the database has
@@ -1179,16 +1204,16 @@ const quickShutdownSlack = 250 * time.Millisecond
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
 // whatever Postgres answers it never arrives. HTTP shutdown waits for that request, so the
 // document service starts one HTTP drain (quickHTTPDrain here) after the signal, with no document
-// to settle: the issue it would create has none yet. The keyword fill runs, as in a deployment, and
-// its release of its hold on the frozen database (quickFillRelease here) ends inside that drain; the
-// shutdown waits for it (waitBackground) before it probes, so a release that outlasted the drain
-// and the slack, or never ended, would hold the exit past the bound. Dispatch then gives up on the
-// connection when silentProbes health probes in a row, each within quickShutdownProbe here and an
-// eighth of it apart, have failed with no connection taken back meanwhile, so it exits well inside a
-// runtime's grace period instead of being killed, and says why. The row waits for the process's
-// exit, and logs the signal's time beside the process's WARN lines, each with its own time, so a run
-// reads the time from the signal to the drain's line, from it to the warning, and from the warning
-// to the exit.
+// to settle: the issue it would create has none yet. The keyword fill and search upkeep run, as in
+// a deployment, and their releases of their holds on the frozen database (quickFillRelease here)
+// end inside that drain; the shutdown waits for them (waitBackground) before it probes, so a
+// release that outlasted the drain and the slack, or never ended, would hold the exit past the
+// bound. Dispatch then gives up on the connection when silentProbes health probes in a row, each
+// within quickShutdownProbe here and an eighth of it apart, have failed with no connection taken
+// back meanwhile, so it exits well inside a runtime's grace period instead of being killed, and
+// says why. The row waits for the process's exit, and logs the signal's time beside the process's
+// WARN lines, each with its own time, so a run reads the time from the signal to the drain's line,
+// from it to the warning, and from the warning to the exit.
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (the shutdown budget the
 	// exit is compared against, with quickShutdownSlack of slack).
@@ -1230,8 +1255,8 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	process.WaitExit(t, "SIGTERM with the database unanswering")
 	exited := time.Since(signalled)
 	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), exited)
-	// The request in flight holds the HTTP drain for its whole share, and the keyword fill's release
-	// ends inside it; then the document service returns at once with no room to settle, and each
+	// The request in flight holds the HTTP drain for its whole share, and the search holds' releases
+	// end inside it; then the document service returns at once with no room to settle, and each
 	// failed probe takes its quickShutdownProbe and the pause after it, as the process sets them
 	// (shutdownProbes). quickShutdownSlack is the rest of the exit on this real binary.
 	probes := shutdownProbes(quickShutdownProbe)

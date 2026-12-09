@@ -239,12 +239,14 @@ func (state *startupState) serve() {
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loops, whose goroutines prepareServer started, begin, and search upkeep starts.
+	// loops, whose goroutines prepareServer started, begin, and search upkeep starts. Search
+	// upkeep's and the embedding queue's releases of their holds as the process stops are bounded
+	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
 	close(serving)
 	upkeepStopped := make(chan struct{})
 	go func() {
 		defer close(upkeepStopped)
-		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake})
+		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
 	}()
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
@@ -273,7 +275,7 @@ func (state *startupState) serve() {
 		// same client unwrapped so a background throttle does not delay searches.
 		embedqueue.Run(ctx, embedqueue.Deps{
 			Store: database, Embedder: embedder, Leases: embeddingLeases,
-			Wake: embeddingsWake,
+			Wake: embeddingsWake, ReleaseTimeout: boot.SearchFillReleaseTimeout,
 		}.Paced())
 	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the

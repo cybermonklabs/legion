@@ -21,6 +21,9 @@ const (
 	// HoldName is the exclusive hold of the search upkeep worker.
 	HoldName     = "search-upkeep"
 	pollInterval = time.Second
+	// maxReleaseTimeout bounds the worker's release of its hold as Run stops, the bound a
+	// deployment's release runs within; Config.ReleaseTimeout can only shorten it (releaseBound).
+	maxReleaseTimeout = 2 * time.Second
 )
 
 // ReserveLeases reserves the worker's connection and its hold renewal's connection.
@@ -33,6 +36,21 @@ type Config struct {
 	Leases *pgxpool.Pool
 	Wake   <-chan struct{}
 	Logger *slog.Logger
+	// ReleaseTimeout bounds the worker's release of its hold as Run stops: zero, as every
+	// deployment leaves it, is two seconds (maxReleaseTimeout), and a larger value is cut to that,
+	// so it can only shorten the release (releaseBound). cmd/dispatch sets it in a test process
+	// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT), since a test whose database stops answering at
+	// shutdown waits the release out before the process exits.
+	ReleaseTimeout time.Duration
+}
+
+// releaseBound is how long the worker's release of its hold may take: maxReleaseTimeout, or
+// c.ReleaseTimeout where that is set and shorter.
+func (c Config) releaseBound() time.Duration {
+	if c.ReleaseTimeout > 0 {
+		return min(c.ReleaseTimeout, maxReleaseTimeout)
+	}
+	return maxReleaseTimeout
 }
 
 type runner struct {
@@ -64,7 +82,7 @@ func Run(ctx context.Context, cfg Config) {
 			if hold != nil {
 				r.Logger.Info("dispatch upkeep: took the hold", "holder", r.holder)
 				err = r.underHold(ctx, hold, tick.C)
-				release, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				release, done := context.WithTimeout(context.WithoutCancel(ctx), r.releaseBound())
 				if releaseErr := hold.Release(release); releaseErr != nil {
 					r.Logger.Warn("dispatch upkeep: release the hold", "error", releaseErr)
 				}

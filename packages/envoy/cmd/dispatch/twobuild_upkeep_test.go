@@ -145,7 +145,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
 		upkeepVersion(t, older, issue.Key, fmt.Sprintf("A version written after rollback %d.", n))
 		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"A window the older index must write."}`, http.StatusCreated)
-		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli"}`, n+1), http.StatusCreated)
+		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
 		recordUpkeepHandoff(t, older, issue.Key)
 		select {
 		case <-t.Context().Done():

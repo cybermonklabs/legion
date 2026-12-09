@@ -323,3 +323,23 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 		})
 	}
 }
+
+// Run's release of its hold as it stops is bounded by two seconds unless Deps.ReleaseTimeout names
+// a shorter bound: the zero value every deployment leaves keeps the two seconds, a longer value is
+// cut to them, and a shorter one is taken, so the setting can only shorten the release.
+func TestTheQueuesReleaseBoundIsTwoSecondsUnlessShorter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{name: "zero", timeout: 0, want: 2 * time.Second},
+		{name: "above two seconds", timeout: 5 * time.Second, want: 2 * time.Second},
+		{name: "below two seconds", timeout: 90 * time.Millisecond, want: 90 * time.Millisecond},
+	} {
+		if got := (Deps{ReleaseTimeout: row.timeout}).releaseBound(); got != row.want {
+			t.Errorf("%s: Deps{ReleaseTimeout: %v}.releaseBound() = %v, want %v", row.name, row.timeout, got, row.want)
+		}
+	}
+}

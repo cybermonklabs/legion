@@ -11,10 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,14 +45,23 @@ import (
 // commit. Across both processes the cancel logs one decision line for each run an event judged and
 // one outcome line for each event, and each process one request line for each request the fake
 // answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 33 connections: a process whose reservations were not
-// (store.LeaseCallers.Complete) refuses to serve.
+// the lease pool's reservations exactly its connections: a process whose reservations were not
+// (store.LeaseCallers.Complete) refuses to serve. The pool has 33 connections, and the process
+// 124, beside the callers search upkeep's and the embedding queue's holds reserve
+// (upkeep.ReserveLeases, embedqueue.ReserveLeases): the cancel's worker reserves none.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 33 || store.ConnectionsPerProcess != 124 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 33 and 124: the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess)
+	var holds store.LeaseCallers
+	if _, err := upkeep.ReserveLeases(&holds); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := embedqueue.ReserveLeases(&holds); err != nil {
+		t.Fatal(err)
+	}
+	if added := len(holds.Reserved()); store.LeasePoolSize != 33+added || store.ConnectionsPerProcess != 124+added {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (33 and 124 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
+			store.LeasePoolSize, store.ConnectionsPerProcess, 33+added, 124+added, added, strings.Join(holds.Reserved(), ", "))
 	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)

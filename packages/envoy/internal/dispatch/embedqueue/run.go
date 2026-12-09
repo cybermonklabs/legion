@@ -18,6 +18,19 @@ import (
 
 const gateInterval = time.Second
 
+// maxReleaseTimeout bounds Run's release of its hold as it stops, the bound a deployment's release
+// runs within; Deps.ReleaseTimeout can only shorten it (releaseBound).
+const maxReleaseTimeout = 2 * time.Second
+
+// releaseBound is how long Run's release of its hold may take: maxReleaseTimeout, or
+// d.ReleaseTimeout where that is set and shorter.
+func (d Deps) releaseBound() time.Duration {
+	if d.ReleaseTimeout > 0 {
+		return min(d.ReleaseTimeout, maxReleaseTimeout)
+	}
+	return maxReleaseTimeout
+}
+
 // ReserveLeases reserves the coordinator's connection and its hold renewal's connection.
 func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
 	return callers.ForAll("embedding queue", "embedding queue hold renewal")
@@ -45,7 +58,7 @@ func Run(ctx context.Context, deps Deps) {
 					slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
 					err = runHeld(ctx, deps, hold)
 					slog.Info("dispatch embedqueue: stopped holding the queue", "holder", deps.Holder, "reason", err)
-					releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.releaseBound())
 					if releaseErr := hold.Release(releasing); releaseErr != nil {
 						slog.Warn("dispatch embedqueue: release the hold", "error", releaseErr)
 					}

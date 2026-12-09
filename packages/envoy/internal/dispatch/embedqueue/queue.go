@@ -58,6 +58,12 @@ type Deps struct {
 	// Wake carries dispatch_embeddings notifications, including the listener's wake after
 	// reconnecting. The boot scan and due timers do not wait for a listener to connect.
 	Wake <-chan struct{}
+	// ReleaseTimeout bounds Run's release of its hold as it stops: zero, as every deployment
+	// leaves it, is two seconds (maxReleaseTimeout), and a larger value is cut to that, so it can
+	// only shorten the release (releaseBound). cmd/dispatch sets it in a test process
+	// (DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT), since a test whose database stops answering at
+	// shutdown waits the release out before the process exits.
+	ReleaseTimeout time.Duration
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's wait and

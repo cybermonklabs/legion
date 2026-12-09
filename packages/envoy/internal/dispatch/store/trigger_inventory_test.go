@@ -203,6 +203,7 @@ join pg_proc p on p.oid = t.tgfoid
 where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`
 
 func TestEveryTriggerOfTheSchemaIsListed(t *testing.T) {
+	t.Parallel()
 	ctx, db := migratedTriggerSchema(t)
 	var want []string
 	for _, trigger := range dispatchTriggers() {
@@ -279,6 +280,7 @@ select 'type ' || typname from pg_type
 where typnamespace = 'public'::regnamespace and typtype in ('d', 'e', 'r', 'm')`
 
 func TestTheDropScriptIsSectionThreesList(t *testing.T) {
+	t.Parallel()
 	ctx, db := migratedTriggerSchema(t)
 	before := catalogList(t, ctx, db, contractCatalog)
 	applyTriggerDrop(t, ctx, db)
@@ -294,6 +296,7 @@ func TestTheDropScriptIsSectionThreesList(t *testing.T) {
 }
 
 func TestTheUpkeepTriggersAreCaAfterCommitsList(t *testing.T) {
+	t.Parallel()
 	ctx, db := migratedTriggerSchema(t)
 	// ca-after-commit finds trigger functions that enqueue, refresh an issue, or write
 	// the kept deltas. The DELETE in the kept truncate function writes the deltas too.

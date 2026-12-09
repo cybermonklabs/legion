@@ -147,6 +147,24 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  // Search upkeep's queue and what it derives from the rows above (migration
+  // 20261202065012_search_upkeep_tables): the text each item waits to be embedded with, the marks
+  // of committed writes the worker has not applied yet and the markdown kept for them, the record
+  // of what each write queued, the base counts and issue classes the activation fills, and the
+  // write time of each stored window. No foreign key reaches any of them, so the closure below
+  // does not find them: a row a scenario left would queue, count or class an item of the next
+  // scenario under the same key. The reset's own deletes fire the mark triggers, which write marks
+  // and their markdown again, and the second pass below empties what they wrote. The counts, the
+  // classes and the write times go with the rows they are of, and the reset writes
+  // search_upkeep_state back to before the activation (`rewrites`), so the holder activates again
+  // and fills them from the emptied tables.
+  "embedding_queue",
+  "search_upkeep_marks",
+  "search_upkeep_mark_texts",
+  "search_upkeep_enqueues",
+  "search_upkeep_counts",
+  "search_upkeep_issues",
+  "search_upkeep_window_ages",
   // What each document's references and blocks are owed, and its excerpts' state.
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
@@ -285,13 +303,22 @@ const storeDeletes = [
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
 // The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
+// that value names a place in the event log this reset restarts, or a state of the rows it empties.
+// The suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and
+// a pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where
+// an earlier scenario moved it, it would pass over every event of the next one below that id. Its
+// pass needs the row, so it is written back rather than deleted. Search upkeep's one state row
+// (migration 20261202065012_search_upkeep_tables) says whether the base counts, the issue classes
+// and the windows' write times the reset empties (`tables`) were filled: left activated, it would
+// let the worker add the next scenario's marks to counts and classes that hold none of the rows
+// they stand for, so its marking and its activation go back to a fresh migration's, marking on and
+// no activation, and the holder activates again from the emptied tables (internal/dispatch/upkeep,
+// activate.go). Each row is locked beside the tables the reset empties, so a pass or a batch
 // holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
@@ -319,6 +346,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_search_upkeep:
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261202065151), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+  search_upkeep_window_slots:
+    "the 65,536 slots migration 20261202065100 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
