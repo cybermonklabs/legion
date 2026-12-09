@@ -1133,7 +1133,7 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 // like a stale holder or an unadvertised/unreadable delivery mode; no claim is no_holder. A refusal
 // of a message an earlier answer of which left a stored copy possible (roleHeld.copyPossible: a
 // pin, or mayBeStored) publishes no exception: the refusal proves nothing of that copy, which its
-// holder may read, so the message is not reported lost (R6 of dispatch://INFRA-8449); at the stop
+// holder may read, so a possibly stored copy is never reported lost; at the stop
 // such a message ends under the stop rule instead (roleForwarder.endForward). Every other failure
 // ends nothing - any other answer of the stream, a no-responders answer for a subject it captures,
 // a lost acknowledgement, a spent window - and the lane's forwarder holds the message for another
