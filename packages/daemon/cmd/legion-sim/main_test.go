@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -71,6 +72,7 @@ func buildStampedLegionSim(t *testing.T, commit string) string {
 }
 
 func TestMain(m *testing.M) {
+	fixtureenv.MustGuard()
 	os.Exit(runInABuildDirectory(m))
 }
 

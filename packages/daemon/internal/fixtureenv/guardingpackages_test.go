@@ -31,6 +31,7 @@ import (
 // today, and bringing one of them under the guard is a change of its own.
 var guardingPackages = []string{
 	"cmd/legion",
+	"cmd/legion-sim",
 	"internal/api",
 	"internal/daemon",
 	"internal/fixtureenv",
