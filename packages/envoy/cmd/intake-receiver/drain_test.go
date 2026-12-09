@@ -1,0 +1,63 @@
+package main
+
+import (
+	"net/http/httptrace"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
+	// Not parallel: it asserts a real process's thirteen-second drain deadline.
+	server, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	intaketest.MakeStores(t, conn)
+	process, _, observations := receiverProcess(t, url)
+	awaitCLIHealth(t, process, observations, "/readyz", 200)
+	resume := server.Freeze(t)
+	defer resume()
+	at := process.Terminate(t)
+	select {
+	case <-process.Exited:
+	case <-time.After(14 * time.Second):
+		t.Fatalf("receiver outlived its drain limit: %s", process.Output.String())
+	}
+	require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Less(t, time.Since(at), 14*time.Second)
+	require.Contains(t, process.Output.String(), "receiver stop failed")
+}
+
+func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
+	// Not parallel: it holds the real publish acknowledgement across a stop signal.
+	server, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	intaketest.MakeStores(t, conn)
+	process, public, observations := receiverProcess(t, url)
+	awaitCLIHealth(t, process, observations, "/readyz", 200)
+	resume := sync.OnceFunc(server.FreezeReplies(t))
+	defer resume()
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-signal", []byte(`{}`), nil)
+	wrote := make(chan struct{})
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { close(wrote) }}))
+	answered := make(chan int, 1)
+	go func() { answered <- intaketest.Send(t, request) }()
+	testwait.Receive(t, "signed request to be sent in full", wrote)
+	at := process.Terminate(t)
+	awaitCLIHealth(t, process, observations, "/readyz", 503)
+	time.Sleep(3 * time.Second)
+	select {
+	case code := <-answered:
+		t.Fatalf("request answered %d before its held acknowledgement was released", code)
+	default:
+	}
+	resume()
+	require.Equal(t, 200, testwait.Receive(t, "the held delivery's acknowledged answer", answered))
+	process.WaitExit(t, "HTTP and NATS drain")
+	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Less(t, time.Since(at), 13*time.Second)
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -17,7 +18,7 @@ import (
 // stopped: a refusal comes before any dial, so far within it.
 const startBound = 30 * time.Second
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
 
 // ownSettings is the receiver's own environment: a value for each setting of its closed list,
 // its NATS server one no dial reaches.
@@ -27,8 +28,8 @@ func ownSettings(t *testing.T) []string {
 		"ENVOY_GITHUB_WEBHOOK_SECRET": "intake-test-github-secret",
 		"ENVOY_SLACK_SIGNING_SECRET":  "intake-test-slack-secret",
 		"NATS_URLS":                   "nats://" + testport.Refused(t),
-		"ENVOY_INTAKE_LISTEN":         "127.0.0.1:0",
-		"ENVOY_INTAKE_METRICS_LISTEN": "127.0.0.1:0",
+		"ENVOY_INTAKE_LISTEN":         testport.Refused(t),
+		"ENVOY_INTAKE_METRICS_LISTEN": testport.Refused(t),
 	}
 	environ := []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 	for _, setting := range receiver.Settings() {

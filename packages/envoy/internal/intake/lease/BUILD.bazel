@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "lease",
+    srcs = ["lease.go"],
+    importpath = "github.com/sjawhar/envoy/internal/intake/lease",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

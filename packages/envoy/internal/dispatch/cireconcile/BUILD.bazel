@@ -55,6 +55,7 @@ go_test(
     embed = [":cireconcile"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",

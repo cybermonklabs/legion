@@ -243,6 +243,7 @@ packages/envoy:
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
+      - internal/bodybudget
       - internal/intake/delivery
       - internal/intake/handover
       - internal/intake/held

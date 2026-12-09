@@ -519,3 +519,26 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 
 This ships only `deploy/`; the remote runs a pinned image and does not build
 the listener or Dispatch image locally.
+
+## Webhook intake receiver
+
+`envoy-intake-receiver` runs separately from the session listener.
+Provision its delivery stream, body store and both processor durables before starting it;
+the receiver checks them and creates none.
+It needs the receiver's NATS grant, not the notification publisher's grant.
+Its explicit NATS reach authorization applies only to the operator's `NATS_URLS`;
+it reads no listener remote-reach or proxy setting.
+
+The public HTTP address defaults to `:8080`; metrics and health default to `:9090`.
+Both ports must be from 1 to 65535.
+`ENVOY_INTAKE_BODY_BUDGET` defaults to `67108864` bytes and must be a positive decimal integer.
+GitHub and Slack signing secrets are required, each with an authoritative `_FILE` form.
+The receiver refuses other programs' settings, GitHub credentials and private-name term lists.
+The [receiver's README](../cmd/intake-receiver/README.md) lists all twelve settings, request bounds, metrics and JSON log fields.
+
+Health starts at `/healthz` 200 and `/readyz` 503 while NATS, stores and durables are checked.
+Both answer 200 once ready.
+The first SIGINT or SIGTERM makes readiness 503 immediately, keeps serving for five seconds,
+then drains requests and NATS within a total of thirteen seconds.
+A second signal terminates at once; a drain deadline exits nonzero.
+Allow at least eighteen seconds of termination grace in the deployment.

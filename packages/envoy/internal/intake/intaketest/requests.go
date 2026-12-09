@@ -6,9 +6,6 @@ package intaketest
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/intake/hooks"
+	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The test secrets every receiver a test starts holds, test values and no secret: GitHubSecret is
@@ -71,9 +70,7 @@ func GitHubHeaders(hook hooks.Hook) map[string]string {
 
 // GitHubSignature is the X-Hub-Signature-256 GitHub sends for body under secret.
 func GitHubSignature(secret string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return verify.GithubSignature(secret, body)
 }
 
 // GitHubRequest is a GitHub delivery of event with the id delivery to url from FirstApp, the App
@@ -99,10 +96,7 @@ func GitHubRequest(t testing.TB, url, event, delivery string, body []byte, heade
 
 // SlackSignature is the X-Slack-Signature Slack sends for body at timestamp under secret.
 func SlackSignature(secret, timestamp string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("v0:" + timestamp + ":"))
-	mac.Write(body)
-	return "v0=" + hex.EncodeToString(mac.Sum(nil))
+	return verify.SlackSignature(secret, timestamp, body)
 }
 
 // SlackRequest is a Slack Events API request of body to url, signed under SlackSecret at at.
@@ -124,7 +118,7 @@ func SlackRequest(t testing.TB, url string, body []byte, at time.Time) *http.Req
 func GitHubFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	_, here, _, _ := runtime.Caller(0)
-	body, err := os.ReadFile(filepath.Join(filepath.Dir(here), "..", "..", "..", "scripts", "fixtures", "github", name))
+	body, err := os.ReadFile(testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "scripts", "fixtures", "github", name)))
 	if err != nil {
 		t.Fatalf("read the GitHub fixture %s: %v", name, err)
 	}

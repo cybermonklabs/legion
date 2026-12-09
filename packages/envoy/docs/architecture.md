@@ -491,7 +491,7 @@ NATS reconnect, is logged at WARN naming the role, its lane and both sessions.
 
 Every route that reads a request body reads it to a limit above the largest real request of that
 route: a `/v1` route through `http.MaxBytesReader`, and a webhook route through the webhook body
-budget's read (`webhook.BodyBudget`, below). A body past the limit is answered `413` with an error
+budget's read (`bodybudget.BodyBudget`, below). A body past the limit is answered `413` with an error
 that names the limit in bytes and in MiB, whatever the body holds. The route then does nothing
 else: it writes to no store, publishes nothing and makes no consumer. A `/v1` route refuses a
 request whose `Content-Length` is past the limit before it reads the body. A `/v1` body that is not
@@ -516,7 +516,7 @@ then parses them: an event whose signature does not check is a `401` whatever it
 Slack's `url_verification` handshake included, which Slack signs as it signs every request. The
 two routes read against one byte budget the listener holds, `ENVOY_WEBHOOK_BODY_BUDGET` bytes
 (64 MiB when unset), which the start logs as `listener webhook body budget: <bytes> bytes (<MiB>
-MiB) held at once across every webhook route` (`webhook.BodyBudget`). A body is charged as its
+MiB) held at once across every webhook route` (`bodybudget.BodyBudget`). A body is charged as its
 bytes arrive, never past its route's cap (GitHub 25 MiB, Slack 1 MiB) or its
 declared length, and stays charged until its handler returns, a refusal included, so a sender
 that sends only headers holds nothing. One read at a time may take the total past the budget, by

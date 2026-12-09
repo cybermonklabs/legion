@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serviceboot",
+    srcs = ["serviceboot.go"],
+    importpath = "github.com/sjawhar/envoy/internal/serviceboot",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "serviceboot_test",
+    srcs = ["serviceboot_test.go"],
+    embed = [":serviceboot"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
