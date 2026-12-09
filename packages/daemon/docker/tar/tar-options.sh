@@ -11,18 +11,6 @@
 # at the first case that fails it prints `tar-options: case <options> FAIL: <why>` and exits 1.
 # It exits 0 when every case passes, and 2 for a wrong argument.
 #
-# Four record forms, each at the start of a line, name what the cases cover. Each prints one
-# `tar-options:` line and checks nothing by itself:
-#   option '<option>'                          an option that the next case checks
-#   caller '<program>' '<tar arguments>' '<file>'
-#                                              a program that runs the image's tar for its caller
-#                                              in <file>, with those arguments
-#   elsewhere '<file>' '<whose tar runs>'      a file whose call of such a program runs another
-#                                              image's tar
-#   package '<option>' '<Debian package>'      an option checked because the image installs that
-#                                              Debian package, with no call in this repository
-# The records name the calls this repository made when each case was written; no test compares
-# them with the repository's current tar calls.
 # A long option is its name before `=`.
 set -u
 LC_ALL=C
@@ -47,18 +35,6 @@ case_options=
 option() {
   case_options="$case_options $1"
   printf 'tar-options: option %s\n' "$1"
-}
-# caller PROGRAM ARGUMENTS FILE: PROGRAM in FILE runs the image's tar with ARGUMENTS.
-caller() {
-  printf 'tar-options: caller %s runs tar %s (%s)\n' "$1" "$2" "$3"
-}
-# elsewhere FILE WHOSE: the match in FILE runs WHOSE tar, not the image's.
-elsewhere() {
-  printf 'tar-options: elsewhere %s runs %s\n' "$1" "$2"
-}
-# package OPTION PACKAGE: OPTION is checked because the image installs PACKAGE.
-package() {
-  printf 'tar-options: package %s is checked for the image package %s\n' "$1" "$2"
 }
 # pass CLAIM: the case passed, and CLAIM is what it showed.
 pass() {
@@ -173,10 +149,6 @@ pass "the modes are kept under a umask of 077 (without -p, ./bin/run is 700)"
 # -m: kubectl cp into a pod runs the pod's tar as `tar -xmf - -C DIR`. cluster.sh's `kube cp`
 # copies into its runner pod, whose own tar runs.
 option '-m'
-# shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
-caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
-elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
-elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f
@@ -193,12 +165,6 @@ pass "the extracted file's mtime is the time of the extraction (without -m, the 
 # --warning=no-timestamp, with -x -p -f -: dpkg-deb -x runs the first tar on PATH in the target
 # folder as `tar -x -p -f - --warning=no-timestamp`.
 option '--warning'
-# shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
-caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'scripts/e2e/pack-memory-probe.sh'
-# shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
-caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'docs/site/media/broker/README.md'
-# shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
-caller 'dpkg-deb -x' '-x -p -f - --warning=no-timestamp' 'packages/daemon/internal/ompsessions/testdata/pg16-statement-log.jsonl'
 future=$(($(date +%s) + 400 * 86400))
 t --mtime="@$future" -cf future.tar -C src a.txt || fail "tar --mtime=@$future -cf exited $?"
 mkdir quiet loud
@@ -383,7 +349,6 @@ same_tree src long || fail "the tree extracted with the long forms differs from 
 [ "$(t -tvf long.tar)" = "$(t -tvf t.tar)" ] || fail "long.tar lists other members than t.tar, which -cf made"
 pass "the long forms work as the short ones do"
 
-# -r: packages/pi-legion/scripts/skill-scenarios/rig.test.ts (`tar -cf … && tar -rf …`).
 option '-r'
 t -cf appended.tar -C src a.txt || fail "tar -cf appended.tar exited $?"
 t -rf appended.tar -C src bin/run || fail "tar -rf exited $?"
@@ -417,10 +382,9 @@ pass "a round trip through the image's zstd gives the same tree"
 
 # -J and -j: the image installs xz-utils and bzip2 for the repositories the workers work
 # (worker.Dockerfile's runtime-base). -J has a call (the toolchain stage's `tar -xJf`, which runs
-# that stage's own tar); -j has none, so its line names the package.
+# that stage's own tar); -j has none.
 option '-J'
 option '-j'
-package '-j' 'bzip2'
 t -cJf j.txz -C src . || fail "tar -cJf exited $?"
 [ "$(magic j.txz 6)" = fd377a585a00 ] || fail "j.txz starts with $(magic j.txz 6), not xz's fd377a585a00"
 mkdir jxout

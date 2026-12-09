@@ -228,7 +228,6 @@ require_nats_server() {
 }
 
 # start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
-# A caller that starts it again keeps its existing address claim and store.
 start_nats_broker() {
   mkdir -p "$work/nats-store"
   # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
@@ -239,9 +238,7 @@ start_nats_broker() {
   # listening: the server binds it before anything else can take it, which no free-port pick can
   # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
   # (claim_nats_host), so no client of another stack on this machine reaches the server.
-  if [ -z "$nats_host" ]; then
-    claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
-  fi
+  claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
   "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
   nats_pid=$!
   for _ in $(seq 1 120); do
