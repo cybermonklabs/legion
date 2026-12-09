@@ -77,6 +77,56 @@ func PauseBaseMove(t testing.TB, base string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
+// PauseRemerge makes each re-merge of the merge commit merge that a forward-merge answer runs
+// stop just before its git merge-tree, holding the store's read lock and the merge's flight in
+// the re-merge memo (forwardMergeOnly), until release is called or t ends. A re-merge that stops
+// sends on reached, when reached has room. A test that calls it stays serial: the pause is the
+// package's.
+func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	stopped := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	old := remergePause
+	remergePause = func(at string) {
+		if at != merge {
+			return
+		}
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+	t.Cleanup(func() {
+		release()
+		// A stop the test did not take is taken here, so the read of remergePause before it
+		// happens before the write below.
+		select {
+		case <-stopped:
+		default:
+		}
+		remergePause = old
+	})
+	return stopped, release
+}
+
+// DeadlineMargin is deadlineMargin: how long before a forward-merge request's deadline the worker
+// writes its response.
+const DeadlineMargin = deadlineMargin
+
+// GitWaitDelay is gitWaitDelay: how long a git command takes at most to return once its context
+// has ended.
+const GitWaitDelay = gitWaitDelay
+
+// WaitForwardMerges waits for the pair work of every forward-merge request with a deadline that h,
+// a handler NewHandler made, has answered to end, the work that ran on after its response among
+// it (forwardBy). Its caller calls it while h answers no request.
+func WaitForwardMerges(h http.Handler) {
+	h.(*handler).forwarding.Wait()
+}
+
 // EnterBase readies the base of the repository repo of h for a request at base, with ctx, as a
 // request does once the clone holds its commits (enterBase).
 func EnterBase(ctx context.Context, t testing.TB, h http.Handler, repo, base string) {
@@ -126,6 +176,31 @@ func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
 	release := func() { once.Do(r.objects.RUnlock) }
 	t.Cleanup(release)
 	return release
+}
+
+// HoldFetch acquires the fetch lock of repo on h (the lock a fetch and a maintenance pass's first
+// stage hold) and returns an idempotent release function, also registered with t.Cleanup.
+func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.fetch.Lock()
+	var once sync.Once
+	release := func() { once.Do(r.fetch.Unlock) }
+	t.Cleanup(release)
+	return release
+}
+
+// CloneDir answers the directory of the bare, blobless clone of repo that h holds.
+func CloneDir(t testing.TB, h http.Handler, repo string) string {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.dir
 }
 
 // RollCount exposes rollCount: how many of the lightest packs, of object counts sorted ascending,

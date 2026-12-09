@@ -45,6 +45,10 @@ const (
 // answer covers the keys, the commits and the punctuation between files.
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
+// deadlineMargin is how long before a forward-merge request's deadline the worker writes its
+// response: the time the response has to reach a caller whose call ends at that deadline.
+const deadlineMargin = 5 * time.Second
+
 // Verdict is one question's answer.
 type Verdict string
 
@@ -98,11 +102,22 @@ type ForwardMergePair struct {
 	To   string `json:"to"`
 }
 
+// ForwardMergeRequest asks, for each of Pairs, whether To only merges Base into From
+// (ForwardMergeAnswer), in the repository Repo, whose commits the worker fetches with FetchToken.
+// Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller stops waiting
+// for the response. Where it is later than the worker's clock when the request arrives, the worker
+// answers by Deadline less deadlineMargin (5 seconds), the time the response has to reach the
+// caller, and at once where that moment has passed; each pair it has not finished by then has an
+// error answer that names the deadline (forwardBy). A request with no deadline, or with one
+// already past, is answered once every pair is: an older client sends none, and a deadline
+// already past says only that the two clocks differ. A worker that reads no deadline ignores the
+// field, since decode refuses no field it does not know.
 type ForwardMergeRequest struct {
 	Repo       string             `json:"repo"`
 	FetchToken string             `json:"fetch_token"`
 	Base       string             `json:"base"`
 	Pairs      []ForwardMergePair `json:"pairs"`
+	Deadline   time.Time          `json:"deadline,omitzero"`
 }
 
 // ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
@@ -149,6 +164,9 @@ type handler struct {
 	cacheMu        sync.Mutex
 	cache          map[cacheKey]*list.Element
 	lru            list.List
+	// forwarding counts the goroutines that run the pair work of forward-merge requests with a
+	// deadline, work that can outlive its request's response (forwardBy).
+	forwarding sync.WaitGroup
 }
 
 // NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
@@ -279,7 +297,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
-	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs))}
+	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs)), Deadline: req.Deadline}
 	for i, p := range req.Pairs {
 		var c ForwardMergePair
 		if c.From, err = parseCommit(fmt.Sprintf("pairs[%d].from", i), p.From); err != nil {
@@ -602,6 +620,8 @@ func (h *handler) remember(key cacheKey, answer Answer) {
 	}
 }
 
+// forwardMerges answers a forward-merge request's pairs (forwardBy), and logs each pair it has no
+// answer for and how long the answers took, up to the moment the response is written.
 func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	var raw ForwardMergeRequest
 	if !decode(w, r, &raw) {
@@ -613,8 +633,7 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, len(req.Pairs))}
-	h.forwardAll(r.Context(), req, response.Answers)
+	response := ForwardMergeResponse{Answers: h.forwardBy(r.Context(), req, started)}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Error != "" {
@@ -626,21 +645,90 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardAll answers each pair of req at req.Base, fetching the commits of each pair and of the
-// base, and moves no recorded base (enterBase): a forward-merge answer reads req.Base alone, and
-// its re-merge verdicts are kept by merge SHA, so it needs no kept result of a base. The evaluator
+// forwardBy answers each pair of req, in the request's order (forwardAll). With no deadline, or
+// one that is not later than now, it answers once every pair has its answer, under ctx, as a
+// worker that reads no deadline does. Else it answers once every pair has its answer or at the
+// deadline less deadlineMargin, whichever comes first, and at once where that moment has passed.
+// The pair work, prepareAll's fetch included, then runs on a goroutine of its own (h.forwarding),
+// under a context that ends as the answers are taken: work that still waits for the fetch lock,
+// the store, a comparison slot, another request's re-merge of the same merge, or a git, is off the
+// response's path, and stops at its next point of cancellation. Each pair with no answer by then
+// has an error answer that names the deadline, and an answer that comes after is dropped.
+func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now time.Time) []ForwardMergeAnswer {
+	if req.Deadline.IsZero() || !req.Deadline.After(now) {
+		answers := make([]ForwardMergeAnswer, len(req.Pairs))
+		h.forwardAll(ctx, req, func(k int, a ForwardMergeAnswer) { answers[k] = a })
+		return answers
+	}
+	respondBy := req.Deadline.Add(-deadlineMargin)
+	answers := &forwardAnswers{answers: make([]ForwardMergeAnswer, len(req.Pairs)), answered: make([]bool, len(req.Pairs))}
+	if respondBy.After(now) {
+		work, cancel := context.WithDeadline(ctx, respondBy)
+		defer cancel()
+		done := make(chan struct{})
+		h.forwarding.Go(func() {
+			defer close(done)
+			h.forwardAll(work, req, answers.put)
+		})
+		select {
+		case <-done:
+		case <-work.Done():
+		}
+	}
+	return answers.take(req.Pairs, fmt.Errorf("the worker had not answered this pair by %s, %s before the request's deadline %s",
+		respondBy.Format(time.RFC3339Nano), deadlineMargin, req.Deadline.Format(time.RFC3339Nano)))
+}
+
+// forwardAnswers collects the answers of a forward-merge request's pairs from work that can end
+// after the response is written (forwardBy): take fixes the answers the response holds, and put
+// drops each answer that comes after.
+type forwardAnswers struct {
+	mu       sync.Mutex
+	answers  []ForwardMergeAnswer
+	answered []bool
+	taken    bool
+}
+
+// put keeps a, pair k's answer, unless the answers have been taken.
+func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.taken {
+		c.answers[k], c.answered[k] = a, true
+	}
+}
+
+// take ends the collection and answers each pair's answer, in order, with an error answer of
+// unanswered for each of pairs that has none. put writes nothing after it, so its caller reads the
+// answers with no lock.
+func (c *forwardAnswers) take(pairs []ForwardMergePair, unanswered error) []ForwardMergeAnswer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.taken = true
+	for k, answered := range c.answered {
+		if !answered {
+			c.answers[k] = forwardErrorAnswer(pairs[k], unanswered)
+		}
+	}
+	return c.answers
+}
+
+// forwardAll answers each pair of req at req.Base, handing put each pair's index and answer once,
+// from several goroutines at once. It fetches the commits of each pair and of the base, and
+// moves no recorded base (enterBase): a forward-merge answer reads req.Base alone, and its
+// re-merge verdicts are kept by merge SHA, so it needs no kept result of a base. The evaluator
 // asks a stacked layer's pairs at the head of the layer below it, which need not descend from the
 // recorded base: a move there would clear every comparison's kept results, and the next
 // comparison would move the base back.
-func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
+func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put func(k int, a ForwardMergeAnswer)) {
 	groups := make([][]string, len(req.Pairs))
 	for k, pair := range req.Pairs {
 		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
 	h.eachPrepared(ctx, req.Repo, req.FetchToken, "", groups, func(k int, err error) {
-		answers[k] = forwardErrorAnswer(req.Pairs[k], err)
+		put(k, forwardErrorAnswer(req.Pairs[k], err))
 	}, func(k int, repo *repository) {
-		answers[k] = h.forward(ctx, repo, req, req.Pairs[k])
+		put(k, h.forward(ctx, repo, req, req.Pairs[k]))
 	})
 }
 
