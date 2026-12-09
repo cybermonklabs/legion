@@ -3,9 +3,9 @@
 # texts an operator greps the daemon's output for, copied here verbatim. The paragraph and the
 # command between the heading and the table are left out: no check reads them.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is cmd/legion's
+# The check is in two halves, because a test that reads the guide needs the guide in its Bazel
+# target's data, and a documentation edit would then rerun every test of that target. The
+# product half is cmd/legion's
 # TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces, which takes every row
 # of the table here and holds it to a refusal `legion config check` prints;
 # packages/daemon/internal/textcheck's TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable

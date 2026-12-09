@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job conflicts-script: the conflict measurement
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
 # script's test (`bun test --timeout 100000 scripts/conflicts` from the root). Its modules import
 # only one another, node: and bun:.
 #
@@ -29,7 +29,7 @@ bun_test(
     script = None,
 )
 
-# Job conflicts-script: the conflict measurement
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
 # script's lint (`bunx biome check --error-on-warnings --diagnostic-level=warn
 # --max-diagnostics=none scripts/conflicts` from the root), with the root biome.json and
 # .gitignore, which its vcs.useIgnoreFile reads.
@@ -49,7 +49,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job conflicts-script: the conflict measurement
+# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
 # script's typecheck (`bunx tsc --noEmit -p scripts/conflicts` from the root, whose manifest pins
 # TypeScript and Bun's types).
 bun_script_test(
