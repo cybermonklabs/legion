@@ -1958,6 +1958,15 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("the containing-merge reassessment lost its current retained-merge/failure binding: %+v", assessment)
 			}
+			assertTarget := func(start record.SuperviseRequest) {
+				t.Helper()
+				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
+					!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
+					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
+					strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
+					t.Fatalf("the reassessment did not separate its counted after_merge target from its recorded/default_branch identity: %s", start.Task)
+				}
+			}
 			starts := rig.lookStarts(waitRoot)
 			if len(starts) != 2 {
 				t.Fatalf("the reassessment starts = %+v, want the original look and one current assessment", starts)
@@ -1969,12 +1978,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
 			}
-			if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
-				!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
-				!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
-				strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
-				t.Fatalf("the reassessment did not separate its counted after_merge target from its recorded/default_branch identity: %s", start.Task)
-			}
+			assertTarget(start)
 			assertActive()
 
 			// Reuse the normal-look boot fixture: only the current look's ID is missing.
@@ -2001,12 +2005,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
 			}
-			if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
-				!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
-				!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
-				strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {
-				t.Fatalf("boot changed the reassessment's counted target or recorded/default_branch identity: %s", start.Task)
-			}
+			assertTarget(start)
 			assertActive()
 
 			// Passing results alone cannot replace the current production assessment.
