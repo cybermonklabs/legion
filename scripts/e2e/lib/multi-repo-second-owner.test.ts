@@ -25,9 +25,10 @@ import {
 import { type FakeProcTreeOptions, fakeProcTree } from "./multi-repo-proc-tree";
 import { libRowBoundMs } from "./row-waits";
 
-// The second-owner probes run the image's credential helper and gh against a local GitHub stub.
-// These guards cover credential isolation and keep the agent's prompts, environment values and
-// tokens out of the evidence.
+// These guards cover credential isolation,
+// including the refusal of MULTIREPO_GITHUB_URL without the test-seam marker,
+// since that URL decides which host receives the role's credential,
+// and keep the agent's prompts, environment values and tokens out of the evidence.
 
 useScratchDirectory();
 setDefaultTimeout(libRowBoundMs);
@@ -58,11 +59,6 @@ const advertisement: GithubAnswer = {
   status: 200,
   type: ADVERTISEMENT_TYPE,
   body: "001e# service=git-receive-pack\n0000",
-};
-const writeRefused: GithubAnswer = {
-  status: 403,
-  type: "text/plain",
-  body: "Write access to repository not granted.",
 };
 
 // The token the fake `legion git-credential get` prints for a repository.
@@ -180,8 +176,8 @@ async function scenario(options: Scenario = {}): Promise<Outcome> {
   mkdirSync(records, { recursive: true });
   const legionRecord = join(records, "legion-calls");
   const ghRecord = join(records, "gh-calls");
-  fakeRoleGh(imageBin(root), T, T, ghRecord);
-  fakeRoleLegion(imageBin(root), [], legionRecord);
+  fakeRoleGh(imageBin(root), T, ghRecord);
+  fakeRoleLegion(imageBin(root), legionRecord);
   const home = join(newWork(), "home");
   mkdirSync(home, { recursive: true });
   options.prepareHome?.(home);
@@ -266,8 +262,6 @@ describe("second-owner: the role's credential, resolved once, reaching another o
   // T's own, so the verdict is PASS.
   test("a ~/.netrc carrying O's credential never replaces T's own: T's own token is sent, so PASS", async () => {
     const result = await scenario({
-      github: ({ repo, authorization }) =>
-        passwordOf(authorization) === tokenFor(repo) ? advertisement : writeRefused,
       prepareHome: (home) =>
         writeFileSync(
           join(home, ".netrc"),
@@ -392,6 +386,30 @@ describe("second-owner: the role's credential, resolved once, reaching another o
           expect(content, `${name} holds ${marker}`).not.toContain(marker);
         }
       }
+    });
+  });
+
+  describe("the test-only seams are refused without the marker", () => {
+    async function seamRun(seam: Record<string, string>) {
+      const daemon = daemonStub(stateWithPR);
+      const dispatch = dispatchStub({});
+      const env = fullInputs(
+        `http://127.0.0.1:${daemon.port}`,
+        `http://127.0.0.1:${dispatch.port}`
+      );
+      return run(
+        ["second-owner", "ACME-2", "the-pod"],
+        { ...env, ...seam },
+        { gh: goodGh, kubectl: podLabelKubectl }
+      );
+    }
+
+    test("MULTIREPO_GITHUB_URL without MULTIREPO_TEST_SEAM=1 is refused", async () => {
+      const { status, stderr } = await seamRun({ MULTIREPO_GITHUB_URL: "http://127.0.0.1:1" });
+      expect(status).not.toBe(0);
+      expect(stderr).toContain(
+        "MULTIREPO_GITHUB_URL is set without MULTIREPO_TEST_SEAM=1: this is a test-only seam, never a production input"
+      );
     });
   });
 });

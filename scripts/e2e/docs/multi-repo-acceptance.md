@@ -167,6 +167,6 @@ The three share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
 For `second-owner`, the fake `kubectl exec` runs `lib/as-role.py` locally against a fake, deterministic `/proc`-shaped tree built per test (`fakeProcTree` in `multi-repo-proc-tree.ts`, wired in through `MULTIREPO_PROC_ROOT` and the `MULTIREPO_TEST_SEAM` marker it requires):
 scanning the host's own `/proc` would pick a sibling session's process on a shared devbox.
 The image's `legion`, `gh` and gh directory are fakes laid out under `MULTIREPO_TRUSTED_ROOT` (same marker), and GitHub is a stub (`MULTIREPO_GITHUB_URL`, same marker) that answers the receive-pack advertisement request per repository and token.
-The credential guards check that an agent's `~/.netrc` cannot replace T's own token and that the helper and `gh` receive only the image's constants, not the agent's environment.
+The credential guards check that an agent's `~/.netrc` cannot replace T's own token, that the helper and `gh` receive only the image's constants, not the agent's environment, and that `MULTIREPO_GITHUB_URL` is refused without `MULTIREPO_TEST_SEAM=1`, since it decides which host receives the role's credential.
 The evidence guards check that prompt and instruction markers, environment values and tokens never reach the evidence, including a 130 KB prompt and a refusal that echoes a token.
 The live acceptance on the deployment's own repositories is the operator's; this suite does not run it.

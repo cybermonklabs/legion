@@ -26,9 +26,7 @@ function scratch(): string {
   return directory;
 }
 
-async function run(
-  ...args: string[]
-): Promise<{ code: number; stderr: string; stdout: unknown[] }> {
+async function run(...args: string[]): Promise<{ code: number; stderr: string; stdout: string }> {
   const child = Bun.spawn([process.execPath, probe, ...args], {
     stderr: "pipe",
     stdout: "pipe",
@@ -38,14 +36,7 @@ async function run(
     new Response(child.stderr).text(),
     new Response(child.stdout).text(),
   ]);
-  return {
-    code,
-    stderr,
-    stdout: stdout
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => JSON.parse(line)),
-  };
+  return { code, stderr, stdout };
 }
 
 // A whoami refusal can echo the cookie back, so the probe must redact it and
@@ -91,5 +82,5 @@ test("--from-whoami names a refusal that echoes the cookie in one line, the cook
   expect(result.stderr).not.toContain("dispatch_session=");
   expect(result.stderr.trimEnd()).not.toContain("\n");
   expect(result.stderr.length).toBeLessThan(400);
-  expect(result.stdout).toEqual([]);
+  expect(result.stdout).toBe("");
 });
