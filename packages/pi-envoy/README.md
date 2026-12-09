@@ -200,14 +200,16 @@ each warning of a claim that landed at warn level with the role and the session.
 The session's messages come from a durable consumer the listener keeps for it on Envoy's
 notification stream and relays on `notifications.envoy.deliver.<session id>`, which
 the session subscribes before it registers: its own agent subject, the stored copies of role
-messages to a role it holds, and every followed topic, in stream order. No session receives from
-any other NATS subscription. The
-session answers each frame `received` as it decodes, `done` once Oh My Pi wrote the card or turn
-to the session file (its `message_end`) or deliberately suppressed or skipped the frame, and `nak`
-when the host lets the frame go unwritten. A frame not written or deliberately skipped when the
-session stops, or published while it was down or disconnected, comes again and is shown once,
-for up to 72 hours. A
-`notifications.team.<name>` topic is stored and delivered like any other followed topic.
+messages to a role it holds, and every followed topic, in stream order.
+No session receives from any other NATS subscription.
+The session answers each frame `received` as it decodes.
+It answers `done` after writing the card or turn to the session file (`message_end`).
+It also answers `done` when it deliberately skips or suppresses the frame.
+It answers `nak` when the host leaves the frame unwritten and unsettled.
+After a stop or disconnect, frames without `done` return for up to 72 hours.
+A frame published while the session is stopped or disconnected also waits for replay.
+Each frame is shown once unless the session skips or suppresses it.
+A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
 

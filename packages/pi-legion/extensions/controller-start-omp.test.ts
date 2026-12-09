@@ -960,6 +960,8 @@ interface ControllerInbound {
    * One completed run of a workflow, stored and not relayed, on `subject`, the default-branch
    * topic Envoy publishes such a run's copy on (`githubDefaultBranchWorkflowSubject`), which names
    * the run's event last.
+   * `conclusion` defaults to failure. A supplied `payload` replaces its JSON independently of
+   * the summary, so a case can exercise an unreadable or uncertain payload.
    */
   storeWorkflowRun(
     subject: string,
@@ -2593,6 +2595,8 @@ test.skipIf(skip)(
 // and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
 // the controller registers again after a wait and the edge then takes. The role, the notice lane
 // and the first entry's topic stay through both.
+// An explicit success settles done without a card or model request. A failure, unreadable JSON
+// or an unknown conclusion still reaches the model and settles done after the card is written.
 test.skipIf(skip)(
   "the controller's watched topics suppress green runs before cards or model turns, deliver failures and unreadable or unknown runs, exclude unnamed events, and keep the claim through refused or withheld topics",
   async () => {
