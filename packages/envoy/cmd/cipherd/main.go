@@ -1991,7 +1991,6 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand name two database subcommands.
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"

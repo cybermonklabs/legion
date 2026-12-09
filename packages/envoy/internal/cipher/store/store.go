@@ -178,7 +178,7 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	return opened, nil
 }
 
-// WorkPool returns the Store's one pool for exports and other background work.
+// WorkPool returns the Store's one pool for ReadGrantLog, the read behind GET /v1/grant-log.
 // Its four connections never borrow request capacity. Copying the request pool's
 // configuration keeps its connection hooks, sign-in and session defaults.
 func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
@@ -326,7 +326,8 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 // advisory locks. Serving boot's transaction class has already ended with its
 // transaction. The explicit runner acknowledges its session-class unlock before
 // calling this reset; an uncertain unlock instead discards the backend.
-// Connection options such as the database URL's search_path are reset too.
+// The reset sets each setting back to its session default, and the store's connection options,
+// such as a search_path in the database URL, are those defaults, so the connection keeps them.
 //
 // The reset and the close run on a context that a cancelled ctx does not cancel, bounded by
 // pgmigrate.LockTimeout on the wall clock whatever the Store's Locking holds. Neither is a lock

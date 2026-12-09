@@ -11,9 +11,10 @@
 // and nothing numbered above it: a branch that adds the next number, as every author did before,
 // would otherwise pass on its own and collide only with another branch that took the same number
 // once both merged. A set that holds no closing file, or the closing files of two series, is
-// refused rather than guessed at. A series' closing is raised only when a forward merge brings a
-// numbered migration that main took before this rule reached it; once the rule is on main, no
-// numbered migration is added again and nothing in closings changes.
+// refused rather than guessed at. A runner's closing is added once, when the rule takes on its
+// set, and raised only when a forward merge brings a numbered migration that main took before
+// this rule reached it; once a runner's closing is on main, no numbered migration is added to its
+// set again.
 //
 // Two branches open at once cannot both take the next number without colliding: nothing conflicts
 // in git, and the clash shows only once one of them merges. A timestamp belongs to the moment it

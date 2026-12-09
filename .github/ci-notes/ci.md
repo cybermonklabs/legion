@@ -3398,9 +3398,11 @@ The `broker-multiprocess/broker-multiprocess` Bazel unit runs
 `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
 The latter holds the job's actions and scripts, plus the native audit build's source inputs,
 including test-only imports and the module files.
-The supporting prerequisite remains one job, with `maintenance`, `locks` and `schema` in the same tagged run.
-Its measured job duration is 1,259 seconds (20 minutes 59 seconds), above the 10-minute slow-suite threshold; this one measurement is not a 90th percentile.
-It follows the existing slow-suite rule: a pull request needs `lane:broker_multiprocess` and graph reach, while merge-group, approval and every-job runs keep their existing selection.
+The job runs `maintenance`, `locks` and `schema` in one tagged run.
+It takes longer than the 10-minute slow-suite threshold.
+On a pull-request run, the slow-suite rule requires `lane:broker_multiprocess` and Bazel reach.
+Merge-group and approval runs select the job on Bazel reach without the label; every-job runs select it without graph selection.
+`//.github/ci/jobs:broker-multiprocess_steps` includes `//packages/envoy:tree`, so any change under `packages/envoy` reaches the job on a merge-group or approval run.
 The job needs no NATS or test-container pull: the broker starts nothing in a container.
 It sets up Bazel through `.github/actions/setup-bazel` with `export-go-env: 'true'` and calls
 `.github/actions/bazel-test` with `--config=multiprocess`.

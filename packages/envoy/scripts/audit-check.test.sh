@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # No broker, database or builds: run the shared parsers against real test2json captures.
-# Captured in audit-fixture on 2026-12-06 with go test -json -count=1
+# Captured in audit-fixture with go test -json -count=1
 # -run '^TestPasses$|^TestSkips$|^TestFails$' . (exit 1), and
 # -run '^TestMissingName$' . (exit 0). Tests log/pass, skip, and fail respectively.
 set -euo pipefail
