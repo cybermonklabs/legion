@@ -1,9 +1,9 @@
 /** The signed GitHub deliveries the event rows of `e2e/github-snippet-cache.multiprocess.e2e.ts`
  *  post to the real webhook listener of a `DISPATCH_E2E_GITHUB_EVENTS=1` run
  *  (e2e/harness-github-events.ts), and what they read back: the listener's health, the durable
- *  application of a delivery in Dispatch, the stored envelope and the intake's durable consumers on
- *  the stack's own JetStream, a durable write held failed until a row releases it, and the
- *  Postgres notification relay's blackout.
+ *  application of a delivery in Dispatch, the stored envelope and Dispatch's delivery intake
+ *  durable on the stack's own JetStream, a durable write held failed until a row releases it, and
+ *  the Postgres notification relay's blackout.
  *
  *  Each body is a published provider example under `testdata/github-provider/events/` (octokit's
  *  payload examples, byte-for-byte, and one mutated `repository.deleted`; the README there says
@@ -309,9 +309,17 @@ function subjectMatches(filter: string, subject: string): boolean {
   return filterTokens.length === tokens.length;
 }
 
-/** The durable consumers of `stream` that read `subject`: Dispatch's intake durables, the
- *  consumers whose acknowledgment says a delivery was handled. A stream with none fails here, so
- *  an acknowledgment check never passes over nothing. */
+/** The durable Dispatch's delivery intake binds over every GitHub notification,
+ *  bus.DispatchDeliveryDurable in packages/envoy/internal/bus/stream.go: the one consumer whose
+ *  acknowledgment says Dispatch handled a delivery. Each listener's own durable
+ *  (`listener-<machine>`, bus.ListenerDurable) reads every subject of the stream as well, but it
+ *  acknowledges at once a GitHub notification no session follows, whatever Dispatch did with it,
+ *  so its acknowledgment says nothing about the intake. */
+const deliveryIntakeDurable = "delivery-events";
+
+/** Dispatch's delivery intake durable of `stream` (deliveryIntakeDurable), in a list of one, when
+ *  its filter matches `subject`. A stream that lacks that durable, or whose durable does not read
+ *  `subject`, fails here, so an acknowledgment check never passes over nothing. */
 export async function intakeConsumers(
   nc: NatsConnection,
   stream: string,
@@ -320,14 +328,17 @@ export async function intakeConsumers(
   const jsm = await nc.jetstreamManager();
   const found: ConsumerInfo[] = [];
   for await (const info of jsm.consumers.list(stream)) {
-    if (info.config.durable_name === undefined || info.config.durable_name === "") continue;
+    if (info.config.durable_name !== deliveryIntakeDurable) continue;
     const filters =
       info.config.filter_subjects ??
       (info.config.filter_subject ? [info.config.filter_subject] : []);
     if (filters.length === 0 || filters.some((filter) => subjectMatches(filter, subject)))
       found.push(info);
   }
-  expect(found.length, `durable consumers of ${stream} that read ${subject}`).toBeGreaterThan(0);
+  expect(
+    found.length,
+    `the durable ${deliveryIntakeDurable} of ${stream} that reads ${subject}`
+  ).toBeGreaterThan(0);
   return found;
 }
 
@@ -357,8 +368,9 @@ export async function republishWithoutDedupe(
   return ack.seq;
 }
 
-/** Waits until every intake durable of `stream` reading `subject` acknowledged the message at
- *  `seq`: the intake received it and finished with it. */
+/** Waits until Dispatch's delivery intake durable of `stream` that reads `subject`
+ *  (intakeConsumers) acknowledged the message at `seq`: the intake received it and finished
+ *  with it. */
 export async function waitForIntakeAck(
   nc: NatsConnection,
   stream: string,
