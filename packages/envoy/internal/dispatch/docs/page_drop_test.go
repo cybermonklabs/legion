@@ -16,10 +16,8 @@ import (
 
 // A browser's page that closes sends a close frame going away (1001) behind its last keystroke and
 // then drops its TCP connection at once, without waiting for the room's close. The room's read loop
-// may not have read that keystroke yet. When the room writes to the page first, the write fails,
-// and the ygo fork at v1.55.1-legion.7 then closes the connection and drops every frame it has not
-// read (closeConn in its provider/websocket/peer.go, and the read loop's discard in its server.go),
-// so the keystroke is never stored. A ygo that reads on after a failed write stores it.
+// may not have read that keystroke yet. The room may write to the page first, and that write fails.
+// The room must still read that keystroke and store it.
 //
 // The test forces that order. The room's observer of alice's first keystroke (afterCreditUpdate)
 // holds the read loop on her connection, so the room reads nothing more she sends until the test
