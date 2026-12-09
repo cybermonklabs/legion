@@ -510,7 +510,14 @@ function DraftOnTheSpec({ draft }: { draft: string }): ReactNode {
 test("read ownership: a draft settling on a new #id sends its kept question map's refresh as the person's while admission stays shut", async () => {
   const summary: IssueReferenceSummary = {
     documents: [
-      { id: "spec-1", kind: "doc", latest_version: 1, name: "spec.md", primary: true, slug: "spec" },
+      {
+        id: "spec-1",
+        kind: "doc",
+        latest_version: 1,
+        name: "spec.md",
+        primary: true,
+        slug: "spec",
+      },
     ],
     key: "CORE-1",
     project: "CORE",
@@ -604,6 +611,98 @@ test("read ownership: a draft settling on a new #id sends its kept question map'
     ]);
     expect(pills()).toEqual(["/issues/CORE-1/asks/ask-2"]);
     expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+  } finally {
+    act(() => view.unmount());
+    client.clear();
+  }
+});
+
+// A pill the draft still draws once it settles again stays mounted, keyed by its reference, and
+// so do the reads of its link: here CORE-2's summary, which a pill of the issue's address names
+// it by and no read of the text makes. A background refresh of that summary can be waiting then
+// for a start the budget never hands out. The settled draft is a reach for its pills' reads, so
+// that refresh goes once, as the person's, while the page's own unrelated read still waits.
+test("read ownership: a pill a draft still draws as it settles again sends its label's refresh as the person's while admission stays shut", async () => {
+  const summaryOf = (key: string): IssueReferenceSummary => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "todo",
+    title: `The issue ${key}`,
+  });
+  // Each request the pills send, by its path and the read it names.
+  const sent: { path: string; read: string | null }[] = [];
+  let claims = 0;
+  const admission: ReadAdmission = {
+    admit: ({ signal }) => {
+      claims += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (input, init) => {
+        const url = new URL(String(input), "https://dispatch.test");
+        const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+        sent.push({ path: url.pathname, read });
+        const key = /^\/api\/v1\/issues\/(CORE-[23])\/summary$/.exec(url.pathname)?.[1];
+        if (key !== undefined) return Response.json(summaryOf(key));
+        return Response.json({ code: "NOT_FOUND", error: url.pathname }, { status: 404 });
+      },
+      undefined,
+      undefined,
+      "initial",
+      admission
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  // CORE-2's summary as an earlier read of the page left it.
+  client.setQueryData(["issue-summary", "CORE-2"], summaryOf("CORE-2"));
+  const page = (draft: string) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+        <DraftOnTheSpec draft={draft} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(page(""));
+  const pills = () =>
+    [...view.container.querySelectorAll('section[aria-label="References"] a')].map((pill) =>
+      pill.getAttribute("href")
+    );
+  const core2Reads = () => sent.filter(({ path }) => path === "/api/v1/issues/CORE-2/summary");
+  try {
+    view.rerender(page("Blocked on dispatch://CORE-2 today."));
+    await tick(SEARCH_DEBOUNCE_MS);
+    await tick(200, 10);
+    expect(pills()).toEqual(["/issues/CORE-2"]);
+    expect(core2Reads()).toEqual([]);
+    // The scope the settled draft opened, closed by its quiet wait.
+    await tick(READ_SCOPE_QUIET_MS * 2);
+    sent.length = 0;
+
+    const asked = claims + 2;
+    act(() => {
+      readInBackground(client, () => {
+        void client.prefetchQuery(issueCoverageQuery("CORE-9"));
+        void client.invalidateQueries({ exact: true, queryKey: ["issue-summary", "CORE-2"] });
+      });
+    });
+    await onRealTurns(() => claims === asked, "the background reads waiting for a start");
+    expect(sent).toEqual([]);
+
+    view.rerender(page("Blocked on dispatch://CORE-2 and dispatch://CORE-3 today."));
+    await tick(SEARCH_DEBOUNCE_MS);
+    await tick(200, 10);
+    expect(core2Reads(), "the kept pill's label refresh was not sent as the person's").toEqual([
+      { path: "/api/v1/issues/CORE-2/summary", read: "interactive" },
+    ]);
+    expect(pills()).toEqual(["/issues/CORE-2", "/issues/CORE-3"]);
+    expect(client.getQueryState(issueCoverageQuery("CORE-9").queryKey)?.fetchStatus).toBe(
       "fetching"
     );
   } finally {

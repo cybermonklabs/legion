@@ -1047,8 +1047,7 @@ test("read ownership: a pick of the person shown writes nothing while a refresh 
       let turns = 0;
       await onRealTurns(
         () =>
-          sent.some(({ method }) => method === "PUT") ||
-          (turns > 20 && client.isMutating() === 0),
+          sent.some(({ method }) => method === "PUT") || (turns > 20 && client.isMutating() === 0),
         "the pick of the person shown settled",
         {
           each: () => {

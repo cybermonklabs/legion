@@ -13,7 +13,12 @@ import {
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import {
+  issueSummaryQuery,
+  ReadReach,
+  summarySpec,
+  useReferenceQuery,
+} from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";
@@ -24,11 +29,13 @@ import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-mode
 /** One pill under the draft: a reference as a reader of the stored text will read it - what it
  *  names, the page it opens, the words the draft wrote it in, whether those words are its address
  *  and what they read as (`RefLink`), and the issue the draft will be written on, which a role
- *  reference is read against (`RecordIssue`). */
+ *  reference is read against (`RecordIssue`) - and the settled draft it was drawn for, the reach
+ *  its link's reads are promoted for (`ReadReach`). */
 interface ReferencePill {
   readonly address: boolean;
   readonly href: string;
   readonly issue: string | undefined;
+  readonly reach: object;
   readonly reads: ReferenceReading;
   readonly reference: string;
   readonly route: DispatchReferenceRoute;
@@ -107,10 +114,12 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
       ? source.needsSpecOf
       : undefined;
   // A read the draft resolves through and kept from the text before - the spec's summary, a
-  // question map a new `#id` is read against, the summary of a key it still names - keeps its
-  // observer, which joins a background refresh of the read already out without promoting it. Each
-  // settled draft is a reach for those reads, so each promotes such a refresh by its key
-  // (`usePromotedOnReach`); a read new to this draft mounts inside its scope and is the person's.
+  // question map a new `#id` is read against, the summary of a key it still names, the reads of a
+  // pill it still draws - keeps its observer, which joins a background refresh of the read already
+  // out without promoting it. Each settled draft (`written`, which changes with the settled text
+  // alone, never as a read answers) is a reach for those reads, so each promotes such a refresh by
+  // its key (`usePromotedOnReach`), the pills' through `ReadReach`; a read new to this draft mounts
+  // inside its scope and is the person's.
   const issueSummary = useReferenceQuery(
     specOf === undefined ? undefined : issueSummaryQuery(specOf),
     written
@@ -156,6 +165,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
         address: found.form === "address",
         href,
         issue,
+        reach: written,
         reads: drawn.reads,
         reference: found.reference,
         route: found.route,
@@ -163,7 +173,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
       });
     }
     return pills;
-  }, [engine, issue, text, reading]);
+  }, [engine, issue, text, reading, written]);
 }
 
 /** A pill drawn by the renderer's own portal content (`RefLink`) inside the pill's link, so it
@@ -172,7 +182,9 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
  *  Dispatch answers that the target does not exist. `RefLink` keeps the link's href as its own
  *  reading has it - a pinned block of a spec once the issue names the spec's slug. It is read on
  *  the issue the draft is written on, as the stored record will be (`RecordIssue`), so a role
- *  that issue's collaborators record reads as the stored record's link does. */
+ *  that issue's collaborators record reads as the stored record's link does. A pill drawn on
+ *  through a draft settled again keeps its link mounted, whose reads are promoted for that
+ *  settled draft (`ReadReach`). */
 function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
@@ -181,15 +193,17 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
       href={pill.href}
       ref={setAnchor}
     >
-      <RecordIssue.Provider value={pill.issue}>
-        <RefLink
-          address={pill.address}
-          anchor={anchor ?? undefined}
-          reads={pill.reads}
-          route={pill.route}
-          text={pill.text}
-        />
-      </RecordIssue.Provider>
+      <ReadReach.Provider value={pill.reach}>
+        <RecordIssue.Provider value={pill.issue}>
+          <RefLink
+            address={pill.address}
+            anchor={anchor ?? undefined}
+            reads={pill.reads}
+            route={pill.route}
+            text={pill.text}
+          />
+        </RecordIssue.Provider>
+      </ReadReach.Provider>
     </a>
   );
 }

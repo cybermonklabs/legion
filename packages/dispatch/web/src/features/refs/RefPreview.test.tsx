@@ -1978,7 +1978,9 @@ test("read ownership: a keyboard focus on the anchor the pointer just left sends
     await tick(200, 10);
     const card = screen.getByRole("tooltip");
     expect(card).toHaveTextContent("Blocked on");
-    expect(summaryReads()).toEqual([{ path: "/api/v1/issues/CORE-2/summary", read: "interactive" }]);
+    expect(summaryReads()).toEqual([
+      { path: "/api/v1/issues/CORE-2/summary", read: "interactive" },
+    ]);
     const cited = card.querySelector("[data-dispatch-ref]");
     expect(cited).not.toBeNull();
     // The scope the card's opening opened, closed by its quiet wait.

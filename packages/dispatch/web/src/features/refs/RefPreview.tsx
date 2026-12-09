@@ -746,7 +746,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
       {/* The card is one link to the target it previews, so nothing drawn inside it is a link
           of its own: that would be a second tab stop inside a tooltip, and a click that
           followed two links at once. A target with no page of this dashboard - a person, whom
-          nothing shows (R5) - is previewed with no link at all. What the card draws takes the
+          nothing shows - is previewed with no link at all. What the card draws takes the
           target it was opened for as its reach (`ReadReach`), so a hover or a keyboard focus
           that replaces the target of a card left mounted promotes the reads the card keeps;
           the host's prefetch of the target promotes the target's own reads. */}
