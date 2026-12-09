@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch-readback/* TestTheClientReadsOneStoredEventByItsIssueAndID reads the feed answers a real Dispatch served through ../intake/testdata
-
 import (
 	"bytes"
 	"context"

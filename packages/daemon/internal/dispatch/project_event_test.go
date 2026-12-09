@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch-readback/* TestTheClientReadsOneProjectEventByItsID reads real Dispatch log answers through ../intake/testdata
-
 import (
 	"bytes"
 	"context"

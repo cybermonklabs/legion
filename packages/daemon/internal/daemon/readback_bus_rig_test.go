@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch-readback/* projectUpdate derives the fake's project events from Dispatch's captured global-log answer
-
 import (
 	"context"
 	"encoding/json"
