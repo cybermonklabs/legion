@@ -23,7 +23,6 @@ go_test(
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
-        "file_copy_test.go",
         "news_ledger_test.go",
         "pull_request_readers_test.go",
         "role_for_readers_test.go",

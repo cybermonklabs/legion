@@ -39,7 +39,8 @@
 -- carries the same block under "Rolling back the release that keeps the identities of a next
 -- change's writes", as the step an operator runs.
 -- internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
--- with no error.
+-- with no error. Run 20261208143936_step_commits first, where the rollback runs that newer release's
+-- way back, then this one.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')
 -- where kind = 'dispatch_status' and payload->>'kind' = 'next-change-todo'
