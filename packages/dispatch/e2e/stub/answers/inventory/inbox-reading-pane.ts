@@ -36,6 +36,7 @@ import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { inboxReadingPaneState } from "../states/inbox-reading-pane";
 import { displayText, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
+import { textBlockComparisons } from "./layout-stress";
 
 const alice = { kind: "user", id: "alice", proven: true } as const;
 const SESSION = { kind: "session", id: session.actor.id } as const;
@@ -979,16 +980,10 @@ export const inboxReadingPaneDecisionSpecText = defineGetEntry(inboxReadingPaneS
   headers: READS_ASKS,
 });
 
-/** What a text read with blocks compares of each of `blocks` besides their count: its type, span,
- *  token and references by value, and its embedding, which its embedder settles, by type. */
-const BLOCKS_COMPARE = (blocks: readonly unknown[]) =>
-  blocks.flatMap((_, at) => [
-    ...["type", "from", "to", "token", "references"].map((field) => ({
-      kind: "value" as const,
-      pointer: `/blocks/${at}/${field}`,
-    })),
-    { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
-  ]);
+const DECISION_BLOCK_COMPARISONS = textBlockComparisons(
+  decisionSpecBlocks().body,
+  (block) => block.id === DECISION_BLOCK
+);
 
 /** The drawer's card of the decision block reads its question with its writer's marks
  *  (`useBlockQuestion`). Unlike the plain text read, this request sends `blocks=true` and no
@@ -1002,15 +997,9 @@ export const inboxReadingPaneDecisionSpecTextWithBlocks = defineGetEntry(inboxRe
     { kind: "value", pointer: "/asks" },
     { kind: "value", pointer: "/unsettled" },
     { kind: "value", pointer: "/version" },
-    { kind: "length", pointer: "/blocks" },
-    ...BLOCKS_COMPARE(DECISION_BLOCKS),
-    { kind: "value", pointer: `/blocks/${DECISION_BLOCK_AT}/id` },
-    { kind: "value", pointer: `/blocks/${DECISION_BLOCK_AT}/attributes` },
+    ...DECISION_BLOCK_COMPARISONS.compare,
   ],
-  minted: [
-    "/token",
-    ...DECISION_BLOCKS.flatMap(([id], at) => (id === DECISION_BLOCK ? [] : [`/blocks/${at}/id`])),
-  ],
+  minted: ["/token", ...DECISION_BLOCK_COMPARISONS.minted],
   path: (ids) => `/api/v1/artifacts/${ids.decisionSpecId}/text`,
   query: { blocks: "true" },
 });
@@ -1075,6 +1064,26 @@ const DOCUMENT_BLOCKS = [
 /** Where the runbook's ask block stands in `DOCUMENT_BLOCKS`. */
 const DOCUMENT_BLOCK_AT = DOCUMENT_BLOCKS.findIndex(([id]) => id === DOCUMENT_BLOCK);
 
+function documentBlocks() {
+  return artifactBlocks(
+    DOCUMENT_BLOCKS.map(([id, type, from, to, token], at) => ({
+      id,
+      type,
+      from,
+      to,
+      token: `sha256:${token}`,
+      references: { comments: 0, asks: 0 },
+      ...(id === DOCUMENT_BLOCK ? { attributes: ASK_ATTRIBUTES } : {}),
+      embedding: at <= DOCUMENT_BLOCK_AT ? "pending" : "none",
+    }))
+  );
+}
+
+const DOCUMENT_BLOCK_COMPARISONS = textBlockComparisons(
+  documentBlocks().body,
+  (block) => block.id === DOCUMENT_BLOCK
+);
+
 /** The drawer's runbook card reads its question with its writer's marks (`useBlockQuestion`).
  *  Unlike the plain text read, this request sends `blocks=true` and no `Dispatch-Asks` header. */
 export const inboxReadingPaneDocumentTextWithBlocks = defineGetEntry(inboxReadingPaneState, {
@@ -1083,18 +1092,7 @@ export const inboxReadingPaneDocumentTextWithBlocks = defineGetEntry(inboxReadin
     artifactText({
       ...textWithTree("markdown", "inbox-reading-pane-document-text"),
       asks: [{ block_id: DOCUMENT_BLOCK, state: "open" }],
-      blocks: artifactBlocks(
-        DOCUMENT_BLOCKS.map(([id, type, from, to, token], at) => ({
-          id,
-          type,
-          from,
-          to,
-          token: `sha256:${token}`,
-          references: { comments: 0, asks: 0 },
-          ...(id === DOCUMENT_BLOCK ? { attributes: ASK_ATTRIBUTES } : {}),
-          embedding: at <= DOCUMENT_BLOCK_AT ? "pending" : "none",
-        }))
-      ).body,
+      blocks: documentBlocks().body,
       token: "sha256:9dcc1a6230938d35e3e842a69cbcdca1158880437095d140c9e24054016e7ed9",
       unsettled: false,
       version: 1,
@@ -1105,15 +1103,9 @@ export const inboxReadingPaneDocumentTextWithBlocks = defineGetEntry(inboxReadin
     { kind: "value", pointer: "/asks" },
     { kind: "value", pointer: "/unsettled" },
     { kind: "value", pointer: "/version" },
-    { kind: "length", pointer: "/blocks" },
-    ...BLOCKS_COMPARE(DOCUMENT_BLOCKS),
-    { kind: "value", pointer: `/blocks/${DOCUMENT_BLOCK_AT}/id` },
-    { kind: "value", pointer: `/blocks/${DOCUMENT_BLOCK_AT}/attributes` },
+    ...DOCUMENT_BLOCK_COMPARISONS.compare,
   ],
-  minted: [
-    "/token",
-    ...DOCUMENT_BLOCKS.flatMap(([id], at) => (id === DOCUMENT_BLOCK ? [] : [`/blocks/${at}/id`])),
-  ],
+  minted: ["/token", ...DOCUMENT_BLOCK_COMPARISONS.minted],
   path: (ids) => `/api/v1/artifacts/${ids.documentId}/text`,
   query: { blocks: "true" },
 });

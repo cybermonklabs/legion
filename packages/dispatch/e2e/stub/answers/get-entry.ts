@@ -62,3 +62,18 @@ export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswe
     },
   });
 }
+
+/** A query variant keeps the base entry and request's other fields, including later additions. */
+export function deriveGetEntry<Ids extends IdMap, A extends StubHttpAnswer>(
+  base: HttpInventoryEntry<Ids, A>,
+  def: { readonly id: string; readonly query: Query | ((ids: Ids) => Query) }
+): HttpInventoryEntry<Ids, A> {
+  return {
+    ...base,
+    id: def.id,
+    request: (ids) => ({
+      ...base.request(ids),
+      query: typeof def.query === "function" ? def.query(ids) : def.query,
+    }),
+  };
+}

@@ -20,7 +20,7 @@ import {
   issuesList,
   putMeIssueState,
 } from "../builders/issues";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { hoverPreviewState } from "../states/hover-preview";
 import { displayTree, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -129,22 +129,14 @@ export const hoverPreviewIssues = defineGetEntry(hoverPreviewState, {
   path: "/api/v1/issues",
 });
 
-export const hoverPreviewProjectIssues = defineGetEntry(hoverPreviewState, {
+export const hoverPreviewProjectIssues = deriveGetEntry(hoverPreviewIssues, {
   id: "hover-preview-project-issues",
-  answer: hoverPreviewIssues.answer,
-  compare: hoverPreviewIssues.compare,
-  minted: hoverPreviewIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "CORE" },
 });
 
 /** The source and target are both open issues of CORE. */
-export const hoverPreviewProjectOpenIssues = defineGetEntry(hoverPreviewState, {
+export const hoverPreviewProjectOpenIssues = deriveGetEntry(hoverPreviewIssues, {
   id: "hover-preview-project-open-issues",
-  answer: hoverPreviewIssues.answer,
-  compare: hoverPreviewIssues.compare,
-  minted: hoverPreviewIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
 });
 

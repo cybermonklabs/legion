@@ -91,8 +91,10 @@ For modelled jobs, two steps come before the test step, "Set up Bazel" (.github/
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that no change raises.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
-The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold.
-A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
+The two Bazel steps carry no budget of their own.
+The shard, alone, multiprocess, embedder and visual rows count each at its maximum over a run that restored no Bazel cache, so it built cold.
+The stub-values row counts each at its time in its own linked run, which restored the Bazel caches, so its figures are that run's measurement and not a cold-run estimate.
+A budget on each Bazel step would cost the rule's two-minute floor twice, where the steps took 2 to 6 s and 43 to 62 s.
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
@@ -100,18 +102,19 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   alone            5 s        62 s    141 s                3 min      3   1,135 s, 18 min 55 s        18, 55 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
+  stub-values      6 s        52 s    103 s                2 min      2     794 s, 13 min 14 s        13, 14 s short
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
+The cold rows' set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other cold-run job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
-The shard, alone and visual jobs do not fit.
+The shard, alone, stub-values and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 55 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18, 13 and 15 minutes, 9 s, 55 s, 14 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -125,9 +128,9 @@ The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
 The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
 
-The stub-values job keeps its existing 13-minute ceiling and 2-minute value-step bound.
-Its two recorded native value runs do not measure the Bazel wrapper's overhead, and the embedder job's Bazel timings are not measurements of this job.
-No budget is increased on those estimates; the first external Bazel run must establish that the new steps fit these bounds.
+In [run 48239847135, job 148092077380](https://github.com/cybermonklabs/legion/actions/runs/48239847135/job/148092077380), at head `7274b101`, which restored the Bazel caches, the stub-values job's Bazel setup took 6 s, its data build 52 s, its value step 74 s and the whole job 334 s.
+The earlier 103 s value step remains the longest, so 103 s x 1.15 = 118.5 s rounds to the unchanged 2-minute bound.
+Adding the measured Bazel steps to the native sum gives 736 + 6 + 52 = 794 s, 13 min 14 s, which is 14 s above the unchanged 13-minute ceiling of 780 s.
 
 
 ## Bazel units
@@ -353,7 +356,6 @@ dashboard instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
 `packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
-The placement body is `.github/scripts/dispatch-browser-place-dashboard.sh`; every job that downloads the dashboard runs it.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In
 [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
@@ -698,7 +700,6 @@ size and digest from it.
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
 for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
-The step's body is `.github/scripts/dispatch-browser-place-binaries.sh`, which the shard and alone jobs both run.
 
 ## Shard executable bits
 
@@ -1597,8 +1598,7 @@ visual job reads it. Two processes fit in it: it is testlimits.FullSizeServerCon
 sized for eight (testlimits.MaxProcessesAtOnce), with the server's superuser reserve on top.
 The binaries job publishes the same limit for the shard and alone jobs, whose containers have no Go.
 `e2e/harness-postgres.ts` reads that output through `DISPATCH_E2E_PG_CONNECTIONS` instead of compiling the helper there.
-The multiprocess, embedder, ask-card, stub-values and visual jobs run `.github/scripts/dispatch-browser-connections.sh`.
-The binaries job keeps the same text inline: rule 17 of `.github/scripts/ci_workflow_rules.py` holds it to the text ci-caches.yaml's fill runs.
+The binaries job keeps its connections step's text inline rather than in `.github/scripts/dispatch-browser-connections.sh`: rule 17 of `.github/scripts/ci_workflow_rules.py` holds it to the text ci-caches.yaml's fill runs.
 
 
 ## Two builds
@@ -1785,7 +1785,7 @@ null leg, as the embedder job does: reading one passes it over, and reading thre
 is red, so a run whose only red job is this one does not read "every leg of this workflow
 concluded success".
 
-Two runs are measured, each checking all 850 inventory entries across all 37 families, the
+Two native runs are measured, each checking all 850 inventory entries across all 37 families, the
 writes-table proofs and the row checks on one harness stack: run `47640192994`, job `146061967678`,
 at commit `e0acc08c`, in 92 s (`11:31:42Z`–`11:33:14Z`), and run `47666269656`, job `146141958358`,
 at commit `f054b48b`, in 103 s (`15:56:04Z`–`15:57:47Z`).
@@ -1795,8 +1795,7 @@ The native job's 13-minute ceiling was derived from two dashboard download attem
 the connections read at its 2 min floor, the image pull at 120 s and the steps without a budget
 at 136 s, the embedder job's measured maximum for them, placement included:
 2 + 2 + 2 + 2 min plus 136 s and 120 s = 12 min 16 s, rounded up to 13 minutes.
-The Bazel integration keeps both bounds without claiming those native runs measured its overhead
-([Bazel budgets](#bazel-budgets)).
+Adding this job's measured Bazel setup and data build gives 736 + 6 + 52 = 794 s, 13 min 14 s, which is 14 s above the unchanged 13-minute ceiling ([Bazel budgets](#bazel-budgets)).
 If future measured runs pass ten minutes, the states and fresh setups can run over up to four
 stacks (`startStacks(4)`), which `packages/dispatch/e2e/stub/answers/values.ts` does not do yet.
 

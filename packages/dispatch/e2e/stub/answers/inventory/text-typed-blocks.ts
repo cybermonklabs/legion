@@ -7,7 +7,7 @@
  *  (`rows/text-typed-blocks.ts`). */
 import { issueComments } from "../builders/comments";
 import { issueDetail, issueEvents } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveGetEntry } from "../get-entry";
 import { TEXT_TYPED_BLOCKS_TITLE, textTypedBlocksState } from "../states/text-typed-blocks";
 import { textWithTree } from "../trees";
 import type { InventoryEntry } from "../types";
@@ -170,21 +170,13 @@ export const textTypedBlocksIssueEvents = defineGetEntry(textTypedBlocksState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
 });
 
-export const textTypedBlocksIssueEventsFirst = defineGetEntry(textTypedBlocksState, {
+export const textTypedBlocksIssueEventsFirst = deriveGetEntry(textTypedBlocksIssueEvents, {
   id: "text-typed-blocks-issue-events-first",
-  answer: textTypedBlocksIssueEvents.answer,
-  compare: textTypedBlocksIssueEvents.compare,
-  minted: textTypedBlocksIssueEvents.minted,
-  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
   query: { after: "0", limit: "1" },
 });
 
-export const textTypedBlocksIssueEventsHead = defineGetEntry(textTypedBlocksState, {
+export const textTypedBlocksIssueEventsHead = deriveGetEntry(textTypedBlocksIssueEvents, {
   id: "text-typed-blocks-issue-events-head",
-  answer: textTypedBlocksIssueEvents.answer,
-  compare: textTypedBlocksIssueEvents.compare,
-  minted: textTypedBlocksIssueEvents.minted,
-  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
   query: { limit: "1", order: "desc" },
 });
 

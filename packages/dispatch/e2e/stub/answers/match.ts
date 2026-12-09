@@ -31,14 +31,14 @@ export function requestUrl(url: string): URL {
   return new URL(url, PLACEHOLDER_ORIGIN);
 }
 
-/** Whether a request belongs to the routes the stubbed layer answers: `/api/v1/**`,
- *  `/api/github/**` and `/auth/whoami`, on any origin. */
+/** A trailing slash makes a route a path prefix; the other paths are exact matches. */
+export const API_REQUEST_PREFIXES: readonly string[] = ["/auth/whoami", "/api/v1/", "/api/github/"];
+
+/** Whether a request's path, on any origin, matches an entry of `API_REQUEST_PREFIXES`. */
 export function isApiRequest(url: string): boolean {
   const { pathname } = requestUrl(url);
-  return (
-    pathname === "/auth/whoami" ||
-    pathname.startsWith("/api/v1/") ||
-    pathname.startsWith("/api/github/")
+  return API_REQUEST_PREFIXES.some((prefix) =>
+    prefix.endsWith("/") ? pathname.startsWith(prefix) : pathname === prefix
   );
 }
 

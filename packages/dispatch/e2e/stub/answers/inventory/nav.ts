@@ -24,7 +24,7 @@ import {
   issuesList,
 } from "../builders/issues";
 import { projects } from "../builders/projects";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { navBadgeState, navState } from "../states/nav";
 import { textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -287,30 +287,18 @@ export const navIssueEvents = defineGetEntry(navState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
 });
 
-export const navIssueEventsFirst = defineGetEntry(navState, {
+export const navIssueEventsFirst = deriveGetEntry(navIssueEvents, {
   id: "nav-issue-events-first",
-  answer: navIssueEvents.answer,
-  compare: navIssueEvents.compare,
-  minted: navIssueEvents.minted,
-  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
   query: { after: "0", limit: "1" },
 });
 
-export const navIssueEventsHead = defineGetEntry(navState, {
+export const navIssueEventsHead = deriveGetEntry(navIssueEvents, {
   id: "nav-issue-events-head",
-  answer: navIssueEvents.answer,
-  compare: navIssueEvents.compare,
-  minted: navIssueEvents.minted,
-  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
   query: { limit: "1", order: "desc" },
 });
 
-export const navIssueEventsActivity = defineGetEntry(navState, {
+export const navIssueEventsActivity = deriveGetEntry(navIssueEvents, {
   id: "nav-issue-events-activity",
-  answer: navIssueEvents.answer,
-  compare: navIssueEvents.compare,
-  minted: navIssueEvents.minted,
-  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
   query: { limit: "200", order: "desc" },
 });
 

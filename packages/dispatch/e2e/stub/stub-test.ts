@@ -24,6 +24,7 @@ import { isLiveSocketUrl } from "../live-socket-watch";
 import type { StubHttpAnswer } from "./answers/answer";
 import { dashboardBuilds } from "./answers/builders/shell";
 import {
+  API_REQUEST_PREFIXES,
   createRowMatcher,
   createRowServer,
   isApiRequest,
@@ -35,6 +36,10 @@ import { rowByKey } from "./answers/rows";
 import { createRowSocketAnswerer } from "./answers/sockets";
 import { statesById } from "./answers/states";
 import type { FixtureServeItem, RowSpec, UnansweredRoute } from "./answers/types";
+
+const API_REQUEST_PATTERN = new RegExp(
+  API_REQUEST_PREFIXES.map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+);
 
 /** Controls exposed to a stubbed row as the `answers` fixture. */
 export interface StubAnswers {
@@ -149,7 +154,7 @@ export function stubbed<Scene = unknown>(): StubTest<Scene> {
 
         // Playwright serializes function matchers as **/*; this native prefilter avoids routing
         // every document and asset through Node.
-        await context.route(/\/(api\/v1\/|api\/github\/|auth\/whoami)/, async (route) => {
+        await context.route(API_REQUEST_PATTERN, async (route) => {
           const request = route.request();
           const method = request.method().toUpperCase();
           const url = request.url();

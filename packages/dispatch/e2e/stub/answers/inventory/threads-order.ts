@@ -15,6 +15,7 @@ import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { threadsOrderReadState, threadsOrderUnreadState } from "../states/threads-order";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
+import { textBlockComparisons } from "./layout-stress";
 
 const alice = { kind: "user", id: "alice", proven: true } as const;
 
@@ -468,6 +469,11 @@ function blockSpecText(ids: IdMap) {
   };
 }
 
+const BLOCK_SPEC_COMPARISONS = textBlockComparisons(
+  blockSpecBlocks(threadsOrderReadState.fixed).body,
+  (block) => block.id === "replay-window"
+);
+
 /** The decision card's combined read sends no Dispatch-Asks header, so its markdown keeps the
  *  answer's attributes. DisplayLatest strips those valid server-owned attributes
  *  (`pmdoc/display.go#displayModeSteps`), so the normalized text's generated tree is also this
@@ -492,24 +498,9 @@ export const threadsOrderBlockSpecTextWithBlocks = defineGetEntry(threadsOrderRe
     { kind: "value", pointer: "/token" },
     { kind: "value", pointer: "/unsettled" },
     { kind: "value", pointer: "/version" },
-    { kind: "length", pointer: "/blocks" },
-    ...blockSpecBlocks(threadsOrderReadState.fixed).body.flatMap((block, at) => [
-      ...["type", "from", "to", "token", "references"].map((field) => ({
-        kind: "value" as const,
-        pointer: `/blocks/${at}/${field}`,
-      })),
-      ...(block.id === "replay-window"
-        ? [
-            { kind: "value" as const, pointer: `/blocks/${at}/id` },
-            { kind: "value" as const, pointer: `/blocks/${at}/attributes` },
-          ]
-        : []),
-      { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
-    ]),
+    ...BLOCK_SPEC_COMPARISONS.compare,
   ],
-  minted: blockSpecBlocks(threadsOrderReadState.fixed).body.flatMap((block, at) =>
-    block.id === "replay-window" ? [] : [`/blocks/${at}/id`]
-  ),
+  minted: BLOCK_SPEC_COMPARISONS.minted,
   path: (ids) => `/api/v1/artifacts/${ids.blockSpecId}/text`,
   query: { blocks: "true" },
 });

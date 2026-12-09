@@ -23,7 +23,7 @@ import {
   issueSummary,
   issuesList,
 } from "../builders/issues";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { polishState } from "../states/polish";
 import { displayText, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -129,30 +129,18 @@ export const polishProjectIssues = defineGetEntry(polishState, {
   path: "/api/v1/issues",
 });
 
-export const polishProjectFilteredIssues = defineGetEntry(polishState, {
+export const polishProjectFilteredIssues = deriveGetEntry(polishProjectIssues, {
   id: "polish-project-filtered-issues",
-  answer: polishProjectIssues.answer,
-  compare: polishProjectIssues.compare,
-  minted: polishProjectIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "CORE" },
 });
 
-export const polishProjectFrontendIssues = defineGetEntry(polishState, {
+export const polishProjectFrontendIssues = deriveGetEntry(polishProjectIssues, {
   id: "polish-project-frontend-issues",
-  answer: polishProjectIssues.answer,
-  compare: polishProjectIssues.compare,
-  minted: polishProjectIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "CORE", label: "frontend" },
 });
 
-export const polishProjectOpenIssues = defineGetEntry(polishState, {
+export const polishProjectOpenIssues = deriveGetEntry(polishProjectIssues, {
   id: "polish-project-open-issues",
-  answer: polishProjectIssues.answer,
-  compare: polishProjectIssues.compare,
-  minted: polishProjectIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
 });
 
@@ -191,12 +179,8 @@ export const polishInbox = defineGetEntry(polishState, {
 });
 
 /** The one ask belongs to CORE, so the project filter keeps it. */
-export const polishProjectInbox = defineGetEntry(polishState, {
+export const polishProjectInbox = deriveGetEntry(polishInbox, {
   id: "polish-project-inbox",
-  answer: polishInbox.answer,
-  compare: polishInbox.compare,
-  minted: polishInbox.minted,
-  path: "/api/v1/inbox",
   query: { project: "CORE" },
 });
 

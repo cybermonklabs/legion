@@ -829,7 +829,7 @@ jobs:
     needs: dashboard
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['stub-values'] != null
     runs-on: ubuntu-24.04
-    timeout-minutes: 13
+    timeout-minutes: 13 # 736 + 6 + 52 = 794 s, 13 min 14 s; ceiling 780 s, 14 s short.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/stub-values

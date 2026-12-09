@@ -105,6 +105,29 @@ export function places(body: unknown, pattern: string): string[] {
   return found;
 }
 
+/** A text read's block comparisons; ids selected by the block's fields are compared, and the
+ *  other ids are minted. Attributes are compared wherever the fixed blocks carry them. */
+export function textBlockComparisons<Block extends { readonly id: string }>(
+  blocks: readonly Block[],
+  compareId: (block: Block) => boolean
+): { compare: [AnswerComparison, ...AnswerComparison[]]; minted: string[] } {
+  const body = { blocks };
+  const compare: [AnswerComparison, ...AnswerComparison[]] = [
+    { kind: "length", pointer: "/blocks" },
+    ...["type", "from", "to", "token", "references", "attributes"].flatMap((field) =>
+      each(body, `/blocks/*/${field}`, "value")
+    ),
+    ...each(body, "/blocks/*/embedding", "type"),
+  ];
+  const minted: string[] = [];
+  for (const [at, block] of blocks.entries()) {
+    const pointer = `/blocks/${at}/id`;
+    if (compareId(block)) compare.push(...each(body, pointer, "value"));
+    else minted.push(...places(body, pointer));
+  }
+  return { compare, minted };
+}
+
 /** A value comparison at every display tree of `body`: each `*_tree` beside its text, each
  *  `*_trees` list beside its texts (an answer's `selected_trees`), and each tree of an event's
  *  `trees` map. */

@@ -25,7 +25,7 @@ import {
 } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveGetEntry, READS_ASKS } from "../get-entry";
 import { agentNameLongState, agentNameState, LONG_TITLE } from "../states/agent-name";
 import { displayText, displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -306,12 +306,8 @@ export const agentNameInbox = defineGetEntry(agentNameState, {
 });
 
 /** Both asks belong to AGT, so the project's Inbox has the same rows and order. */
-export const agentNameProjectInbox = defineGetEntry(agentNameState, {
+export const agentNameProjectInbox = deriveGetEntry(agentNameInbox, {
   id: "agent-name-project-inbox",
-  answer: agentNameInbox.answer,
-  compare: agentNameInbox.compare,
-  minted: agentNameInbox.minted,
-  path: "/api/v1/inbox",
   query: { project: "AGT" },
 });
 
@@ -363,22 +359,14 @@ export const agentNameIssues = defineGetEntry(agentNameState, {
   path: "/api/v1/issues",
 });
 
-export const agentNameProjectIssues = defineGetEntry(agentNameState, {
+export const agentNameProjectIssues = deriveGetEntry(agentNameIssues, {
   id: "agent-name-project-issues",
-  answer: agentNameIssues.answer,
-  compare: agentNameIssues.compare,
-  minted: agentNameIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "AGT" },
 });
 
 /** Both claimed issues are open, so the Board reads the same two rows. */
-export const agentNameProjectOpenIssues = defineGetEntry(agentNameState, {
+export const agentNameProjectOpenIssues = deriveGetEntry(agentNameIssues, {
   id: "agent-name-project-open-issues",
-  answer: agentNameIssues.answer,
-  compare: agentNameIssues.compare,
-  minted: agentNameIssues.minted,
-  path: "/api/v1/issues",
   query: { project: "AGT", open: "true" },
 });
 

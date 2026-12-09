@@ -50,6 +50,7 @@ import {
   signIn,
   stress,
   stressIssueAnswer,
+  textBlockComparisons,
   trees,
 } from "./layout-stress";
 import { TABLE_ANSWERED } from "./layout-stress-issue";
@@ -346,6 +347,8 @@ function textEntry(slug: "spec" | "plan" | "verification", idName: string) {
   });
 }
 
+const SPEC_BLOCK_COMPARISONS = textBlockComparisons(blocksOf(FIXED, "spec"), () => true);
+
 /** A spec decision's card reads its marked-up question outside the document (`useBlockQuestion`).
  *  The combined request sends no `Dispatch-Asks` header, and is served the plain read's text with
  *  the spec's blocks. */
@@ -359,17 +362,9 @@ export const layoutStressIssueSpecTextWithBlocks = defineGetEntry(layoutStressSt
     { kind: "value", pointer: "/asks" },
     { kind: "value", pointer: "/unsettled" },
     { kind: "value", pointer: "/version" },
-    { kind: "length", pointer: "/blocks" },
-    ...blocksOf(FIXED, "spec").flatMap((_, at) => [
-      ...["id", "type", "from", "to", "token", "references"].map((field) => ({
-        kind: "value" as const,
-        pointer: `/blocks/${at}/${field}`,
-      })),
-      { kind: "type" as const, pointer: `/blocks/${at}/embedding` },
-    ]),
-    { kind: "value", pointer: "/blocks/2/attributes" },
+    ...SPEC_BLOCK_COMPARISONS.compare,
   ],
-  minted: ["/token"],
+  minted: ["/token", ...SPEC_BLOCK_COMPARISONS.minted],
   path: (ids) => `/api/v1/artifacts/${ids.specCore1}/text`,
   query: { blocks: "true" },
 });
