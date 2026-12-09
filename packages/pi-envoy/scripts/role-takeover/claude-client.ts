@@ -18,6 +18,7 @@
  *   bun claude-client.ts --server <bin/envoy-channel.ts> --session <id> --state-dir <dir>
  *                        --config-dir <dir> --heartbeat-ms <n> [--stderr <file>]
  *                        [--env-file <file>] [--inbox <socket path>] [--withhold-inbox-answers true]
+ *                        [--startup-stage identity-ready|transport-initialized]
  *
  * `--env-file` names a file of NAME=VALUE lines added to the server's environment, which is
  * otherwise only the variables below: a session that trades for a broker token is given the
@@ -29,10 +30,22 @@
  * `--withhold-inbox-answers true` takes each delivery and never answers it, so the server never
  * tells the listener the delivery was taken and the listener acks nothing.
  *
- * Its input ending is Claude Code going away: it closes the channel server's stdin, as Claude Code
- * does, waits up to 10 s for the server to deregister and exit, and exits.
+ * Startup defaults to identity-ready. The seedless negative control requests transport-initialized instead,
+ * so its local commands and inbox remain available when the server cannot obtain an admitted identity.
+ *
+ * When input ends, the driver closes the channel server's stdin and allows 10 s for deregistration and exit.
+ * After that allowance, it kills the server before exiting.
  *
  * Protocol: one JSON object per line on stdin, one answer per line on stdout, matched by `id`.
+ * Startup emits `{"ready":true,"pid":...,"serverPid":...,"session":...}` only after a successful identity probe.
+ * Transport-only startup emits `{"transportInitialized":true,"pid":...,"serverPid":...,"session":...}` after the MCP handshake.
+ * That signal does not assert identity readiness and never includes `ready:true`.
+ * A server response succeeds only with `"jsonrpc":"2.0"` and a result object, never by its id alone.
+ * Startup failure emits `{"ready":false,"ok":false,"error":...,"result":...}` to stdout and stderr, then exits 1.
+ * Commands emit `{"id":...,"ok":true,...}` on success or `{"id":...,"ok":false,"error":...,"result":...}` on failure.
+ * Tool answers retain the full JSON-RPC response in `result`, including JSON-RPC errors, MCP `isError` results
+ * and responses without a JSON-RPC 2.0 result object.
+ * Other failures omit `result`.
  *
  *   {"id":"1","op":"tool","name":"envoy_role_set","args":{"role":"reviewer"}}
  *   {"id":"2","op":"clear","session":"<the id Claude Code minted>"}
@@ -55,6 +68,7 @@ interface Options {
   readonly envFile: string | undefined;
   readonly inbox: string | undefined;
   readonly withholdInboxAnswers: boolean;
+  readonly startupStage: "identity-ready" | "transport-initialized";
 }
 
 interface Command {
@@ -63,6 +77,23 @@ interface Command {
   readonly name?: string;
   readonly args?: Record<string, unknown>;
   readonly session?: string;
+}
+
+interface ChannelResponse {
+  readonly jsonrpc?: string;
+  readonly id?: number;
+  readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown };
+  readonly result?: { readonly isError?: boolean; readonly [key: string]: unknown };
+}
+
+class ChannelResponseError extends Error {
+  constructor(
+    method: string,
+    readonly response: ChannelResponse,
+    problem = "refused"
+  ) {
+    super(`the channel server ${problem} ${method}: ${JSON.stringify(response)}`);
+  }
 }
 
 function parseOptions(argv: readonly string[]): Options {
@@ -85,6 +116,12 @@ function parseOptions(argv: readonly string[]): Options {
   if (stateDirectory === undefined) throw new Error("claude-client: --state-dir is required");
   if (configDirectory === undefined) throw new Error("claude-client: --config-dir is required");
   if (heartbeatMs === undefined) throw new Error("claude-client: --heartbeat-ms is required");
+  const startupStage = values.get("startup-stage") ?? "identity-ready";
+  if (startupStage !== "identity-ready" && startupStage !== "transport-initialized") {
+    throw new Error(
+      "claude-client: --startup-stage must be identity-ready or transport-initialized"
+    );
+  }
   return {
     server,
     session,
@@ -95,6 +132,7 @@ function parseOptions(argv: readonly string[]): Options {
     envFile: values.get("env-file"),
     inbox: values.get("inbox"),
     withholdInboxAnswers: values.get("withhold-inbox-answers") === "true",
+    startupStage,
   };
 }
 
@@ -167,8 +205,7 @@ const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn(["bun", options.serv
   stderr: "pipe",
 });
 
-const answers = new Map<number, unknown>();
-const waiters = new Map<number, () => void>();
+const waiters = new Map<number, (response: ChannelResponse) => void>();
 let serverStderr = "";
 
 void (async () => {
@@ -176,12 +213,11 @@ void (async () => {
   for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
     buffered += chunk;
     for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
-      const message = JSON.parse(buffered.slice(0, newline)) as { readonly id?: unknown };
+      const message = JSON.parse(buffered.slice(0, newline)) as ChannelResponse;
       buffered = buffered.slice(newline + 1);
       const { id } = message;
       if (typeof id !== "number") continue;
-      answers.set(id, message);
-      waiters.get(id)?.();
+      waiters.get(id)?.(message);
     }
   }
 })();
@@ -196,10 +232,10 @@ void (async () => {
 let nextRequestID = 0;
 
 /** Sends one MCP request and resolves with the server's answer to it. */
-async function request(method: string, params: unknown): Promise<unknown> {
+async function request(method: string, params: unknown): Promise<ChannelResponse> {
   nextRequestID += 1;
   const id = nextRequestID;
-  const settled = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<ChannelResponse>();
   waiters.set(id, settled.resolve);
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   child.stdin.flush();
@@ -209,12 +245,22 @@ async function request(method: string, params: unknown): Promise<unknown> {
     );
   }, 60_000);
   try {
-    await settled.promise;
+    const response = await settled.promise;
+    if (response.error !== undefined) throw new ChannelResponseError(method, response);
+    // A matching id alone is no success: initialize and tools/call answer a result object.
+    if (
+      response.jsonrpc !== "2.0" ||
+      typeof response.result !== "object" ||
+      response.result === null ||
+      Array.isArray(response.result)
+    ) {
+      throw new ChannelResponseError(method, response, "sent no JSON-RPC 2.0 result object for");
+    }
+    return response;
   } finally {
     clearTimeout(deadline);
     waiters.delete(id);
   }
-  return answers.get(id);
 }
 
 /** The handoff file Claude Code's SessionStart hook writes for this process's children. */
@@ -230,10 +276,16 @@ function writeHandoff(sessionID: string): string {
 
 async function run(command: Command): Promise<Record<string, unknown>> {
   switch (command.op) {
-    case "tool":
-      return {
-        result: await request("tools/call", { name: command.name, arguments: command.args ?? {} }),
-      };
+    case "tool": {
+      const response = await request("tools/call", {
+        name: command.name,
+        arguments: command.args ?? {},
+      });
+      if (response.result?.isError === true) {
+        throw new ChannelResponseError(`tools/call ${command.name}`, response);
+      }
+      return { result: response };
+    }
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
       return { handoff: writeHandoff(command.session) };
@@ -255,14 +307,73 @@ function answer(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
 }
 
-await request("initialize", {
-  protocolVersion: "2025-06-18",
-  capabilities: {},
-  clientInfo: { name: "smoke-role-takeover", version: "0" },
+function failure(error: unknown): Record<string, unknown> {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    ...(error instanceof ChannelResponseError ? { result: error.response } : {}),
+  };
+}
+
+async function start(): Promise<void> {
+  await request("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "smoke-role-takeover", version: "0" },
+  });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  await child.stdin.flush();
+  if (options.startupStage === "transport-initialized") return;
+  for (;;) {
+    try {
+      await run({ op: "tool", name: "envoy_whoami", args: {} });
+      return;
+    } catch (error) {
+      // Only this probe's explicit protocol refusal means that initialization is not finished.
+      if (
+        !(error instanceof ChannelResponseError) ||
+        !error.response.error?.message.startsWith("Envoy channel server is still starting:")
+      ) {
+        throw error;
+      }
+      await Bun.sleep(10);
+    }
+  }
+}
+
+async function stopServer(): Promise<void> {
+  const deadline = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  try {
+    await child.exited;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+// The shell gives startup 120 s, including initialization and all readiness probes.
+const startup = Promise.withResolvers<void>();
+const startupDeadline = setTimeout(() => {
+  startup.reject(new Error(`the channel server did not start within 120s: ${serverStderr}`));
+}, 120_000);
+try {
+  await Promise.race([start(), startup.promise]);
+} catch (error) {
+  const response = { ready: false, ok: false, ...failure(error) };
+  answer(response);
+  process.stderr.write(`${JSON.stringify(response)}\n`);
+  child.kill();
+  await stopServer();
+  process.exit(1);
+} finally {
+  clearTimeout(startupDeadline);
+}
+answer({
+  ...(options.startupStage === "transport-initialized"
+    ? { transportInitialized: true }
+    : { ready: true }),
+  pid: process.pid,
+  serverPid: child.pid,
+  session: options.session,
 });
-child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
-child.stdin.flush();
-answer({ ready: true, pid: process.pid, serverPid: child.pid, session: options.session });
 
 for await (const line of console) {
   const text = line.trim();
@@ -272,9 +383,9 @@ for await (const line of console) {
   try {
     answer({ id, ok: true, ...(await run(command)) });
   } catch (error) {
-    answer({ id, ok: false, error: error instanceof Error ? error.message : String(error) });
+    answer({ id, ok: false, ...failure(error) });
   }
 }
 child.stdin.end();
-await Promise.race([child.exited, Bun.sleep(10_000)]);
+await stopServer();
 process.exit(0);
