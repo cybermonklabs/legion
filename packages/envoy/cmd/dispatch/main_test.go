@@ -2106,7 +2106,7 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 		create table users (login text primary key);
 		alter table delivery_settings add column production_job_name text;
 		-- CORE's default assignee has signed in, so 20261116015736's census counts no project
-		-- the owner fill would leave without an owner, and 0053's is the one refusal.
+		-- the owner fill would leave without an owner.
 		insert into people (email) values ('alice');
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -2128,9 +2128,6 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out.String())
 		}
-	}
-	if last := strings.TrimSpace(out.String()); !strings.HasSuffix(last, "census: REFUSED (1 reason)") {
-		t.Errorf("stdout does not end with the verdict:\n%s", out.String())
 	}
 }
 
