@@ -112,18 +112,27 @@ func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, 
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
-// unreadMergeTaskHeld stands statusRoot in verifying through its merge (mergedWithItsMergerAtWork)
-// on the status harness h and its handlers, and returns the merger's claim, which has served no run
-// and holds the merging task of generation and of entry 1, the entry the merger's row stands on,
-// undelivered and unconfirmed (holdingTask). The supervisor drops a task of a phase the issue has
-// left, as the daemon wires it (holdPhases), from before the claim is made, so the claim's machine
-// carries that rule. The claim has no connection yet, so the task waits unsent and is not put to
-// the rule.
+// unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
+// task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
+// (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
 func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, generation uint64) liveClaim {
+	t.Helper()
+	merger := unreadMergeTaskHeldAtTheMerge(t, h, generation)
+	mergeThePullRequest(t, h, handlers)
+	return merger
+}
+
+// unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
+// harness h, and returns the merger's claim, which has served no run and holds the merging task of
+// generation and of entry 1, the entry the merger's row stands on, undelivered and unconfirmed
+// (holdingTask). The supervisor drops a task of a phase the issue has left, as the daemon wires it
+// (holdPhases), from before the claim is made, so the claim's machine carries that rule. The claim
+// has no connection yet, so the task waits unsent and is not put to the rule.
+func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
 	holdPhases(h)
 	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
-	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	standAtTheMerge(t, h, merger.token)
 	holdingTask(t, h, merger, supervise.RequestDeliver{
 		ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: generation, Phase: phase.Merging, Entry: 1})
 	return merger

@@ -35,12 +35,14 @@ func mergerCompletionEvent(generation uint64, entry int64) string {
 // token sent at commit, of generation, recorded on the merger's row at entry. It is marked through
 // records (Store.MarkProcessed) in the completion's own transaction, as the workflow's other marks
 // of its own are, so it commits with the completion and rolls back with it. Nothing else writes
-// the source and nothing clears processed_events, so the receipt outlasts what the record
-// otherwise says of the completion: the claim's drop of the task it was taken from (supervise's
-// dropPhaseLeft), and the clear of its generation when the next change starts
-// (Store.ClearChangeGeneration), which empties the merger row's handoff and step. The completion
-// route reads it back (ReadMergerCompletion) to answer the same completion sent again from a claim
-// that serves no run. A receipt already kept for the same generation and entry stands as it is.
+// the source, and nothing deletes a row of it: Postgres.ForgetProcessed removes only the event id
+// its own fact's transaction marked (intake.ApplyFact), and no fact is applied under this source.
+// So the receipt outlasts what the record otherwise says of the completion: the claim's drop of
+// the task it was taken from (supervise's dropPhaseLeft), and the clear of its generation when the
+// next change starts (Store.ClearChangeGeneration), which empties the merger row's handoff and
+// step. The completion route reads it back (ReadMergerCompletion) to answer the same completion
+// sent again from a claim that serves no run. A receipt already kept for the same generation and
+// entry stands as it is.
 func MarkMergerCompletion(ctx context.Context, records Store, tx pgx.Tx, issue string, token claim.Token, commit string, generation uint64, entry int64) error {
 	if _, err := records.MarkProcessed(ctx, tx, mergerCompletionSource(issue, token, commit), mergerCompletionEvent(generation, entry)); err != nil {
 		return fmt.Errorf("keep the receipt of the merger's completion of generation %d of %s: %w", generation, issue, err)

@@ -128,13 +128,24 @@ func (s *legacyMergerStore) droppedMarks() []string {
 	return slices.Clone(s.dropped)
 }
 
-// legacyMergerHoldingItsUnreadMergeTask is mergerHoldingItsUnreadMergeTask over a harness whose
-// workflow engine writes through a legacyMergerStore, with statusRoot on generation and the
-// merging task of that generation (unreadMergeTaskHeld). A generation other than 1 is written
-// before the claim is made, in place, as a next change leaves a root (setIssue raises no tree run).
-// Its handlers are statusHarness's (statusHandlers) with the engine alone over the legacy store:
-// the mirror and admission keep the store the route reads.
+// legacyMergerHoldingItsUnreadMergeTask is mergerHoldingItsUnreadMergeTask over legacyMergerHarness,
+// with statusRoot on generation and the merging task of that generation (unreadMergeTaskHeld). A
+// generation other than 1 is written before the claim is made, in place, as a next change leaves a
+// root (setIssue raises no tree run).
 func legacyMergerHoldingItsUnreadMergeTask(t *testing.T, generation uint64) (*harness, []intake.Handler, liveClaim, *legacyMergerStore) {
+	t.Helper()
+	h, handlers, legacy := legacyMergerHarness(t)
+	if generation != 1 {
+		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Generation = generation })
+	}
+	return h, handlers, unreadMergeTaskHeld(t, h, handlers, generation), legacy
+}
+
+// legacyMergerHarness is statusHarness whose workflow engine writes through a legacyMergerStore,
+// which it returns beside the harness's handlers. Its handlers are statusHarness's
+// (statusHandlers) with the engine alone over the legacy store: the mirror and admission keep the
+// store the route reads.
+func legacyMergerHarness(t *testing.T) (*harness, []intake.Handler, *legacyMergerStore) {
 	t.Helper()
 	var legacy *legacyMergerStore
 	var handlers []intake.Handler
@@ -143,10 +154,7 @@ func legacyMergerHoldingItsUnreadMergeTask(t *testing.T, generation uint64) (*ha
 		handlers = statusHandlers(opts.Record, legacy)
 		opts.Handlers = handlers
 	})
-	if generation != 1 {
-		setIssue(t, h, statusRoot, func(issue *record.Issue) { issue.Generation = generation })
-	}
-	return h, handlers, unreadMergeTaskHeld(t, h, handlers, generation), legacy
+	return h, handlers, legacy
 }
 
 // legacyCompletionTaken fails the test unless the workflow took the merger's first completion and

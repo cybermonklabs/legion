@@ -14,24 +14,31 @@ package api
 //
 // When the workflow accepts a merger's completion in verifying, it now writes a mark of its own
 // into processed_events in the same transaction: that completion's generation and entry, for the
-// exact issue, claim and normalized commit. The route's own completion keys there do not show that
-// a completion was accepted, since a refused fact is marked processed too, so the mark is a key
-// of its own.
+// exact issue, claim and normalized commit. A completion it accepts in merging gets no mark. The
+// route's own completion keys there are no evidence that a completion was accepted: the intake
+// marks a fact's key processed before the workflow judges the fact, so a refused completion
+// spends its key too, and the mark is a key of its own.
 //
-// The route reads the mark only for a merger claim that serves no run. While the issue stays in
-// verifying on the mark's generation, the retry takes that generation and the mark's entry, and
-// it is answered `409 HANDOFF_ALREADY_RECORDED`, as a confirmed merger's retry is, only where its
-// exact completion key is already processed: the mark never admits a completion that would apply
-// a new fact. Once the issue is on a later generation, as the next change's start moves it, the
-// retry is refused `409 HANDOFF_NO_RUN` with a reason that names the mark's generation and the
-// issue's generation, and nothing is written.
+// The route answers a retry from a merger claim that serves no run
+// `409 HANDOFF_ALREADY_RECORDED`, as a confirmed merger's retry is, only on positive evidence that
+// the workflow accepted that completion in verifying, and only while the issue stays in verifying
+// on that completion's generation. For a completion a daemon of this entry accepted, the evidence
+// is its mark. For one a daemon below this entry accepted, which carries no mark, it is the
+// merger's current phases row: the row holds the same claim's completion at the same commit, with
+// a completion time after the issue's newest entry into verifying, a time the workflow writes only
+// when it accepts a completion. The retry takes the generation and the entry the mark or the row
+// names, and the route applies nothing for it. The route reads neither for any other claim.
 //
-// A completion a daemon below this entry accepted carries no mark. While its issue stays in
-// verifying on that completion's generation, the route takes the retry's entry from the merger's
-// current phases row, under the same exact-key rule. Once the issue has left that generation,
-// the retry keeps the code and reason it had below this entry: the route rebuilds no earlier
-// acceptance, even where other records the daemon keeps could show one. A completion a daemon of
-// this entry accepts carries its mark, so this limit never reaches it.
+// A retry with no such evidence whose newest mark is of an earlier generation, as the next
+// change's start moves the issue on, is refused `409 HANDOFF_NO_RUN` with a reason that names the
+// mark's generation and the issue's generation, and nothing is written. Any other retry from such
+// a claim keeps the code and reason it had below this entry. A completion accepted in merging, by
+// a daemon of any release, is one: it carries no mark, and its row's completion time is earlier
+// than the issue's newest entry into verifying, which the merge made after it, while a later send
+// the workflow refuses writes no completion time. So is a completion with no mark whose issue has
+// left its generation: the route rebuilds no earlier acceptance, even where other records the
+// daemon keeps could show one. A completion a daemon of this entry accepts in verifying carries
+// its mark, so this limit never reaches it.
 //
 // A merger claim with no recorded completion of the issue keeps the code and reason it had below
 // this entry, and so does each case the unread-merger-completion entry names: the first

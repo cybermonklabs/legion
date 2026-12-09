@@ -211,6 +211,7 @@ go_test(
         "handoff_entry_test.go",
         "handoff_head_repository_test.go",
         "handoff_merger_legacy_test.go",
+        "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
         "handoff_rating_test.go",
         "handoff_rename_test.go",
