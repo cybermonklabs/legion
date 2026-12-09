@@ -1960,8 +1960,8 @@
         "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 2.7
       },
       "inbox-thread-type.e2e.ts": {
-        "Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's @pr": 4.6,
-        "each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message @pr": 9.2
+        "Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's": 4.6,
+        "each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message": 9.2
       },
       "inbox-threads.e2e.ts": {
         "a long reply shows whole in the reading pane and on a card @phone": 3.99,

@@ -163,8 +163,7 @@ async function expectEachType(
   }
 }
 
-// @pr: A read the server answers: each thread row takes the type of its starting item, in the Inbox and the Dismissed view.
-test("each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message @pr", async ({
+test("each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message", async ({
   browser,
 }) => {
   const seeded = await seedEveryThreadType();
@@ -208,8 +207,7 @@ async function pressMarkAll(page: Page): Promise<void> {
     .click();
 }
 
-// @pr: A write the server settles: Mark all read under Question, then under Comment and Message, marks only those threads.
-test("Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's @pr", async ({
+test("Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
