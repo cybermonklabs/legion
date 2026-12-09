@@ -1078,6 +1078,18 @@ run_invocation test "--host_jvm_args=-Xmx1g" "--config=race" "" \
   --execution_log_compact_file "/out dir/execution.log" --profile "/out dir/profile.json"
 check "closed host/evidence options use startup and command segments without changing the unit flags" \
   "$(is "$invocation_out" '["--host_jvm_args=-Xmx1g","--output_base=/output base","--batch","test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--keep_going","--execution_log_compact_file=/out dir/execution.log","--profile=/out dir/profile.json","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "" "--config=race" "" --lint-inputs-env
+check "lint-inputs-env emits only the fixed repository environment name, not a directory or action environment" \
+  "$(is "$invocation_status/$invocation_out" '0/["test","--config=ci","--config=race","--nozip_undeclared_test_outputs","--repo_env=LEGION_LINT_INPUTS_DIR","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation build "" "" "" --lint-inputs-env
+check "the fixed lint-inputs option also works on a build invocation" \
+  "$(is "$invocation_status/$invocation_out" '0/["build","--config=ci","--repo_env=LEGION_LINT_INPUTS_DIR","--build_event_json_file=/out dir/bep.json","--target_pattern_file=/out dir/targets.txt"]')"
+run_invocation test "" "" "" --lint-inputs-env=/arbitrary/path
+refused_invocation "a value on lint-inputs-env" "ignored explicit argument"
+run_invocation test "" "" "" --repo_env=ARBITRARY=value
+refused_invocation "an arbitrary repository environment" "unrecognized arguments:"
+run_invocation test "" "" "" --lint-inputs-env /arbitrary/path
+refused_invocation "a free-form lint-inputs directory" "unrecognized arguments:"
 run_invocation run "" "" ""
 refused_invocation "another command" "COMMAND.*expected test or build"
 run_invocation "" "" "" ""

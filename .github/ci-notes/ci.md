@@ -144,9 +144,10 @@ Its explicit paths are `--workspace`, `--go-cpu-dir`, `--bep-file` and `--target
 It refuses commands other than `test`/`build`, any unresolved expression in its inputs, and
 `GO_CPU_EXEC` without a CPU directory.
 Local consumers may add only `--output_base` and `--batch` before the command, and
-`--keep_going`, `--execution_log_compact_file` and `--profile` after it.
-These host/evidence options do not select an action key or configuration, and no free-form
-extra Bazel arguments are accepted.
+`--keep_going`, `--execution_log_compact_file`, `--profile` and `--lint-inputs-env` after it.
+The last emits exactly `--repo_env=LEGION_LINT_INPUTS_DIR`; the directory stays in the
+repository-preparation environment, not an action's command, environment or inputs.
+No free-form extra Bazel arguments are accepted.
 
 `bazel/bazel-select.sh effective` runs after `plan` and `answer`, with their inputs, and writes `effective.json` (`schema` 1) beside `plan.json` and `answer.json`: what CI runs on that answer, as the workflows define it, for a check outside CI that runs the same Bazel invocations.
 It selects nothing, and the only Bazel it runs is the query a leg runs for a `whole` file and, where `.github/ci/configurations.json` exists, the quality overlay's query of the head's graph.
@@ -163,6 +164,45 @@ A different output can still suppress a native call when a full lane replaces it
 Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
 Native status does not apply to modelled siblings in the same reusable workflow.
 The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
+
+### The direct local consumer
+
+`bazel/prepush.sh <commit> <default-branch-ref>` resolves the pushed H and the locally available
+default tip T from the caller's repository, computes their merge base B, and runs H in a private detached worktree.
+It reads H's affected-interface `event-fields --local`, `plan`, `affected.sh`, `answer` and
+`effective` export, and hands each complete quality selection to the shared `invocation` verb.
+Only covering catalog sets with a strict true `quality` mark identify eligible labels.
+The catalog supplies no extra targets or invocation flags.
+Selected behavior targets are printed as CI/off-pod work and are never executed here.
+The required-target interface is not supported by this consumer yet; it returns incomplete rather than choosing a fallback.
+
+The command uses H's setup-bazel bootstrap and pins, and requires Bash, Git, GNU `timeout`,
+Python 3 with PyYAML, and the host prerequisites of each selected check.
+It runs H's schema1 `//tools/bazelci/cmd/lint-inputs` collector once before executing quality checks.
+A missing producer or a failed collection is incomplete, not a replacement collector.
+It reads native results with H's `//tools/bazelci/cmd/bazel-cache` verdict command.
+Exit status is 0 for PASS, 1 for a confirmed check FAIL, 2 for usage, and 3 for incomplete.
+A known FAIL always wins over missing evidence or later incomplete work.
+With no B it supplies the collector's explicit `--no-base` fact and still runs all eligible checks, including base-reading checks.
+Each check keeps its own missing-base behavior; the overall run stays incomplete unless a confirmed FAIL wins.
+All output goes to stderr.
+
+`PREPUSH_CACHE` defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/legion-prepush` and holds verified tools,
+one batch output base, the native disk cache and the repository cache.
+`PREPUSH_SCRATCH_PARENT` defaults to `${TMPDIR:-/tmp}`; each invocation makes
+`prepush.XXXXXX/worktrees/head` beneath it and never deletes the supplied parent.
+`PREPUSH_FAILURE_MARKER` names the append-only native failure evidence; its default is
+`<scratch>/native-failures`.
+Each native follower writes a fresh `<scratch>/groups/<n>/native-failures`.
+After joining it, the consumer appends its native records to `PREPUSH_FAILURE_MARKER` before reporting failures.
+Cancellation or failed aggregation retains scratch and its `<scratch>/head` identity file.
+`<scratch>/aggregation-complete` is cleanup bookkeeping only; without it, consumer-started scratch is retained even if a `keep` file could not be written.
+After ending the work session, the hook must recover every group marker before removing directories
+or registrations whose `gitdir` is under this invocation's `<scratch>/worktrees/`,
+matching both the supplied and physical scratch paths.
+`PREPUSH_EVIDENCE_DIR` overrides `<cache>/evidence/<H>/<scratch-name>`, where native BEP, profiles,
+compact execution logs and native verdicts are retained before cleanup.
+Evidence never skips work.
 
 ## Scope before checkout
 

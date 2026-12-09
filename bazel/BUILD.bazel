@@ -11,6 +11,7 @@ exports_files(
         "bazel-select.sh",
         "bazel_patterns.py",
         "cache-fill.sh",
+        "prepush.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -36,6 +37,22 @@ harness_test(
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:test-lib.sh",
     ] + glob(["testdata/select/**"]),
+)
+
+# Direct consumer over isolated committed fixtures and a stand-in Bazel; no product tests.
+harness_test(
+    name = "prepush_test",
+    src = "prepush.test.sh",
+    data = [
+        "bazel-select.sh",
+        "bazel_patterns.py",
+        "prepush.sh",
+        "//.github/scripts:ci-ok-classes.jq",
+        "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:ci_router_outputs.py",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets

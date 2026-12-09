@@ -163,8 +163,9 @@
 #       Refuses a command other than test/build, an unresolved ${{ expression in any input,
 #       or a go-cpu-exec without --go-cpu-dir. No shell quoting or expansion is applied to flags.
 #       Local callers may add only these host/evidence options: --output_base <dir> and
-#       --batch before the command; --keep_going, --execution_log_compact_file <file> and
-#       --profile <file> after it. No free-form extra Bazel arguments are accepted.
+#       --batch before the command; --keep_going, --execution_log_compact_file <file>,
+#       --profile <file> and --lint-inputs-env after it. The last emits the fixed word
+#       --repo_env=LEGION_LINT_INPUTS_DIR, never its value. No free-form arguments are accepted.
 #
 #   effective
 #       Writes effective.json to $BAZEL_SELECT_DIR: what CI runs on this run's answer, as the
@@ -1306,6 +1307,7 @@ def invocation(arguments):
     parser.add_argument("--keep_going", action="store_true")
     parser.add_argument("--execution_log_compact_file")
     parser.add_argument("--profile")
+    parser.add_argument("--lint-inputs-env", action="store_true")
     options = parser.parse_args(arguments)
     inputs = {name: os.environ.get(name, RUN_SHAPE_FIELDS["bazel-test"][field])
               for name, field in (("COMMAND", "command"), ("STARTUP_FLAGS", "startup-flags"),
@@ -1337,6 +1339,8 @@ def invocation(arguments):
         argv.append(f"--execution_log_compact_file={options.execution_log_compact_file}")
     if options.profile is not None:
         argv.append(f"--profile={options.profile}")
+    if options.lint_inputs_env:
+        argv.append("--repo_env=LEGION_LINT_INPUTS_DIR")
     argv.extend([f"--build_event_json_file={options.bep_file}",
                  f"--target_pattern_file={options.target_pattern_file}"])
     sys.stdout.buffer.write(b"\0".join(os.fsencode(word) for word in argv) + b"\0")
