@@ -110,7 +110,7 @@ import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
  * the same rule: to the question that waits where the reads now draw one, else to the next such
  * read's Retry. Where none of those is, it opens on the outline's first row. A write from the
  * line at the foot takes the reader to what they wrote once its read has drawn it, its branch
- * unfolded (`outline-writer.tsx`'s `Landing`).
+ * unfolded (`outline-writer-context.ts`'s `Landing`).
  *
  * Below 1024 px the page with no filter on is read one node at a time: the path down to the node
  * the reader is on is a breadcrumb, and the outline draws that node and one level below it, and

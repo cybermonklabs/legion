@@ -34,9 +34,9 @@ import { rowKeyOf } from "./tree-keys";
  *  reader can open their way down to it. */
 export type PointMark = "here" | "path";
 
-/** The writer's two targets as `OutlineWriter` holds them (outline-writer.tsx): the entry the
- *  line replies to and the statement it comments on. Nothing else the writer holds - its kind, an
- *  answer, an edit, a landing - says what the reader's next turn answers. */
+/** The writer's two targets as `OutlineWriter` holds them (outline-writer-context.ts): the entry
+ *  the line replies to and the statement it comments on. Nothing else the writer holds - its
+ *  kind, an answer, an edit, a landing - says what the reader's next turn answers. */
 export type PointAim = Pick<OutlineWriter, "reply" | "statement">;
 
 /** One edited placement of the tree, with the ids from the root down to it, its own id last. */

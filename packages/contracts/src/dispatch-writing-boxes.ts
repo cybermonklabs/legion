@@ -186,7 +186,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   // or a question on the issue; aimed at a row of the outline it writes a reply under it, which
   // under a message goes to that thread's target; and on the reader's own comment it writes a new
   // text of it. It answers no ask, and nothing sends the answer the page's writer holds yet
-  // (`OutlineWriter.answer` in `outline-writer.tsx`). The line's name changes with what it
+  // (`OutlineWriter.answer` in `outline-writer-context.ts`). The line's name changes with what it
   // writes, so it is reached by the attribute its form carries for the purpose.
   {
     box: "issue-page-composer",

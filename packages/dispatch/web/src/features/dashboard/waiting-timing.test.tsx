@@ -77,6 +77,19 @@ function fixtures(): Store {
   });
 }
 
+/** Takes every decision out of `store`, and the approval of each of the issue's documents, so
+ *  neither waits on the reader. */
+function withoutDecisionsAndApprovals(store: Store): void {
+  store.decisions = { ...store.decisions, entries: [] };
+  store.issue = {
+    ...store.issue,
+    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
+      ...artifact,
+      approval: undefined,
+    })),
+  };
+}
+
 /** A store of `count` questions that wait on the reader and nothing else, newest first by id. */
 function questions(count: number): Store {
   const store = fixtures();
@@ -96,15 +109,8 @@ function questions(count: number): Store {
     id: `q-${index}`,
     last_reply: null,
   })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, entries: [] };
+  withoutDecisionsAndApprovals(store);
   store.replies = { ...store.replies, rows: [] };
-  store.issue = {
-    ...store.issue,
-    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
-      ...artifact,
-      approval: undefined,
-    })),
-  };
   return store;
 }
 
@@ -608,13 +614,9 @@ function turnSeed(): Store {
   }
   const kept = new Set([mine.id, theirs.id]);
   store.asks = [mine, theirs];
-  store.decisions = { ...store.decisions, entries: [] };
+  withoutDecisionsAndApprovals(store);
   store.issue = {
     ...store.issue,
-    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
-      ...artifact,
-      approval: undefined,
-    })),
     open_asks: (store.issue.open_asks ?? []).filter((ask) => kept.has(ask.id)),
   };
   return store;
@@ -622,10 +624,10 @@ function turnSeed(): Store {
 
 // Today's header counts what waits on the reader by Dashboard's rule over Dashboard's reads
 // (`issue/useWhoseTurn.ts`), so on one issue the two draw one number, each from the reads it
-// makes itself. The seed tells that count from the count of the issue read's open asks a
-// person's turn holds (`waitingOnHuman`), which today's header drew before it read Dashboard's
-// items: the question for the reader counts in both, the question for another person only in
-// the open asks, and the two unread threads not daemon-written only in Dashboard's items.
+// makes itself. The seed makes that count differ by construction from the count of the issue
+// read's open asks a person's turn holds (`waitingOnHuman`): the question for the reader counts
+// in both, the question for another person only in the open asks, and the two unread threads
+// not daemon-written only in Dashboard's items.
 test("H2: today's header and Dashboard draw one count of what waits on the reader", async () => {
   const store = turnSeed();
   const openAsks = (store.issue.open_asks ?? []).filter((ask) => ask.state === "open");

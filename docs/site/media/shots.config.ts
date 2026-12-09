@@ -4,7 +4,13 @@
 // `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
+import {
+  type DispatchWorkspace,
+  dispatchApi,
+  expect,
+  reviewGroupSettled,
+  seedDispatchWorkspace,
+} from "./harness";
 import type { ShotSet } from "./shot-runner";
 
 async function inboxPaneReady(page: Page): Promise<void> {
@@ -46,13 +52,6 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   await expect(
     page.locator(`[data-margin-item="${seeded.marginThread.commentId}"]`).filter({ visible: true })
   ).toBeVisible();
-}
-
-/** The issue sidebar's Review group, drawn with what it holds: it says "Loading…" until what
- *  stands above it has settled (`IssueSidebarGroups.tsx`'s `useSettledAboveIt`). */
-async function reviewGroupSettled(page: Page): Promise<void> {
-  await expect(page.locator('[data-issue-sidebar] [data-testid="issue-review"]')).toBeVisible();
-  await expect(page.locator("[data-issue-sidebar] [data-approval-loading]")).toHaveCount(0);
 }
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;

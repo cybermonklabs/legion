@@ -43,7 +43,7 @@ import { ROW_LINK } from "./row-references";
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
+ * (the asks', the comments' and the messages' in `api/queries.ts`) and
  * with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
  * answer and is read again only when the outline's is. A pinned line of the history is drawn from

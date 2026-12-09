@@ -111,7 +111,8 @@ export const SHARED_CONTROL_LABELS = Object.freeze({
   /** Opens the editor of a property beside the value it already holds, where that value is
    *  drawn: the issues this one waits on (`BlockedByControl.tsx`). */
   edit: "Edit",
-  /** Sends a mention's delivery to its agent again while that is safe. */
+  /** Takes the failed read or write again (`DetailsErrorLine`), and a mention's delivery where
+   *  that is safe. */
   retry: "Retry",
   /** Where an inherited repository comes from: the project's default, or an issue above this
    *  one, whose key follows `repository_from`. */

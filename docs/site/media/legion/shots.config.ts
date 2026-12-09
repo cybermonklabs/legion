@@ -6,7 +6,7 @@
 // controller's daily report, which takes the project's next key.
 import type { Page } from "@playwright/test";
 
-import { expect } from "../harness";
+import { expect, reviewGroupSettled } from "../harness";
 import type { ShotSet } from "../shot-runner";
 import {
   accept,
@@ -73,13 +73,6 @@ async function titled(page: Page, title: string): Promise<void> {
 async function headerOnTop(page: Page): Promise<void> {
   await page.getByTestId("issue-header").evaluate((header) => header.scrollIntoView());
   await expect(page.getByTestId("issue-header")).toBeInViewport({ ratio: 1 });
-}
-
-/** The issue sidebar's Review group, drawn with what it holds: it says "Loading…" until what
- *  stands above it has settled (`IssueSidebarGroups.tsx`'s `useSettledAboveIt`). */
-async function reviewGroupSettled(page: Page): Promise<void> {
-  await expect(page.locator('[data-issue-sidebar] [data-testid="issue-review"]')).toBeVisible();
-  await expect(page.locator("[data-issue-sidebar] [data-approval-loading]")).toHaveCount(0);
 }
 
 /** Brings the header to the top, then waits for the pull request Legion's implementer linked, as

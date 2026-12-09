@@ -39,8 +39,8 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
     queryKey: ["events", issueKey, "head"],
   });
   const headSeq = head.data?.[0]?.seq ?? 0;
-  // The reads the outline draws the conversation from, under the keys and by the requests it
-  // makes them with (`useIssueTree.ts`), as `outline-reads.ts` holds them. Until each holds an
+  // The reads the outline draws the conversation from (`useIssueTree.ts`), under the keys and by
+  // the requests of `api/queries.ts`, as `outline-reads.ts` holds them. Until each holds an
   // answer the outline is short of what it will draw - its empty line, or the documents' rows
   // alone - and the end under it stands on screen with none of the conversation above it, so the
   // dwell waits on them, as main's Conversation tab draws no end of the conversation before its

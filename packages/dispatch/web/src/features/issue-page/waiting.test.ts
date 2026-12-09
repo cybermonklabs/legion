@@ -587,7 +587,7 @@ test("a person's comment on a decision block a person decided asks no change of 
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
   expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChanges(read, [change], issue)).toEqual(new Map());
   expect(changeDocumentIds(issue, read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],
