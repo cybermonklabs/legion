@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,14 +31,15 @@ func runTail(env map[string]string, args ...string) (int, string, string) {
 
 // seedTailQueue writes acme/widgets into database as a complete read and a queue read left it a
 // minute ago: #7 at place 1, whose merge group GitHub builds, #8 queued at place 2, an entry GitHub
-// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. It
-// answers when both reads began, to the second.
+// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. The recorded
+// base-branch required checks include the exact name merge-window, so a configured cap applies.
+// It answers when both reads began, to the second.
 func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
-		`, read); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', $2, $1);
+		`, read, []string{mergewindow.CheckRunName}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -244,5 +247,78 @@ func requireSamePlan(t *testing.T, command, route string) {
 		if printed != served {
 			t.Errorf("line %d: the command printed %q, and the route's plan renders %q", k+1, printed, served)
 		}
+	}
+}
+
+// Neither the command nor the API plans a removal in shadow mode, even above the configured cap.
+// Requiring the check later makes the next read plan the first removal; removing the requirement
+// clears the effective cap again without changing the queue or the setting.
+func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedTailQueue(t, database)
+	settings := map[string]string{
+		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+	}
+	env := maps.Clone(settings)
+	env["DATABASE_URL"] = database.Pool.Config().ConnString()
+	boot := resolveWith(t, settings)
+	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
+	for _, row := range []struct {
+		name     string
+		required []string
+		cap      int
+		remove   []int
+	}{
+		{name: "no required checks", required: []string{}},
+		{name: "an unrelated required check", required: []string{"ci-ok"}},
+		{name: "the exact check among other requirements", required: []string{"ci-ok", mergewindow.CheckRunName, "pr-title"}, cap: 3, remove: []int{9, 0, 8}},
+		{name: "removing the requirement clears the cap", required: []string{"ci-ok"}},
+		{name: "requiring it again restores the removal plan", required: []string{mergewindow.CheckRunName}, cap: 3, remove: []int{9, 0, 8}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $1 where repo = 'acme/widgets'`, row.required); err != nil {
+				t.Fatal(err)
+			}
+			exit := 1
+			if row.cap > 0 {
+				exit = 0
+			}
+			code, stdout, stderr := runTail(env, "acme/widgets")
+			if code != exit || stderr != "" {
+				t.Fatalf("merge-window-tail: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", code, stdout, stderr, exit)
+			}
+			response := getTail(handler, "acme/widgets")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET the tail: %d %s, want 200", response.Code, response.Body.String())
+			}
+			var tail delivery.WindowTail
+			if err := json.Unmarshal(response.Body.Bytes(), &tail); err != nil {
+				t.Fatal(err)
+			}
+			if tail.QueueCap != row.cap || tail.QueueEntries != 4 {
+				t.Errorf("the plan has cap %d and %d queue entries, want cap %d and 4 entries", tail.QueueCap, tail.QueueEntries, row.cap)
+			}
+			var removed []int
+			for _, entry := range tail.Remove {
+				removed = append(removed, entry.Number)
+			}
+			if !slices.Equal(removed, row.remove) {
+				t.Errorf("the plan removes %v, want %v", removed, row.remove)
+			}
+			if row.cap == 0 {
+				if tail.Refused != "acme/widgets has no queue cap" || len(tail.Building) != 0 ||
+					!strings.Contains(response.Body.String(), `"building":[]`) || !strings.Contains(response.Body.String(), `"remove":[]`) {
+					t.Errorf("the uncapped plan = %s, want a refusal and empty lists", response.Body.String())
+				}
+			} else if tail.Refused != "" || len(tail.Building) != 1 || tail.Building[0].Number != 7 {
+				t.Errorf("the capped plan = %+v, want #7 being built and no refusal", tail)
+			}
+			var rendered bytes.Buffer
+			writeWindowTail(&rendered, tail)
+			requireSamePlan(t, stdout, rendered.String())
+		})
 	}
 }
