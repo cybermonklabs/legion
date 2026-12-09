@@ -29,8 +29,7 @@ import (
 // vector(1536) (embeddings.embedding, migration 0072): the sign bit of each of its dimensions.
 // meaningGraphKey, meaningGraphOps and MeaningGraphOrder are the one definition of the graphs'
 // key and distance, which both the indexes (meaningIndexDefinition) and every walk of them (api's
-// searchMeaningBinaryCandidatesFor) are made from, so a change of the graphs' type is an edit
-// here.
+// searchMeaningBinaryCandidates) are made from, so a change of the graphs' type is an edit here.
 func meaningGraphKey(embedding string) string {
 	return "binary_quantize(" + embedding + ")::bit(1536)"
 }
