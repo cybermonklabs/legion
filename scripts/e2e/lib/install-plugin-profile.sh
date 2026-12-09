@@ -150,11 +150,7 @@ else
     pin=$(ci_tools_github_pin omp) ||
       refuse "cannot read the omp row of $root/.github/ci-tools.yaml, the Oh My Pi build this checkout pins"
   fi
-  # The install of the one pin reads no root mise.toml of this checkout: the pin needs none, and
-  # mise 2026.8.12, the pods' mise until their image moves, rewrites the root mise.lock on every
-  # `mise install <tool>` inside the checkout, to lockfile_version 1 with no platform entries
-  # (measured on 2026-12-07).
-  mise where "$pin" >/dev/null 2>&1 || MISE_IGNORED_CONFIG_PATHS="$root/mise.toml${MISE_IGNORED_CONFIG_PATHS:+:$MISE_IGNORED_CONFIG_PATHS}" mise install "$pin" >&2
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
   omp=$(realpath -e -- "$(mise where "$pin")/bin/omp" 2>/dev/null) && [ -x "$omp" ] || {
     echo "$me: mise has no executable bin/omp for $pin" >&2
     exit 1

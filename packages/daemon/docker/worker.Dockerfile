@@ -500,11 +500,11 @@ RUN set -eu; \
     test -f /out/claude-envoy/legion/.claude-plugin/plugin.json
 
 # ------------------------------------------------------------------------------------------------
-# tools: mise, and the pinned OMP fork build, jj and gh. mise is the release's bare binary, checked
-# against MISE_SHA256 before anything runs it, the same shape the toolchain stage below uses for uv,
-# Node and the AWS CLI; .github/actions/install-mise installs the binary of the same digest on a CI
-# runner. The image carries this mise for the scripts a role runs (the runtime stage says which),
-# and the build runs nothing of it past `mise --version`.
+# tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
+# anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
+# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
+# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
+# it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
 ARG MISE_VERSION
@@ -517,11 +517,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise" \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"; \
-    printf '%s  %s\n' "$MISE_SHA256" "$t/mise" > "$t/SHA256SUMS"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
+    printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
-    install -m 0755 "$t/mise" /usr/local/bin/mise; \
+    tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
+    install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
     mise --version; \
     rm -rf "$t"
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
@@ -1893,11 +1894,8 @@ COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 # its own here, for the two scripts a role runs that resolve the Oh My Pi pin with `mise where` and
 # `mise x`: scripts/e2e/lib/install-plugin-profile.sh and the skill-scenario rig
 # (packages/pi-legion/scripts/skill-scenarios/rig.sh). The image does not seed mise's store: the rig
-# installs the pin into the role's own MISE_DATA_DIR at its first run. This mise, 2026.12.4, reads
-# the release's data and its attestation from mise-versions.jdx.dev and downloads the archive from
-# github.com, and makes no GitHub API call for it (measured on 2026-12-07 with MISE_LOG_HTTP=1 and
-# an empty data directory: two GETs of mise-versions.jdx.dev, a HEAD and a GET of github.com); mise
-# reads MISE_GITHUB_TOKEN when it is set.
+# installs the pin into the role's own MISE_DATA_DIR at its first run, which downloads it from
+# GitHub (mise reads MISE_GITHUB_TOKEN when it is set).
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
 # bazelisk as `bazel` and `bazelisk`, and the bazelisk home that holds the Bazel .bazelversion pins
 # (the bazel stage), root's like every other program here, so no role changes the Bazel its siblings

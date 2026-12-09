@@ -106,7 +106,6 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-jj:all_files",
-        "//.github/actions:install-mise/action.yml",
     ],
 )
 

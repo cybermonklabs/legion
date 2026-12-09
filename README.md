@@ -175,37 +175,6 @@ bazel/test-inventory.sh                                      # check every track
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-The lint checks are the check tasks of the root `mise.toml`, which also pins their tools:
-golangci-lint, ShellCheck, actionlint and Conftest, with `mise.lock` holding each one's release
-tarball and checksum for linux-x64, linux-arm64, macos-x64 and macos-arm64, so installing them
-needs no Go. No task installs or downloads anything, so prepare the checkout first, then run
-every check task:
-
-```sh
-mise install --locked              # the four tools mise.toml pins, as mise.lock holds them
-bun install --frozen-lockfile      # the node_modules that check:biome and check:guide-line-breaks read
-go -C packages/envoy mod download  # the modules check:golangci-boundaries loads with GOPROXY=off
-mise run check:fast                # every check task of mise.toml
-```
-
-The preparation needs mise 2026.12.4 or later: an older mise warns
-`unsupported lockfile version 5`, and mise 2026.8.12's `mise install <tool>` rewrites `mise.lock`.
-It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:gofmt` and
-`check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
-Bun at the version `.bun-version` pins. `check:census` and `check:shellcheck` run Git, and
-`check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too. `mise run <task>`
-runs one task, such as `mise run check:actionlint`. CI's lint job runs the same tasks in two
-groups: `mise run --continue-on-error ci:lint`, the seven that load no Go package, on every run,
-and `mise run --continue-on-error ci:lint-go`, `check:golangci-boundaries` alone, when the change
-selects the `go_notices` filter or the `changes` job did not succeed; that filter holds every
-input of the task. Each command runs every task of its group and fails naming each
-one that failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and
-`GIT_NO_LAZY_FETCH=1`, and on a pull request or a merge group with `MISE_AFFECTED_BASE` set to
-the commit the change is measured against. With `MISE_AFFECTED_BASE` unset, `check:shellcheck`
-reads every shell file and `check:census` compares the class values with `HEAD`'s own;
-`MISE_AFFECTED_BASE=$(git merge-base origin/main HEAD)` checks a branch's own change, as a pull
-request's lint job checks it.
-
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
 added or changed, run by name, such as

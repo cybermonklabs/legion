@@ -950,47 +950,6 @@ fact gh "$(readlink "$realbin/gh")"`;
   );
 });
 
-const realMise = process.env["LEGION_TEST_MISE_BIN"];
-const realMiseHost = hostGate({
-  reason: realMise
-    ? ""
-    : "LEGION_TEST_MISE_BIN must name the real mise executable for resolver tests.",
-});
-
-host.describe("real_bin_path with the real mise configuration loader", () => {
-  realMiseHost.test("preserves inherited ignored configs when resolving gh", () => {
-    if (realMise === undefined) throw new Error("LEGION_TEST_MISE_BIN is required");
-    const outer = join(dir, "ignored-mise-parent");
-    const checkout = join(outer, "checkout");
-    const miseBin = join(dir, "real-mise-bin");
-    const home = join(dir, "real-mise-home");
-    mkdirSync(join(checkout, "packages", "daemon"), { recursive: true });
-    mkdirSync(miseBin);
-    mkdirSync(home);
-    symlinkSync(realpathSync(realMise), join(miseBin, "mise"));
-    writeFileSync(join(outer, "mise.toml"), '[tools]\nnode = "0.0.0"\n');
-    writeFileSync(join(checkout, "mise.toml"), '[tools]\n"aqua:koalaman/shellcheck" = "0.11.0"\n');
-    const r = run(
-      `root=$CHECKOUT
-cd "$root/packages/daemon"
-realbin=$(real_bin_path "$work/realbin" gh)
-fact gh "$(readlink "$realbin/gh")"`,
-      [miseBin, realBin, hostBin],
-      {
-        CHECKOUT: checkout,
-        HOME: home,
-        MISE_DATA_DIR: join(home, "data"),
-        MISE_STATE_DIR: join(home, "state"),
-        MISE_CACHE_DIR: join(home, "cache"),
-        MISE_CONFIG_DIR: join(home, "config"),
-        MISE_IGNORED_CONFIG_PATHS: join(outer, "mise.toml"),
-      }
-    );
-    expect({ code: r.code, error: r.err }).toEqual({ code: 0, error: "" });
-    expect(r.facts.get("gh")).toBe(realpathSync(join(realBin, "gh")));
-  });
-});
-
 host.describe("the Oh My Pi the run's panes run (resolve_omp)", () => {
   const resolve = `pin=${ompPin}
 resolve_omp`;

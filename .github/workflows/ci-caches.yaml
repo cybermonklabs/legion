@@ -453,7 +453,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/gomodcache
-          key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go', 'mise.toml') }}
+          key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
           lookup-only: true
       - if: steps.go-modules.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-bazel
@@ -462,9 +462,8 @@ jobs:
           restore-fills: 'false'
       # The workspace's modules as check-go-work-sum.sh downloads them (with the go.mod of each
       # version go work sync reads), each pinned release's, the three hooked forced-order runs'
-      # (the -server runs of packages/envoy/scripts/BUILD.bazel), the four tools gcp_test's
-      # natslive tests install, and the standalone module graph of the pinned golangci-lint, which
-      # the boundary target builds in its module's tree.
+      # (the -server runs of packages/envoy/scripts/BUILD.bazel) and the four tools gcp_test's
+      # natslive tests install.
       - name: Download the modules each host go and release build reads
         if: steps.go-modules.outputs.cache-hit != 'true'
         run: |
@@ -492,12 +491,6 @@ jobs:
           for tool in "${tools[@]}"; do
             GOWORK=off GOBIN="$RUNNER_TEMP/tools" go install "$tool"
           done
-          pin=mise.toml
-          version=$(sed -n 's/^"aqua:golangci\/golangci-lint" = "\([0-9][0-9.]*\)"$/v\1/p' "$pin")
-          [ -n "$version" ] || { echo "::error file=$pin::mise.toml names no pinned golangci-lint version"; exit 1; }
-          module=github.com/golangci/golangci-lint/v2
-          GOWORK=off go mod download "$module@$version"
-          (cd "$(go env GOMODCACHE)/$module@$version" && GOWORK=off GOFLAGS=-mod=readonly go list -deps ./cmd/golangci-lint > /dev/null)
       - if: steps.go-modules.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -481,7 +481,6 @@ exports_files(
     [
         ".dockerignore",
         ".github/actionlint.yaml",
-        "mise.toml",
         ".github/agent-secrets-client-targets.json",
         ".github/ci/configurations.json",
         ".github/envoy-infra-targets.json",

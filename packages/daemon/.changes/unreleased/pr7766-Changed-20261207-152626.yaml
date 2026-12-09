@@ -1,12 +1,7 @@
 kind: Changed
 body: |-
-    The worker image carries mise 2026.12.4, where it carried 2026.8.12: its tools stage fetches
-    the release's bare linux-x64 binary, holds it to `ARG MISE_SHA256` and installs it at
-    /usr/local/bin/mise, with no archive to unpack. At this mise, the first install of the Oh My
-    Pi pin in a role's own `MISE_DATA_DIR` reads the release's data from mise-versions.jdx.dev and
-    downloads the archive from github.com, with no GitHub API call.
-    check:tool-pins does less work through cached policy lookups and smaller test queries.
-    The tests retain their inputs and checks, with the same per-test deadline.
+    The lint job runs the census of file classes, the tool-pin check, ShellCheck, Biome, gofmt,
+    the Dispatch boundary, actionlint and the guides' line-break check as Bazel actions.
 time: 2026-12-07T15:26:26Z
 custom:
     Issue: pr7766

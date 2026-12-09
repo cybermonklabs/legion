@@ -299,8 +299,8 @@ runs:
 
     # The Go module cache every host go of the job reads (ci-caches.yaml's go-modules job saves it
     # under this key, from main, one entry for both architectures): the modules of the workspace,
-    # of each pinned release's source, of the forced-order runs, of the tools gcp_test installs
-    # and of golangci-lint's boundary check. The key holds their pins; a miss takes the newest prefix.
+    # of each pinned release's source, of the forced-order runs and of the tools gcp_test installs.
+    # The key holds their pins; a miss takes the newest prefix.
     # In a job whose `go-notices` is 'fallback', a lookup that finds neither the key nor the prefix
     # (every run while main holds no go-modules entry) has the go-notices restore below take main's
     # go-notices entry in its place. A job whose `restore-go-caches` is 'false' reads neither cache
@@ -311,7 +311,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/gomodcache
-        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go', 'mise.toml') }}
+        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
         restore-keys: go-modules-${{ runner.os }}-
 
     # Bun's install cache that MODULE.bazel's bun_install and each release build read

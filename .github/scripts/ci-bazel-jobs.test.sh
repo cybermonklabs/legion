@@ -662,11 +662,6 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
-        "mise.toml",
-        "lint's boundary step reads golangci-lint's existing pin from this file, as prove_golangci.go does",
-    ),
-    (
-        "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/internal/dispatch/",
         "lint's boundary target checks every package of ./internal/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
     ),

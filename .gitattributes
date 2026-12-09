@@ -1,5 +1,5 @@
-# The census: each tracked path has one quality-class, which check:census in mise.toml reads
-# through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
+# The census: each tracked path has one quality-class, which //.github/scripts:quality_class_check
+# reads through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
 # Git gives a path the value of the LAST line here that matches it, so the lines run from the
 # general to the particular: fallbacks by directory first, then classes by file kind, then single
 # files, then the areas whose files no tool reads whatever their kind.

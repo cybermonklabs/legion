@@ -128,12 +128,13 @@ check "no refusal speaks beside those two" "$(is "$(error_count "$out")" 2)"
 # `mise where github:sjawhar/jj@<version>` answered "not installed" for a seed under
 # ~/.local/share/mise and found one under $XDG_DATA_HOME/mise. Each case below reads where the
 # seed went, in directories of its own. The rig runs from a root of this harness's: the rig and
-# the helper it sources as they are, and a worker.Dockerfile whose ARG JJ_TOOL names a tool no
-# real install holds, at a version whose suffix the directory must keep.
+# the helper it sources as they are, and a .github/ci-tools.yaml whose jj row, read as
+# ci_tools_github_pin reads it, names a tool no real install holds, at a version whose suffix the
+# directory must keep.
 fixture_root="$work/root"
-mkdir -p "$fixture_root/.github/scripts" "$fixture_root/packages/daemon/docker"
+mkdir -p "$fixture_root/.github/scripts"
 cp -- "$rig" "$script_dir/ci-tools.sh" "$fixture_root/.github/scripts/"
-printf 'ARG JJ_TOOL=github:example/jj@0.1.0-fixture.20261207\n' > "$fixture_root/packages/daemon/docker/worker.Dockerfile"
+printf 'tools:\n  - name: jj\n    version: 0.1.0-fixture.20261207\n    mirror_from: https://github.com/example/jj/releases/download/v0.1.0-fixture.20261207/jj-v0.1.0-fixture.20261207-x86_64-unknown-linux-musl.tar.gz\n' > "$fixture_root/.github/ci-tools.yaml"
 seed_file="$work/jj"
 printf '#!/bin/sh\nexit 0\n' > "$seed_file"
 chmod 0755 "$seed_file"
