@@ -1,14 +1,6 @@
-import {
-  replaceEqualDeep,
-  useInfiniteQuery,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
   handoffsQuery,
   issueAsksQuery,
@@ -38,11 +30,10 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
+import { historyLogQuery, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
-  HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
   historyBlocks,
   historyDownTo,
@@ -59,9 +50,6 @@ import { abortOnReaderAct } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import type { PageIssue } from "./slot-props";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
-
-/** How many events a page of the log holds, as the server answers it. */
-const PAGE = 200;
 
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
@@ -157,26 +145,7 @@ export function IssueHistory({
   // The history's own filtered read of the log, leaving out the post-write event types it never
   // draws (`HISTORY_EXCLUDED_TYPES`), under its own key so it never shares Activity's unfiltered
   // cache. `eventRefreshTargets` invalidates `["events", issueKey]`, which covers this key too.
-  const log = useInfiniteQuery({
-    initialPageParam: null as number | null,
-    queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        issueKey,
-        pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
-      ),
-    // A page can hold more than the server's 200 once a read of this key's own log sits above a
-    // full response (mergeEventPages); it is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
-    // A refetch whose read predates an event held in page 0 must not take that event back.
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
+  const log = useInfiniteQuery(historyLogQuery(issueKey));
   // The first event of the whole log past the reader's read mark, shared with the Conversation
   // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
   // that write a post, so its first turn's `created_at` against this moment tells whether the

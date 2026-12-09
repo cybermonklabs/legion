@@ -41,6 +41,13 @@ export const DRAWN_LEVELS = 3;
 /** How many levels below the node it is rooted at the outline draws below 1024 px (R16). */
 export const NARROW_LEVELS = 1;
 
+/** The widths the tree is read one node at a time at, one level below the node it is on: below
+ *  1024 px, where three levels of indent and a row's own words do not fit together. It is
+ *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
+ *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
+ *  draws the pane beside a tree read one node at a time, or neither. */
+export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
+
 /** What the reader has done to the fold by hand: the branches they unfolded, the branches they
  *  folded shut, and the deeper branches they opened in place. */
 export interface OpenedBranches {

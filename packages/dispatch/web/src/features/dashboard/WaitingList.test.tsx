@@ -1,23 +1,31 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
-import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
+import { entryOf, shaped } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  NODE_STATE_WORDS,
+  PRESET_NAMES,
+} from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { WaitingItem } from "./useWaitingItems";
-import { type DashboardPage, WaitingList } from "./WaitingList";
+import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 // A stale approval of what waits (dispatch://INFRA-5702/spec#b-r-in-place, R5): the one approval
 // control, inside `NoTooltips`, in the page's words for the latest version. And an ask item on
@@ -25,6 +33,10 @@ import { type DashboardPage, WaitingList } from "./WaitingList";
 // (dispatch://INFRA-5702/spec#b-r-reads, c-dashboard-new (4)).
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** What the page's focused node is, drawn where a case can read it. */
 function FocusedProbe(): ReactNode {
@@ -49,7 +61,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
               drawn={5}
               issue={ISSUE}
               items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
               onMore={() => {}}
               page={page}
               viewer="alice"
@@ -97,7 +109,7 @@ test("a stale approval draws the chip with the version approved and the newer on
             drawn={5}
             issue={ISSUE}
             items={[item]}
-            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
             onMore={() => {}}
             page="today"
             viewer="alice"
@@ -208,5 +220,71 @@ test("a converted decision waiting on the reader is named by its first paragraph
     expect(within(drawn).getAllByText("Files stay out of the corpus")).toHaveLength(1);
   } finally {
     view.unmount();
+  }
+});
+
+test("Show the next five draws decision headings, bodies and named statement trees without parsing", async () => {
+  const statement = "Keep the **same** words.";
+  const statementTree = displayTree(statement);
+  const tie = shaped(`dispatch://${ISSUE.key}/spec#b-r1`);
+  const items: WaitingItem[] = Array.from({ length: WAITING_STEP }, (_, index) => {
+    const id = `revealed-${index}`;
+    const markdown = `:::decision{#${id}}\n## Heading ${index}\n\nBody ${index} stays whole.\n:::\n`;
+    const entry = entryOf(
+      decision(id, {
+        links: [{ ...tie, to: { ...tie.to, block_id: "r1" } }],
+        text: markdown,
+        text_tree: displayTree(markdown),
+      })
+    );
+    return { at: entry.changed_at ?? "", decision: entry, id, kind: "decision" };
+  });
+  const names = {
+    excerptOf: () => statement,
+    published: NOTHING_PUBLISHED,
+    treeOf: () => statementTree,
+  };
+  function Paged(): ReactNode {
+    const [drawn, setDrawn] = useState(0);
+    return (
+      <WaitingList
+        drawn={drawn}
+        issue={ISSUE}
+        items={items}
+        names={names}
+        onMore={() => setDrawn((count) => count + WAITING_STEP)}
+        page="new"
+        viewer="alice"
+      />
+    );
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const parses = countEngineParses();
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Paged />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: (name) => name.startsWith(DASHBOARD_WORDS.next_five) })
+      );
+    for (let index = 0; index < WAITING_STEP; index += 1) {
+      const item = screen.getByTestId(`dashboard-item-decision-revealed-${index}`);
+      expect(await within(item).findByText(`Body ${index} stays whole.`)).toBeDefined();
+      expect(item.textContent).toContain(`Heading ${index}`);
+      expect(item.textContent).toContain("Keep the same words.");
+    }
+    expect(parses.count()).toBe(0);
+  } finally {
+    view.unmount();
+    client.clear();
+    parses.restore();
   }
 });

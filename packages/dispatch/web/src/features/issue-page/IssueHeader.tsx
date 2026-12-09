@@ -16,6 +16,7 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
+import { useDetailsPress } from "./details-reads";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import type { IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
@@ -107,6 +108,7 @@ export function IssueHeader({
   writes: IssueHeaderWrites;
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;
+  const onOpenDetails = useDetailsPress(issue);
   const block = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
   const header = useRef<HTMLElement | null>(null);
@@ -195,6 +197,7 @@ export function IssueHeader({
         <IssueIdentityRow
           actions={actions}
           issueKey={issue.key}
+          onOpenDetails={onOpenDetails}
           parent={issue.parent}
           project={issue.project}
         />

@@ -150,6 +150,7 @@ function DecisionItem({
     () =>
       withStatementTexts(fromEntry(decision), (reference) => ({
         text: names.excerptOf(reference),
+        text_tree: names.treeOf(reference),
       })),
     [decision, names]
   );

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -10,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { issueCheckResultsQuery } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import { Chip } from "../../../components/Chip";
 import { shortCommit } from "../../../lib/commits";
@@ -39,6 +41,7 @@ import {
   type PublishedReferences,
   useKnownReferences,
 } from "../../refs/reference-names";
+import { EVENT_FRESH } from "../../refs/reference-target";
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { useActReads } from "../act-reads";
@@ -338,11 +341,18 @@ export function VerificationFilterBody({
   // this body's slot hands it through its tree and `checkLines`. The checks this body's own
   // presses read are kept (`pressedChecks`), so only a failure of one of those moves the focus,
   // never one an act on another view met.
-  const { drew } = useActReads();
+  const { checks: readChecks, drew } = useActReads();
+  const queryClient = useQueryClient();
   const pressedChecks = useRef(new Set<string>());
   const earlierReads = useMemo<EarlierReads>(
     () => ({
       read: (block) => {
+        if (!readChecks.includes(block)) {
+          void queryClient.prefetchQuery({
+            ...issueCheckResultsQuery(view.id, { check: block }),
+            ...EVENT_FRESH,
+          });
+        }
         pressedChecks.current.add(block);
         drew({ checks: [block], names: [] });
       },
@@ -352,7 +362,7 @@ export function VerificationFilterBody({
         )
       ),
     }),
-    [checkLines, drew]
+    [checkLines, drew, queryClient, readChecks, view.id]
   );
   // A check's own results read this body's press sent that failed: its line's Retry takes the
   // focus, as the answer to that press, once for each failure it says (`FailedRead.failure`), as
@@ -1414,8 +1424,8 @@ function Check({
     // A press while the read is out asks nothing again, and the line stays open and busy.
     if (earlierOut) return;
     const open = !earlierShown;
-    setEarlierShown(open);
     if (open && !earlierHeld && block !== undefined) earlierReads.read(block);
+    setEarlierShown(open);
   };
   // The earlier results it draws, in their order: all of them where the reader opened their
   // line and their words are held, else only those a words query kept (`kept`), with the line

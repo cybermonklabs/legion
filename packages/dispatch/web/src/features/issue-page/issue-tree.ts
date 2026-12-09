@@ -589,6 +589,68 @@ export function firstBlockWordsRaw(reading: DisplayTree): string {
   return block === undefined ? "" : wordsOf(block);
 }
 
+const sharedTrees: { readonly reads: IssueTreeReads; readonly tree: TreeNode }[] = [];
+let nextSharedTree = 0;
+
+/** Query answers are immutable. Compare their references, including a slot's array wrappers,
+ * so every slot reading the same answers shares the tree and its drafts. */
+function sameRead(one: unknown, other: unknown): boolean {
+  return (
+    Object.is(one, other) ||
+    (Array.isArray(one) &&
+      Array.isArray(other) &&
+      one.length === other.length &&
+      one.every((value, at) => Object.is(value, other[at])))
+  );
+}
+
+function sameTreeReads(one: IssueTreeReads, other: IssueTreeReads): boolean {
+  const fields = Object.keys(one) as (keyof IssueTreeReads)[];
+  if (fields.length !== Object.keys(other).length) return false;
+  return fields.every((field) => {
+    const before = one[field];
+    const after = other[field];
+    if (sameRead(before, after)) return true;
+    if (field === "documents") {
+      const left = one.documents;
+      const right = other.documents;
+      return (
+        left !== undefined &&
+        right !== undefined &&
+        left.length === right.length &&
+        left.every(
+          (document, at) =>
+            document.artifactId === right[at]?.artifactId &&
+            sameRead(document.blocks, right[at]?.blocks)
+        )
+      );
+    }
+    if (field === "results" && one.results !== undefined && other.results !== undefined) {
+      const left = one.results;
+      const right = other.results;
+      const keys = Object.keys(left) as (keyof typeof left)[];
+      return (
+        keys.length === Object.keys(right).length &&
+        keys.every((key) => sameRead(left[key], right[key]))
+      );
+    }
+    return false;
+  });
+}
+
+/** A bounded cache of the unnamed, first-named and fully named trees shared by page slots.
+ * Only answer references are compared; changed rows always rebuild the pure model. */
+export function sharedIssueTree(reads: IssueTreeReads): TreeNode {
+  for (let back = 1; back <= sharedTrees.length; back += 1) {
+    const held = sharedTrees[(nextSharedTree - back + sharedTrees.length) % sharedTrees.length];
+    if (held !== undefined && sameTreeReads(held.reads, reads)) return held.tree;
+  }
+  const tree = buildIssueTree(reads);
+  sharedTrees[nextSharedTree] = { reads, tree };
+  nextSharedTree = (nextSharedTree + 1) % 8;
+  return tree;
+}
+
 /**
  * The issue's whole tree, from the reads it was given.
  *

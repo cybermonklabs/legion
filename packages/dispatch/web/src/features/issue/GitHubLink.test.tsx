@@ -1,17 +1,19 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { cleanup, render, waitFor, within } from "@testing-library/react";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
-import { GitHubLink, isPullRequestLink } from "./GitHubLink";
+import { GitHubLink, isPullRequestLink, prefetchGitHubLink } from "./GitHubLink";
 
-function renderLink(link: ExternalLink) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderLink(
+  link: ExternalLink,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <GitHubLink link={link} />
@@ -129,6 +131,80 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
     realClock();
   }
 });
+
+// Opening Details starts the reads each shown link's row makes before the row mounts. A closed or
+// merged pull request's row still reads its head's checks, so the prefetch reads them too, and
+// the row then draws its title, state and checks from those answers and asks GitHub nothing.
+for (const { checks, conclusion, merged, state } of [
+  { checks: "failure", conclusion: "failure", merged: false, state: "closed" },
+  { checks: "success", conclusion: "success", merged: true, state: "merged" },
+] as const) {
+  test(`a ${state} pull request read before its row mounts draws its title, state and checks with no read of its own`, async () => {
+    jest.useFakeTimers();
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+      if (path === "repos/acme/widgets/pulls/7") {
+        return json({
+          closed_at: "2026-12-01T10:00:00Z",
+          head: { ref: "ship-widgets", sha: "abc123" },
+          merged,
+          merged_at: merged ? "2026-12-01T10:00:00Z" : null,
+          number: 7,
+          state: "closed",
+          title: "Ship the widgets",
+        });
+      }
+      if (path.startsWith("repos/acme/widgets/commits/abc123/check-runs")) {
+        return json({
+          check_runs: [
+            {
+              app: { id: 15368 },
+              check_suite: { id: 1 },
+              conclusion,
+              id: 1,
+              name: "build",
+              status: "completed",
+            },
+          ],
+          total_count: 1,
+        });
+      }
+      if (path.startsWith("repos/acme/widgets/actions/runs")) {
+        return json({
+          total_count: 1,
+          workflow_runs: [{ check_suite_id: 1, event: "pull_request", name: "ci" }],
+        });
+      }
+      throw new Error(`no GitHub answer for ${path}`);
+    });
+    const client = appQueryClient();
+    const link: ExternalLink = { kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" };
+    const reads: Parameters<typeof api.githubRest>[] = [
+      ["repos/acme/widgets/pulls/7"],
+      ["repos/acme/widgets/commits/abc123/check-runs?per_page=100&page=1"],
+      ["repos/acme/widgets/actions/runs?head_sha=abc123&per_page=100&page=1"],
+    ];
+    try {
+      prefetchGitHubLink(client, link);
+      await waitFor(() => {
+        expect(githubRest.mock.calls).toEqual(reads);
+        expect(client.isFetching()).toBe(0);
+      });
+      const view = renderLink(link, client);
+      const drawn = view.q.getByRole("link");
+      expect(drawn).toHaveAttribute("title", "acme/widgets#7: Ship the widgets");
+      expect(within(drawn).getByText("Ship the widgets")).toBeDefined();
+      expect(within(drawn).getByText(state)).toBeDefined();
+      expect(within(drawn).getByText(`checks: ${checks}`)).toBeDefined();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(githubRest.mock.calls).toEqual(reads);
+    } finally {
+      cleanup();
+      client.clear();
+      githubRest.mockRestore();
+      realClock();
+    }
+  });
+}
 
 // GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
 // its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.

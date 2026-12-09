@@ -9,7 +9,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
-import { StepsTab } from "./StepsTab";
+import { prefetchStepRuns, StepsTab } from "./StepsTab";
 import { stepRecord } from "./step-record-fixture";
 
 // A step record leaves the daemon on a lane of its own, which neither waits for the issue's events
@@ -96,6 +96,38 @@ function columnsReading(text: string): string[] {
         .flatMap((cell, index) => (cell.textContent === text ? [headers[index] ?? ""] : []))
     );
 }
+
+test("the opening click hands its in-flight steps read to the catch-up without a second initial read", async () => {
+  await onFakeClock(async () => {
+    const held = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps")
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValue(NO_STEPS);
+    const client = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
+    });
+    const release = prefetchStepRuns(client, "CORE-1");
+    expect(listSteps).toHaveBeenCalledTimes(1);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <StepsTab active issueKey="CORE-1" />
+      </QueryClientProvider>
+    );
+    try {
+      await tick(500);
+      await act(async () => held.resolve(NO_STEPS));
+      await tick(1_000);
+      expect(listSteps).toHaveBeenCalledTimes(1);
+      await tick(500);
+      expect(listSteps).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      release();
+      client.clear();
+      listSteps.mockRestore();
+    }
+  });
+});
 
 // An event of the issue that comes with a phase moving redraws the tab with no reload: the
 // refresh is the event feed's own, so the read it reaches must be the very query the tab renders,

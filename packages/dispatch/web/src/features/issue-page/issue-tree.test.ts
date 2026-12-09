@@ -48,6 +48,7 @@ import {
   lineWordsRaw,
   type NodeChip,
   nodeWords,
+  sharedIssueTree,
   type TreeNode,
 } from "./issue-tree";
 import { useNodeLine } from "./node-line";
@@ -163,6 +164,33 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     updated_at: "2026-11-05T00:00:00Z",
   };
 }
+
+test("shared trees return changed issue titles, comment bodies and the reader's waiting questions", () => {
+  const issue = issueDetails([]);
+  const post = comment("c-refresh", "2026-11-05T01:00:00Z");
+  const ask = question("q-refresh", { waiting_on: "human", waiting_on_person: "alice" });
+  const reads: IssueTreeReads = {
+    asks: [ask],
+    comments: [post],
+    issue,
+    viewer: "alice",
+  };
+  const tree = sharedIssueTree(reads);
+  expect(tree.text).toBe(issue.title);
+  expect(nodeOf(tree, post.id)?.text).toBe(post.body);
+  expect(nodeOf(tree, ask.id)?.waiting).toBe(true);
+
+  const retitled = sharedIssueTree({ ...reads, issue: { ...issue, title: "Changed title" } });
+  expect(retitled.text).toBe("Changed title");
+  const edited = sharedIssueTree({
+    ...reads,
+    comments: [{ ...post, body: "Changed comment body." }],
+  });
+  expect(nodeOf(edited, post.id)?.text).toBe("Changed comment body.");
+  const otherReader = sharedIssueTree({ ...reads, viewer: "bob" });
+  expect(nodeOf(otherReader, ask.id)?.waiting).toBe(false);
+  expect(nodeOf(sharedIssueTree(reads), ask.id)?.waiting).toBe(true);
+});
 
 /** One block of a document, with whatever `block[]` pointers the case needs. */
 function block(

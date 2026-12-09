@@ -78,7 +78,7 @@ const PLAN = "plan-md";
 const SPEC = "spec-md";
 
 /** happy-dom answers every media query against its own window; the tree reads one to tell the
- *  width it is read at (`IssueTree.tsx`'s `ZOOMED_TREE_QUERY`), so a test sets it. */
+ *  width it is read at (`tree-fold.ts`'s `ZOOMED_TREE_QUERY`), so a test sets it. */
 function setViewport(width: number): void {
   window.matchMedia = ((query: string) => {
     const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];

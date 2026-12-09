@@ -69,13 +69,65 @@ test("stubViewport holds a width bound at its own edge and joins clauses with an
   }
 });
 
+for (const [query, under, at, over] of [
+  ["not all and (min-width: 64rem)", true, false, false],
+  ["not all and (max-width: 1024px)", false, false, true],
+  ["not all and (width < 64rem)", false, true, true],
+  ["not all and (width <= 1024px)", false, false, true],
+  ["not all and (width > 64rem)", true, true, false],
+  ["not all and (width >= 1024px)", true, false, false],
+] as const) {
+  test(`stubViewport negates ${query} below, at and above its edge`, () => {
+    for (const [width, matches] of [
+      [1023, under],
+      [1024, at],
+      [1025, over],
+    ] as const) {
+      const restore = stubViewport(width);
+      try {
+        expect(window.matchMedia(query).matches).toBe(matches);
+      } finally {
+        restore();
+      }
+    }
+  });
+}
+
+test("stubViewport negates the whole conjunction at the reader's rem size", () => {
+  const restore = stubViewport(1280, { remPx: 20 });
+  try {
+    expect(window.matchMedia("not all and (min-width: 64rem)").matches).toBe(false);
+    expect(window.matchMedia("not all and (width < 64rem)").matches).toBe(true);
+    expect(
+      window.matchMedia(" NoT ALL AND (min-width: 48rem) and (max-width: 1280px) ").matches
+    ).toBe(false);
+    expect(
+      window.matchMedia("not all and (min-width: 80rem) and (max-width: 1280px)").matches
+    ).toBe(true);
+    expect(window.matchMedia("not all and (min-width: 48rem) and (width < 64rem)").matches).toBe(
+      true
+    );
+  } finally {
+    restore();
+  }
+});
+
 // A query the stub cannot read fails the row that asked it, rather than getting a guessed answer.
 test("stubViewport throws on a query it cannot read, naming the query", () => {
   const restore = stubViewport(PHONE_WIDTH);
   try {
-    expect(() => window.matchMedia("(prefers-color-scheme: dark)")).toThrow(
-      'stubViewport cannot read the media query "(prefers-color-scheme: dark)"'
-    );
+    for (const query of [
+      "(prefers-color-scheme: dark)",
+      "not all and (prefers-color-scheme: dark)",
+      "(min-width: 64rem) and (prefers-color-scheme: dark)",
+      "not all and (min-width: 64rem) and (prefers-color-scheme: dark)",
+      "not screen and (min-width: 64rem)",
+      "not all and (min-width: 64em)",
+    ]) {
+      expect(() => window.matchMedia(query)).toThrow(
+        `stubViewport cannot read the media query "${query}"`
+      );
+    }
   } finally {
     restore();
   }

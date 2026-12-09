@@ -5,6 +5,7 @@ import { issueStateRequest } from "../../api/client";
 import { issueHeadMarkQuery, userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { VIEW_READS } from "./view-reads";
@@ -31,7 +32,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read. Its `seq` is all the mark reads of it,
   // so the one newest event comes with its marks alone (`fields=marks`).
-  const head = useQuery(issueHeadMarkQuery(issueKey));
+  const head = useQuery({ ...issueHeadMarkQuery(issueKey), ...EVENT_FRESH });
   const headSeq = head.data?.[0]?.seq ?? 0;
   // The reads the outline draws the conversation from, under the keys Conversation reads them by
   // (`VIEW_READS`), as `outline-reads.ts` holds them: the mark is drawn on Conversation alone

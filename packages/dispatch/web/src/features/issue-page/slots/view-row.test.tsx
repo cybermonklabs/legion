@@ -152,6 +152,7 @@ function answerReads() {
         ) as never
     ),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    headMarks: spyOn(api, "getIssueEventMarks").mockResolvedValue([]),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
     who: spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
   };

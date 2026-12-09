@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -72,6 +72,7 @@ import {
   pathTo,
   treeRows,
   withPathOpen,
+  ZOOMED_TREE_QUERY,
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
@@ -453,6 +454,23 @@ export function IssueTree({
   // its nodes, so it reads nothing; the press on that line draws them, and reads their names and
   // their checks' results then.
   const acts = useActReads();
+  const queryClient = useQueryClient();
+  // Project the fold the press will draw before scheduling React. A counted line on a phone
+  // is not a result row, and therefore must not start a check's read.
+  const prefetchChecks = (fold: OpenedBranches) => {
+    const checks = new Set<string>();
+    for (const row of treeRows(rooted, fold, rootedAbove, zoomed ? NARROW_LEVELS : DRAWN_LEVELS)) {
+      if (row.kind !== "node") continue;
+      const check = resultCheckOf(row.node, row.trail);
+      if (check !== undefined && !acts.checks.includes(check)) checks.add(check);
+    }
+    for (const check of checks) {
+      void queryClient.prefetchQuery({
+        ...issueCheckResultsQuery(root.id, { check }),
+        ...EVENT_FRESH,
+      });
+    }
+  };
   const readerDrew = useRef(false);
   const asked = published.asked;
   const drew = acts.drew;
@@ -555,50 +573,66 @@ export function IssueTree({
   // set and not as the absence of an opened one: the fold draws the reasoning and the path to
   // an open question of its own accord, so a reader folding one of those shut has nothing to
   // delete and their Fold would do nothing (`tree-fold.ts`'s `closed`).
-  const unfold = useCallback(
-    (id: string, open: boolean) => {
-      // An unfold draws rows the first load may not have named (`readerDrew`).
-      if (open) readerDrew.current = true;
-      setOpened((held) => {
-        const branches = new Set(held.branches);
-        const closed = new Set(held.closed);
-        if (open) {
-          branches.add(id);
-          closed.delete(id);
-        } else {
-          branches.delete(id);
-          closed.add(id);
-        }
-        return { branches, closed, deeper: held.deeper };
-      });
-      // A fold of a branch the address's path holds open lets that branch, and the path below
-      // it, go of the hold for this following, so the fold is drawn.
-      const { ids, landing } = pathHold.current;
-      const at = open ? -1 : ids.indexOf(id);
-      if (at !== -1) {
-        setReleased((held) => ({
-          ids: new Set([...(held.landing === landing ? held.ids : []), ...ids.slice(at)]),
-          landing,
-        }));
+  const unfold = (id: string, open: boolean) => {
+    if (open) {
+      prefetchChecks(
+        cycle === EVERYTHING
+          ? {
+              ...everythingOpened(rooted),
+              closed: withoutIds(openPath(foldedInEverything), [id]),
+            }
+          : {
+              ...shown,
+              branches: new Set(shown.branches).add(id),
+              closed: withoutIds(shown.closed, [id]),
+            }
+      );
+    }
+    // An unfold draws rows the first load may not have named (`readerDrew`).
+    if (open) readerDrew.current = true;
+    setOpened((held) => {
+      const branches = new Set(held.branches);
+      const closed = new Set(held.closed);
+      if (open) {
+        branches.add(id);
+        closed.delete(id);
+      } else {
+        branches.delete(id);
+        closed.add(id);
       }
-      if (cycle !== EVERYTHING) return;
-      setFoldedInEverything((held) => {
-        const next = new Set(held);
-        if (open) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    },
-    [cycle]
-  );
-  const openDeeper = useCallback((id: string) => {
+      return { branches, closed, deeper: held.deeper };
+    });
+    // A fold of a branch the address's path holds open lets that branch, and the path below
+    // it, go of the hold for this following, so the fold is drawn.
+    const { ids, landing } = pathHold.current;
+    const at = open ? -1 : ids.indexOf(id);
+    if (at !== -1) {
+      setReleased((held) => ({
+        ids: new Set([...(held.landing === landing ? held.ids : []), ...ids.slice(at)]),
+        landing,
+      }));
+    }
+    if (cycle !== EVERYTHING) return;
+    setFoldedInEverything((held) => {
+      const next = new Set(held);
+      if (open) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const openDeeper = (id: string) => {
+    prefetchChecks(
+      cycle === EVERYTHING
+        ? { ...everythingOpened(rooted), closed: openPath(foldedInEverything) }
+        : { ...shown, deeper: new Set(shown.deeper).add(id) }
+    );
     readerDrew.current = true;
     setOpened((held) => ({
       branches: held.branches,
       closed: held.closed,
       deeper: new Set(held.deeper).add(id),
     }));
-  }, []);
+  };
   const pin = useCallback((row: string) => {
     setPinned((held) => {
       const next = new Set(held);
@@ -1834,13 +1868,6 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
-
-/** The widths the tree is read one node at a time at, one level below the node it is on: below
- *  1024 px, where three levels of indent and a row's own words do not fit together. It is
- *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
- *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
- *  draws the pane beside a tree read one node at a time, or neither. */
-export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

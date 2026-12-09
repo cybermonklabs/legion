@@ -42,8 +42,13 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesOutlineQuery, issueMessagesQuery } from "./useIssueTree";
-import { readsWhole, type ViewQueries } from "./view-reads";
+import {
+  issueCommentsQuery,
+  issueMessagesOutlineQuery,
+  issueMessagesQuery,
+  readsWhole,
+} from "./useIssueTree";
+import type { ViewQueries } from "./view-reads";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot

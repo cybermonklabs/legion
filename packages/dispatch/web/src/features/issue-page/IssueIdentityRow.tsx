@@ -24,11 +24,14 @@ import { CONTROL_LABELS } from "./page-words";
 export function IssueIdentityRow({
   actions,
   issueKey,
+  onOpenDetails,
   parent,
   project,
 }: {
   actions: readonly IssueAction[];
   issueKey: string;
+  /** Starts the panel's reads before the state update that draws it. */
+  onOpenDetails?: () => void;
   /** The issue this one sits under, drawn as the way back up to it. */
   parent: string | null;
   project: string;
@@ -95,7 +98,10 @@ export function IssueIdentityRow({
           {...{ [DETAILS_ATTRIBUTE]: "" }}
           onClick={() => {
             const opening = !details.open;
-            if (opening) details.page?.leaveFocusOnNextOpen();
+            if (opening) {
+              onOpenDetails?.();
+              details.page?.leaveFocusOnNextOpen();
+            }
             details.setOpen(opening);
           }}
           onMouseDown={(event) => event.preventDefault()}

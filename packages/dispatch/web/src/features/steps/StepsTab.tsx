@@ -1,8 +1,8 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { focusManager, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
-import { ownQuery } from "../../api/query-refresh";
+import { ownQuery, type QueryOwner } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -363,6 +363,42 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
  *  next start. */
 const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
 
+interface OpeningCatchUp {
+  readonly owner: QueryOwner;
+  refresh: () => void;
+}
+
+const openingCatchUps = new WeakMap<QueryClient, Map<string, OpeningCatchUp>>();
+
+/** Starts the opening read through the catch-up's scheduler, then hands that same owner to
+ * the mounted history. Its first effect schedules the later reads without owing a second one. */
+export function prefetchStepRuns(queryClient: QueryClient, issueKey: string): () => void {
+  let openings = openingCatchUps.get(queryClient);
+  if (openings === undefined) {
+    openings = new Map();
+    openingCatchUps.set(queryClient, openings);
+  }
+  const held = openings.get(issueKey);
+  if (held !== undefined) return () => {};
+  queryClient
+    .getQueryCache()
+    .build(
+      queryClient,
+      queryClient.defaultQueryOptions({ ...issueStepsQuery(issueKey), retry: false })
+    );
+  const opening: OpeningCatchUp = {
+    owner: ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, () => opening.refresh()),
+    refresh: () => opening.owner.read(),
+  };
+  openings.set(issueKey, opening);
+  opening.owner.read();
+  return () => {
+    if (openings.get(issueKey) !== opening) return;
+    openings.delete(issueKey);
+    opening.owner.stop();
+  };
+}
+
 /**
  * Reads the issue's records at once and at each of `CATCH_UP_READS_MS` after every start: the tab
  * shown, the page shown again, and each refresh that reaches this read - an event of the issue
@@ -394,8 +430,17 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
       owner.read();
       timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
     };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
+    const openings = openingCatchUps.get(queryClient);
+    const opening = openings?.get(issueKey);
+    openings?.delete(issueKey);
+    const owner =
+      opening?.owner ?? ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
+    if (opening === undefined) {
+      start();
+    } else {
+      opening.refresh = start;
+      timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
+    }
     return () => {
       owner.stop();
       stop();

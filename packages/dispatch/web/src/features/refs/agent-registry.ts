@@ -344,6 +344,28 @@ export interface RegistryRows {
   readonly refilling: boolean;
 }
 
+/** Named rows override the whole list, regardless of which read answered last. Only a reader
+ *  with an explicit answered scope drops whole-list rows omitted from that scope. */
+function mergeRegistryRows(
+  whole: readonly Agent[],
+  named: readonly Agent[],
+  asked?: { readonly ids: ReadonlySet<string>; readonly roles: ReadonlySet<string> }
+): readonly Agent[] {
+  if (named.length === 0 && asked === undefined) return whole;
+  if (whole.length === 0) return named;
+  const listed = new Set(named.map((agent) => agent.session_id));
+  const kept = whole.filter(
+    (agent) =>
+      !listed.has(agent.session_id) &&
+      !(
+        asked !== undefined &&
+        (asked.ids.has(agent.session_id) ||
+          (agent.roles ?? []).some((role) => asked.roles.has(role)))
+      )
+  );
+  return named.length === 0 && kept.length === whole.length ? whole : [...kept, ...named];
+}
+
 interface RegistryLookup {
   readonly byId: ReadonlyMap<string, Agent>;
   readonly titles: ReadonlyMap<string, string>;
@@ -550,6 +572,136 @@ export interface AgentRegistry {
   readonly refilling: boolean;
 }
 
+interface CachedAgentRead {
+  readonly data: readonly Agent[] | undefined;
+  readonly error: Error | null;
+  readonly errorUpdateCount: number;
+  readonly failure: Error | undefined;
+  readonly status: QueryStatus;
+}
+
+interface CachedRegistryStore {
+  readonly snapshot: () => RegistryRows;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+const cachedRegistries = new WeakMap<QueryClient, CachedRegistryStore>();
+
+/** Title readers share one cache listener and one combined answer, without query observers.
+ * Fetch progress and unrelated queries leave the snapshot and its lookup unchanged. */
+function cachedRegistry(client: QueryClient): CachedRegistryStore {
+  const existing = cachedRegistries.get(client);
+  if (existing !== undefined) return existing;
+  const cache = client.getQueryCache();
+  const isList = (query: Query): boolean =>
+    query.queryKey[0] === "agents" &&
+    (query.queryKey.length === 1 ||
+      (query.queryKey.length === 2 &&
+        query.queryKey[1] !== null &&
+        typeof query.queryKey[1] === "object" &&
+        "ids" in query.queryKey[1] &&
+        "roles" in query.queryKey[1]));
+  const reads = new Map<Query, CachedAgentRead>();
+  const listeners = new Set<() => void>();
+  let snapshot: RegistryRows;
+  const remember = (query: Query): boolean => {
+    const { data, error, errorUpdateCount, status } = query.state;
+    const previous = reads.get(query);
+    if (
+      previous !== undefined &&
+      previous.data === data &&
+      previous.error === error &&
+      previous.errorUpdateCount === errorUpdateCount &&
+      previous.status === status
+    ) {
+      return false;
+    }
+    reads.set(query, {
+      data: data as readonly Agent[] | undefined,
+      error,
+      errorUpdateCount,
+      failure: status === "success" ? undefined : (error ?? previous?.failure),
+      status,
+    });
+    return true;
+  };
+  const combine = (): RegistryRows => {
+    let whole: CachedAgentRead | undefined;
+    const named: Agent[] = [];
+    for (const [query, read] of reads) {
+      if (query.queryKey.length === 1) {
+        whole = read;
+        continue;
+      }
+      for (const agent of read.data ?? EMPTY_AGENTS) named.push(agent);
+    }
+    let agents = mergeRegistryRows(whole?.data ?? EMPTY_AGENTS, named);
+    if (
+      snapshot !== undefined &&
+      snapshot.agents.length === agents.length &&
+      snapshot.agents.every((agent, at) => agent === agents[at])
+    ) {
+      agents = snapshot.agents;
+    }
+    const current = whole?.status === "success";
+    const held = whole?.data !== undefined;
+    const isError = !current && (whole?.errorUpdateCount ?? 0) > 0;
+    const refilling = isError && isAgentListRefilling(whole?.failure);
+    if (
+      snapshot !== undefined &&
+      snapshot.agents === agents &&
+      snapshot.current === current &&
+      snapshot.held === held &&
+      snapshot.isError === isError &&
+      snapshot.refilling === refilling
+    ) {
+      return snapshot;
+    }
+    return {
+      agents,
+      current,
+      decides: () => current || held,
+      decidesRole: () => current || held,
+      held,
+      isError,
+      refilling,
+    };
+  };
+  for (const query of cache.findAll({ queryKey: ["agents"] })) {
+    if (isList(query)) remember(query);
+  }
+  snapshot = combine();
+  cache.subscribe((event) => {
+    if (!isList(event.query)) return;
+    if (event.type === "removed") {
+      if (!reads.delete(event.query)) return;
+    } else if (event.type === "added" || event.type === "updated") {
+      if (!remember(event.query)) return;
+    } else {
+      return;
+    }
+    const next = combine();
+    if (next === snapshot) return;
+    snapshot = next;
+    for (const listener of listeners) listener();
+  });
+  const store: CachedRegistryStore = {
+    snapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  cachedRegistries.set(client, store);
+  return store;
+}
+
+/** Reads cached titles live without starting a query, a named batch or registry polling. */
+export function useCachedAgentRegistry(): AgentRegistry {
+  const store = cachedRegistry(useQueryClient());
+  return useRegistry(useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot));
+}
+
 /**
  * Reads the registry: the whole list, as every surface reads it on `main`, or - on the new issue
  * page, for a reader that names the sessions and roles it draws - the rows of those alone.
@@ -600,21 +752,10 @@ export function useRegistryRows(
   // sessions from them). A reader that names sessions also drops the whole list's row of each
   // session and role a named read answered: an answer that leaves one out says it is not listed,
   // so a row the cache kept from an earlier whole read no longer names it running.
-  const agents = useMemo(() => {
-    if (named.length === 0 && !narrowed) return whole;
-    if (whole.length === 0) return named;
-    const listed = new Set(named.map((agent) => agent.session_id));
-    const kept = whole.filter(
-      (agent) =>
-        !listed.has(agent.session_id) &&
-        !(
-          narrowedAsked !== undefined &&
-          (narrowedAsked.ids.has(agent.session_id) ||
-            (agent.roles ?? []).some((role) => narrowedAsked.roles.has(role)))
-        )
-    );
-    return named.length === 0 && kept.length === whole.length ? whole : [...kept, ...named];
-  }, [named, narrowed, narrowedAsked, whole]);
+  const agents = useMemo(
+    () => mergeRegistryRows(whole, named, narrowedAsked),
+    [named, narrowedAsked, whole]
+  );
   const narrowedAnswered =
     narrowed &&
     answers.answered.length > 0 &&
@@ -653,7 +794,10 @@ export function useRegistryRows(
  * every 15 s.
  */
 export function useAgentRegistry(enabled: boolean, names?: AgentNames): AgentRegistry {
-  const rows = useRegistryRows(enabled, names);
+  return useRegistry(useRegistryRows(enabled, names));
+}
+
+function useRegistry(rows: RegistryRows): AgentRegistry {
   const agents = rows.agents;
   const lookup = registryLookup(agents);
   // What the registry last answered, rather than what a read of it is doing now

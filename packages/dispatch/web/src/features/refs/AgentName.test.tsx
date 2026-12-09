@@ -560,6 +560,49 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
+test("cached named titles override newer whole-list titles without fetching", () => {
+  const client = newClient();
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
+  const other = "fedcba9876543210";
+  function Title({ id }: { id: string }): ReactNode {
+    return <p data-testid={id}>{useAgentText().sessionText(id, "Stored")}</p>;
+  }
+  const { view } = renderWith(
+    <>
+      <Title id={LISTED_ID} />
+      <Title id={other} />
+    </>,
+    client
+  );
+  try {
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Stored");
+    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")]));
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Named planner");
+    act(() => client.setQueryData(["agents"], [listed(other, "Whole reviewer")]));
+    expect(screen.getByTestId(other).textContent).toBe("Whole reviewer");
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Named planner");
+    act(() => client.setQueryData(namedKey, [listed(LISTED_ID, "Renamed planner")]));
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
+    act(() =>
+      client.setQueryData(
+        ["agents"],
+        [listed(LISTED_ID, "Whole planner"), listed(other, "Whole reviewer")]
+      )
+    );
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
+    act(() => client.setQueryData(["agents", LISTED_ID, "messages"], { messages: [] }));
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Renamed planner");
+    act(() => client.setQueryData(namedKey, []));
+    expect(screen.getByTestId(LISTED_ID).textContent).toBe("Whole planner");
+    expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    client.clear();
+  }
+});
+
 function PolledAgents(): ReactNode {
   useAgents(true, true);
   return null;
@@ -1040,6 +1083,14 @@ test("on the new issue page a title reader names a session from the page's named
   try {
     await waitFor(() => expect(view.getByTestId("title")).toHaveTextContent("Planner"));
     expect(view.getByTestId("title")).not.toHaveTextContent("Old planner");
+    await act(async () => {
+      client.setQueryData(["agents"], [listed(LISTED_ID, "Newer whole planner")], {
+        updatedAt: Date.now() + 1_000,
+      });
+    });
+    expect(view.getByTestId("title")).toHaveTextContent("Planner");
+    expect(agentNode(view.container, LISTED_ID)).toHaveTextContent("Planner");
+    expect(view.container).not.toHaveTextContent("Newer whole planner");
     expect(listAgents.mock.calls).toEqual([[{ id: [LISTED_ID], role: [] }]]);
   } finally {
     view.unmount();

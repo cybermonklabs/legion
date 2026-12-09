@@ -6,7 +6,7 @@ import type { Actor, AskResolution } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { type AgentRegistry, type AgentState, useCachedAgentRegistry } from "./agent-registry";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
@@ -276,7 +276,7 @@ function markedPersonName(
  * already holds and fetches nothing itself.
  */
 export function useAgentText(): AgentText {
-  const registry = useAgentRegistry(false);
+  const registry = useCachedAgentRegistry();
   const page = usePageWords();
   return useMemo(() => {
     const label = (ref: AgentRef) => labelText(ref, registry);

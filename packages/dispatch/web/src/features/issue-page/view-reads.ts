@@ -1,5 +1,4 @@
 import {
-  hashKey,
   type QueryClient,
   type QueryKey,
   queryOptions,
@@ -7,18 +6,24 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
+import { primarySpec } from "../../api/issue-cache";
 import {
+  artifactBlocksQuery,
   issueAsksQuery,
   issueAsksWithoutWordsQuery,
   issueCoverageQuery,
   issueCoverageWithoutWordsQuery,
+  issueHeadMarkQuery,
   issueResultsQuery,
   issueResultsViewQuery,
+  myRepliesOwnerQuery,
+  whoAmIQuery,
 } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
+import { isHuman } from "../../hooks/useIsHuman";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { issueDecisionsOutlineQuery } from "../doc/spec-marks";
 import type { IssueRoute } from "../refs/page-routes";
@@ -26,10 +31,21 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { outlineItemRoute } from "./address-target";
 import { changeDocumentIds } from "./decision-review";
 import type { AddressTarget, IssueAddress } from "./issue-address";
-import type { IssueTreeReads, ViewAsk } from "./issue-tree";
+import { type IssueTreeReads, sharedIssueTree, type ViewAsk } from "./issue-tree";
+import { useFocusBranch, useOutlineRequest } from "./outline-request";
+import { threadMarks } from "./outline-thread-read";
 import type { Preset } from "./page-words";
 import type { PageIssue } from "./slot-props";
-import { issueCommentsQuery, issueMessagesOutlineQuery, sends } from "./useIssueTree";
+import { ZOOMED_TREE_QUERY } from "./tree-fold";
+import {
+  drawnNodes,
+  initialDrawing,
+  issueCommentsQuery,
+  issueMessagesOutlineQuery,
+  readsWhole,
+  sends,
+  treeDocumentIds,
+} from "./useIssueTree";
 
 /**
  * What each view of the new issue page reads on its first load: for each
@@ -324,17 +340,6 @@ export interface ViewReads extends ViewQueries {
   readonly target: AddressTarget | undefined;
 }
 
-/** Whether `read` is the read `whole` defines, under its key: the read whole and not one shape of
- *  it a cut narrowed. An observer of the whole read beside the tree's own reads (the box's
- *  writer, `outline-writer.tsx`) sends it by this where its view does and observes it unsent
- *  where its view does not. */
-export function readsWhole(
-  read: { readonly enabled?: unknown; readonly queryKey: QueryKey },
-  whole: { readonly queryKey: QueryKey }
-): boolean {
-  return sends(read) && hashKey(read.queryKey) === hashKey(whole.queryKey);
-}
-
 /** The reads of `address`'s view of `issue` (`ViewReads`). */
 export function viewReads(issue: ViewIssue, address: ReadsAddress): ViewReads {
   const key = issue.key;
@@ -445,27 +450,92 @@ export function useViewReads(
  * read the view does not send is not sent here either. The documents whose comments the view
  * reads are the ones the decisions read names, as `useViewReads` reads them.
  */
-export function useViewPress(
-  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">
-): (to: Preset) => void {
+export function useViewPress(issue: PageIssue): (to: Preset) => void {
   const queryClient = useQueryClient();
   const key = issue.key;
   const changeDocuments = useChangeDocuments(issue);
+  const [focusBranch] = useFocusBranch();
+  const request = useOutlineRequest();
+  const branch = focusBranch ? request?.id : undefined;
+  const press = useRef(0);
+  useEffect(
+    () => () => {
+      press.current += 1;
+    },
+    [key]
+  );
   return useCallback(
     (to: Preset) => {
+      const pressed = ++press.current;
       const reads = VIEW_READS[to]({ changeDocuments, key });
-      sendRead(queryClient, reads.results);
-      sendRead(queryClient, reads.coverage);
-      sendRead(queryClient, reads.asks);
-      sendRead(queryClient, reads.comments);
-      sendRead(queryClient, reads.messages);
+      const pending = [
+        sendRead(queryClient, reads.results),
+        sendRead(queryClient, reads.coverage),
+        sendRead(queryClient, reads.asks),
+        sendRead(queryClient, reads.comments),
+        sendRead(queryClient, reads.messages),
+      ];
+      if (to === "conversation") {
+        void queryClient.prefetchQuery({ ...issueHeadMarkQuery(key), ...EVENT_FRESH });
+      }
+      if (to !== "conversation" && to !== "decisions") return;
+      // Only a drawn thread mark reads the owner's replies. Wait for this view's answers,
+      // not for its React render, and use the same initial fold that mounts those marks.
+      void Promise.all(pending).then(() => {
+        if (pressed !== press.current) return;
+        const viewer = queryClient.getQueryData(whoAmIQuery().queryKey);
+        if (!isHuman(viewer)) return;
+        const root = sharedIssueTree({
+          asks: queryClient.getQueryData<IssueTreeReads["asks"]>(reads.asks.queryKey),
+          comments: sends(reads.comments)
+            ? queryClient.getQueryData<IssueTreeReads["comments"]>(reads.comments.queryKey)
+            : undefined,
+          coverage: queryClient.getQueryData<IssueTreeReads["coverage"]>(reads.coverage.queryKey),
+          decisions: queryClient.getQueryData(issueDecisionsOutlineQuery(key, true).queryKey),
+          documents: treeDocumentIds(issue).map((artifactId) => ({
+            artifactId,
+            blocks: queryClient.getQueryData(artifactBlocksQuery(artifactId).queryKey) ?? [],
+          })),
+          issue,
+          messages: sends(reads.messages)
+            ? queryClient.getQueryData<IssueTreeReads["messages"]>(reads.messages.queryKey)
+            : undefined,
+          results: queryClient.getQueryData<IssueTreeReads["results"]>(reads.results.queryKey),
+          viewer: viewer?.login,
+        });
+        const marks = threadMarks(root);
+        const specSlug = primarySpec(issue)?.slug ?? "";
+        const drawing =
+          to === "conversation"
+            ? initialDrawing(root, to, undefined, specSlug, {
+                branch,
+                narrow: window.matchMedia(ZOOMED_TREE_QUERY).matches,
+              })
+            : undefined;
+        const mountsMark =
+          drawing === undefined
+            ? drawnNodes(root, to, undefined, specSlug).some((node) => marks.has(node.id))
+            : drawing.rows.some(
+                (row) =>
+                  row.kind === "node" &&
+                  marks.has(row.node.id) &&
+                  (row.expanded !== false || row.node.id === drawing.opening)
+              );
+        if (mountsMark) {
+          void queryClient.prefetchQuery({
+            ...myRepliesOwnerQuery({ issue: key }),
+            ...EVENT_FRESH,
+          });
+        }
+      });
     },
-    [changeDocuments, key, queryClient]
+    [branch, changeDocuments, issue, key, queryClient]
   );
 }
 
 /** Sends `read` into `client` where its view sends it (`sends`) and the cache holds no answer
  *  for it, with the freshness its tree reads it by (`EVENT_FRESH`). */
-function sendRead<T>(client: QueryClient, read: ViewRead<T>): void {
-  if (sends(read)) void client.prefetchQuery({ ...read, ...EVENT_FRESH });
+function sendRead<T>(client: QueryClient, read: ViewRead<T>): Promise<void> | undefined {
+  if (sends(read)) return client.prefetchQuery({ ...read, ...EVENT_FRESH });
+  return undefined;
 }

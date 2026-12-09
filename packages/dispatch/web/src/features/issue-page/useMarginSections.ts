@@ -14,10 +14,15 @@ export interface MarginSections {
   readonly toggle: (section: MarginSection) => void;
 }
 
+/** The closed sections stored for one reader, shared by the mounted panel and its opening click. */
+export function readMarginSections(stored: string | null): readonly string[] {
+  return stored === null ? [] : stored.split(",").filter((name) => name !== "");
+}
+
 export function useMarginSections(): MarginSections {
   const [collapsed, setCollapsed] = useUserPreference<readonly string[]>(
     "issue.margin-sections",
-    (stored) => (stored === null ? [] : stored.split(",").filter((name) => name !== "")),
+    readMarginSections,
     (sections) => sections.join(",")
   );
   return {

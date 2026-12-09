@@ -1,5 +1,6 @@
 import {
   hashKey,
+  type QueryKey,
   queryOptions,
   type UseQueryResult,
   useQueries,
@@ -24,10 +25,10 @@ import { buildDispatchReference } from "../refs/routes";
 import { useActReads } from "./act-reads";
 import { type AddressTarget, pathToTarget } from "./issue-address";
 import {
-  buildIssueTree,
   type DocumentBlocks,
   type IssueTreeReads,
   nodeWords,
+  sharedIssueTree,
   type TreeNode,
   type ViewAsk,
 } from "./issue-tree";
@@ -39,7 +40,15 @@ import { specSummary } from "./spec-summary";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { messageThreadQuery } from "./threads/thread-lookup";
 import { askState } from "./tree-drafts";
-import { firstFold, pathTo, treeRows, withPathOpen } from "./tree-fold";
+import {
+  DRAWN_LEVELS,
+  type DrawnRow,
+  firstFold,
+  NARROW_LEVELS,
+  pathTo,
+  treeRows,
+  withPathOpen,
+} from "./tree-fold";
 import { nodesInOrder } from "./tree-keys";
 import { useLineRefusals } from "./useLineRefusals";
 import type { ViewReads } from "./view-reads";
@@ -240,31 +249,69 @@ export function drawnNodes(
   target: AddressTarget | undefined,
   specSlug: string
 ): TreeNode[] {
+  const { memo, rows } = initialDrawing(root, view, target, specSlug);
+  const nodes: TreeNode[] = [root];
+  if (memo !== undefined && (view === "conversation" || view === "spec")) nodes.push(memo);
+  for (const row of rows) if (row.kind === "node") nodes.push(row.node);
+  return nodes;
+}
+
+/** The initial projection and fold shared by the names read and view-press prefetch.
+ *  `opening` is the row whose body the Conversation opening focuses, even when its branch
+ *  stays folded. The drawing keeps the page's Focus branch across view changes; without one,
+ *  a question not yet drawn below 1024 px opens at its parent (`goToNode`). */
+export function initialDrawing(
+  root: TreeNode,
+  view: Preset,
+  target: AddressTarget | undefined,
+  specSlug: string,
+  drawing?: { readonly branch: string | undefined; readonly narrow: boolean }
+): {
+  readonly memo: TreeNode | undefined;
+  readonly opening: string | undefined;
+  readonly rows: readonly DrawnRow[];
+} {
   const reveal = pathToTarget(root, target) ?? [];
   const last = reveal.at(-1);
   const named: ReadonlySet<string> = new Set(last === undefined ? [] : [last.id]);
   const memo = specSummary(root, specSlug);
-  const nodes: TreeNode[] = [root];
-  if (memo !== undefined && (view === "conversation" || view === "spec")) nodes.push(memo);
   const shown = isFilter(view)
     ? presetView(root, view, "", named)
     : presetView(root, "conversation", "", named, memo?.id);
   const path = reveal.map((node) => node.id);
-  const fold = firstFold(shown.root, path, shown.filtering);
-  let rows = treeRows(shown.root, fold);
+  const branch = drawing?.branch;
+  const rootedPath = branch === undefined ? undefined : pathTo(shown.root, branch);
+  const rooted = rootedPath?.at(-1) ?? shown.root;
+  const fold = firstFold(rooted, path, shown.filtering);
+  const zoomed = drawing?.narrow === true && shown.rootRow;
+  const levels = zoomed ? NARROW_LEVELS : DRAWN_LEVELS;
+  let rows = treeRows(
+    rooted,
+    fold,
+    rootedPath?.slice(0, -1).map((node) => node.id),
+    levels
+  );
   const question =
-    shown.rootRow && last === undefined
+    shown.rootRow && last === undefined && branch === undefined
       ? nodesInOrder(shown.root).find((node) => node.type === "ask" && node.waiting)?.id
       : undefined;
   if (
     question !== undefined &&
     !rows.some((row) => row.kind === "node" && row.node.id === question)
   ) {
-    const above = (pathTo(shown.root, question) ?? []).slice(0, -1).map((node) => node.id);
-    rows = treeRows(shown.root, withPathOpen(fold, above, above));
+    const chain = (pathTo(shown.root, question) ?? []).slice(0, -1);
+    const above = chain.map((node) => node.id);
+    const opened = withPathOpen(fold, above, above);
+    rows = zoomed
+      ? treeRows(chain.at(-1) ?? shown.root, opened, above.slice(0, -1), levels)
+      : treeRows(shown.root, opened);
   }
-  for (const row of rows) if (row.kind === "node") nodes.push(row.node);
-  return nodes;
+  const first = rows.find((row) => row.kind === "node" && row.node.id !== shown.root.id);
+  const opening =
+    shown.rootRow && last === undefined
+      ? (question ?? (first?.kind === "node" ? first.node.id : undefined))
+      : undefined;
+  return { memo, opening, rows };
 }
 
 /**
@@ -385,6 +432,15 @@ export const issueMessagesOutlineQuery = (key: string) =>
  *  request, and nothing that waits on the view's reads waits on it. */
 export function sends(read: { readonly enabled?: unknown }): boolean {
   return read.enabled !== false;
+}
+
+/** Whether `read` is the read `whole` defines, under its key: the read whole and not one shape of
+ * it a cut narrowed. The outline's writer observes whole reads unsent where its view omits them. */
+export function readsWhole(
+  read: { readonly enabled?: unknown; readonly queryKey: QueryKey },
+  whole: { readonly queryKey: QueryKey }
+): boolean {
+  return sends(read) && hashKey(read.queryKey) === hashKey(whole.queryKey);
 }
 
 /** `answer`'s rows with each of `added` in place of the row of its id, and each one no row has
@@ -665,7 +721,7 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     [conversation, coverage.data, decisions.data, documents.blocks, issue, resultsRead, viewer]
   );
   const specSlug = primarySpec(issue)?.slug ?? "";
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
+  const unnamed = useMemo(() => sharedIssueTree(reads), [reads]);
   const refs = useMemo(
     () => viewReferences(unnamed, view, specSlug, conversation.asks),
     [conversation.asks, specSlug, unnamed, view]
@@ -740,7 +796,7 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     [askedFor, firstAnswer, opened]
   );
   const firstTree = useMemo(
-    () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
+    () => (first === undefined ? unnamed : sharedIssueTree({ ...reads, targets: first })),
     [first, reads, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
@@ -900,7 +956,7 @@ export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
     () =>
       named === undefined || named === first
         ? firstTree
-        : buildIssueTree({ ...reads, targets: named }),
+        : sharedIssueTree({ ...reads, targets: named }),
     [first, firstTree, named, reads]
   );
   return useMemo(

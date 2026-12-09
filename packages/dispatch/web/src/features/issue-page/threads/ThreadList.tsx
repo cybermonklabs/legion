@@ -4,6 +4,7 @@ import {
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -15,8 +16,9 @@ import {
   useState,
 } from "react";
 
-import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { myRepliesOwnerQuery, userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { isHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -31,6 +33,7 @@ import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
+import { wholeThreadRead } from "./thread-lookup";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
@@ -41,7 +44,7 @@ import {
   THREADS_PAGE,
   threadEventMarksQuery,
 } from "./thread-reads";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { heldInPart, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
 /**
@@ -539,6 +542,7 @@ export function ThreadList({
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project);
+  const queryClient = useQueryClient();
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -570,6 +574,20 @@ export function ThreadList({
               issueKey={issue.key}
               key={record.id}
               mark={recordMark(record, marks)}
+              onOpen={() => {
+                if (heldInPart(record)) {
+                  void queryClient.prefetchQuery({
+                    ...wholeThreadRead(issue.key, record),
+                    ...EVENT_FRESH,
+                  });
+                }
+                if (isHuman(queryClient.getQueryData(whoAmIQuery().queryKey))) {
+                  void queryClient.prefetchQuery({
+                    ...myRepliesOwnerQuery({ issue: issue.key }),
+                    ...EVENT_FRESH,
+                  });
+                }
+              }}
               record={record}
               text={threadRow(record, names)}
             />
