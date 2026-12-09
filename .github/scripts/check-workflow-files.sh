@@ -5,8 +5,8 @@
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
 # as a change that had nothing to do. .github/workflows/ci.yaml crossed it, which is why this check
 # exists (dispatch://INFRA-2507). So the limit held here is 64,000 bytes, far below the cap: a
-# workflow file is a list of jobs, and filter data, inline shell and prose belong in a file of their
-# own that a job reads, where a reviewer can read them too.
+# workflow file is a list of jobs: filter data and inline shell belong in a file of their own that a
+# job reads, and a comment stays short and beside its step.
 #
 # What it refuses, reporting every fault of every file in one run:
 #
