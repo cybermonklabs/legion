@@ -1,6 +1,0 @@
-merge main (843acbaa181a) into fix/infra-8094-module-root-backslash (INFRA-8094)
-
-One conflict, in packages/dispatch/e2e/acceptance/README.md: main (7c64c59e1031, #8213) removed outside-agent-public.test.ts from the documented command and the control list; the carried branch rewrote the sentences on each leg's TMPDIR. The file is main's text with the carried three edits, 'In this file' for 'In the two files' since one test file is left.
-
-Omp-Session: 01a24fdb-699e-782b-a68e-b6d458a3973c
-Legion-Role: implementer
