@@ -476,4 +476,6 @@ Pins keep things you return to within reach.
   **Pinned** in the sidebar, with their open-ask counts.
 - **A Conversation entry.** Every entry has a pin at its top right. Pinned entries appear in the
   margin's **Pinned** tab beside the document, each with **Unpin**.
+- **A history entry.** Pinned history entries show who did what under **Your pins** in the issue sidebar.
+  Their text appears even before you choose **Show the history**.
 - **An agent.** On the Agents page, a pinned agent stays at the top of the list.
