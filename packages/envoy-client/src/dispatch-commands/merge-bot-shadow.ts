@@ -55,7 +55,7 @@ function runLines(run: MergeBotShadowRunV2): string[] {
     lines.push("  members unknown: no queue read holds its merge group");
   } else {
     const members = run.members.map((member) => {
-      const outcome = member.outcome === null ? "not ended" : member.outcome.kind;
+      const outcome = member.outcome === null ? "outcome not recorded" : member.outcome.kind;
       return `#${member.number} (${outcome})`;
     });
     lines.push(`  members, read at ${run.members_read_at}: ${members.join(", ") || "none"}`);
