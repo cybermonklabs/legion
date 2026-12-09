@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `sessionRelay` measures consecutive quick connection losses from actual session-lock acquisition (`lockedAt`/`served`) and backs off retries instead of looping immediately.
+time: 2026-12-09T06:04:29Z
+custom:
+    Issue: pr8344
