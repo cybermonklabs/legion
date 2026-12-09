@@ -2014,7 +2014,7 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	var look int
 	var at *time.Time
 	if err := f.st.Pool().QueryRow(context.Background(),
-		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1 and opened_at = $2`, f.key, opened).Scan(&id, &look, &at); err != nil {
+		`select coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at from production_checks where issue = $1`, f.key).Scan(&id, &look, &at); err != nil {
 		f.t.Fatalf("read the look id the store holds for %s: %v", f.key, err)
 	}
 	if look != n || at == nil || !at.Equal(opened) {
