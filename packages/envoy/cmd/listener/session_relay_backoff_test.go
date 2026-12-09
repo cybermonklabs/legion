@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,4 +149,96 @@ func relayRigWithAPullClock(t *testing.T, pulls *clocktest.Fake) (*relayRig, *cl
 	rig.relays.clock, rig.relays.receiptWait = fake, 10*time.Minute
 	rig.relays.setOwned(true)
 	return rig, fake
+}
+
+// A pause between the pull's clock reading and the relay's must not extend the span the server
+// was heard. Both clocks advance together at that boundary, after a pull that heard the server
+// only as it started has stalled. Its failed creates had raised the wait to 8 s; the pause must
+// not put that wait back to relayRetryFirst.
+func TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait(t *testing.T) {
+	t.Parallel()
+	pulls := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	rig, fake, link := newUnownedRelayRigWithProxiedPullClock(t, pulls)
+	var gap struct {
+		stall atomic.Int64
+		moved atomic.Bool
+	}
+	rig.relays.clock = clocktest.WithNow(fake, func() time.Time {
+		// The pull clock starts in 2026, so zero means that the row has not chosen its stall.
+		// Claim the move before advancing: a timer callback may itself read the relay clock.
+		if at := gap.stall.Load(); at != 0 && pulls.Now().UnixNano() >= at && gap.moved.CompareAndSwap(false, true) {
+			fake.Advance(relayRetryMax)
+			pulls.Advance(relayRetryMax)
+		}
+		return fake.Now()
+	})
+	rig.relays.setOwned(true)
+	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, "ses_relay_clock_gap_")
+	failed := failCreates(t, rig, sessionID, 3)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	awaitCreateFailure(t, failed)
+	retry := fake.Now()
+	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
+		retry = retry.Add(wait)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.Set(retry)
+		if i < 2 {
+			awaitCreateFailure(t, failed)
+		}
+	}
+	requireFrames(t, standIn.receive(t, 1), held)
+	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
+
+	// A held replacement request proves the preceding request expired and its statuses were
+	// consumed. No server heartbeat can race the fake-clock move after this point.
+	withholdNextSessionPull(t, link, sessionID)
+	stall := pulls.AwaitArmed(t, "the restarted pull's stall behind its held request", 1)[0]
+	silence := max(stall.Sub(pulls.Now()), relayRetryMax)
+	gap.stall.Store(stall.UnixNano())
+	fake.Advance(silence)
+	testwait.Until(t, "a move of the silent pull's clock while its stall is armed", func() (string, bool) {
+		armed, moved := pulls.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			return now.Add(silence), slices.ContainsFunc(armed, stall.Equal)
+		})
+		return fmt.Sprintf("armed %v", armed), moved
+	})
+
+	// The relay-clock reading injects its pause before arming the retry. Read the underlying
+	// fake's moment only after a deadline appears, so this check cannot sample it before that
+	// move. A design that needs no relay-clock reading at exit still owes the same 8 s wait.
+	testwait.Until(t, "the relay to keep its doubled retry after the clock-sampling pause", func() (string, bool) {
+		armed := fake.Armed()
+		now := fake.Now()
+		first, doubled := now.Add(relayRetryFirst), now.Add(8*relayRetryFirst)
+		if slices.ContainsFunc(armed, first.Equal) {
+			t.Fatalf("after a stalled pull, the relay armed %s, want %s: time between its two clock readings counted as serving",
+				relayRetryFirst, doubled.Sub(now))
+		}
+		return fmt.Sprintf("now %s, armed %v", now, armed), slices.ContainsFunc(armed, doubled.Equal)
+	})
+}
+
+// newUnownedRelayRigWithProxiedPullClock leaves the binding unowned so the caller can replace
+// the relay clock before any run starts. Only the delivery connection uses link; the observer,
+// listener's main connection and session stand-in reach the server directly.
+func newUnownedRelayRigWithProxiedPullClock(t *testing.T, pulls *clocktest.Fake) (*relayRig, *clocktest.Fake, *testnats.Proxy) {
+	t.Helper()
+	url := testnats.URL(t)
+	link := testnats.StartProxy(t, url)
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, []bus.ConnectOption{bus.WithPullClock(pulls)})
+	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock, rig.relays.receiptWait = fake, 10*time.Minute
+	return rig, fake, link
+}
+
+// withholdNextSessionPull waits until the request following the server's terminal status has
+// been sent but not received by the server. Earlier statuses on that inbox have been consumed,
+// and the server has no waiting request on which to send another heartbeat.
+func withholdNextSessionPull(t *testing.T, link *testnats.Proxy, sessionID string) {
+	t.Helper()
+	name, _ := bus.SessionConsumerName(sessionID)
+	held := link.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, "")
+	t.Cleanup(held.Release)
+	testwait.Receive(t, "the pull's next request to stand behind its proxy", held.Held())
 }

@@ -160,6 +160,7 @@ GROUPS = [
         "TestARelayReplyTokenCannotBeGuessed",
         "TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead",
         "TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite",
+        "TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait",
         "TestARelaySocketCarriesEveryValueOfAHeaderInOrder",
         "TestARelaySocketForwardsAFrameAndPublishesItsReceipt",
         "TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits",
