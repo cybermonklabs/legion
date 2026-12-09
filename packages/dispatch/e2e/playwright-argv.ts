@@ -1,18 +1,13 @@
 /** What each `playwright test` option takes of the tokens after it, read the way the runner's own
  *  parser reads argv.
  *
- *  Three readers in this tree ask it, all in `e2e/configurations.ts`. `projectsOnCommandLine`
- *  asks about a DASH token: whether a `--project` is an option of the run or another option's
- *  value. `clockFileOnCommandLine` asks about both kinds - whether a `--ui` is the mode it
- *  spells or an option's value, and whether a NON-DASH token is a positional filter or an
- *  option's value - and `filesOnCommandLine` asks the same of every token, for the filters
- *  `e2e/harness-real-broker.ts` reads. A flat `argv.some()` answers either question wrongly,
+ *  A reader of a command line asks it two questions: whether a DASH token such as `--project` or
+ *  `--ui` is an option of the run or another option's value, and whether a NON-DASH token is a
+ *  positional filter or an option's value. A flat `argv.some()` answers either question wrongly,
  *  because a flat argv cannot tell an option from an option's VALUE: `--output --project=stub`
  *  hands Playwright `--project=stub` as the output directory and names no project at all, and
- *  `--grep --ui` hands it `--ui` as `--grep`'s value and the run is an ordinary one
- *  (dispatch://INFRA-1410).
- *  Every reader takes the classification below and `valuesTakenAt` rather than carrying a rule
- *  of its own.
+ *  `--grep --ui` hands it `--ui` as `--grep`'s value and the run is an ordinary one. A reader
+ *  takes the classification below and `valuesTakenAt` rather than carrying a rule of its own.
  *
  *  The readings this is built on were taken against a configuration that refuses nothing and
  *  holds one trivial row, each command `bunx playwright test --config <that config> <arguments>`.
@@ -84,7 +79,8 @@
  *  begin with a dash are values all the same, to an optional option and to a variadic one: a lone
  *  `-`, and a negative number such as `-5`, since commander reads an option only in a token of two
  *  or more characters and reads a negative number as a value where no short option is a digit
- *  (`maybeOption` and `negativeNumberArg`, playwright-core/lib/utilsBundle.js:55074-55082).
+ *  (`maybeOption` and `negativeNumberArg`, playwright-core/lib/utilsBundle.js:55074-55082). Where
+ *  no option takes one, each is a positional filter, not an unknown option (:55139).
  *
  *  A CLUSTER of short options, one dash and two or more letters such as `-xg`, measured in this
  *  tree against a configuration of two trivial specs - `broker-approval.e2e.ts`, whose one row is
@@ -113,15 +109,21 @@
  *  at a time. A letter that takes a value takes the rest of the token as that value, an
  *  OPTIONAL-value letter as much as a REQUIRED one, since Playwright leaves commander's
  *  `_combineFlagAndOptionalValue` at its default, true (:53651). Any other letter is a flag, and
- *  commander reads the rest of the token again as a token of its own, `-<rest>`. So the last
- *  letter of a cluster stands as that option alone where no letter before it took a value:
+ *  commander reads the rest of the token again as a token of its own, `-<rest>` (`activeGroup`,
+ *  :55126), through every rule of its loop (:55086-55160), the separator and the long options
+ *  included. So where no letter takes a value, a cluster ends in the token its rest spells:
  *  `-xg` takes the title after it as `-g` would, `-xj` takes the `1`, and `-xu` takes a path as
- *  its mode and leaves `--list` alone. A letter before the last that takes a value takes the rest
- *  of its token and leaves the next token a filter: `-gbroker-approval` greps for
- *  `broker-approval`, and `-uj` hands `-u` the mode `j`, so no `-j` takes the `1`. Commander
- *  refuses a letter that is no option (`-zg`), and the run does nothing. `valuesTakenAt` reads
- *  such a letter as a flag, as the scan of `e2e/visual-run.sh` does, so the two readers agree on
- *  a line Playwright refuses.
+ *  its mode and leaves `--list` alone. In the same way `-x-output` is `-x --output` and takes the
+ *  token after it as the output directory, `-x-ui` is `-x --ui` and opens the user interface, and
+ *  `-x-` is `-x --` and ends the options. Those three are read from commander's source, not from
+ *  a listing. The `--` of `-x-` is no `--` TOKEN, and Playwright's drop of the filters after the
+ *  first `--` token of its argv (playwright/lib/program.js:51-53) counts from a token, so it
+ *  keeps the filters after `-x-` where no `--` token follows. A letter that takes a value with
+ *  letters after it takes the rest of its token and leaves the next token a filter:
+ *  `-gbroker-approval` greps for `broker-approval`, and `-uj` hands `-u` the mode `j`, so no `-j`
+ *  takes the `1`. Commander refuses a letter that is no option (`-zg`), and the run does nothing.
+ *  `valuesTakenAt` reads such a letter as a flag, as the scan of `e2e/visual-run.sh` does, so the
+ *  two readers agree on a line Playwright refuses.
  */
 
 /** The class an option's value belongs to, as `bunx playwright test --help` writes it: a required
@@ -179,12 +181,13 @@ export const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<s
  *  A required-value option takes the next token whatever it looks like. An optional-value one
  *  takes it only when it does not read as an option (`readsAsAnOption`). A variadic one takes its
  *  first value like a required option and then every further token up to the next one that reads
- *  as an option. A cluster of short options takes what its last letter takes standing alone, so
- *  `-xg` takes the next token as `-g` does, unless a letter before the last takes a value: that
- *  letter takes the rest of the token, and the cluster takes nothing after it (`-gbroker`,
- *  `-uj`). A letter that is no option of Playwright's reads as a flag. Anything else - a flag, a
- *  `--name=value` token, which is self-contained, a positional, a bare `--` - takes nothing. The
- *  module header holds the readings of each class and of clusters. */
+ *  as an option. A cluster of short options takes what the token it ends in takes standing alone
+ *  (`optionThatEnds`), so `-xg` takes the next token as `-g` does and `-x-output` as `--output`
+ *  does, unless a letter with letters after it takes a value: that letter takes the rest of the
+ *  token, and the cluster takes nothing after it (`-gbroker`, `-uj`). A letter that is no option
+ *  of Playwright's reads as a flag. Anything else - a flag, a `--name=value` token, which is
+ *  self-contained, a positional, a bare `--` - takes nothing. The module header holds the
+ *  readings of each class and of clusters. */
 export function valuesTakenAt(argv: readonly string[], index: number): number {
   const option = optionThatEnds(argv[index] ?? "");
   const next = argv[index + 1];
@@ -203,21 +206,26 @@ export function valuesTakenAt(argv: readonly string[], index: number): number {
  *  `negativeNumberArg` in `parseOptions`, playwright-core/lib/utilsBundle.js:55074-55082 at
  *  playwright 1.64.1): two or more characters that begin with a dash, unless the token is a
  *  negative number, which commander reads as a value because Playwright defines no short option
- *  that is a digit. So a lone `-` and `-5` are values an optional or variadic option takes. */
-function readsAsAnOption(token: string): boolean {
+ *  that is a digit. So a lone `-` and `-5` are values an optional or variadic option takes, and
+ *  positional filters where no option takes them (:55139). */
+export function readsAsAnOption(token: string): boolean {
   return token.length > 1 && token.startsWith("-") && !/^-(\d+|\d*\.\d+)(e[+-]?\d+)?$/.test(token);
 }
 
-/** The option the tokens after `token` are read against: `token` itself, or, for a cluster of
- *  short options - one dash and two or more letters - its last letter as that short option alone,
- *  or undefined when a letter before the last takes a value, since that letter takes the rest of
- *  the token and leaves no option for the tokens after it. */
-function optionThatEnds(token: string): string | undefined {
-  if (token.length < 3 || token[0] !== "-" || token[1] === "-") return token;
-  for (let letter = 1; letter < token.length - 1; letter += 1) {
-    if (takesAValue(`-${token.charAt(letter)}`)) return undefined;
+/** The token commander reads `token` as once it has read the flag letters of a cluster of short
+ *  options, a token that reads as an option and is one dash followed by two or more characters,
+ *  the first of them no dash: `token` itself where it is no such cluster, else, after each flag
+ *  letter, the rest of the token read again as `-<rest>`. So `-xg` ends in `-g`, `-x-output` in
+ *  `--output`, `-x-ui` in `--ui`, `-x-` in the separator `--` and `-x3` in the positional `-3`.
+ *  Undefined when a letter with letters after it takes a value, since that letter takes the rest
+ *  of the token and leaves nothing for the tokens after it (`-gbroker`, `-xgbroker`, `-uj`). */
+export function optionThatEnds(token: string): string | undefined {
+  let word = token;
+  while (word.length > 2 && word[1] !== "-" && readsAsAnOption(word)) {
+    if (takesAValue(`-${word.charAt(1)}`)) return undefined;
+    word = `-${word.slice(2)}`;
   }
-  return `-${token.slice(-1)}`;
+  return word;
 }
 
 /** Whether `option` is in one of the classes of `optionValueClasses`. */

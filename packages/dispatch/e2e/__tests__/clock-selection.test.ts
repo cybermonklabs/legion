@@ -103,6 +103,14 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     argv: playwrightArgv("--grep", "--", "e2e/heavy-bodies.e2e.ts"),
     answer: "e2e/heavy-bodies.e2e.ts",
   },
+  {
+    // `-x-` is `-x --` to commander, so every token after it is a filter, the `--ui` too, and the
+    // line holds no `--` token for Playwright's drop to count from: it keeps both filters, and no
+    // project the run selects holds the file (`e2e/playwright-argv.ts`).
+    title: "a wall-clock file after the `--` that `-x-` ends in, where a `--ui` is a filter",
+    argv: playwrightArgv("-x-", "--ui", "e2e/heavy-bodies.e2e.ts"),
+    answer: "e2e/heavy-bodies.e2e.ts",
+  },
 ];
 
 const allowed: readonly { title: string; argv: readonly string[] }[] = [
@@ -233,6 +241,16 @@ const allowed: readonly { title: string; argv: readonly string[] }[] = [
     // text holds that file's whole name, and this one holds a part of `nested-directive`.
     title: "a partial wall-clock name, which this reader does not answer for",
     argv: playwrightArgv("--list", "nested"),
+  },
+  {
+    // `-x-ui` is `-x --ui` to commander, a user-interface run (`e2e/playwright-argv.ts`).
+    title: "a wall-clock file in a user-interface run whose `--ui` ends a cluster",
+    argv: playwrightArgv("-x-ui", "e2e/heavy-bodies.e2e.ts"),
+  },
+  {
+    // `-x-output` is `-x --output` to commander, so the path is the output directory.
+    title: "a wall-clock path as the directory of the `--output` that `-x-output` ends in",
+    argv: playwrightArgv("-x-output", "e2e/heavy-bodies.e2e.ts"),
   },
 ];
 
