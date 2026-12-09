@@ -295,7 +295,9 @@ test("unchanged excerpt markdown receiving a richer server tree draws the server
 // same `markdown` still uses the bounded sliced paint path rather than blocking one task with a
 // synchronous full-body replace.
 test("a large row transitioning from client parse to server tree on unchanged markdown paints in slices", async () => {
-  const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n");
+  const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join(
+    "\n\n"
+  );
   const serverTree = displayTree(markdown);
   expect(serverTree, "the engine refused the large row's words").toBeDefined();
   const client = new QueryClient({
