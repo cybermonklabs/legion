@@ -103,6 +103,12 @@ func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp
 	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
 }
 
+// ListDispatchRunsAt lists ci.yaml workflow dispatches at the exact commit.
+func ListDispatchRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=workflow_dispatch&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
+	return readRunPages(ctx, waits, client, owner, repo, "merge bot CI dispatches", path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+}
+
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
 func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
@@ -148,6 +154,7 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 type PullRequestEnd struct {
 	Head         string
 	Merged       bool
+	Closed       bool
 	MergedAt     *time.Time
 	ChangedFiles int
 }
@@ -164,7 +171,7 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, MergedAt: payload.MergedAt,
+	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
 		ChangedFiles: payload.ChangedFiles}, nil
 }
 

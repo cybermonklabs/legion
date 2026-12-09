@@ -34,12 +34,12 @@ var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
 
 // RepositoryContentsWriteToken is the repository-scoped staging writer's token.
 func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return "", time.Time{}, errors.ErrUnsupported
+	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
 }
 
 // RepositoryActionsWriteToken is the repository-scoped CI starter's token.
 func (c *Client) RepositoryActionsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return "", time.Time{}, errors.ErrUnsupported
+	return c.repositoryScopedToken(ctx, owner, repo, "actions", "write", func(int64) error { return ErrNoActionsWrite })
 }
 
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.

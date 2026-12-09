@@ -65,6 +65,12 @@ func (w *modeWritePaths) StartCI(context.Context, string, string, string, string
 	w.requests = append(w.requests, "CI start")
 	return nil
 }
+func (w *modeWritePaths) CancelCI(context.Context, string, int64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "CI cancel")
+	return nil
+}
 func (w *modeWritePaths) snapshot() ([]string, int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-var errStagingNotBuilt = errors.New("merge bot staging is not built")
-
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelect = `select now(), s.repo, s.id, s.group_id,
@@ -352,20 +350,4 @@ func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUI
 		return err == nil, err
 	})
 	return failure, err
-}
-
-func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]mergebot.MergeGroup, error) {
-	return nil, errStagingNotBuilt
-}
-func (s *Store) StartTreeCheck(ctx context.Context, c mergebot.TreeCheck) (bool, error) {
-	return false, errStagingNotBuilt
-}
-func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
-	return nil, time.Time{}, errStagingNotBuilt
-}
-func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
-	return false, errStagingNotBuilt
-}
-func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (mergebot.QueueRead, bool, error) {
-	return mergebot.QueueRead{}, false, errStagingNotBuilt
 }

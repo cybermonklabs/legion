@@ -302,8 +302,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
-	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
+	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
+	}
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Closed: false}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head and Closed false", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)

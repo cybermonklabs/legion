@@ -151,8 +151,9 @@ type handler struct {
 	lru            list.List
 }
 
-// NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
-// /livez. It has no authentication of its own, so its deployment admits Dispatch's pods alone.
+// NewHandler serves POST /v1/conflicts, /v1/forward-merges, /v1/staging and
+// /v1/staging-refs/delete, and GET /livez. It has no authentication of its own, so its deployment
+// admits Dispatch's pods alone.
 // gitDir holds a bare, blobless clone per repository; origin is the server the clones fetch
 // from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
 // container's CPU limit, when parallel is 0 or less).

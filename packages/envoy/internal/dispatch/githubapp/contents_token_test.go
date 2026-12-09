@@ -302,3 +302,49 @@ func TestScopedMintRefusesAnotherRepository(t *testing.T) {
 		})
 	}
 }
+
+func TestRepositoryContentsWriteTokenAsksForContentsWriteAlone(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/installation":
+			fmt.Fprint(w, `{"id":7,"permissions":{"contents":"write","checks":"write","actions":"write","metadata":"read"}}`)
+		case "/repos/acme/web":
+			fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+		case "/app/installations/7/access_tokens":
+			permissions, scoped := scopedMintRequest(t, w, r)
+			if !scoped {
+				return
+			}
+			if len(permissions) != 1 || permissions["contents"] != "write" {
+				t.Errorf("staging token grant = %v, want Contents write alone", permissions)
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_staging","expires_at":%q,"permissions":{"contents":"write","metadata":"read"},"repositories":[{"id":11,"full_name":"acme/web"}]}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		default:
+			t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	token, expires, err := client.RepositoryContentsWriteToken(t.Context(), "acme", "web")
+	if err != nil || token != "ghs_staging" || expires.IsZero() {
+		t.Fatalf("staging token = %q, %v, %v", token, expires, err)
+	}
+}
+
+func TestRepositoryContentsWriteTokenRefusesAnInstallationWithoutContentsWrite(t *testing.T) {
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/web/installation" {
+			t.Errorf("read-only installation reached %s, want no mint", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+	})
+	token, expires, err := client.RepositoryContentsWriteToken(t.Context(), "acme", "web")
+	if !errors.Is(err, ErrNoContentsWrite) || token != "" || !expires.IsZero() {
+		t.Fatalf("read-only installation's staging token = %q, %v, %v", token, expires, err)
+	}
+	if fake.last(t).path != "/repos/acme/web/installation" {
+		t.Fatal("a write token was minted without Contents write")
+	}
+}

@@ -152,6 +152,7 @@ type workflowRunItem struct {
 	HeadSHA             string               `json:"head_sha"`
 	HTMLURL             string               `json:"html_url"`
 	Status              string               `json:"status"`
+	DisplayTitle        string               `json:"display_title"`
 	Conclusion          *string              `json:"conclusion"`
 	RunStartedAt        *time.Time           `json:"run_started_at"`
 	CreatedAt           time.Time            `json:"created_at"`
@@ -195,6 +196,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Event:               nonEmpty(item.Event),
 		Path:                item.Path,
 		Status:              item.Status,
+		DisplayTitle:        item.DisplayTitle,
 		Repository:          item.Repository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
 	}

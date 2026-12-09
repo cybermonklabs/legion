@@ -224,6 +224,8 @@ type Store interface {
 	DayGroups(ctx context.Context, repo string, day time.Time) ([]Group, error)
 	// DayStagings answers the stagings that started on that UTC day, oldest first.
 	DayStagings(ctx context.Context, repo string, day time.Time) ([]Staging, error)
+	// PassedStagingFor returns the newest exact and strict-prefix tested stagings separately.
+	PassedStagingFor(ctx context.Context, repo string, members []Member) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
 	// RecordOutcomes records each outcome once on its repository, number and head: an outcome
 	// already recorded for them stays as it was.
 	RecordOutcomes(ctx context.Context, outcomes []Outcome) error
