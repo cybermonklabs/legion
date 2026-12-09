@@ -2653,15 +2653,18 @@ func TestPushStepChecksNothingForAURLWithNoRemote(t *testing.T) {
 // `bun install --frozen-lockfile` over the commit's bun.lock. One server of the test's serves the
 // three sources: the tool rows' release binaries, from the files that hold the machine's pinned
 // bazelisk and Bazel (fixturegit.PinnedBazel), under /github as CI_TOOLS_GITHUB_BASE names it; the
-// file under /deps; and an npm registry of one package, prepush-dep 1.0.0, under /npm. Each source
-// answers 503 once the case refuses it (tools, dep, pkg), and each request a refused source answers
-// is counted (refused); the tool rows' second source, the ghcr mirror, which CI_TOOLS_GHCR_BASE
-// puts under /ghcr, answers 503 always, so a refused tool row has no source at all. The rest of
-// the commit's graph is the fixture's own (prepushNativeFiles): the producer of the lint inputs, a
-// script that writes the schema-1 fact bazel/prepush.sh asks it for, and copies of the head's
-// compiled bazel-cache and bazel-shards (prepushTool), which repository rules link from the paths
-// the push names. No source of a preparation is the network's but the Bazel Central Registry, from
-// which Bazel reads the module graph of its own built-in modules.
+// file under /deps; and an npm registry under /npm of the packages the commit's package.json
+// requires (prepushRegistry): prepush-dep, and the two of Biome's that the head's bun_install binds
+// its launcher and native file from after every install it makes, so that its fetch finishes. Each
+// source answers 503 once the case refuses it (tools, dep, pkg; pkg every route of the registry),
+// and each request a refused source answers is counted (refused); the tool rows' second source, the
+// ghcr mirror, which CI_TOOLS_GHCR_BASE puts under /ghcr, answers 503 always, so a refused tool row
+// has no source at all. The rest of the commit's graph is the fixture's own (prepushNativeFiles):
+// the producer of the lint inputs, a script that writes the schema-1 fact bazel/prepush.sh asks it
+// for, and copies of the head's compiled bazel-cache and bazel-shards (prepushTool), which
+// repository rules link from the paths the push names. No source of a preparation is the network's
+// but the Bazel Central Registry, from which Bazel reads the module graph of its own built-in
+// modules.
 type prepushNative struct {
 	url             string
 	tools, dep, pkg atomic.Bool
@@ -2674,8 +2677,77 @@ type prepushNative struct {
 	files map[string]string
 }
 
-// The package the registry serves, and the package.json of the native commit that requires it.
-const prepushPackage = `{"name":"prepush-standin","private":true,"dependencies":{"prepush-dep":"1.0.0"}}` + "\n"
+// prepushRegistryPackage is a package of the native fixture's npm registry, at 1.0.0: its name, the
+// JSON members of its version beside name and version, each after a comma, which its package.json
+// and its metadata's version both hold, and its tarball's files beside package.json, each by its
+// path under package/.
+type prepushRegistryPackage struct {
+	name, fields string
+	files        map[string]leakguardtest.Member
+}
+
+// prepushRegistry is the packages of the native fixture's npm registry: prepush-dep, which the
+// check's node_modules holds, and the two of Biome's that the head's bun_install binds from every
+// frozen install (bazel/bun/repositories.bzl), whose fetch fails without them: @biomejs/biome, whose
+// bin/biome is the launcher node_modules/.bin/biome links, and this machine's native package
+// (prepushBiomeNative), whose file biome the rule reads beside the launcher's package. The
+// launcher's package depends on the native one, as Biome's own does through its
+// optionalDependencies, so the native package is beside it under either of Bun's linkers: the
+// isolated one puts beside a package only its dependencies, and the fixture does not choose the
+// linker, since the rule copies no bunfig.toml.
+func prepushRegistry() []prepushRegistryPackage {
+	native := prepushBiomeNative()
+	return []prepushRegistryPackage{
+		{name: "prepush-dep", fields: `,"main":"index.js"`, files: map[string]leakguardtest.Member{
+			"index.js": {Body: "module.exports = 1;\n", Mode: 0o644},
+		}},
+		{name: "@biomejs/biome", fields: `,"bin":{"biome":"bin/biome"},"optionalDependencies":{"` + native + `":"1.0.0"}`, files: map[string]leakguardtest.Member{
+			"bin/biome": {Body: "#!/bin/sh\n# The Biome launcher of the push step harness's native fixture.\nexit 0\n", Mode: 0o755},
+		}},
+		{name: native, files: map[string]leakguardtest.Member{
+			"biome": {Body: "#!/bin/sh\n# The native Biome of the push step harness's native fixture.\nexit 0\n", Mode: 0o755},
+		}},
+	}
+}
+
+// prepushBiomeNative is the package of Biome's native file for this machine, named as the head's
+// bun_install names it: @biomejs/cli-<linux|darwin>-<arm64|x64>, linux on Linux and darwin
+// elsewhere, arm64 on arm64 and x64 elsewhere.
+func prepushBiomeNative() string {
+	platform, arch := "darwin", "x64"
+	if runtime.GOOS == "linux" {
+		platform = "linux"
+	}
+	if runtime.GOARCH == "arm64" {
+		arch = "arm64"
+	}
+	return "@biomejs/cli-" + platform + "-" + arch
+}
+
+// prepushPackage is the package.json of the native commit, which requires each package of
+// registry at 1.0.0: the head's bun_install binds Biome's launcher and native file from every
+// install, so the commit requires Biome's two packages beside prepush-dep. serveNative makes it
+// once, and the commit holds it and lockfile installs from it, the same bytes.
+func prepushPackage(registry []prepushRegistryPackage) string {
+	dependencies := make([]string, 0, len(registry))
+	for _, p := range registry {
+		dependencies = append(dependencies, `"`+p.name+`":"1.0.0"`)
+	}
+	return `{"name":"prepush-standin","private":true,"dependencies":{` + strings.Join(dependencies, ",") + "}}\n"
+}
+
+// prepushRegistryRefused matches a line that names a package of the native fixture's registry
+// (prepushRegistry) beside a 503, as Bun prints a request the refused registry answered. Bun asks
+// for the packages together and may name any of them first, or several, and a request's path may
+// spell a scoped name's "/" as %2f.
+func prepushRegistryRefused() string {
+	var names []string
+	for _, p := range prepushRegistry() {
+		names = append(names, strings.ReplaceAll(regexp.QuoteMeta(p.name), "/", "(?:/|%2[fF])"))
+	}
+	name := "(?:" + strings.Join(names, "|") + ")"
+	return name + ".*503|503.*" + name
+}
 
 // prepushNativeHeadFiles are the files of the head beside prepushConsumerFiles that a native commit
 // holds as the head holds them: the setup-bazel bootstrap, the tool rows and the pin it reads, and
@@ -2841,12 +2913,6 @@ func (r *prepushRig) serveNative(t *testing.T) *prepushNative {
 	dep := "the file a repository rule of the push step harness's native commit downloads\n"
 	digest := sha256.Sum256([]byte(dep))
 	n.sha256 = hex.EncodeToString(digest[:])
-	pkg := leakguardtest.Tarball(t, map[string]leakguardtest.Member{
-		"package/package.json": {Body: `{"name":"prepush-dep","version":"1.0.0","main":"index.js"}` + "\n", Mode: 0o644},
-		"package/index.js":     {Body: "module.exports = 1;\n", Mode: 0o644},
-	})
-	sum := sha512.Sum512(pkg)
-	integrity := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
 	type route struct {
 		refused *atomic.Bool
 		serve   func(w http.ResponseWriter, req *http.Request)
@@ -2854,13 +2920,29 @@ func (r *prepushRig) serveNative(t *testing.T) *prepushNative {
 	fixed := func(body []byte) func(http.ResponseWriter, *http.Request) {
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }
 	}
-	routes := map[string]route{
-		"/deps/prepush-dep.txt":                    {&n.dep, fixed([]byte(dep))},
-		"/npm/prepush-dep/-/prepush-dep-1.0.0.tgz": {&n.pkg, fixed(pkg)},
-		"/npm/prepush-dep": {&n.pkg, func(w http.ResponseWriter, req *http.Request) {
-			_, _ = w.Write([]byte(`{"name":"prepush-dep","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"prepush-dep","version":"1.0.0","main":"index.js",` +
-				`"dist":{"tarball":"http://` + req.Host + `/npm/prepush-dep/-/prepush-dep-1.0.0.tgz","integrity":"` + integrity + `"}}}}`))
-		}},
+	routes := map[string]route{"/deps/prepush-dep.txt": {&n.dep, fixed([]byte(dep))}}
+	// Each package of the registry, refused with it (pkg): its metadata at /npm/<name>, and its
+	// tarball at the path the metadata names, npm's /npm/<name>/-/<name without its scope>-1.0.0.tgz.
+	// The routes are of the decoded path (req.URL.Path), so a scoped name's route answers a request
+	// whether it spells the scope's "/" as it is or as %2f, as npm's client asks for a scoped
+	// package's metadata.
+	registry := prepushRegistry()
+	for _, p := range registry {
+		members := map[string]leakguardtest.Member{
+			"package/package.json": {Body: `{"name":"` + p.name + `","version":"1.0.0"` + p.fields + "}\n", Mode: 0o644},
+		}
+		for name, member := range p.files {
+			members["package/"+name] = member
+		}
+		archive := leakguardtest.Tarball(t, members)
+		sum := sha512.Sum512(archive)
+		integrity := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+		tarball := "/npm/" + p.name + "/-/" + p.name[strings.LastIndexByte(p.name, '/')+1:] + "-1.0.0.tgz"
+		routes[tarball] = route{&n.pkg, fixed(archive)}
+		routes["/npm/"+p.name] = route{&n.pkg, func(w http.ResponseWriter, req *http.Request) {
+			_, _ = w.Write([]byte(`{"name":"` + p.name + `","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"` + p.name + `","version":"1.0.0"` + p.fields + `,` +
+				`"dist":{"tarball":"http://` + req.Host + tarball + `","integrity":"` + integrity + `"}}}}`))
+		}}
 	}
 	for _, tool := range []fixturegit.PinnedTool{bazelisk, bazel} {
 		path, ok := strings.CutPrefix(tool.Primary, "https://github.com/")
@@ -2893,7 +2975,7 @@ func (r *prepushRig) serveNative(t *testing.T) *prepushNative {
 	for _, name := range []string{"check-fast.sh", ".github/workflows/ci.yaml", ".github/ci/configurations.json", ".github/ci/cold-seconds.tsv", "tools/bazelci/cmd/bazel-shards/main.go"} {
 		n.files[name] = r.standIn[name]
 	}
-	n.files["package.json"] = prepushPackage
+	n.files["package.json"] = prepushPackage(registry)
 	n.files["bun.lock"] = n.lockfile(t, r)
 	return n
 }
@@ -2906,7 +2988,7 @@ func (n *prepushNative) lockfile(t *testing.T, r *prepushRig) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(prepushPackage), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(n.files["package.json"]), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.setup.With("PATH="+filepath.Dir(n.bun)+":/usr/bin:/bin", "BUN_CONFIG_REGISTRY="+n.url+"/npm/",
@@ -3016,7 +3098,7 @@ func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 		{name: "the repository rule's download refused", refuse: func(n *prepushNative) *atomic.Bool { return &n.dep },
 			reasons: []string{`/deps/prepush-dep\.txt.*503|503.*/deps/prepush-dep\.txt`}},
 		{name: "the package registry refused", refuse: func(n *prepushNative) *atomic.Bool { return &n.pkg },
-			reasons: []string{`prepush-dep.*503|503.*prepush-dep`}, errorLine: true},
+			reasons: []string{prepushRegistryRefused()}, errorLine: true},
 		{name: "a stand-in that ends at once on SIGTERM", files: map[string]string{"STALL": "x\n"}},
 		{name: "a stand-in that ignores SIGTERM", files: map[string]string{"STALL": "x\n", "IGNORETERM": "x\n"}},
 	}
