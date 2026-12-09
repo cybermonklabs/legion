@@ -270,7 +270,6 @@
   - TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned  # 1.5 s
   - TestBlockIndexIndexesAnOwedDocument  # 0.6 s
   - TestBlockNotFoundNamesTheBlockHoldingTheQuotedText  # 0.0 s
-  - TestCarriedFromVersionReadsTheVersionEachCarrysReasonNames  # 0.0 s
   - TestCarryVerdictOverTheBlocksOfTheApprovedAndTheNewVersion  # 0.0 s
   - TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted  # 0.8 s
   - TestCheckEditPreconditionAnswersTheBatchToken  # 0.0 s
