@@ -610,7 +610,7 @@ func (r *admissionSignalsLive) newRank() {
 		r.t.Fatalf("actual Dispatch first = %s, want inherited prerequisite %s: %+v", d.First, borrower.Key, d)
 	}
 	s = r.d.state()
-	if !(s.Issues[urgent.Key].Rank < s.Issues[borrower.Key].Rank) || s.Issues[borrower.Key].Priority == nil || *s.Issues[borrower.Key].Priority != 3 || s.Issues[urgent.Key].Priority == nil || *s.Issues[urgent.Key].Priority != 0 {
+	if !(s.Issues[urgent.Key].Rank < s.Issues[borrower.Key].Rank) || s.Issues[borrower.Key].Priority == nil || record.Priority(*s.Issues[borrower.Key].Priority) != record.P3 || s.Issues[urgent.Key].Priority == nil || record.Priority(*s.Issues[urgent.Key].Priority) != record.P0 {
 		r.t.Fatal("numeric/own-rank disagreement was not constructed")
 	}
 	r.assertHeld(borrower.Key, lender.Key, middle.Key, urgent.Key)
