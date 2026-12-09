@@ -796,9 +796,9 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 	// recoverUntilHealthy), and a watcher that stopped while they are current is rewatched by the
 	// listener's self-health rebuild on the monitor's tick (cmd/listener/main.go,
 	// rewatchListenerKVWatchers, called from rebuildListenerDependencies), so one attempt that
-	// failed says only that the outage is still running. That refines, and does not drop, what
-	// INFRA-182 settled - an ERROR when nothing has repaired the watcher within a minute - by
-	// making unrepairedDelay the single point it is reported at.
+	// failed says only that the outage is still running. An ERROR is required when nothing has
+	// repaired the watcher within a minute, with unrepairedDelay as the single point where it
+	// is reported.
 	w.repairTimer = w.after(unrepairedDelay, func() { w.reportUnrepaired(generation) })
 }
 
@@ -919,7 +919,7 @@ func (w *Watcher) completes(generation uint64) bool {
 
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it
 // took, the live keys the scan delivered, the delete markers it streamed past to find them, and how
-// it ended, so a restart's own log names what a slow readiness spent (LEGION-374). Every read logs
+// it ended, so a restart's own log names what a slow readiness spent. Every read logs
 // one, so a re-read after a timed-out scan or a recreate is in the log too. The two counts are
 // disjoint, as the role restore line's are: a marker is not a key the cache keeps, and one total of
 // both reads as keys the warm-up failed to apply.

@@ -58,7 +58,7 @@ func record(t *testing.T, records []map[string]any, msg string) map[string]any {
 
 // A cache's warm-up says what it cost and how it ended: an interest bucket can carry tens of
 // thousands of delete markers behind a few live keys, every warm-up streams them all, and the
-// restart's log has to say where that time went (LEGION-374). The two counts are disjoint, like
+// restart's log has to say where that time went. The two counts are disjoint, like
 // the role restore line's: entries are the live keys the scan delivered, delete_markers what it
 // streamed past to find them.
 func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
@@ -111,7 +111,7 @@ func TestAWarmUpLogsWhatItStreamedAndThatItCompleted(t *testing.T) {
 
 // A warm-up whose initial scan timed out says so, at WARN, and is not the watcher's error: the
 // watcher is still running, so Err() stays nil and nothing - not the listener's self-health
-// rebuild, not /healthz - reads it as dead (row F2 of LEGION-374's plan). The jetstream watcher
+// rebuild, not /healthz - reads it as dead. The jetstream watcher
 // has no idle bound of its own, so the watcher's idle wait ends a scan that delivers nothing for
 // kvwatch.ScanIdleTimeout (stallsAfter stalls one; the test fires the wait on the injected clock).
 // The read is incomplete, so it completes nothing and the copy is not served; the watcher reads the

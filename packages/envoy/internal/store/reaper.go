@@ -265,12 +265,12 @@ type RoleClaimSweep struct {
 // outside the alphabet) is passed over, uncounted, and the sweep goes on.
 //
 // What a pass weighs is the liveness of the session id a claim's holder registered under,
-// exactly as it did before a claim named the process holding it: a claim whose holder answered
+// whether or not the claim names the process holding it: a claim whose holder answered
 // for it less than liveWindow ago (RoleClaim.LastAnsweredAt, through
 // Registry.ClaimRenewedWithin) is kept, and one whose renewal has lapsed is kept while isAlive
-// reports its holder session alive and freed once that session is gone. That is the rule
-// dispatch://INFRA-392 settled, and it stands here unchanged for a claim that names a process
-// (RoleClaim.ClientInstanceID) and a claim that names none alike: a holder that has stopped
+// reports its holder session alive and freed once that session is gone. The same rule
+// applies to a claim that names a process (RoleClaim.ClientInstanceID) and a claim that names
+// none alike: a holder that has stopped
 // answering keeps its role, and the paths that need a live holder report an unresponsive one
 // rather than taking the role from it.
 //

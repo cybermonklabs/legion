@@ -176,7 +176,7 @@ func openRegistry(t *testing.T, conn *natsgo.Conn, options ...OpenOption) *Regis
 }
 
 // A restart streams every delete marker in the interest bucket before its cache is ready, and
-// nothing else removes one, so they pile up behind the few live keys (LEGION-374). One
+// nothing else removes one, so they pile up behind the few live keys. One
 // collection pass removes them, and every live key keeps its value and its revision: the floor is
 // the lowest revision the pass's own scan of the stream saw as a PUT, so nothing below it belongs
 // to a live key (the bucket keeps one message per subject).
@@ -848,7 +848,7 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 // cannot settle what goes on the wire; the server's trace can, and a grant that denies exactly that
 // subject shows it is the one the purge needs. The negative control is also the refusal path the
 // deployed listener must survive: a NATS user without the capability leaves every marker where it
-// was, logs one WARN however many passes run, and keeps the cache healthy (LEGION-374); the
+// was, logs one WARN however many passes run, and keeps the cache healthy; the
 // deployed listeners connect under the deployment repository's `envoyNatsAuthorization`.
 func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 	t.Parallel()

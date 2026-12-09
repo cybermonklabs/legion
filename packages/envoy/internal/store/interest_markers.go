@@ -36,7 +36,7 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // Every delete path leaves one: a reaper delete, an unsubscribe-all, the admin delete. A stop
 // leaves none. The bucket has no MaxAge and keeps one message per subject, so a marker stays until
 // something removes it, and every listener restart streams all of them before its cache is ready,
-// delivering nothing meanwhile (LEGION-374).
+// delivering nothing meanwhile.
 //
 // The floor is the lowest revision the pass's own MetaOnly scan of the bucket delivered as a PUT,
 // and the purge removes every message below it. That floor is safe because it comes from the stream
@@ -67,7 +67,7 @@ const interestMarkerPurgeAge = 10 * bus.RequestTimeout
 // bucket), a replacement written as far as the original moves neither. A JetStream restore keeps
 // the snapshot's creation time, so only a sequence space that moved backward shows it. A creation
 // time can also move with no replacement -- nats-server 2.10 re-stamps it after an in-place config
-// update and a restart (nats-io/nats-server#8471) -- which refuses that one pass; a refusal costs
+// update and a restart -- which refuses that one pass; a refusal costs
 // only the next five minutes, so the gate errs that way. A floor above LastSeq is the one value
 // that makes the server's unfiltered purge compact the whole stream.
 //
