@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// GET /api/v1/issues/{key}/map and GET /api/v2/issues/{key}/map answer the map of one issue
-// tree: its children and grandchildren as lane heads and cards, the blocked-by arrows lifted from
-// their whole subtrees, and the outside issues those cards wait on. The walk reads through the
-// request's pool and issues_parent_key, at most 10,000 distinct descendants plus one to detect
-// overflow; overflow answers 422 MAP_TOO_LARGE with found and limit. The walk never revisits the
-// root or a key on its path, so a stored parent cycle cannot spend the bound on repeated issues.
-// At most 200 children and grandchildren are drawn; more answer too_many.cards and empty lanes,
-// arrows and outside. The cards' counts and active_at match the issue read's children; their
-// resolved priority and source issue (priority_from) come from the shared SQL terms in refs.
-// layoutIssueMap groups loops of lifted dependencies without dropping or reversing arrows. This
-// read serves no history.
-
 // The limit on the outer read stops the recursive walk without sorting or aggregating its
 // whole result. Carrying the row's values through the walk avoids a second read of each issue.
 // Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
