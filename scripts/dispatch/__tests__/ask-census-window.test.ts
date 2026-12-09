@@ -46,7 +46,16 @@ describe("ask census since #1671", () => {
     // DISPATCH_TOKEN_FILE outranks DISPATCH_TOKEN, so a pane's own token file would reach the stub.
     const { DISPATCH_TOKEN_FILE: _paneTokenFile, ...environment } = process.env;
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         env: {
           ...environment,
@@ -106,7 +115,16 @@ describe("ask census since #1671", () => {
       ...environment
     } = process.env;
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         cwd: home,
         env: { ...environment, HOME: home },
@@ -168,7 +186,16 @@ describe("ask census since #1671", () => {
       ...environment
     } = process.env;
     const census = Bun.spawn(
-      ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
+      [
+        process.execPath,
+        script,
+        "--from",
+        recordedAt(2),
+        "--to",
+        recordedAt(7),
+        "--project",
+        "TEST",
+      ],
       {
         cwd: checkout,
         env: { ...environment, HOME: home },
