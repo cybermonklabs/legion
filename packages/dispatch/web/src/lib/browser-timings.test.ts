@@ -11,6 +11,7 @@ import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing"
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
+import { holdFirstScreenWithoutContent } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -949,6 +950,71 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
         outcome === "element" || outcome === "hidden" || outcome === "timeout" ? 1 : 0
       );
     } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+test.each(["before the visit starts", "while the watch is running"] as const)(
+  "an Inbox settled without content %s ends only its current watch, with no bound or late paint",
+  async (settled) => {
+    // Each case needs its own visit and observer, independent of the process's other timing rows.
+    const timings: typeof BrowserTimings = await import(
+      `./browser-timings.ts?without-content-${settled}`
+    );
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const otherMain = document.createElement("main");
+    const content = document.createElement("p");
+    content.setAttribute("elementtiming", "inbox-content");
+    const screen = mockFirstScreen(main, content, 20);
+    const releaseOtherRoot = holdFirstScreenWithoutContent(
+      otherMain,
+      timings.FIRST_SCREEN_TARGETS.inbox
+    );
+    const releaseOtherScreen = holdFirstScreenWithoutContent(
+      main,
+      timings.FIRST_SCREEN_TARGETS.issue
+    );
+    let release: (() => void) | undefined;
+    try {
+      screen.observe("/", timings.observeBrowserTimings);
+      if (settled === "before the visit starts") {
+        release = holdFirstScreenWithoutContent(main, timings.FIRST_SCREEN_TARGETS.inbox);
+      }
+      timings.startBrowserVisit("/", "/", "inbox", undefined);
+      if (settled === "while the watch is running") {
+        // Neither another root nor another screen can end this watch.
+        expect(screen.pendingFrame).toBeDefined();
+        release = holdFirstScreenWithoutContent(main, timings.FIRST_SCREEN_TARGETS.inbox);
+      }
+      expect(screen.pendingFrame).toBeUndefined();
+      main.append(content);
+      screen.now.mockReturnValue(30);
+      screen.emitPaint();
+      expect(screen.mark).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(16_000);
+      screen.now.mockReturnValue(16_030);
+      screen.emitPaint();
+      expect(screen.mark).not.toHaveBeenCalled();
+
+      release?.();
+      release = undefined;
+      // The released state must not suppress a later visit in the same main.
+      screen.now.mockReturnValue(0);
+      screen.observe("/credentials/next", timings.observeBrowserTimings);
+      timings.startBrowserVisit("/credentials/next", "/credentials/*", "inbox", undefined);
+      expect(screen.pendingFrame).toBeDefined();
+      screen.now.mockReturnValue(30);
+      screen.emitPaint();
+      expect(screen.mark.mock.calls).toEqual([
+        ["dispatch.first-screen", { duration_ms: 20, render_source: "element" }],
+      ]);
+    } finally {
+      release?.();
+      releaseOtherScreen();
+      releaseOtherRoot();
       timings.identifyBrowserUser(undefined);
       screen.restore();
     }

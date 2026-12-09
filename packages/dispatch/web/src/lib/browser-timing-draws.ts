@@ -25,6 +25,34 @@ export const DRAW_ATTRIBUTES = [
 // so there a change of it only queues a sample like any other change of the page.
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
 
+interface FirstScreenWithoutContent {
+  readonly root: Node;
+  readonly selector: string;
+}
+
+const screensWithoutContent = new Set<FirstScreenWithoutContent>();
+const firstScreenWatches = new Map<() => void, FirstScreenWithoutContent>();
+
+/** The page has settled without content to time. End its watch without a mark, including a watch
+ *  started after this commit. The page releases this state when its content changes or unmounts. */
+export function holdFirstScreenWithoutContent(root: Node, selector: string): () => void {
+  const screen = { root, selector };
+  screensWithoutContent.add(screen);
+  for (const [stop, watched] of firstScreenWatches) {
+    if (watched.root === root && watched.selector === selector) stop();
+  }
+  return () => {
+    screensWithoutContent.delete(screen);
+  };
+}
+
+export function firstScreenHasNoContent(root: Node, selector: string): boolean {
+  for (const screen of screensWithoutContent) {
+    if (screen.root === root && screen.selector === selector) return true;
+  }
+  return false;
+}
+
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
   const hidden = allowPendingMarkdown
     ? "[hidden], [aria-hidden=true]"
@@ -250,6 +278,7 @@ export class BrowserDraws {
     let frameBound: Draw | undefined;
     const finish = (): boolean => {
       if (!watch.stop()) return false;
+      firstScreenWatches.delete(finish);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       clearTimeout(timeout);
       stopped();
@@ -324,6 +353,7 @@ export class BrowserDraws {
     const watch = this.watchFrames(root, drawn, sample, false, FIRST_SCREEN_ATTRIBUTES, onMutation);
     let timeout = setTimeout(reachBound, untilBound(since));
     document.addEventListener("visibilitychange", onVisibilityChange);
+    firstScreenWatches.set(finish, { root, selector });
     return finish;
   }
 }

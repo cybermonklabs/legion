@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  firstScreenHasNoContent,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -234,7 +235,15 @@ export function startBrowserVisit(
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
-  if (screen === undefined || start === undefined || main === null || document.hidden) return;
+  if (
+    screen === undefined ||
+    start === undefined ||
+    main === null ||
+    document.hidden ||
+    firstScreenHasNoContent(main, FIRST_SCREEN_TARGETS[screen])
+  ) {
+    return;
+  }
   route.firstScreenStart = start;
   cancelFirstScreen = draws.waitForFirstScreen(
     (visibility) => stillHere(route, visibility),

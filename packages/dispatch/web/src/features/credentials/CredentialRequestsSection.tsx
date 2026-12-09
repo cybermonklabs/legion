@@ -223,22 +223,21 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  its reason where another shows its session (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
+  elementTiming,
 }: {
   credentials: CredentialRequests;
+  elementTiming?: string | undefined;
 }): ReactNode {
   const { agents, isError, isPending, refilling } = useAgents(
     requests.some((row) => credentialSessionNamesAnyone(row.session)),
     true
   );
-  // The failure line and the heading carry the Inbox's first-screen target
-  // (`FIRST_SCREEN_TARGETS.inbox`) where the section is the first thing the Inbox draws: with no
-  // row, the Inbox draws no empty state while a request waits or this list failed.
+  // Inbox supplies the heading's target only when this section is its sole settled content.
+  // `emptyStateMessage` decides whether the list draws an empty state instead.
+  // A failure line is never a first-screen target.
+  // The heading's key gives Chromium a fresh text paint when that target becomes eligible.
   if (status === "failed") {
-    return (
-      <p className={dangerText} {...{ elementtiming: "inbox-content" }}>
-        {CREDENTIAL_REQUESTS_NOT_LOADED}
-      </p>
-    );
+    return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }
   if (requests.length === 0) {
     return null;
@@ -249,7 +248,8 @@ export function CredentialRequestsSection({
       <h2
         className={`text-base font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
-        {...{ elementtiming: "inbox-content" }}
+        key={elementTiming}
+        {...{ elementtiming: elementTiming }}
       >
         Credential requests
       </h2>
