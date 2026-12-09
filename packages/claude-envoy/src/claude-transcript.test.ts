@@ -9,7 +9,7 @@ import {
 } from "node:fs"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
-import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -426,21 +426,18 @@ test("a read whose transcript is truncated while it indexes is refused at once w
 })
 
 test("a body read whose snapshot's times move without growth while it runs answers once the append completes", async () => {
-  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  let appended: Promise<void> | undefined
-  try {
-    const answer = await read.withMessageBodies(async () => {
-      moveTimes(path)
-      // The writer completes its append 30 ms on, well inside the read's wait.
-      appended = delay(30).then(() => appendFileSync(path, appendedRow))
-      return "bodies"
-    })
-    expect(answer).toBe("bodies")
-  } finally {
-    await appended
-  }
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms
+    // pauses), well inside the read's wait.
+    time.afterPauses(3, () => appendFileSync(path, appendedRow))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
 })
 
