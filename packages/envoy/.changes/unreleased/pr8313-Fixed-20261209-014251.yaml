@@ -4,3 +4,5 @@ body: |-
   They follow Send and its hint from `sm` and precede Send below it, in matching DOM and keyboard order.
   Non-docked composers keep their existing before-Send reference order.
 time: 2026-12-09T01:42:51Z
+custom:
+  Issue: pr8313
