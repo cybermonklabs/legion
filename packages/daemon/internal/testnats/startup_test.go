@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -32,6 +34,30 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		}
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
+	// holds ends a stand-in's script: it writes its pid to pidFile whole, by a rename, and becomes
+	// `sleep <seconds>` under that pid. Each path is one literal shell word.
+	holds := func(pidFile, seconds string) string {
+		return "echo $$ >" + shellprefix.Literal(pidFile+".new") + "\nmv " + shellprefix.Literal(pidFile+".new") + " " + shellprefix.Literal(pidFile) + "\nexec sleep " + seconds + "\n"
+	}
+	// sleeping says whether pid is still a stand-in's `sleep <seconds>`, read from /proc, so a pid
+	// the kernel has since given to another process does not count.
+	sleeping := func(pid int, seconds string) bool {
+		raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+		return err == nil && strings.ReplaceAll(strings.TrimRight(string(raw), "\x00"), "\x00", " ") == "sleep "+seconds
+	}
+	// recorded is the pid a stand-in wrote to pidFile, and whether that pid is still its sleep. A
+	// file not written yet is no stand-in.
+	recorded := func(pidFile, seconds string) (int, bool) {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		return pid, err == nil && sleeping(pid, seconds)
+	}
+	startControlled := func(ctx context.Context, o startOptions) (*Container, error) {
+		return startAt(ctx, Image, o, "legion.testnats.startup=controlled", "127.0.0.1", clientPort, monitorPort)
+	}
 	type result struct {
 		container *Container
 		err       error
@@ -46,10 +72,14 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 			cancel()
 			<-ended
 		})
-		ghroutetest.KillRecordedHelper(t, pidFile, seconds)
+		t.Cleanup(func() {
+			if pid, running := recorded(pidFile, seconds); running {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
 		go func() {
 			defer close(ended)
-			container, err := startAt(ctx, Image, o, "legion.testnats.startup=controlled", "127.0.0.1", clientPort, monitorPort)
+			container, err := startControlled(ctx, o)
 			answered <- result{container: container, err: err}
 		}()
 		return answered, cancel
@@ -57,17 +87,17 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 	t.Run("a blocked create stops with its caller", func(t *testing.T) {
 		pidFile := filepath.Join(t.TempDir(), "create.pid")
 		const seconds = "86397"
-		writeDocker(t, "[ \"$1\" = create ] || exit 1\n"+ghroutetest.HoldsStandIn(pidFile, seconds))
+		writeDocker(t, "[ \"$1\" = create ] || exit 1\n"+holds(pidFile, seconds))
 		answered, cancel := startContainer(t, startOptions{}, pidFile, seconds)
 		pid := testwait.Until(t, "Docker create to be running before its caller ends", func() (int, bool) {
-			return ghroutetest.RecordedHelper(pidFile, seconds)
+			return recorded(pidFile, seconds)
 		})
 		cancel()
 		got := testwait.Receive(t, "startup to return after its caller cancels a blocked Docker create", answered)
 		if got.err == nil || got.container != nil {
 			t.Fatalf("startup after canceling Docker create = (%v, %v), want no container and an error", got.container, got.err)
 		}
-		if ghroutetest.HelperRunning(pid, seconds) {
+		if sleeping(pid, seconds) {
 			t.Errorf("Docker create (pid %d) is still running after startup returned", pid)
 		}
 	})
@@ -76,7 +106,7 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		writeDocker(t, ": >"+shellprefix.Literal(ran)+"\nexit 1\n")
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		cancel()
-		container, err := startAt(ctx, Image, startOptions{}, "legion.testnats.startup=controlled", "127.0.0.1", clientPort, monitorPort)
+		container, err := startControlled(ctx, startOptions{})
 		if container != nil || !errors.Is(err, context.Canceled) {
 			t.Errorf("startup under an ended caller = (%v, %v), want no container and context.Canceled", container, err)
 		}
@@ -92,7 +122,7 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 			"create) : >"+shellprefix.Literal(resource)+" || exit 1\nprintf '%s\\n' "+shellprefix.Literal(id)+" ;;\n"+
 			"start) [ \"$#\" -eq 2 ] && [ \"$2\" = "+shellprefix.Literal(id)+" ] ;;\n"+
 			"logs)\n[ \"$#\" -eq 3 ] && [ \"$2\" = --follow ] && [ \"$3\" = "+shellprefix.Literal(id)+" ] || exit 1\n"+
-			ghroutetest.HoldsStandIn(pidFile, seconds)+
+			holds(pidFile, seconds)+
 			";;\nrm)\ncase \"$#:$2:$3:$4\" in\n"+
 			"4:--force:--volumes:"+shellprefix.Literal(id)+"|4:--volumes:--force:"+shellprefix.Literal(id)+") rm -- "+shellprefix.Literal(resource)+" ;;\n"+
 			"*) exit 1 ;;\nesac ;;\n"+
@@ -100,7 +130,7 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		// The log-readiness timer must not end the wait in place of caller cancellation.
 		answered, cancel := startContainer(t, startOptions{ready: readyLine, within: 24 * time.Hour}, pidFile, seconds)
 		pid := testwait.Until(t, "Docker logs to follow the identified container before its caller ends", func() (int, bool) {
-			return ghroutetest.RecordedHelper(pidFile, seconds)
+			return recorded(pidFile, seconds)
 		})
 		if _, err := os.Stat(resource); err != nil {
 			t.Fatalf("the identified container has no owned resource before cancellation: %v", err)
@@ -113,7 +143,7 @@ func TestContainerStartupFollowsItsCaller(t *testing.T) {
 		if !errors.Is(got.err, context.Canceled) {
 			t.Errorf("startup after canceling log readiness = %v, want caller cancellation rather than a log-readiness timeout", got.err)
 		}
-		if ghroutetest.HelperRunning(pid, seconds) {
+		if sleeping(pid, seconds) {
 			t.Errorf("Docker logs (pid %d) is still running after startup returned", pid)
 		}
 		if _, err := os.Stat(resource); !errors.Is(err, fs.ErrNotExist) {
