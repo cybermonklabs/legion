@@ -776,8 +776,8 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
+	if start != (SessionConsumerStart{Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), Redeliver: true}) {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, held)
 	}
 	after, err := consumers.Info(ctx, session)
 	if err != nil {
