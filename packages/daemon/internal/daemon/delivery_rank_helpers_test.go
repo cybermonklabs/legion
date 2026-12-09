@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,9 +83,10 @@ func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, s
 	}
 }
 
-// startFixtureRankReader runs the daemon's reader in rigs that start only selected loops.
+// startFixtureRankReader runs the rank reader and owed-pass timer in selected-loop fixtures.
 func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
+	startFixtureOwedPasses(t, w)
 	w.useRankWake()
 	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
 	done := make(chan struct{})
@@ -174,10 +176,11 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
 }
 
-// drainFixtureRank runs the reader's fact path for tests that do not run the daemon loop.
+// drainFixtureRank settles the owed pass and runs the rank reader's fact path without daemon loops.
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
 	ctx := store.ForConcurrentWorker(t.Context())
+	settleOwedPasses(t, pool, handlers...)
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
 		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
@@ -191,4 +194,64 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 	}, handlers...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+var owedPassDelivery atomic.Uint64
+
+// settleOwedPasses runs the admission passes a synchronous fixture owes after its facts commit.
+// These fixtures do not run the daemon's timer, so they apply its fact through the same handlers.
+func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
+	t.Helper()
+	if err := payOwedPasses(store.ForConcurrentWorker(t.Context()), pool, handlers...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func payOwedPasses(ctx context.Context, pool store.TxPool, handlers ...intake.Handler) error {
+	for _, handler := range handlers {
+		a, ok := handler.(*admit.Admission)
+		if !ok {
+			continue
+		}
+		for applied := 0; ; applied++ {
+			owed, paid, last := a.OwedPasses()
+			if owed <= paid {
+				break
+			}
+			if applied == 3 {
+				return fmt.Errorf("owed passes did not settle: owed %d, paid %d", owed, paid)
+			}
+			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+			if _, err := intake.ApplyFact(ctx, pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+				return fmt.Errorf("apply %s: %w", id, err)
+			}
+		}
+	}
+	return nil
+}
+
+// startFixtureOwedPasses supplies the timer to a fixture that starts selected runtime loops.
+func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	if w.owedPasses != nil {
+		return
+	}
+	w.owedPasses = newOwedPassTimer()
+	w.owedRest = testOwedPassRest
+	w.admission.UseOwedPassTimer(w.owedPasses)
+	owed, _, last := w.admission.OwedPasses()
+	w.owedPasses.Owe(owed)
+	if !last.Began.IsZero() {
+		w.owedPasses.Passed(last)
+	}
+	ctx, cancel := context.WithCancel(store.ForConcurrentWorker(t.Context()))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.wakeForOwedPasses(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 }

@@ -104,6 +104,7 @@ func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 	if _, err := intake.ApplyFact(context.Background(), a.store.Pool(), "test", id, fact, a.rankHandlers...); err != nil {
 		a.t.Fatalf("apply %s: %v", id, err)
 	}
+	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
 	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
 }
 
@@ -536,7 +537,10 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			t.Fatalf("slots before the release = %d, want only %s's, leaving one of two free", a.count(`select count(*) from slots`), adoptionTree)
 		}
 
-		if message := refused(t, a.release(adoptable, fresh, unadoptable), http.StatusConflict, "CHILD_NOT_ADOPTABLE"); !strings.Contains(message, unadoptable) {
+		// Only the request is under test: an independent owed pass may promote this root later.
+		answer := a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release",
+			map[string]any{"grantId": a.architect.grant(t), "issues": []string{adoptable, fresh, unadoptable}}, nil)
+		if message := refused(t, answer, http.StatusConflict, "CHILD_NOT_ADOPTABLE"); !strings.Contains(message, unadoptable) {
 			t.Fatalf("release of the wave says %q, want it to name %s", message, unadoptable)
 		}
 		if got := a.record(adoptable); !reflect.DeepEqual(got, before) {

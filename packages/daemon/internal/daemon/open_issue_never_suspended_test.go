@@ -152,6 +152,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s = %#v, %v", id, result, err)
 		}
+		settleOwedPasses(t, pool, engine, admission)
 	}
 	assertOpen := func(stage string) {
 		t.Helper()

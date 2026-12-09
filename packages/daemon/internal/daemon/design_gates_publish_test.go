@@ -247,6 +247,7 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 	if result.Refusal != nil {
 		r.t.Fatalf("apply %s was refused: %+v", id, result.Refusal)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // published runs the board lane over the project's design-gate publications alone and answers what

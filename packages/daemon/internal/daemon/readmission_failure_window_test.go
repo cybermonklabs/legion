@@ -188,6 +188,7 @@ func (r *todoMoveRig) plannedAndStopped() {
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
 		r.t.Fatalf("%s stands %s (hold %+v), want held from admitted for its stopped task", key, got.Phase, got.Hold)
 	}
@@ -203,6 +204,7 @@ func (r *todoMoveRig) failed(machine *supervise.Machine) {
 		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
 		r.t.Fatalf("the failure of %s: %v", c.Token, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // shown applies Dispatch's event of the daemon's own write of key's status, as the outbox's write
@@ -215,6 +217,7 @@ func (r *todoMoveRig) shown(key, status string) {
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
 		r.t.Fatalf("%s shown %s: %v", key, status, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // wantHeldFrom fails unless key stands held from from at generation.

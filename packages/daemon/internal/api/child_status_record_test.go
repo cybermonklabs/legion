@@ -126,6 +126,7 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo", echo, handlers...); err != nil {
 		t.Fatalf("apply the echo of the route's own write: %v", err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 	if after := recordedChild(t, h, statusChild); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the child after its own write's echo = %#v, want it as the route left it, %#v", after, before)
 	}

@@ -1244,6 +1244,7 @@ func applyLive(t *testing.T, w *workflowRuntime, events ...json.RawMessage) {
 		if _, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", fmt.Sprintf("live-%d", i), fact, w.handlers...); err != nil {
 			t.Fatalf("apply live event %d: %v", i, err)
 		}
+		settleOwedPasses(t, w.pool, w.handlers...)
 	}
 }
 

@@ -498,13 +498,13 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
 	})
 	// The last pass before the event: a controller tick's, over a project with nothing in it.
-	r.apply(t, "controller", "tick", intake.ControllerTick{})
+	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
 	// A root waiting for the one slot, recorded with no pass after it.
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
 	// Its Dispatch event, newer than its record, which the mirror and admission write: the fact
 	// owes its pass.
-	r.apply(t, "dispatch", "rank", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+	r.applyUnsettled(t, "dispatch", "rank", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: root, Rank: "0", HandedOver: true})
 
 	testwait.Eventually(t, root+"'s slot, which the owed pass grants", func() bool {

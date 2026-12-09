@@ -713,8 +713,15 @@ func (r *admissionStateRig) mirror(t *testing.T, key, status string, waits ...st
 	})
 }
 
-// apply applies fact through the daemon's handlers, as the intake does.
+// apply applies fact through the daemon's handlers, then settles the pass it owes.
 func (r *admissionStateRig) apply(t *testing.T, source, eventID string, fact intake.Fact) {
+	t.Helper()
+	r.applyUnsettled(t, source, eventID, fact)
+	settleOwedPasses(t, r.pool, r.handlers...)
+}
+
+// applyUnsettled leaves owed passes to the live timer, or to a test's next explicit pass.
+func (r *admissionStateRig) applyUnsettled(t *testing.T, source, eventID string, fact intake.Fact) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), r.pool, source, eventID, fact, r.handlers...); err != nil {
 		t.Fatalf("apply %s: %v", eventID, err)

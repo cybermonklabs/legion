@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,11 +12,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -349,8 +352,17 @@ func (h *harness) serveWith(options Options) {
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
 // sent as it is, anything else as its JSON.
-// After the server answers, the harness drains the configured handler chain's rank asks.
+// After the server answers, the harness settles owed passes and answers the chain's rank asks.
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
+	h.t.Helper()
+	recorder := h.requestUnsettled(method, target, body, header)
+	settleOwedPasses(h.t, h.store.Pool(), h.rankHandlers...)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
+	return recorder
+}
+
+// requestUnsettled runs the route without the timer's or rank reader's work.
+func (h *harness) requestUnsettled(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader
 	switch body := body.(type) {
@@ -370,7 +382,6 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	}
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, req)
-	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 
@@ -615,5 +626,31 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
+	}
+}
+
+var owedPassDelivery atomic.Uint64
+
+// settleOwedPasses applies the timer's fact for fixtures that run no daemon timer.
+func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
+	t.Helper()
+	for _, handler := range handlers {
+		a, ok := handler.(*admit.Admission)
+		if !ok {
+			continue
+		}
+		for applied := 0; ; applied++ {
+			owed, paid, last := a.OwedPasses()
+			if owed <= paid {
+				break
+			}
+			if applied == 3 {
+				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
+			}
+			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+			if _, err := intake.ApplyFact(store.ForConcurrentWorker(t.Context()), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+		}
 	}
 }
