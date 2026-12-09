@@ -1,8 +1,9 @@
 # lib/github-apps.sh
 
 Legion's two role Apps as a live proof takes them, sourced by `lib/workflow.sh` (so by every stage proof that sources it).
-Each App is an id and one credential, which operator inputs give:
-the implement App's credential is the name of a secrets broker profile of that App's github-app secret, and the review App's is a command that prints that App's private key.
+Each App needs an ID and a credential.
+The review App takes a private key command.
+The implement App takes a private key command or the name of a secrets broker profile.
 
 Each item below names an input, then what it names.
 
@@ -12,8 +13,16 @@ Each item below names an input, then what it names.
 
 - `LEGION_E2E_IMPLEMENT_APP_SECRET`
 
-  the profile of the implement App's github-app secret that `agent-secrets` releases that App's installation tokens from, as `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`;
-  the broker's profiles file declares it and its read profile, the same name with `_READ` after it, each with `"value": "installations"` (`docs/deployment.md` gives the two)
+  The secrets broker profile releases installation tokens for the implement App.
+  It returns `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`.
+  Declare this profile and its `_READ` counterpart with `"value": "installations"` (`docs/deployment.md`).
+  Do not set this input with `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`.
+
+- `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`
+
+  Shell text that prints the implement App's PEM private key on stdout.
+  The driver runs it once and writes the key to an owner-only file.
+  The daemon and the driver mint installation tokens from that key without the broker.
 
 - `LEGION_E2E_REVIEW_APP_KEY_COMMAND`
 
@@ -41,9 +50,9 @@ Each item below names an input, then what it names.
 The three other inputs default to this deployment's own Apps, `legion-implementer` (App ID 5341240, secret `LEGION_IMPLEMENT_APP`, agent tier: no person's grant) and `legion-reviewer` (App ID 5341243), which the lib holds in one place (`default_implement_app_id`, `default_implement_app_secret`, `default_review_app_id`), so a run here sets the key command alone.
 The review App has no default credential, since the only credential it takes is a key.
 The input that named a broker secret for that App is retired, and a run that still exports it is refused by name when the review role is read, with the key command to set in its place.
-A deployment with its own Apps gives the two ids, stores the implement App's credential as a broker github-app secret, declares its two profiles and names the first, and writes a key command for the review App.
-A deployment whose broker serves no profile under the default's name for the implement App must set `LEGION_E2E_IMPLEMENT_APP_SECRET`:
-the broker otherwise serves nothing under the name the default gave, and the check fails naming that role and the input to set.
+A deployment with its own Apps gives the two ids and a key command for the review App.
+For the implement App it gives a key command or stores the credential as a broker github-app secret and declares its two profiles.
+If the implement App uses the broker and the profile has a different name from the default, set `LEGION_E2E_IMPLEMENT_APP_SECRET` to that name.
 
 Two key commands an operator might give, as examples and not as values any script here holds:
 
@@ -71,12 +80,16 @@ The broker reuses a live grant only for the same profile and target, so a human-
 It depends on nothing but `NAME`.
 `write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
 each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
-Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
+Without `--proxy`, each role given `LEGION_E2E_<ROLE>_APP_KEY_COMMAND` gets a `private_key_command`, including the implement role.
+An implement App on a broker profile gets `app_token_command`'s `token_command`.
 The daemon never runs the operator's own key command.
-A call that writes the review role must take the proxy route, which has no key file, or give its key directory with `--key-dir`.
+Without `--proxy`, a role with a key command requires `--key-dir`.
 A call naming both routes is refused before it writes anything.
-`--key-dir DIR` resolves the key here:
-this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
+For each such role, `write_github_apps --key-dir DIR` calls `app_token_mint_key ROLE DIR`.
+The helper runs the role's key command once on the driver in the caller's own environment.
+It writes `DIR/<role>/key.pem` with mode 0600 in a directory of mode 0700 before `write_github_apps` writes the block.
+If a key command fails, `write_github_apps` writes no block.
+The role's `private_key_command` is `cat -- 'DIR/<role>/key.pem'`, which runs in any POSIX `sh` (busybox's included).
 `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
 not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
 `--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) takes where no review App key command is given:
@@ -89,11 +102,14 @@ A placeholder works only through the airlock proxy of a run that holds it, its o
 `OWNER` must be a GitHub login and `REPO` a repository's name, since the command carries both in its shell text, and the call sets `github_apps_proxy` to `OWNER/REPO`.
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 
-On the key route, [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) writes `$work/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
+On the key route, [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) writes `$work/app-key/<role>/key.pem` for each role with a key command.
+The key has mode 0600 and its directory mode 0700.
+The script creates `$work` with `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
 Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
-The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
-the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr.
+The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang.
+At the end of teardown, `app_key_left` checks that the directory is gone.
+If it remains, the lib fails the run with `FAIL cleanup: a role App's private key remains in <dir>` on stderr.
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
 A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](./leftovers.md#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.

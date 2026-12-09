@@ -21,6 +21,7 @@ import {
 } from "./app-logins";
 import {
   appPrivateKey,
+  closingGitHub,
   holdsNoKey,
   holdsNoToken,
   release,
@@ -42,22 +43,10 @@ const script = join(import.meta.dir, "app-logins.ts");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
 
-// A GitHub that never answers: a listener of this file's own, held until the file ends, that closes
-// every connection it accepts before a byte of an answer (fetch reads ECONNRESET). The port of a
-// server stopped before any run, which this was, is free for any process to take, and under
-// `bun test --parallel` another file's stand-in GitHub, which accepts these tokens, can take it.
-const closed = Bun.listen({
-  hostname: "127.0.0.1",
-  port: 0,
-  socket: {
-    open(socket) {
-      socket.end();
-    },
-    data() {},
-  },
-});
-const unreachable = `http://127.0.0.1:${closed.port}/`;
-afterAll(() => closed.stop(true));
+// Keep the listener open until the file ends so another test cannot bind to its port.
+const { url, stop } = closingGitHub();
+const unreachable = `${url}/`;
+afterAll(stop);
 
 const releaseIDs = [101, 202, 303, 404];
 // The stand-in Apps whose own key a row puts behind a private_key_command.

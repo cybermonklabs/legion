@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Set `answers` to let the daemon answer for stopped Oh My Pi agents on their own sessions.
+  A message that the daemon does not answer for a released agent wakes the agent's own claim, also a numbered agent's such as `implementer-2`.
+  The message goes to the role topic of that claim when its woken session holds the role.
+  Each question reads the asking agent's configured fallback chains and complete raw merged model roles from its launch overlays in one pinned Oh My Pi `config list --json` run, keeping both key orders and every role value, including arrays and nulls.
+  For an agent in a kept pod, the read uses the overlays that pod's launch gives the agent.
+  The engine writes the raw roles, except its own judge assignment; the answering Oh My Pi normalizes them and gives the default chain to each assigned role without its own chain.
+  Provider refusals use those chains: where two keys match the refused model equally, the first key's chain applies, and a role-keyed chain such as `vision` applies through the agent's assignment.
+  Unreadable overlays are reported at boot and at the question.
+  `answers.runner_socket` runs answering Oh My Pi processes in a sidecar. A daemon in a Kubernetes pod needs a runner to offer answers.
+  A daemon on a host without a runner uses a 2 GiB systemd user scope if its probe confirms the limit. Otherwise answers share its memory.
+  Boot logs the same answer lines as `legion config check`: the configured tools, where Oh My Pi runs, and its release or the reason it cannot run.
+  Under tmux, `runtime.tmux.session_store: postgres` passes the session database connection file to the panes.
+  `legion state` lists questions passed to the controller in the last seven days, up to 100. Daemon API entry `20261201073238` (`questions-for-controller`) adds `questionsForController` to the JSON state.
+  Before rollback, follow the procedure in `docs/rollbacks/20261202073000_answer_tool_calls.md`, "Rolling back below the release that answers for a stopped agent".
+time: 2026-12-01T07:32:38Z
+custom:
+    Issue: INFRA-7150

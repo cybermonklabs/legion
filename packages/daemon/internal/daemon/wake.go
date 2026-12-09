@@ -319,12 +319,13 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
 // phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
 // review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
-// merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
-// forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
-// or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
-// these publish to a live session instead, so the row's own retry is what waits for the pod, and
-// this is what makes the pod come back for it to find. The kept role messages reach its body,
-// deliveryWake, through publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
+// merger its pull request left the merge queue (mergeQueueRemoval), a message of a merge forward
+// whose role is released (mergeForwardMessage), and a message the answer loop does not answer for
+// a released agent (agentMessage). Every other delivery is an outbox `start` or a task, for which
+// the supervise machine already resumes a suspended agent (deliverResuming); these publish to a
+// live session instead, so the row's own retry is what waits for the pod, and this is what makes
+// the pod come back for it to find. The kept role messages reach its body, deliveryWake, through
+// publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
 //
 // It answers whether the row must wait for a launch of the claim, and when that launch runs where
 // the wake pacing holds it. The row waits for a released claim, which it resumes here, and for a
@@ -545,20 +546,26 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 	if err != nil {
 		return record.Issue{}, false, err
 	}
-	root, err := r.root(ctx, issue)
+	live, err := r.wakeable(ctx, issue, token)
 	if err != nil {
 		return record.Issue{}, false, err
 	}
+	return issue, live, nil
+}
+
+func (r *outbox) wakeable(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
+	root, err := r.root(ctx, issue)
+	if err != nil {
+		return false, err
+	}
 	if root == nil {
-		return issue, false, nil
+		return false, nil
 	}
 	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
 	if !live {
-		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
-			return record.Issue{}, false, err
-		}
+		return r.retroHoldsClaim(ctx, issue, token)
 	}
-	return issue, live, nil
+	return true, nil
 }
 
 // retroHoldsClaim is whether a retro after a close holds issue's pod for its released claim token

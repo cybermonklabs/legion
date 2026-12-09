@@ -1167,6 +1167,10 @@ func (c Claim) RuleHoldError() error {
 // in flight knows.
 type ClaimView struct {
 	Claim
+	// Decisions counts decisions this machine has ended. A view published during a decision
+	// carries the count of the decisions before it. The daemon's answer gate uses it to tell
+	// when the decision that checked a launch has published its outcome.
+	Decisions uint64
 	// Stopping is whether the decision in flight is stopping the claim's process for good. A
 	// suspension of a live process and a stop or a close stop it before their record (suspendNow,
 	// release), while the claim still shows the state it is leaving; a failure, an exit and a
@@ -1406,6 +1410,13 @@ type Deps struct {
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
+	// Registered is told of every registration the claim persisted, a first one (register) and the
+	// recorded session registering again (reregister), with the claim as written: the daemon's record
+	// of the conversations its agents have had (agent_conversations), which no close, suspension or
+	// retirement takes back. It is called while the machine decides, so its context ends at the
+	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once.
+	// nil tells no one.
+	Registered func(ctx context.Context, c Claim)
 	// IssueInTurn names a claim of issue other than except whose turn or send holds adoption,
 	// and reports whether there is one. nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
@@ -2539,7 +2550,10 @@ type Machine struct {
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
 	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
 	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
-	view     atomic.Pointer[publishedView]
+	view struct {
+		atomic.Pointer[publishedView]
+		decisions uint64 // advanced under mu, even when unlock cannot publish
+	}
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
 	// has a lock of its own, held only to set, clear or read it, so a reader never waits on mu.
@@ -3789,7 +3803,9 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{
+		Claim: m.current(), Decisions: m.view.decisions, Stopping: m.stopping, SendInFlight: m.send != nil,
+	}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -3858,10 +3874,11 @@ func (m *Machine) stoppingProcess() func() {
 // booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
 // of a launch whose join was logged and which the decision took off the machine without running it
 // (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
-// decision (tellWakeQueue), publishes the claim, says the machine decides nothing and that no
-// section holds mu, then releases mu. While a read of the claim's row is owed after a refused
-// claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
-// the view stays the one published before it.
+// decision (tellWakeQueue), counts the ended decision, publishes the claim with that count
+// (ClaimView.Decisions), says the machine decides nothing and that no section holds mu, then
+// releases mu. While a read of the claim's row is owed after a refused claim write
+// (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and the view
+// stays the one published before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
@@ -3886,6 +3903,7 @@ func (m *Machine) unlock() {
 	m.endPodLoad()
 	m.endLoggedWake()
 	m.tellWakeQueue()
+	m.view.decisions++
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -5178,7 +5196,7 @@ const (
 	// wayFile is a Resume of the session file the claim records.
 	wayFile resumeWay = "file"
 	// wayID is a Resume of the session the claim records, by its id alone, which the pod's
-	// launcher found in its session table or the tmux runtime in the pane's sessions directory.
+	// launcher found in its session table, and the tmux runtime in the pane's sessions directory.
 	wayID resumeWay = "id"
 	// wayAgentLookup is a Resume of that session through a pod launcher that cannot look a
 	// session up by its id, whose agent's own command resolves the id (runtime.SpawnSpec's
@@ -5205,7 +5223,7 @@ const (
 // A Resume the runtime answers with runtime.ErrSessionFileMissing found the recorded session
 // nowhere it could be resumed: no store holds it any more. Both runtimes answer that way for that
 // one fact, of a file and of an id — the tmux runtime when no folder it searched holds the
-// session, the Kubernetes launcher when the session table does not hold the row
+// session, and the Kubernetes launcher when the session table does not hold the row
 // (internal/shimwire's LauncherStartResult) — and neither has started anything when it does.
 // Resuming would fail the same way on every try and wedge the claim until its launch budget ran
 // out, so the claim forgets the session and the same try spawns a fresh agent, which registers a
@@ -7174,6 +7192,19 @@ func (m *Machine) pendingWriteMethod() string {
 		return "PauseStopped"
 	}
 	return "PutClaimAndDelivery"
+}
+
+// registered tells Deps.Registered of the registration persist just wrote, under the claim-write
+// bound (bounded), so a database that has stopped answering does not hold the machine's lock for
+// the length of the outage. It is one call and no retry: Deps.Registered answers nothing and logs a
+// write it could not make.
+func (m *Machine) registered(ctx context.Context) {
+	if m.deps.Registered == nil {
+		return
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	m.deps.Registered(writing, StoredClaim(m.claim))
 }
 
 // putStep writes the claim's step columns and nothing else (Store.PutClaimStep): what the

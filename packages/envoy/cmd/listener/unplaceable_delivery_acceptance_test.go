@@ -365,6 +365,15 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
 	}
 
+	consumer := startUnplaceableDurable(t, harness, handler, target, subject)
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: ack.Sequence}
+}
+
+// startUnplaceableDurable runs the listener's handler on a durable filtered to the stored
+// messages the test wants it to decide. It also takes messages stored before it binds.
+func startUnplaceableDurable(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string) string {
+	t.Helper()
+
 	inbox := natsgo.NewInbox()
 	subscription, err := harness.client.Conn.Subscribe(inbox, handler)
 	if err != nil {
@@ -390,7 +399,7 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: ack.Sequence}
+	return consumer
 }
 
 // A released Legion role's session loses its record when it stops, while its interest row still

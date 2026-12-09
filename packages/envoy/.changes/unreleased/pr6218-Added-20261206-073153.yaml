@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The listener's session and role lookups say on their 404 whether a Legion daemon takes a
+  send. `GET /v1/registry/{session_id}`'s 404 (`listenerwire.NoLiveSessionRefusal`) carries
+  `handoff: true` when a send to that session would now be handed to its Legion daemon, by the
+  send's own test: the Legion agent registry names the session, its project's answering record
+  last said it answers, and the session has no record within the gone horizon. The send route's
+  own 404, which comes after the send was offered to the daemon, and the `view=registration`
+  lookup's, which reads the session bucket alone, leave it out. `GET /v1/roles/{role}`'s 404 of
+  a role no live session holds (`listenerwire.RoleRefusal`) carries `answering: true` when the
+  role is a Legion role token whose project's answering record last said it answers, whether or
+  not the registry holds a session of the role; the publish and send routes' 404s leave it out.
+  Each field is omitted when it is false. A registry or an answering record the listener cannot
+  read answers false, logged at WARN with the session or the role token, so the lookup answers
+  as it would without the field. An edge listener, which hands nothing off, sets neither, and a
+  client reads a field that a listener of an earlier release leaves out as false. Dispatch's
+  delivery to a stopped agent or a role with no live holder reads the two fields.
+time: 2026-12-06T07:31:53.000000000Z
+custom:
+    Issue: pr6218

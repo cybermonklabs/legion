@@ -105,12 +105,16 @@ var mainsOutboxKinds = []string{
 	"hook_prompt", "design_gates_publish",
 }
 
-// queueRowOfKind writes one outbox row of kind for LEGION-208, with an empty payload, and answers
-// the write's error rather than failing the test: a caller requires either that the outbox's kind
-// check takes the row or that it refuses it.
+// queueRowOfKind writes one outbox row with an empty payload, using the bare project key for a
+// controller publication and the issue key otherwise. The caller checks whether the kind is
+// accepted or refused.
 func queueRowOfKind(store *Store, kind string) error {
+	issue := "LEGION-208"
+	if kind == "project_controller_publish" {
+		issue = "LEGION"
+	}
 	_, err := store.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
+		values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 	return err
 }
 
@@ -227,10 +231,11 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // records none of them, and the upgrade applies all of them whatever the newest version that
 // baseline recorded is: Store.apply asks each migration whether its own version is recorded. A
 // version above migrations.OutboxKinds (such as 20261203085337_phase_step_key,
-// 20261204000400_tree_run and 20261204085751_cap_prompt) is skipped with no line of its own: a
-// migration that adds a kind after 20261203030347 inserts its row into outbox_kinds, which the
-// baseline database lacks, so the test leaves out each such version too, and the upgrade applies
-// it.
+// 20261203093000_outbox_kind_agent_message, 20261204000400_tree_run and 20261204085751_cap_prompt)
+// is skipped with no line of its own: a migration that adds a kind after 20261203030347, as
+// 20261203093000 adds agent_message and 20261204085751 adds cap_prompt, inserts its row into
+// outbox_kinds, which the baseline database lacks, so the test leaves out each such version too,
+// and the upgrade applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
@@ -272,13 +277,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. After the upgrade the outbox refuses a merge_holds_changed row, the
-// kind 20261126110259 adds: the removal's list, the controller publication's, the done-by-checks
-// and merged-new-work lists and the task copies' above them leave it out, and the table
-// outbox_kinds, whose foreign key is the last word, holds the task copies' list. The negative
-// controls are each of the eight kinds taken out of any of the eight lists, where the Migrate
-// below then fails on that pending row, and merge_holds_changed put back in outbox_kinds's rows,
-// where the row queued after the upgrade is taken.
+// validates those rows too, and the agent-message kind (20261203093000) inserts one row and writes
+// no list. None of the seven answer-record migrations rewrites the outbox check or changes the rows
+// seeded here. After the upgrade the outbox refuses a merge_holds_changed row, the kind
+// 20261126110259 adds: the removal's list, the controller publication's, the done-by-checks and
+// merged-new-work lists and the task copies' above them leave it out, and the table outbox_kinds,
+// whose foreign key is the last word, holds the task copies' list. The negative controls are each
+// of the eight kinds taken out of any of the eight lists, where the Migrate below then fails on
+// that pending row, and merge_holds_changed put back in outbox_kinds's rows, where the row queued
+// after the upgrade is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -471,14 +478,15 @@ const mainsAppliedSequence = 20261121170714
 // two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
 // project's state lane, and the upgrade rewrites the check over them with the run retros' list,
-// the list of the removal of the merge holds, the controller publication's (20261201022639), the
-// done-by-checks and merged-new-work lists, and then the task copies' (20261202072600): each
-// state row stands through all six, and after them the outbox takes a row of each state kind and of
-// retro_bound. Main's database at e0d5db543e06 holds a row of each of the thirty-seven kinds its
-// check admits and two architect's notices, one of the merge holds and one of another kind, and
-// the upgrade applies the removal of the merge holds (20261129041016) and the migrations above it:
-// it deletes the merger's merge_holds_changed row and the notice of the merge holds, keeps every
-// other row, and refuses the kind after it. This branch's
+// the removal of the merge holds, controller publication, done-by-checks, merged-new-work and task
+// copies, then puts the task copies' list in outbox_kinds with its foreign key (20261203030347) and
+// inserts agent_message into that table (20261203093000). Each state row stands through all six
+// lists, the table and the insert, and then the outbox takes a row of each state kind and of
+// retro_bound. Main's database at e0d5db543e06 holds a row of each
+// of the thirty-seven kinds its check admits and two architect's notices, one of the merge holds
+// and one of another kind. The upgrade applies 20261129041016 before the later lists: it deletes
+// the merger's merge_holds_changed row and the notice of the merge holds, keeps every other row,
+// and refuses the kind after the upgrade. This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -719,4 +727,52 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	} {
 		t.Run(release.name, func(t *testing.T) { upgradeFrom(t, release) })
 	}
+}
+
+// A database from main at e6bc1bf8 holds a queued outbox row of each of the forty-one kinds in
+// outbox_kinds (20261203030347), including task_branch, the three close-wait kinds,
+// project_controller_publish, retro_bound and the three state kinds. The upgrade applies the eight
+// missing migrations: 20261202073000 through 20261202073005 and 20261202073007 (below main's
+// newest), then 20261203093000 (above it), which inserts agent_message into outbox_kinds. After
+// the upgrade every seeded row stands and the outbox takes agent_message.
+//
+// The negative control: 20261203093000 without its insert leaves the outbox refusing an
+// agent_message row queued after the upgrade (SQLSTATE 23503).
+func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
+	t.Parallel()
+	var seeded []string
+	upgradeFrom(t, releaseDatabase{
+		name:   "main at e6bc1bf8",
+		newest: migrations.OutboxKinds,
+		lacks: []int{
+			20261202073000, 20261202073001, 20261202073002, 20261202073003,
+			20261202073004, 20261202073005, 20261202073007,
+		},
+		seed: func(t *testing.T, store *Store) {
+			seeded = rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
+			if len(seeded) != 41 {
+				t.Fatalf("main's outbox_kinds holds %v, want 20261203030347's 41 kinds", seeded)
+			}
+			for _, kind := range []string{"task_branch", "project_controller_publish", "retro_bound", "close_read", "close_wait_publish", "merge_read"} {
+				if !slices.Contains(seeded, kind) {
+					t.Fatalf("main's outbox_kinds holds %v, want %s among them", seeded, kind)
+				}
+			}
+			for _, kind := range seeded {
+				if err := queueRowOfKind(store, kind); err != nil {
+					t.Fatalf("queue the %s row main's outbox_kinds admits: %v", kind, err)
+				}
+			}
+		},
+		check: func(t *testing.T, store *Store) {
+			kept := rowsAsText(t, store, `select kind from outbox`)
+			slices.Sort(kept)
+			if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
+				t.Errorf("the outbox after the upgrade holds %v, want the row of each kind main's daemon left queued, %v", kept, want)
+			}
+			if err := queueRowOfKind(store, "agent_message"); err != nil {
+				t.Errorf("queue an agent_message row after the upgrade: %v", err)
+			}
+		},
+	})
 }

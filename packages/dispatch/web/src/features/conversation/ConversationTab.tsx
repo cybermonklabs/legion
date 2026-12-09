@@ -41,7 +41,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
@@ -96,8 +96,9 @@ import {
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
+  keptForRole,
   MODE_LABELS,
-  queuedParts,
+  queuedAttemptParts,
   resendable,
   withGuidance,
 } from "./delivery";
@@ -302,14 +303,8 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              retry: replyRetry(capabilities, retry),
               targetName,
             }
       }
@@ -732,7 +727,12 @@ function CommentDeliveryList({
             <span>
               <AgentParts parts={[recipient]} /> ·{" "}
               {delivery.state === "queued" ? (
-                <AgentParts parts={queuedParts(recipient)} />
+                <AgentParts
+                  parts={queuedAttemptParts(
+                    recipient,
+                    keptForRole(delivery.target, delivery.session_id)
+                  )}
+                />
               ) : delivery.duplicate === true ? (
                 duplicateText
               ) : ended ? (
@@ -1072,7 +1072,7 @@ function TargetedMessageTurn({
       canSteer={capabilities?.includes("steer") !== false}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName)}
+      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

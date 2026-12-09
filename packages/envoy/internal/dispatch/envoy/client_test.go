@@ -1,15 +1,18 @@
 package envoy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// testPublishedPost is the post the role publishes of these tests deliver (RolePublishInput.Post).
+var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
+
+// identityTokenFile is a file holding an account token for Dispatch's principal that expires in an
+// hour, which a client presents as Dispatch's identity (WithAccountTokenFile), and the token.
+func identityTokenFile(t *testing.T) (path, token string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "listener-account-token")
+	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
+	writeAccountToken(t, path, token)
+	return path, token
+}
 
 // LEGION-271. A send whose answer misses the client's window is the one failure a retry is safe
 // after: the listener publishes before it answers, so the message may already be on the agent's
@@ -82,6 +98,38 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	})
 	if err == nil || errors.Is(err, ErrReceiptTimeout) {
 		t.Fatalf("refused send = %v, want a failure that is not a receipt timeout", err)
+	}
+}
+
+// A send the listener refuses with its 404 - no live session under the target, and no daemon it
+// handed the message to - is ErrNotFound carrying the listener's own text, the one refusal Dispatch
+// may answer with the listener's resolution of the route. Any other refusal is not.
+func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		notFound bool
+	}{
+		{name: "no live session", status: http.StatusNotFound, body: `{"error":"no live session s1"}`, notFound: true},
+		{name: "a 404 with no reason", status: http.StatusNotFound},
+		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 (planner) does not advertise steer"}`},
+		{name: "the listener broke", status: http.StatusInternalServerError, body: `{"error":"nats: timeout"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello"})
+			if err == nil || errors.Is(err, ErrNotFound) != tc.notFound {
+				t.Fatalf("send = %v, want ErrNotFound %v", err, tc.notFound)
+			}
+			if tc.notFound && err.Error() != "no live session s1" {
+				t.Fatalf("send error = %q, want the listener's own text", err)
+			}
+		})
 	}
 }
 
@@ -371,7 +419,7 @@ func TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape(t *testing.
 		{name: "the read's error wrapped by the transport's read loop", err: &url.Error{Op: "Post", URL: "http://listener/v1/messages/send",
 			Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}},
 	} {
-		if err := sendTransportError(tc.err, true); !errors.Is(err, ErrReceiptTimeout) {
+		if err := sendTransportError(sendRoute, tc.err, true); !errors.Is(err, ErrReceiptTimeout) {
 			t.Errorf("%s (%v): sendTransportError = %v, want ErrReceiptTimeout: a written send whose answer's read timed out may already be published", tc.name, tc.err, err)
 		}
 	}
@@ -698,13 +746,93 @@ func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 func TestRolePreservesListenerNotFoundText(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no holder for role legion-planner"}`))
+		_, _ = w.Write([]byte(`{"error":"no holder for role legion-planner","reason":"unclaimed"}`))
 	}))
 	defer listener.Close()
 
 	_, err := New(listener.URL).Role(context.Background(), "legion-planner")
 	if err == nil || err.Error() != "no holder for role legion-planner" {
 		t.Fatalf("role error = %v, want listener error text", err)
+	}
+	if !errors.Is(err, ErrNoRoleHolder) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("role error = %v, want ErrNoRoleHolder and not ErrUnavailable", err)
+	}
+}
+
+// Only the listener's 404 naming a no-holder reason (roleholder.IsNoHolderReason) says the role has
+// no holder. A failure the listener names in its body under any other status - its role read
+// failing on NATS, say - a 404 that names nothing, and a 404 whose body names no such reason say
+// nothing about the holder.
+func TestRoleReportsOnlyTheListener404AsNoHolder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "a NATS failure", status: http.StatusServiceUnavailable, body: `{"error":"nats: timeout"}`},
+		{name: "a 404 naming nothing", status: http.StatusNotFound},
+		{name: "a 404 naming no no-holder reason", status: http.StatusNotFound, body: `{"error":"no holder for role legion-planner"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+
+			_, err := New(listener.URL).Role(context.Background(), "legion-planner")
+			if err == nil || errors.Is(err, ErrNoRoleHolder) {
+				t.Fatalf("role error = %v, want a failure that is not ErrNoRoleHolder", err)
+			}
+		})
+	}
+}
+
+// The role lookup's no-holder 404 carries the listener's answering (listenerwire.RoleRefusal.
+// Answering): whether the role token's project says its Legion daemon answers, which RoleAnswers
+// reads off the ErrNoRoleHolder Role returns, for a role no session claims and a holder that
+// lapsed alike. A refusal that leaves the field out, as a listener that predates it or hands
+// nothing off answers, and one that says false, read false, and so does a refusal that is no
+// no-holder answer, whatever its body says, and a publish's 404, which is no lookup.
+func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
+	t.Parallel()
+	identity, _ := identityTokenFile(t)
+	for _, tc := range []struct {
+		name      string
+		body      string
+		noHolder  bool
+		answering bool
+	}{
+		{name: "unclaimed, its project answering", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":true}`,
+			noHolder: true, answering: true},
+		{name: "a holder that lapsed, its project answering",
+			body:     `{"error":"role legion-planner holder s9 lapsed","reason":"holder_lapsed","holder":"s9","holder_state":"gone","claim_released":false,"answering":true}`,
+			noHolder: true, answering: true},
+		{name: "control: no answering, as an older listener answers", body: `{"error":"no holder for role legion-planner","reason":"unclaimed"}`, noHolder: true},
+		{name: "control: answering false", body: `{"error":"no holder for role legion-planner","reason":"unclaimed","answering":false}`, noHolder: true},
+		{name: "control: no no-holder reason", body: `{"error":"no holder for role legion-planner","answering":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+
+			_, err := New(listener.URL).Role(context.Background(), "legion-planner")
+			if err == nil || errors.Is(err, ErrNoRoleHolder) != tc.noHolder || RoleAnswers(err) != tc.answering {
+				t.Fatalf("role error = %v (ErrNoRoleHolder %v, RoleAnswers %v), want ErrNoRoleHolder %v and RoleAnswers %v",
+					err, errors.Is(err, ErrNoRoleHolder), RoleAnswers(err), tc.noHolder, tc.answering)
+			}
+			// The publish route's 404 is no lookup: it carries no answering, whatever its body.
+			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
+				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
+			})
+			if RoleAnswers(err) {
+				t.Fatalf("publish error = %v, want RoleAnswers false: only the role lookup carries answering", err)
+			}
+		})
 	}
 }
 
@@ -763,10 +891,11 @@ func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 
 // A listener that is starting answers every /v1 route 503 with a JSON reason ("service starting",
 // cmd/listener/starting_gate.go's startingGate), and a gateway in front of one that is gone answers
-// 502 or 504, so on a role lookup and on a send alike those are ErrUnavailable - a caller's "ask
-// again" - whatever body they carry, and the error keeps the listener's reason because a person
-// reads it.
-// A 4xx is the listener's answer, never unavailable: that is the discriminating control.
+// 502 or 504, so on a role lookup, a send and a role publish alike those are ErrUnavailable - a
+// caller's "ask again" - whatever body they carry, and the error keeps the listener's reason
+// because a person reads it. A 4xx is the listener's answer, never unavailable: that is the
+// discriminating control. Each client presents Dispatch's identity, as a deployment's does: a send
+// and a role publish are made on it alone (Send, PublishToRole).
 func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
@@ -776,6 +905,10 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 		},
 		"send": func(client *Client) error {
 			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			return err
+		},
+		"publish": func(client *Client) error {
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"})
 			return err
 		},
 	}
@@ -938,6 +1071,55 @@ func TestSessionSeparatesNoRecordFromNoAnswer(t *testing.T) {
 		if tc.reason != "" && !strings.Contains(err.Error(), tc.reason) {
 			t.Fatalf("%s (%d): err = %q, want it to carry the listener's reason %q", tc.name, tc.status, err, tc.reason)
 		}
+	}
+}
+
+// The delivery's session read (SessionIncludingStopped) reads the listener's handoff off its 404
+// (listenerwire.NoLiveSessionRefusal.Handoff): whether a send to that session would now be handed
+// to its Legion daemon, which HandsOff reads off the ErrNotFound it returns, in ErrNotFound's own
+// words. A 404 that leaves the field out, as a listener that predates it or hands nothing off
+// answers, one that says false, and one whose body does not decode read false, and so do a 400 and
+// a 413, under which no session can be kept, and every other failure.
+func TestASessionLookupsNotFoundCarriesTheListenersHandoff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		notFound bool
+		handoff  bool
+	}{
+		{name: "a send would be handed off", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone","last_seen":42,"handoff":true}`, notFound: true, handoff: true},
+		{name: "control: no handoff, as an older listener answers", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone"}`, notFound: true},
+		{name: "control: handoff false", status: http.StatusNotFound,
+			body: `{"error":"no live session s1","state":"gone","handoff":false}`, notFound: true},
+		{name: "control: a 404 that does not decode", status: http.StatusNotFound, body: `{"handoff":tru`, notFound: true},
+		{name: "control: an id the bucket refuses", status: http.StatusBadRequest, body: `{"error":"session_id is invalid","handoff":true}`, notFound: true},
+		{name: "control: an id too long", status: http.StatusRequestEntityTooLarge, body: `{"error":"session_id is too long","handoff":true}`, notFound: true},
+		{name: "control: a bus that did not answer", status: http.StatusServiceUnavailable, body: `{"error":"nats: timeout","handoff":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/registry/s1" || r.URL.Query().Get("include") != "unresponsive,stopped" {
+					t.Errorf("unexpected request %s %s, want the delivery's session read", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+
+			_, err := New(listener.URL).SessionIncludingStopped(context.Background(), "s1")
+			if err == nil || errors.Is(err, ErrNotFound) != tc.notFound || HandsOff(err) != tc.handoff {
+				t.Fatalf("session error = %v (ErrNotFound %v, HandsOff %v), want ErrNotFound %v and HandsOff %v",
+					err, errors.Is(err, ErrNotFound), HandsOff(err), tc.notFound, tc.handoff)
+			}
+			if tc.notFound && err.Error() != ErrNotFound.Error() {
+				t.Fatalf("session error = %q, want ErrNotFound's own words %q", err, ErrNotFound)
+			}
+		})
 	}
 }
 
@@ -1164,7 +1346,8 @@ func TestSuccessorsReadsTheListenersListAndTellsAnUnansweredRead(t *testing.T) {
 // listenerwire.FaultStatus) - is ErrUnreachable, the failure a sender may wait out; a status the
 // listener chose (a 401 for a token it refuses, a 403, its 500) and an answer that does not decode
 // are its answer, which asking again repeats. ErrUnreachable is ErrUnavailable too, with the same
-// text, so a caller that asks only for ErrUnavailable reads a take-over exactly as before.
+// text, so a caller that asks only for ErrUnavailable reads a take-over exactly as before. Each
+// client presents Dispatch's identity, which a send and a role publish are made on alone.
 func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
@@ -1178,6 +1361,10 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 		},
 		"send": func(client *Client) error {
 			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			return err
+		},
+		"publish": func(client *Client) error {
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"})
 			return err
 		},
 	}
@@ -1224,6 +1411,239 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 			}
 		}
 		listener.Close()
+	}
+}
+
+// A role publish is the listener's publish route under a role topic, carrying what a send carries
+// and asking the listener to keep the message: the body names the role's topic, Dispatch as its
+// source, the frame as a JSON string, the key, the urgency, expects_reply, keep true and the post
+// it delivers (dispatch_post), and names no session. It is made on Dispatch's identity, never on
+// the shared token the client also holds. The route's three answers are told apart by status: 200
+// a live holder took it, naming that holder, or the role's Legion daemon was handed it for the
+// role's stopped agent, naming that agent as the recipient; 202 the listener kept it until
+// kept_until, naming no session whatever holder the answer names; 404 nothing was kept -
+// ErrNoRoleHolder carrying the listener's own text. A 200 that names neither, as an older
+// listener's may, names no session.
+func TestPublishToRoleAnswersEachStatus(t *testing.T) {
+	identity, account := identityTokenFile(t)
+	const role = "legion-infra-infra-204-planner"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   RolePublishResult
+		// refusal is the listener's own text a refused publish reports alone, which is not
+		// ErrUnavailable; a failure with none is ErrUnavailable.
+		refusal  string
+		noHolder bool
+	}{
+		{
+			name: "a live holder took it", status: http.StatusOK,
+			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
+			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
+		},
+		{
+			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
+			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
+		},
+		{
+			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
+			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			want: RolePublishResult{EnvelopeID: "envelope-3"},
+		},
+		{
+			name: "the listener kept it for the role's next holder", status: http.StatusAccepted,
+			body: `{"event_id":"envelope-2","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`,
+			want: RolePublishResult{EnvelopeID: "envelope-2", Kept: true, KeptUntil: 1793003600000},
+		},
+		{
+			name: "control: kept for a holder that lapsed, which it names", status: http.StatusAccepted,
+			body: `{"event_id":"envelope-4","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed","kept_until":1793003600000}`,
+			want: RolePublishResult{EnvelopeID: "envelope-4", Kept: true, KeptUntil: 1793003600000},
+		},
+		{
+			name: "nothing was kept", status: http.StatusNotFound,
+			body:    `{"error":"no holder for role ` + role + `","reason":"unclaimed","claim_revision":0}`,
+			refusal: "no holder for role " + role, noHolder: true,
+		},
+		{name: "a 404 naming nothing", status: http.StatusNotFound},
+		{
+			name: "a holder that does not take the mode", status: http.StatusForbidden,
+			body:    `{"error":"session s1 (planner) does not advertise steer","reason":"capability"}`,
+			refusal: "session s1 (planner) does not advertise steer",
+		},
+		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
+		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked map[string]any
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer "+account {
+					t.Errorf("Authorization = %q, want Dispatch's account token", got)
+				}
+				if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+					t.Errorf("decode the publish: %v", err)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer listener.Close()
+			result, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("listener-token")).PublishToRole(context.Background(), RolePublishInput{
+				Role:           role,
+				Post:           testPublishedPost,
+				Message:        "Who planned this?",
+				Payload:        json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`),
+				IdempotencyKey: "message-1:aside",
+				Urgency:        "high",
+				ExpectsReply:   "optional",
+			})
+			want := map[string]any{
+				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
+				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
+				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
+			}
+			if !reflect.DeepEqual(asked, want) {
+				t.Fatalf("publish body = %#v, want %#v", asked, want)
+			}
+			switch {
+			case tc.want != RolePublishResult{}:
+				if err != nil || result != tc.want {
+					t.Fatalf("publish = %#v, %v; want %#v", result, err, tc.want)
+				}
+			case err == nil:
+				t.Fatalf("publish answered %d = %#v, want a failure", tc.status, result)
+			case errors.Is(err, ErrNoRoleHolder) != tc.noHolder:
+				t.Fatalf("publish answered %d: err = %v, want ErrNoRoleHolder %v", tc.status, err, tc.noHolder)
+			case errors.Is(err, ErrUnavailable) != (tc.refusal == ""):
+				t.Fatalf("publish answered %d: err = %v, want ErrUnavailable %v", tc.status, err, tc.refusal == "")
+			case tc.refusal != "" && err.Error() != tc.refusal:
+				t.Fatalf("publish answered %d: err = %q, want the listener's own text %q", tc.status, err, tc.refusal)
+			}
+		})
+	}
+}
+
+// A publish whose answer misses the client's window may have been kept or forwarded, so it is a
+// receipt timeout, as a send's is; a publish refused outright is not.
+func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
+	identity, _ := identityTokenFile(t)
+	held, reached := make(chan struct{}), make(chan struct{}, 1)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode publish: %v", err)
+		}
+		if request.IdempotencyKey == "refused:steer" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"message is required"}`))
+			return
+		}
+		reached <- struct{}{}
+		<-held
+	}))
+	defer func() {
+		close(held)
+		listener.Close()
+	}()
+
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := New(listener.URL, WithClock(fake), WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
+			Role: "legion-planner", Post: testPublishedPost, Message: "held past the window", IdempotencyKey: "held:steer",
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the held publish to reach the listener", reached)
+	if armed := fake.AwaitArmed(t, "the publish's window", 1); !armed[0].Equal(start.Add(CallWindow)) {
+		t.Fatalf("the publish's window ends at %v, want %v, the window every call gets", armed[0], start.Add(CallWindow))
+	}
+	fake.Advance(CallWindow)
+	err := testwait.Receive(t, "the held publish to end at its window", answered)
+	if !errors.Is(err, ErrReceiptTimeout) || !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("publish that missed the window = %v, want ErrReceiptTimeout and ErrUnreachable", err)
+	}
+	if !strings.Contains(err.Error(), "POST /v1/messages/publish") {
+		t.Fatalf("publish that missed the window = %q, want it to name the publish route", err)
+	}
+	_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
+		Role: "legion-planner", Post: testPublishedPost, Message: "refused outright", IdempotencyKey: "refused:steer",
+	})
+	if err == nil || errors.Is(err, ErrReceiptTimeout) || err.Error() != "message is required" {
+		t.Fatalf("refused publish = %v, want the listener's reason and no receipt timeout", err)
+	}
+}
+
+// refusedRolePublishLine is the Error line a client with no identity writes for each publish for a
+// role it refuses (PublishToRole).
+const refusedRolePublishLine = "dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener"
+
+// The listener keeps a role publish that names no session only for the Dispatch post it names,
+// which it takes from Dispatch's own identity alone, so a role publish is made
+// on that identity and on nothing else. A client that presents none - one holding only the shared
+// token, and one holding no credential - refuses it with ErrNoListenerIdentity, which names the
+// setting and the README section and is not ErrUnavailable, makes no listener call and writes one
+// Error line naming the role. A client whose identity token the listener refuses on both tries
+// fails the publish naming the role, as ErrUnavailable, with one Error line, and never makes it on
+// the shared token it holds, which the stand-in would take. The control is the identity client's
+// publish the listener takes, made on its account token.
+func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
+	identity, account := identityTokenFile(t)
+	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
+	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
+	defer listener.Close()
+	publish := RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"}
+	const sharedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
+	const refusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
+
+	var logs bytes.Buffer
+	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	for i, client := range []*Client{New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)} {
+		_, err := client.PublishToRole(context.Background(), publish)
+		if !errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
+			!strings.Contains(err.Error(), "ENVOY_ACCOUNT_TOKEN_FILE") || !strings.Contains(err.Error(), "Dispatch's identity at the Envoy listener") {
+			t.Fatalf("client %d's publish for a role with no identity = %v, want ErrNoListenerIdentity naming ENVOY_ACCOUNT_TOKEN_FILE and the README section, and not ErrUnavailable", i, err)
+		}
+	}
+	if got := stand.taken(); len(got) != 0 {
+		t.Fatalf("the listener was called %+v by clients with no identity, want no call", got)
+	}
+	if n := logLines(&logs, "ERROR", refusedRolePublishLine, map[string]any{"role": "legion-planner"}); n != 2 {
+		t.Fatalf("the clients with no identity wrote %d Error lines %q for their two refused publishes, want two:\n%s", n, refusedRolePublishLine, logs.String())
+	}
+
+	logs.Reset()
+	_, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared"), logger).PublishToRole(context.Background(), publish)
+	if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "for role legion-planner") {
+		t.Fatalf("a publish whose identity token the listener refused on two tries = %v, want ErrUnavailable naming role legion-planner, not ErrUnreachable", err)
+	}
+	got := stand.taken()
+	if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+account {
+		t.Fatalf("the listener was called %+v, want two tries on the account token and none on the shared token", got)
+	}
+	if n := logLines(&logs, "ERROR", refusedLine, nil); n != 1 {
+		t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, refusedLine, logs.String())
+	}
+	if n := logLines(&logs, "WARN", sharedLine, nil); n != 0 {
+		t.Fatalf("the client wrote %d WARN lines %q for a role publish, want none", n, sharedLine)
+	}
+
+	stand.mu.Lock()
+	stand.takes["Bearer "+account] = true
+	stand.mu.Unlock()
+	if _, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("shared")).PublishToRole(context.Background(), publish); err != nil {
+		t.Fatalf("control: a publish the listener takes on Dispatch's identity: %v", err)
+	}
+	if got := stand.taken(); len(got) != 1 || got[0].authorization != "Bearer "+account {
+		t.Fatalf("control: the listener was called %+v, want one call on the account token", got)
 	}
 }
 

@@ -457,6 +457,15 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// LaunchOverlayReader reads the complete PI_CONFIG_FILES list a launch gives the claim's role.
+// Variants are the arms resolved for that launch. A retained pod can supply a different list from
+// current configuration. An empty list is a successful answer, not a request for a fallback.
+// The read needs no process locator and starts or changes nothing. An error means no list is known.
+// Runtimes that do not implement this use the configured operator, role and variant overlays.
+type LaunchOverlayReader interface {
+	LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []Variant) ([]string, error)
+}
+
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that was built without the
 // slot the claim runs in or the role of its step: the pod has no launcher, Secret or volume of
 // that slot, or none of that role's own resources, and a launch that replaced it would end every

@@ -183,7 +183,7 @@ type listenerDeliveryHandlerConfig struct {
 	consumerGrant *consumerGrantAnswer
 	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
 	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
-	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
+	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckWithHeader,
 	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
@@ -379,8 +379,7 @@ const durableRetryDelay = 30 * time.Second
 type deliveryMessage struct {
 	data []byte
 	mode deliveryMode
-	// msg is the NATS message: set for durableDelivery, which acknowledges it and reads its
-	// subject.
+	// msg holds the NATS subject and headers. Only durable delivery acknowledges it.
 	msg *nats.Msg
 	// metadata is a durable message's JetStream metadata, read once by its handler: its stream
 	// sequence, which says which session consumers hold it (storedSeq) and keys the slot that a
@@ -470,7 +469,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery})
+		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, msg: msg})
 	}
 }
 
@@ -752,7 +751,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own: the claim read by
 // roleLaneClaims (listenerClaimReadTimeout) and the holder's session read by
 // roleHolderSessions.Holder (roleHolderReadTimeout).
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string, optedOut bool) (string, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
@@ -766,7 +765,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, reason, sessionID) {
+		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, reason, sessionID, optedOut) {
 			return "", session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -791,7 +790,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		if keepRoleLaneMessage(cfg, role, item, roleClaimUnread, "") {
+		if keepRoleLaneMessage(cfg, role, item, roleClaimUnread, "", optedOut) {
 			cfg.logger.Warn("listener role holder lookup failed, so the message was kept until a claim read answers",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
@@ -852,7 +851,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item); ok {
+	if forward, ok := resolveRoleForward(cfg, item, storedHandoffOptOut(message.msg.Header)); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
@@ -869,7 +868,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // another project naming it would hand that project's message to the role's own project's holder.
 // Such a message is reported as every role message that reaches no holder is, skipped with the
 // delivery exception no_holder, so a publisher watching the lane's exceptions is told.
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) (roleForward, bool) {
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, optedOut bool) (roleForward, bool) {
 	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -884,7 +883,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holder, ok := resolveCoreRoleHolder(cfg, item, role)
+	sessionID, holder, ok := resolveCoreRoleHolder(cfg, item, role, optedOut)
 	if !ok {
 		return roleForward{}, false
 	}
@@ -896,7 +895,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
-	return roleForward{item: item, sessionID: sessionID, resolvedAt: resolvedAt}, true
+	return roleForward{item: item, sessionID: sessionID, resolvedAt: resolvedAt, optedOut: optedOut}, true
 }
 
 // roleLaneProjectError is why a role lane named in the form that names a project

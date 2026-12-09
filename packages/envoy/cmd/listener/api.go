@@ -55,6 +55,18 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 	return refusal
 }
 
+// noLiveSessionLookup is the full registry lookup's 404 for sessionID in state (noLiveSession),
+// with handoff set where a send to the session would now be handed to its Legion daemon
+// (legionHandoff.handsOffSession, which reads nothing on a listener with no hand-off). The send
+// route's own 404 is noLiveSession alone: that send was offered to the daemon before it was
+// refused. So is view=registration's (writeSessionRegistration), which makes no read but the
+// session bucket's.
+func noLiveSessionLookup(ctx context.Context, d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+	refusal := noLiveSession(d.sessions, sessionID, entry, state)
+	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state)
+	return refusal
+}
+
 // lastSeenOf is the last registration this listener can still name for sessionID: the record's
 // own when one stands, else the final heartbeat the registry remembers for a session whose
 // record has gone (session.SessionRegistry.LastSeen), else zero, which every caller reads as
@@ -1140,6 +1152,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
+		optedOut := optedOutOfHandoff(body)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below: that record
@@ -1152,7 +1165,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
+				optedOut: optedOut || request.ConnectedOnly,
 			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
@@ -1242,10 +1255,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
-		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		duplicate, err := publishHeld(ctx, d.client, messagePublish(d.client, keep, optedOut), record, sender, &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return
@@ -1851,10 +1861,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
-		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
-		// the subjects that read kept, so a read landing between cannot set them apart. A core
-		// answer leaves both counts out: no read for this request found the topic uncaptured, so
-		// whether a stream stores the message is unknown (recipientCounts). The counts are of the
+		// The send (bus.Client.PublishAckOnWithHeader) and the counts take one transport
+		// judgement, so a read landing between cannot set them apart. A core answer leaves both
+		// counts out: no read for this request found the topic uncaptured, so whether a stream
+		// stores the message is unknown (recipientCounts). The counts are of the
 		// moment of the publish, read from memory alone but for a controller notice lane's role
 		// claim, read once, so they cost any other publish below no JetStream request. Only this
 		// branch counts: a role send names its holder, and a refused topic reaches nobody.
@@ -1864,8 +1874,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
+		header := handoffHeaders(optedOutOfHandoff(request.MessageBody))
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			return d.client.PublishAckOn(ctx, item, jetStream)
+			return d.client.PublishAckOnWithHeader(ctx, item, jetStream, bus.Keep{}, header)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
 		if err != nil {
@@ -2203,8 +2214,9 @@ const sessionRegistrationView = "registration"
 // the same reason: the read reports a refused key as a missing one too, and an id NATS will never
 // hold is the caller's own input, answered as the 413 or 400 writeBusUnavailable gives it. The
 // bucket's word that it holds no record is the 404 the full view writes (noLiveSession), with
-// session.Gone as the state a session with no record is in. Every other error is a read that did
-// not answer, the bus-unavailable 503 with Retry-After: 1.
+// session.Gone as the state a session with no record is in, and no handoff, which only the full
+// view reads (noLiveSessionLookup). Every other error is a read that did not answer, the
+// bus-unavailable 503 with Retry-After: 1.
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
 	entry, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, entry, err)
@@ -2267,7 +2279,9 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 // caller asks for it with include=unresponsive, which answers it 200 with state "unresponsive".
 // The 404's wording is load-bearing: Dispatch classifies a delivery failure on the "no live
 // session " prefix, as the send route's own 404 writes it, so the two new fields go beside that
-// error and an older Dispatch reading only the prefix is unaffected.
+// error and an older Dispatch reading only the prefix is unaffected. The 404 carries handoff
+// where a send to the session would now be handed to its Legion daemon (noLiveSessionLookup),
+// which only a gone session can be (notGone): one merely past the live window is stored for.
 //
 // An id the session bucket refuses as a key is the caller's to fix, the 413 or 400
 // writeBusUnavailable writes. A live session whose id only the interest bucket refuses (a legacy id
@@ -2352,7 +2366,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, state))
+			writeJSON(w, http.StatusNotFound, noLiveSessionLookup(ctx, d, sessionID, entry, state))
 		case err != nil:
 			// The 503, its Retry-After: 1 and the busUnansweredPrefix body are written in one
 			// place for every route that answers a bus that did not answer, so the string a
@@ -3179,7 +3193,7 @@ func roleHeldElsewhere(role string) map[string]any {
 // within sendRequestBudget of the request's own context, as
 // a role send's first resolution through the publish route does, so a bus that does not answer is
 // reported inside the caller's attempt. A holder past the live window is the 404
-// writeRoleHolderError writes, naming its state and saying it released nothing: the role cannot
+// roleLookupRefusal builds, naming its state and saying it released nothing: the role cannot
 // be reached now, and the caller must be told so, but the claim behind it stands until the role
 // reaper finds the holder gone. A claim record that cannot be decoded
 // (store.ErrMalformedRoleClaim) is the publish route's 500 with no Retry-After
@@ -3214,6 +3228,10 @@ func roleHeldElsewhere(role string) map[string]any {
 // out where the claim carries no mark, as
 // client_instance_id is left out where it names no process, so a client reads an absent field as
 // "this claim is still its holder's" rather than having to tell false from missing.
+//
+// The 404 carries answering where role is a Legion role token whose project last said that its
+// daemon answers for its stopped agents (roleLookupRefusal), and leaves it out otherwise, as an
+// edge listener, which hands nothing off, always does.
 func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -3256,7 +3274,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		result = confirmed
 		if result.State != roles.Live {
-			writeRoleHolderError(w, role, result)
+			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
 			return
 		}
 		// holder_state is the state the holder's own record puts it in, live on this answer, and

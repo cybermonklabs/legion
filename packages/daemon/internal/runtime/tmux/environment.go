@@ -140,6 +140,12 @@ func checkPaneEnv(env map[string]string, providerKeys []string) error {
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
+		case why != "" && runtimeOwned[name]:
+			// A name the runtime sets itself that runtime.PaneVariableRefusal refuses too is refused
+			// for that refusal's reason: a session-placing name the runtime sets only under a
+			// session database (OMP_SESSION_STORAGE, OMP_SESSION_SQL_DSN_FILE), whatever store this
+			// daemon runs, and any of its names whose value is a URL carrying a password.
+			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
 		case name == "PATH" || runtimeOwned[name] || controllerOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case launcherOwned[name]:

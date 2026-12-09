@@ -1318,6 +1318,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:

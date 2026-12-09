@@ -231,10 +231,11 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // route's refusal does: the wake brings back a released pod, and Dispatch's next send of the
 // attempt reaches it once it has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
+	optedOut := optedOutOfHandoff(request.MessageBody)
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			optedOut: optedOut,
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -257,7 +258,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	}
 	reportRoleWake(d, d.delivery.logger, item.Role)
 	charge.woke()
-	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
+	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep, optedOut)
 }
 
 // keepRoleSend keeps item, a send marked with its role whose target no longer holds the role or
@@ -285,8 +286,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // while the listener has no NATS connection for the whole of the keep's window among them: its
 // publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
 // Retry-After: 1.
-func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep, optedOut bool) {
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep, optedOut)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

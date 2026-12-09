@@ -2812,6 +2812,50 @@ func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 	}
 }
 
+// A help call of `run watch`, by `--help` or by a `-h` no option of the leaf takes, reaches gh with
+// its arguments as given and prints no polling notice, an interval under the floor among them,
+// since gh only prints for it (ghroute.Target.PrintsOnly), although ghroute.TargetOf names its
+// command `run watch` as it names a call of that leaf: `legion gh run watch 42 --help`, `run watch
+// 42 -h` and `run watch 42 -i 3 --help` run gh with those words alone, print gh's help and leave
+// standard error empty. `legion gh run watch 42` still runs gh with `--interval 60` added and
+// prints the one notice line (ghRunWatchArgs, ghRunWatchNotice). Each call's guard reads the
+// caller's own argv. Every command is read from gh 2.98.0's saved walk (ghHelpStandIn).
+func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	stub := ghHelpStandIn(t)
+	for _, tc := range []struct {
+		name         string
+		args, ghArgs []string
+		stderr       string
+	}{
+		{"--help", []string{"run", "watch", "42", "--help"}, []string{"run", "watch", "42", "--help"}, ""},
+		{"-h", []string{"run", "watch", "42", "-h"}, []string{"run", "watch", "42", "-h"}, ""},
+		{"--help with an interval under the floor", []string{"run", "watch", "42", "-i", "3", "--help"}, []string{"run", "watch", "42", "-i", "3", "--help"}, ""},
+		{"no help", []string{"run", "watch", "42"}, []string{"run", "watch", "42", "--interval", "60"},
+			"legion gh: run watch polls at most once every 60 seconds, to spare the GitHub App's hourly API limit\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := t.TempDir()
+			ghRecord, checkRecord := filepath.Join(records, "gh"), filepath.Join(records, "check")
+			code, stdout, stderr := legionGh(t, map[string]string{
+				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+				"GH_STANDIN_RECORD": ghRecord, "LEAK_CHECK_RECORD": checkRecord, "XDG_STATE_HOME": filepath.Join(records, "state"),
+			}, tc.args...)
+			if code != 0 || stdout != "the help gh prints\n" || stderr != tc.stderr {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, the stand-in's line and stderr %q", tc.args, code, stdout, stderr, tc.stderr)
+			}
+			if got, want := readRecord(t, ghRecord), "gh "+strings.Join(tc.ghArgs, " ")+"\n"; got != want {
+				t.Errorf("gh recorded %q, want its one run of the call, %q", got, want)
+			}
+			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
+				t.Errorf("the shared check recorded %q, want its one run of the caller's argv, %q", got, want)
+			}
+		})
+	}
+}
+
 // A -h before the command's name with words after it is refused before gh runs, and the call
 // sends nothing (the walk's -h case in ghroute.TargetOf says how gh reads it): `legion gh -h
 // status config set -h github.com editor x`, which gh runs as `gh config set --host github.com

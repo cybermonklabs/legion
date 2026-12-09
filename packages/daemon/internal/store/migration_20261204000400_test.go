@@ -60,8 +60,9 @@ func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 // runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest release first, the ways
 // back from the tree run's down to the task copies', as a rollback past them runs them
 // (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
-// session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
-// by task, then task copies. A rollback runs the three of runTheClaimTokenWaysBack before all of
+// session agent, agent-message kind, phase step key, outbox kinds, stacked merge record, branch
+// refusals, pull requests by task, then task copies. A rollback runs the three of
+// runTheClaimTokenWaysBack before all of
 // these, since their releases reached main later, so each caller runs that helper first. The tree
 // run's way back runs before block B of the done-by-checks way back, which drops
 // issues.tree_generation, a column the functions the tree run's migration writes read.
@@ -74,6 +75,7 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		releaseWayBack{stepWaitVersion, stepWaitRelease},
 		releaseWayBack{taskHeldVersion, taskHeldRelease},
 		releaseWayBack{claimSessionAgentVersion, claimSessionAgentRelease},
+		releaseWayBack{agentMessageKindVersion, agentMessageKindRelease},
 		releaseWayBack{phaseStepKeyVersion, phaseStepKeyRelease},
 		releaseWayBack{migrations.OutboxKinds, outboxKindsRelease},
 		releaseWayBack{mergedIntoIssueBaseVersion, "the release that records stacked merges"},

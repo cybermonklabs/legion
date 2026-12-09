@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The listener keeps a message's `"handoff": false` opt-out when it stores or copies the message.
+  A stored message that opted out no longer goes to a Legion daemon when its wait for a stopped session ends.
+  The Legion agent registry now accepts a role's second or later agent, such as `legion-<legion_project>-<issue>-implementer-2`.
+  Previously, it refused that entry with `400` and refused batches that contained it.
+  Tokens for another role, issue or project stay invalid.
+  Numbered names start at 2 and have no leading zero.
+time: 2026-12-01T18:17:23Z
+custom:
+    Issue: INFRA-7150

@@ -1,19 +1,14 @@
 # shellcheck shell=bash disable=SC2034,SC2154 # require_app_inputs sets <role>_app_* by name; the caller sets work
-# Legion's two role Apps as a live proof takes them: their ids and the implement App's broker
-# secret from the defaults below or a deployment's own inputs, the review App's key from the
-# operator's command, and either App proved against GitHub before the run writes anything there.
+# Legion's two role Apps as a live proof takes them: their ids from the defaults below or a
+# deployment's own inputs, each App's credential from the operator — a key command for either
+# role, or, for the implement App alone, the name of a broker profile — and either App proved
+# against GitHub before the run writes anything there.
 #
 # Sourced, never run. The caller defines fail (which exits) and note, and sets work, the run's
 # scratch directory. require_app_inputs reads each role from its own inputs:
 #   LEGION_E2E_<ROLE>_APP_ID           the App's numeric id (ROLE is IMPLEMENT or REVIEW), which
 #                                      defaults to the id below
-#   LEGION_E2E_IMPLEMENT_APP_SECRET    the name of the secrets broker's profile of the implement
-#                                      App's github-app secret, which `agent-secrets` turns into a
-#                                      release of that App's installation tokens, never its key; the
-#                                      broker's profiles file declares it and its read profile, the
-#                                      same name with _READ after it (docs/deployment.md), each at
-#                                      agent tier, and it defaults to the name below
-#   LEGION_E2E_REVIEW_APP_KEY_COMMAND  shell text that prints the review App's PEM private key on
+#   LEGION_E2E_<ROLE>_APP_KEY_COMMAND  shell text that prints that App's PEM private key on
 #                                      stdout. The run runs it once, on the driver, in the
 #                                      operator's own environment (write_github_apps --key-dir),
 #                                      so it may read the operator's HOME, their own gcloud or
@@ -29,19 +24,35 @@
 #                                      no argv, no note and no message here: it passes from its
 #                                      stdout to the run's own key file. The input itself may
 #                                      hold a key even so — a one-line `printf` of a PEM is a
-#                                      command, and runs — so it is in app_key_unsets, and no
-#                                      process a proof starts with that list (the listener,
-#                                      Dispatch, the daemon, the bridge) inherits it.
+#                                      command, and runs — so both names are in app_key_unsets,
+#                                      and no process a proof starts with that list (the
+#                                      listener, Dispatch, the daemon, the bridge) inherits one.
+#                                      The review App takes this input and nothing else. The
+#                                      implement App takes it or the broker profile below, and a
+#                                      run that sets both is refused: the two name one App's
+#                                      credential two ways.
+#   LEGION_E2E_IMPLEMENT_APP_SECRET    the name of the secrets broker's profile of the implement
+#                                      App's github-app secret, which `agent-secrets` turns into a
+#                                      release of that App's installation tokens, never its key; the
+#                                      broker's profiles file declares it and its read profile, the
+#                                      same name with _READ after it (docs/deployment.md), each at
+#                                      agent tier, and it defaults to the name below. It is the
+#                                      implement App's credential only while
+#                                      LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND is unset: a run that
+#                                      gives that command mints every token of that App from its
+#                                      key, the daemon's and the rig's own alike, and asks the
+#                                      broker for nothing.
 # LEGION_E2E_REVIEW_APP_SECRET is retired, and a run that still exports it is refused when the
 # review role is read: that App's tokens no longer come from the broker.
 # write_github_apps writes the `github_apps` block of legion.yaml from them, one credential field
-# a role, which is what the daemon admits: the implement App a token_command that runs
-# `agent-secrets <secret> … -- …`, the review App a private_key_command that reads the run's own key
-# file with `cat`. The operator's command is never that field. It runs here instead, once, before
-# the run writes anything, in the caller's own environment, and what it prints goes to a 0600 file
-# of a directory the caller names and its cleanup removes unconditionally on every exit: --key-dir
-# DIR, which write_github_apps resolves itself. The check below and the daemon cannot disagree about
-# the key command, since both run the same `cat`, and a command that reads the operator's HOME or
+# a role, which is what the daemon admits: a private_key_command that reads the run's own key file
+# with `cat` for a role whose key command was given, and, for an implement App given a broker
+# secret instead, a token_command that runs `agent-secrets <secret> … -- …`. The operator's key
+# command is never that field. It runs here instead, once, before the run writes anything, in the
+# caller's own environment, and what it prints goes to a 0600 file of a directory the caller names
+# and its cleanup removes unconditionally on every exit: --key-dir DIR, which write_github_apps
+# resolves itself. The check below and the daemon cannot disagree about the key command, since
+# both run the same `cat`, and a command that reads the operator's HOME or
 # their own configuration is fine. Then check_github_apps proves each App from its token, whether
 # its inputs came from a default or an operator: lib/app-logins.ts reads the token's bot login from
 # GraphQL's viewer and refuses the run unless GitHub's GET /apps/<slug> answers the configured id
@@ -148,15 +159,19 @@ app_key_squeezed() {
 # require_app_inputs ROLE... reads each ROLE's inputs (implement, review) and fails naming an input
 # that is set but malformed, never echoing its value (an operator who pastes a credential where its
 # name or its command goes must not see it in the transcript). It sets <role>_app_id from
-# LEGION_E2E_<ROLE>_APP_ID for each role, defaulting to the id above: 1 to 12 digits. For implement
-# it sets implement_app_secret from LEGION_E2E_IMPLEMENT_APP_SECRET, defaulting to the name above:
-# letters, digits and underscores, so it is safe in the token command's shell text and as a
-# variable name. For review it sets review_app_key_command from LEGION_E2E_REVIEW_APP_KEY_COMMAND,
-# which has no default, and refuses a value that is unset, empty, whitespace alone, or one of the
-# common pastes of the key itself where its command goes: with the value's whitespace, its
-# surrounding quotes and a leading byte-order mark taken out, one that starts with -----BEGIN (a
-# PEM) and one that is base64 characters alone (the shape of the key GH_REVIEW_APP_PRIVATE_KEY_B64
-# held, below, which `base64` wraps at 76 columns), and a value with three or more lines that are
+# LEGION_E2E_<ROLE>_APP_ID for each role, defaulting to the id above: 1 to 12 digits.
+#
+# Each role's credential is its key command, LEGION_E2E_<ROLE>_APP_KEY_COMMAND, which it sets
+# <role>_app_key_command from and which has no default. For review that input is required. For
+# implement it is optional: left unset, that App keeps the broker profile below, and set, it is
+# that App's one credential and LEGION_E2E_IMPLEMENT_APP_SECRET set beside it is refused, since
+# the two name one App's credential two ways. A key command that is set and empty or whitespace
+# alone is refused for either role rather than read as a choice of the broker: an input set to an
+# empty value is a command that printed nothing.
+# A key command is also refused when it is one of the common pastes of the key itself where its
+# command goes: with the value's whitespace, its surrounding quotes and a leading byte-order mark
+# taken out, one that starts with -----BEGIN (a PEM) and one that is base64 characters alone (the
+# shape `base64` prints, wrapped at 76 columns), and a value with three or more lines that are
 # 40 or more base64 characters alone once a quoting `>` is off the front of each (a PEM body line
 # is 64 and a `base64` line 76), each refused by its own message, which names the input and prints
 # no part of the value. Every other value is taken, `awk '/-----BEGIN/,/-----END/' <file>` and a
@@ -164,21 +179,31 @@ app_key_squeezed() {
 # legitimate command has and no positive test can stand. A paste these refusals do not catch is
 # run: `sh` echoes back the lines it cannot run, and app_token_mint_command relays that
 # stderr through app_token_redact_key, which masks a PEM's armour and the body lines of a key at
-# its usual width, but not every shape a key can arrive in (that relay says which). It also
-# refuses a run that still exports the retired LEGION_E2E_REVIEW_APP_SECRET, whose broker secret
-# that App no longer has.
+# its usual width, but not every shape a key can arrive in (that relay says which).
+#
+# Without a key command the implement role sets implement_app_secret from
+# LEGION_E2E_IMPLEMENT_APP_SECRET, defaulting to the name above: letters, digits and underscores,
+# so it is safe in the token command's shell text and as a variable name; with one, that variable
+# is empty, since no release of this run comes from the broker. The review role also refuses a run
+# that still exports the retired LEGION_E2E_REVIEW_APP_SECRET, whose broker secret that App no
+# longer has.
 # When this call reads both roles, one App id for both is refused, since the daemon refuses two
 # roles on one App at boot. It records the roles it read for write_github_apps, and sets
 # app_key_unsets: `-u NAME` for the implement App's profile name and its read profile's, when that
-# role is read (the review App has no broker secret), for the implement default's two, for
-# LEGION_REVIEW_APP, the name of the broker secret that released the review App's tokens before
-# its key replaced them, for GH_REVIEW_APP_PRIVATE_KEY_B64, the variable an older recipe's
-# private_key_command read that key out of, for LEGION_E2E_REVIEW_APP_KEY_COMMAND, which this lib
-# alone reads and whose value may be a key itself, and for every exported variable whose name
-# holds PRIVATE_KEY, so a process the run starts inherits no App credential, the proof human's
-# included.
+# role is read and takes one (a role on a key command has none), for the implement default's two,
+# for LEGION_REVIEW_APP, the name of the broker secret that released the review App's tokens
+# before its key replaced them, for GH_REVIEW_APP_PRIVATE_KEY_B64, the variable an older recipe's
+# private_key_command read that key out of, for both LEGION_E2E_<ROLE>_APP_KEY_COMMANDs, which
+# this lib alone reads and whose values may be keys themselves, and for every exported variable
+# whose name holds PRIVATE_KEY, so a process the run starts inherits no App credential, the proof
+# human's included.
 github_apps_read=()
 app_key_unsets=()
+# The credential each role was read with: a key command for either role, the broker secret for an
+# implement App given no key command. The one that is empty is the one this run does not take.
+implement_app_key_command=
+review_app_key_command=
+implement_app_secret=
 require_app_inputs() {
   # The key command may be a key itself, so a run under `bash -x` traces none of this function
   # (`local -`), as lib/process-tree.sh's env_of turns the trace off for every reader of a secret.
@@ -187,7 +212,12 @@ require_app_inputs() {
   # The checks below use bracket ranges, which bash's =~ reads in the caller's locale: under a
   # UTF-8 locale [0-9] and [A-Za-z] admit fullwidth digits and accented letters. C keeps them ASCII.
   local LC_ALL=C
-  local role upper id_var id_default id secret key_command key_squeezed key_line key_b64_lines name roles_read=()
+  local role upper id_var id_default id key_var key_command key_squeezed key_line key_b64_lines secret name roles_read=()
+  # Each call reads every role it names, so the credentials of the last call go first: a role
+  # this one does not name has none here, as it has no entry in github_apps_read.
+  implement_app_key_command=
+  review_app_key_command=
+  implement_app_secret=
   for role in "$@"; do
     case "$role" in implement | review) ;; *) fail "require_app_inputs: no App role '$role'" ;; esac
     upper=${role^^}
@@ -200,15 +230,28 @@ require_app_inputs() {
     # only its length tells it from a secret's name, and a refusal prints neither.
     [[ "$id" =~ ^[1-9][0-9]*$ && ${#id} -le 12 ]] || fail "$id_var must be the $role App's numeric id (1 to 12 digits, no leading zero); its value is not printed"
     printf -v "${role}_app_id" %s "$id"
-    if [ "$role" = review ]; then
-      # The review App's credential is its key, which the operator's command prints: a required
-      # input with no default, since this repository is public (AGENTS.md). Only the command's text
-      # passes through this shell, and a refusal prints neither it nor the retired variable.
-      [ -z "${LEGION_E2E_REVIEW_APP_SECRET+set}" ] ||
-        fail "LEGION_E2E_REVIEW_APP_SECRET is retired: the review App's credential is its key, not a secrets broker release. Unset it and set LEGION_E2E_REVIEW_APP_KEY_COMMAND to a command that prints the App's PEM private key; neither value is printed"
-      key_command=${LEGION_E2E_REVIEW_APP_KEY_COMMAND-}
+    key_var=LEGION_E2E_${upper}_APP_KEY_COMMAND
+    key_command=${!key_var-}
+    if [ "$role" = implement ] && [ -z "${!key_var+set}" ]; then
+      # The implement App with no key command of its own: its credential is the name of a broker
+      # secret, which `agent-secrets` turns into releases of that App's installation tokens.
+      secret=${LEGION_E2E_IMPLEMENT_APP_SECRET-$default_implement_app_secret}
+      [[ "$secret" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && ${#secret} -le 64 ]] || fail "LEGION_E2E_IMPLEMENT_APP_SECRET must be the name of the secrets broker's profile of the implement App's github-app secret (letters, digits and underscores, at most 64), not a credential; its value is not printed"
+      implement_app_secret=$secret
+    else
+      # The role's credential is its key, which the operator's command prints: the review App's
+      # one credential, and the implement App's when the operator gives that command. Only the
+      # command's text passes through this shell, and a refusal prints neither it nor the value of
+      # the input it names.
+      if [ "$role" = review ]; then
+        [ -z "${LEGION_E2E_REVIEW_APP_SECRET+set}" ] ||
+          fail "LEGION_E2E_REVIEW_APP_SECRET is retired: the review App's credential is its key, not a secrets broker release. Unset it and set LEGION_E2E_REVIEW_APP_KEY_COMMAND to a command that prints the App's PEM private key; neither value is printed"
+      else
+        [ -z "${LEGION_E2E_IMPLEMENT_APP_SECRET+set}" ] ||
+          fail "LEGION_E2E_IMPLEMENT_APP_SECRET and LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND name the implement App's credential two ways: its key command mints every token of that App, the daemon's and the rig's own, and asks the broker for nothing. Pass one; neither value is printed"
+      fi
       [[ "$key_command" =~ [^[:space:]] ]] ||
-        fail "LEGION_E2E_REVIEW_APP_KEY_COMMAND must be set to shell text that prints the review App's PEM private key on stdout; its value is not printed"
+        fail "$key_var must be set to shell text that prints the $role App's PEM private key on stdout; its value is not printed"
       # The input is arbitrary shell text — a `cat` of a file, an `awk` between two markers, a
       # deployment's own secret-store client — so no shape every legitimate command has exists and
       # no positive test can stand. The guard therefore refuses the common pastes of the key
@@ -232,9 +275,9 @@ require_app_inputs() {
       # fewer. No refusal prints any part of the value.
       key_squeezed=$(app_key_squeezed "$key_command")
       [[ "$key_squeezed" != -----BEGIN* ]] ||
-        fail "LEGION_E2E_REVIEW_APP_KEY_COMMAND must name a command that prints the review App's private key, not the key itself; its value is not printed"
+        fail "$key_var must name a command that prints the $role App's private key, not the key itself; its value is not printed"
       [[ ! "$key_squeezed" =~ ^[A-Za-z0-9+/=]{200,}$ ]] ||
-        fail "LEGION_E2E_REVIEW_APP_KEY_COMMAND is base64 characters and whitespace alone, which is a key pasted where its command goes (the GH_REVIEW_APP_PRIVATE_KEY_B64 form an older recipe used, in one word or wrapped), not a command that prints a key; its value is not printed"
+        fail "$key_var is base64 characters and whitespace alone, which is a key pasted where its command goes (in one word, or wrapped at the 76 columns \`base64\` prints by default, the form GH_REVIEW_APP_PRIVATE_KEY_B64 held below), not a command that prints a key; its value is not printed"
       key_b64_lines=0
       while IFS= read -r key_line; do
         key_line=$(app_key_squeezed "$key_line")
@@ -244,14 +287,8 @@ require_app_inputs() {
         [ "$key_b64_lines" -lt 3 ] || break
       done <<<"$key_command"
       [ "$key_b64_lines" -lt 3 ] ||
-        fail "LEGION_E2E_REVIEW_APP_KEY_COMMAND has three or more lines that are 40 or more base64 characters alone, which is a key pasted where its command goes (a PEM body line is 64 such characters, a wrapped base64 line 76), not a command that prints a key; its value is not printed"
-      review_app_key_command=$key_command
-    else
-      # The implement App is the one role whose credential is a broker secret's name, and the role
-      # says so: the review App's credential is its key, whatever this deployment's shell exports.
-      secret=${LEGION_E2E_IMPLEMENT_APP_SECRET-$default_implement_app_secret}
-      [[ "$secret" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && ${#secret} -le 64 ]] || fail "LEGION_E2E_IMPLEMENT_APP_SECRET must be the name of the secrets broker's profile of the implement App's github-app secret (letters, digits and underscores, at most 64), not a credential; its value is not printed"
-      implement_app_secret=$secret
+        fail "$key_var has three or more lines that are 40 or more base64 characters alone, which is a key pasted where its command goes (a PEM body line is 64 such characters, a wrapped base64 line 76), not a command that prints a key; its value is not printed"
+      printf -v "${role}_app_key_command" %s "$key_command"
     fi
     roles_read+=("$role")
   done
@@ -261,22 +298,23 @@ require_app_inputs() {
   fi
   github_apps_read=("${roles_read[@]}")
   app_key_unsets=()
-  # The implement App's profile names are the only names in the list below that depend on the
-  # role that was read, since its releases are the only credential of a run that comes from the
+  # The implement App's profile names are the only names in the list below that depend on what
+  # this call read, since its releases are the only credential of a run that comes from the
   # broker: the names after them are stripped whatever roles this call read, and no variable of
   # the caller's shell is read for any of them.
-  if [[ " ${roles_read[*]} " == *" implement "* ]]; then
+  if [ -n "$implement_app_secret" ]; then
     app_key_unsets+=(-u "$implement_app_secret" -u "${implement_app_secret}_READ")
   fi
   # The implement default's two profiles; LEGION_REVIEW_APP, the broker secret that released the
   # review App's tokens before its key replaced them; GH_REVIEW_APP_PRIVATE_KEY_B64, the variable
-  # an older recipe's private_key_command read that key out of; and the review role's own key
-  # command. A stale export of any of the first four must not reach a process the run starts, and
-  # neither must the fifth: the refusals above turn back the common pastes of a key, but a value
-  # that holds one and still runs — a one-line `printf` of a PEM — is taken, so that input may be
-  # a key itself, and this lib is the only thing that reads it.
+  # an older recipe's private_key_command read that key out of; and the two roles' own key
+  # commands. A stale export of any of the first four must not reach a process the run starts,
+  # and neither must a key command: the refusals above turn back the common pastes of a key, but
+  # a value that holds one and still runs — a one-line `printf` of a PEM — is taken, so either
+  # input may be a key itself, and this lib is the only thing that reads them.
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \
-    GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
+    GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND \
+    LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
     app_key_unsets+=(-u "$name")
   done
   while IFS= read -r name; do
@@ -452,7 +490,7 @@ app_token_stderr_bound() {
       if (total > limit) { printf "" > marker; exit }
       print; fflush() }'
 }
-# app_token_mint_command FILE COMMAND writes the review App's key to FILE atomically. COMMAND
+# app_token_mint_command FILE COMMAND writes a role App's key to FILE atomically. COMMAND
 # runs under `timeout` (35 minutes, killed 10 s after) with no stdin. Its stdout is cut at
 # app_token_release_limit+1 bytes into a temporary file of FILE's own directory, which mv
 # renames over FILE. Its stderr reaches the run's whole lines only, through `head -c`, the NUL
@@ -513,8 +551,8 @@ app_token_mint_command() {
     return 1
   fi
 }
-# app_token_mint_key DIR writes the review App's private key, once, to DIR/review/key.pem (mode
-# 0600, in a directory of mode 0700) by running the operator's LEGION_E2E_REVIEW_APP_KEY_COMMAND
+# app_token_mint_key ROLE DIR writes ROLE's App private key, once, to DIR/<role>/key.pem (mode
+# 0600, in a directory of mode 0700) by running the operator's LEGION_E2E_<ROLE>_APP_KEY_COMMAND
 # through app_token_mint_command, here on the driver in the caller's own environment, so the
 # command may read the operator's HOME and their own gcloud or kubectl configuration. The daemon
 # never runs it and reads this file instead. It returns 1 with app_token_mint_failed naming the App by its role
@@ -525,12 +563,12 @@ app_token_mint_key() {
   # `bash -x` traces none of this function (`local -`).
   local -
   set +x
-  local dir=$1 file=$1/review/key.pem status=0
+  local role=$1 dir=$2 file=$2/$1/key.pem command=${1}_app_key_command id=${1}_app_id status=0
   app_token_mint_failed=
-  app_token_dir_made review "$dir/review" || return 1
-  app_token_mint_command "$file" "$review_app_key_command" || status=$?
+  app_token_dir_made "$role" "$dir/$role" || return 1
+  app_token_mint_command "$file" "${!command}" || status=$?
   [ "$status" != 0 ] || return 0
-  app_token_mint_failed="the review App (App $review_app_id, LEGION_E2E_REVIEW_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status")"
+  app_token_mint_failed="the $role App (App ${!id}, LEGION_E2E_${role^^}_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status")"
   return 1
 }
 
@@ -539,11 +577,12 @@ app_token_mint_key() {
 # require_app_inputs did not read the inputs needed for a role. Each role carries its app_id and
 # exactly one credential field, which is what the daemon admits
 # (packages/daemon/internal/config/stage3.go, readGitHubApp).
-# Without --proxy, the implement App's token_command uses app_token_command. A call that writes
-# the review role must pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, on
-# the driver in the caller's own environment, into DIR/review/key.pem (mode 0600, in a directory
-# of mode 0700, through app_token_mint_key). The daemon's private_key_command is
-# `cat -- 'DIR/review/key.pem'` in any POSIX sh (busybox's included), not the operator's command.
+# Without --proxy, a role given a key command gets a private_key_command, and an implement App
+# given a broker profile gets app_token_command's token_command. A call that writes a role with a
+# key command must pass --key-dir DIR, which runs that role's LEGION_E2E_<ROLE>_APP_KEY_COMMAND
+# once, on the driver in the caller's own environment, into DIR/<role>/key.pem (mode 0600, in a
+# directory of mode 0700, through app_token_mint_key). The daemon's private_key_command is
+# `cat -- 'DIR/<role>/key.pem'` in any POSIX sh (busybox's included), not the operator's command.
 # The caller's cleanup must remove DIR unconditionally on every exit, so DIR cannot be in the
 # evidence directory or a workspace a failing run keeps for debugging, as for
 # lib/install-key-file-model-route.sh's --key-dir.
@@ -557,7 +596,7 @@ app_token_mint_key() {
 # The block names commands, never a token and never a key.
 write_github_apps() {
   local LC_ALL=C
-  local role id_var key_dir='' proxy='' field command block="github_apps:"$'\n'
+  local role id_var key_command_var key_dir='' proxy='' field command block="github_apps:"$'\n'
   while [ "${1-}" = --key-dir ] || [ "${1-}" = --proxy ]; do
     if [ "$1" = --proxy ]; then
       [ "$#" -ge 2 ] || fail "write_github_apps: --proxy names no repository"
@@ -584,26 +623,32 @@ write_github_apps() {
     [[ " ${github_apps_read[*]} " == *" $role "* ]] ||
       fail "write_github_apps: the $role App's inputs are unread: require_app_inputs $role has not run"
   done
-  if [ -z "$proxy" ] && [[ " $* " == *" review "* ]]; then
+  # The key is resolved before a line of the block is written, so a key command that fails leaves
+  # no block behind either. The proxy route uses no key files.
+  for role in "$@"; do
+    [ -z "$proxy" ] || break
+    key_command_var=${role}_app_key_command
+    [ -n "${!key_command_var}" ] || continue
     [ -n "$key_dir" ] ||
-      fail "write_github_apps: the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
-    # The key is resolved before a line of the block is written, so a key command that fails leaves
-    # no block behind either.
-    app_token_mint_key "$key_dir" || fail "$app_token_mint_failed"
-  fi
+      fail "write_github_apps: the $role App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_${role^^}_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
+    app_token_mint_key "$role" "$key_dir" || fail "$app_token_mint_failed"
+  done
   for role in "$@"; do
     id_var=${role}_app_id
+    key_command_var=${role}_app_key_command
     if [ -n "$proxy" ]; then
       # Both roles are the implement App, by its id.
       id_var=implement_app_id
       field=token_command
       command=$(app_proxy_token_command "$proxy")
-    elif [ "$role" = review ]; then
+    elif [ -n "${!key_command_var}" ]; then
       field=private_key_command
       # The single quotes hold the path to one word: app_token_dir_ok admits no quote in DIR.
-      command=$(printf "cat -- '%s/review/key.pem'" "$key_dir")
+      command=$(printf "cat -- '%s/%s/key.pem'" "$key_dir" "$role")
     else
       field=token_command
+      # The implement App on a broker secret is the one role whose token_command asks the
+      # broker, so its secret is named here rather than reached through the role.
       command=$(app_token_command "$implement_app_secret")
     fi
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
@@ -618,21 +663,21 @@ write_github_apps() {
 }
 
 # app_key_left DIR returns 1 when DIR is still there, and 0 when it is gone. It
-# removes nothing itself: DIR is the directory write_github_apps --key-dir resolved the review
-# App's private key into, the only thing that writes it, and every proof calls this at the end of
+# removes nothing itself: DIR is the directory write_github_apps --key-dir resolved an App's
+# private key into, the only thing that writes it, and every proof calls this at the end of
 # its teardown to say whether the removals that teardown makes took the directory. A private key
 # never expires, so a run that leaves one behind leaves a usable credential on the driver,
 # whatever else its teardown did, and fails itself for it. The failure is the proof's own line:
 # `FAIL cleanup: …` on stderr.
 app_key_left() {
   [ -e "$1" ] || return 0
-  printf "FAIL cleanup: the review App's private key remains in %s\n" "$1" >&2
+  printf "FAIL cleanup: a role App's private key remains in %s\n" "$1" >&2
   return 1
 }
 
 # check_github_apps ROLE... proves each ROLE's App of $work/github-apps.yaml against GitHub and sets
 # github_app_logins to lib/app-logins.ts's answer, {"<role>":"<slug>[bot]",…}: each App's
-# credential command is run as the daemon runs it, and for the review App that is the very `cat`
+# credential command is run as the daemon runs it, and for a role on a key that is the very `cat`
 # of the run's own key file the daemon will run, so no environment of the operator's stands
 # between what this check proves and what the daemon loads; GraphQL's viewer under an
 # installation's token names the bot, and GET /apps/<slug> must answer the App's id and the write

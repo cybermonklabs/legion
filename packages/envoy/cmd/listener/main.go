@@ -1917,7 +1917,7 @@ func main() {
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
+		keepPublish:           client.PublishStoredAckWithHeader,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 

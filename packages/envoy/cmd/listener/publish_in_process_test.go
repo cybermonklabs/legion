@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, optedOut bool) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout, keep)
+			return forward(subject, item, msgID, timeout, keep, optedOut)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window, keep)
+		wait, err := firstForwardOnClock(subject, item, msgID, window, keep, optedOut)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -454,6 +454,38 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	rig.requireOutcomes(t, path, sender, "accepted charged", "accepted charged")
 	if got := rig.forwardAttempts(key); !slices.Contains(got, 2) {
 		t.Errorf("the role sends' delivery lines name attempts %v, want the resend's 2", got)
+	}
+}
+
+func TestARoleForwardResendKeepsItsHandoffOptOut(t *testing.T) {
+	t.Parallel()
+	rig := newInProcessRig(t)
+	const holder = "ses_in_process_opt_out_holder"
+	role := "in-process-opt-out-" + id.New()[:8]
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+	path := roleInProcessPath(role, holder)
+	sender := "ses_in_process_opt_out_" + id.New()[:8]
+	body := messageJSON(t, path.body(sender, id.New()), map[string]any{"handoff": false})
+
+	rig.requireLeader(t)
+	heard := rig.hear(t, path.subject)
+	thaw := rig.cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	earlier := rig.attempt(t.Context(), path.route, body)
+	awaitHanded(t, heard, 1)
+	resend := rig.attempt(t.Context(), path.route, body)
+	// The earlier forward cannot be stored until the thaw. The stream refuses the resend's
+	// first forward as in process, so the next publish is that forward's retry.
+	for i, msg := range awaitHanded(t, heard, 2) {
+		if got := msg.Header.Get(handoffHeader); got != "false" {
+			t.Errorf("the resend's forward attempt %d carried %s: %q, want %q", i+1, handoffHeader, got, "false")
+		}
+	}
+	thaw()
+	for name, answers := range map[string]<-chan *httptest.ResponseRecorder{"the earlier send": earlier, "the resend": resend} {
+		if answer := testwait.Receive(t, name+" to answer", answers); answer.Code != http.StatusOK {
+			t.Errorf("%s was answered %d %s; want 200", name, answer.Code, strings.TrimSpace(answer.Body.String()))
+		}
 	}
 }
 
@@ -602,14 +634,14 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, keep bus.Keep, header natsgo.Header) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
 			return bus.StoredAck{}, inProcess
 		}
-		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
+		return harness.client.PublishStoredAckWithHeader(ctx, subject, envelope, msgID, keep, header)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}, false); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
 	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)

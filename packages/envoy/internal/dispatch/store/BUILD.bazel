@@ -18,6 +18,7 @@ go_library(
         "github_read_attempts.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
+        "kept_delivery_expiries.go",
         "large_arguments.go",
         "machine_login_revocations.go",
         "microsecond_ceiling.go",
@@ -51,6 +52,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -278,6 +280,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/testparallel",

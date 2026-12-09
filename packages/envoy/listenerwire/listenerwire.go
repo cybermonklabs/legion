@@ -428,6 +428,15 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
+	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
+	// to this session would now go to its Legion daemon rather than be refused, by the test the
+	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
+	// session, its project last said that its daemon answers, and the session has no record
+	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
+	// to the daemon before it was refused, and so does view=registration's, which reads the session
+	// bucket alone. An edge listener, which hands nothing off, never sets
+	// it, and a listener that predates the field leaves it out, which reads as false.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -866,6 +875,13 @@ type RoleRefusal struct {
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
 	ClaimReleased *bool  `json:"claim_released,omitempty"`
+	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
+	// project last said that its daemon answers for its stopped agents (the listener's
+	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
+	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
+	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
+	// the field leaves it out, which reads as false.
+	Answering bool `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery
@@ -908,8 +924,11 @@ type LegionAgentEntry struct {
 	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
 	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
-	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
+	// RoleToken is the claim token of the session's agent on Issue,
+	// legion-<legion_project>-<issue lower-cased>-<agent>, byte for byte what claim.AgentToken
+	// builds. The agent's name is Role for the role's first agent, whose token claim.NewToken and
+	// roleToken build, and a numbered name of Role for a later agent, such as implementer-2
+	// (claim.NumberedAgentName).
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
 	Title string `json:"title"`
@@ -1006,9 +1025,9 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which a daemon's hand-off
-// reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
-// hand-off (MessageBody.Handoff), so they wait for a live holder instead.
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's hand-off
+// reader decodes when its answer loop is on. The daemon's own notices opt out of the hand-off
+// (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -1021,7 +1040,7 @@ type LegionHandoff struct {
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
 // tokens carry (not the Dispatch project key). The notification stream retains it, for a
 // project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
-// ">"); that consumer is not built yet.
+// ">"); the daemon opens that consumer when its answer loop is on.
 // It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session

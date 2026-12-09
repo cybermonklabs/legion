@@ -220,6 +220,7 @@ go_test(
         "legion_agents_unreadable_test.go",
         "legion_daemon_contract_test.go",
         "legion_handoff_test.go",
+        "lookup_refusal_fields_test.go",
         "main_test.go",
         "membership_held_test.go",
         "narrowing_pending_test.go",
@@ -405,6 +406,7 @@ go_test(
         "stopped_agent_thread_reply_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_handoff_paths_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
@@ -427,6 +429,7 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
@@ -536,4 +539,15 @@ filegroup(
     name = "test_files",
     srcs = glob(["*_test.go"]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
 )

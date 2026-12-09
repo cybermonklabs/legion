@@ -37,18 +37,20 @@ func (accountTokenError) Is(target error) bool {
 
 func (e accountTokenError) Unwrap() error { return e.error }
 
-// ErrNoListenerIdentity is a send this client refused because Dispatch has no identity to present
-// to the listener, which takes a send's source dispatch, and its role mark, from Dispatch's own
-// identity alone: neither WithAccountTokenFile nor WithGoogleIdentity is set. Every send carries
-// that source (sendSource), so no send is made without the identity: the listener refuses the
-// source dispatch from every other credential, and a send for a role made unmarked would not reach
-// the session that takes the role from its holder. So it is refused, loudly, and the delivery
-// records this error, which names the setting that gives Dispatch an identity. It is not
-// ErrUnavailable: no try repeats it until an operator sets that identity. A machine with
+// ErrNoListenerIdentity is a send, or a publish for a role, this client refused because Dispatch
+// has no identity to present to the listener, which takes a send's source dispatch and its role
+// mark, and a role publish's source dispatch and the post it delivers, from Dispatch's own
+// identity alone: neither WithAccountTokenFile nor WithGoogleIdentity is set. Every send and every
+// role publish carries that source (sendSource), so neither is made without the identity: the
+// listener refuses the source dispatch from every other credential, a send for a role made
+// unmarked would not reach the session that takes the role from its holder, and a role publish
+// made without its post would not be kept (Send, PublishToRole). So each is refused, loudly, and
+// the delivery records this error, which names the setting that gives Dispatch an identity. It is
+// not ErrUnavailable: no try repeats it until an operator sets that identity. A machine with
 // WithGoogleIdentity set and no Google metadata server is refused at Dispatch's start instead
 // (CheckGoogleIdentity), so a metadata server that does not answer at a call is a failure of that
 // call (ErrAccountToken), never this.
-var ErrNoListenerIdentity = errors.New("envoy: this Dispatch presents no identity to the Envoy listener, which takes every send's source dispatch, and a send's role mark, from Dispatch's own identity alone; set ENVOY_ACCOUNT_TOKEN_FILE to Dispatch's service-account token for the listener's audience, or on Google Cloud ENVOY_ACCOUNT_GOOGLE_AUDIENCE to the listener's ENVOY_OIDC_GOOGLE_AUDIENCE (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\")")
+var ErrNoListenerIdentity = errors.New("envoy: this Dispatch presents no identity to the Envoy listener, which takes every send's source dispatch, a send's role mark, and the post a role publish delivers, from Dispatch's own identity alone; set ENVOY_ACCOUNT_TOKEN_FILE to Dispatch's service-account token for the listener's audience, or on Google Cloud ENVOY_ACCOUNT_GOOGLE_AUDIENCE to the listener's ENVOY_OIDC_GOOGLE_AUDIENCE (packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\")")
 
 // CheckGoogleIdentity is Dispatch's start-time check of ENVOY_ACCOUNT_GOOGLE_AUDIENCE: the machine
 // must have a Google metadata server to mint its identity token (googleidentity.Probe). A machine

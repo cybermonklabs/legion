@@ -676,6 +676,7 @@
       "stalled": false
     }
   ],
+  "questionsForController": [],
   "lowestPluginContract": 46,
   "intakeGiveUps": {
     "consumers": [],

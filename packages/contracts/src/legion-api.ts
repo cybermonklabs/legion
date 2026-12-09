@@ -807,6 +807,29 @@ const legionStrandedClaim = z.object({
   state: z.enum(["suspended", "failed", "retired"]).optional(),
 });
 
+const legionQuestionWrite = z.object({
+  seq: z.number().int().positive().optional(),
+  command: nonEmptyString.optional(),
+  repository: z.string().optional(),
+  exit: z.number().int().nullable().optional(),
+});
+
+/** `api.QuestionForController` — a question the answer loop passed to the controller. Its `role`
+ * is read by the role grammar (`stepRole`), as every role of this state is since the deployment
+ * roles' contract entry, so a question an agent of a role the deployment defines was asked reaches
+ * this build. */
+const legionQuestionForController = z.object({
+  id: nonEmptyString.optional(),
+  issue: issueKey.optional(),
+  role: stepRole.optional(),
+  session: nonEmptyString.optional(),
+  asker: z.string().optional(),
+  ref: z.string().optional(),
+  reason: nonEmptyString.optional(),
+  passedAt: timestamp.optional(),
+  writes: z.array(legionQuestionWrite).optional(),
+});
+
 /** `api.HeldOutboxRow` — one due lifecycle outbox row its issue's lifecycle lane cannot run yet,
  * because another lifecycle row of the issue is running (`record.Store.HeldRows`, contract 28):
  * the lane runs an issue's lifecycle rows one at a time, in the order they were queued. `waitedSeconds`
@@ -1944,6 +1967,7 @@ export const LegionStateResponse = z.object({
   // plugin it knows the contract of.
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
+  questionsForController: z.array(legionQuestionForController).optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;

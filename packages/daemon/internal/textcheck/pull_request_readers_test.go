@@ -107,6 +107,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAReadmittedOrphanCarriesEachTasksPullRequest"},
 	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P5",
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
+	{file: "internal/daemon/answers.go", fn: "recordFacts.Facts"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
+		test: "TestRecordFactsCarryEachRolesHandoffCommit"},
 	{file: "internal/daemon/conflict_confirm.go", fn: "outbox.conflictConfirm"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P5",
 		test: "TestAConflictSecondReadRowReadsTheHeadAgain"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",

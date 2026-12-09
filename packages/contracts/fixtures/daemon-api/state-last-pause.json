@@ -473,6 +473,7 @@
       "stalled": false
     }
   ],
+  "questionsForController": [],
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

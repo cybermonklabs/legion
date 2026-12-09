@@ -415,8 +415,25 @@ export async function expectCollaboratorsWhileListenerDown(
   ).toHaveCount(0);
 }
 
+/** Sets the answering flag every Legion project of the fake listener last stated: whether a
+ *  daemon answers for the project's stopped agents. While it is set, the listener's role lookup
+ *  answers its 404 for a Legion role token no live session holds with `answering: true`, so
+ *  Dispatch publishes a message for that role, which the listener keeps for the role's first
+ *  holder. It is false until set; a session reseed keeps it, and `resetFakeEnvoy` puts it back. */
+export async function setLegionAnswering(answering: boolean): Promise<void> {
+  await fixtureRequest("/__fixture/legion-answering", "PUT", { answering });
+}
+
 export async function getSentMessages(): Promise<Record<string, unknown>[]> {
   return (await fixtureRequest("/__fixture/sends", "GET")).json() as Promise<
+    Record<string, unknown>[]
+  >;
+}
+
+/** Every publish the fake listener's publish route took, in order: a role's topic, the send's own
+ *  fields and `keep`, as Dispatch writes one for a role it keeps a message for. */
+export async function getPublishedMessages(): Promise<Record<string, unknown>[]> {
+  return (await fixtureRequest("/__fixture/publishes", "GET")).json() as Promise<
     Record<string, unknown>[]
   >;
 }

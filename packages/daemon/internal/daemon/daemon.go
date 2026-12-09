@@ -192,7 +192,10 @@ type overrides struct {
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
 	// nkey seed is read from when the configuration names no file; nil is the process's.
-	environ []string
+	environ                []string
+	startConversationProxy startConversationProxy // nil starts a real Cloud SQL proxy
+	// answerLaunch supplies the boot wait and relay executable. A zero value uses both defaults.
+	answerLaunch answerLaunchOptions
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
@@ -824,6 +827,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
+	// No machine exists until s.start. Set history after the host check, before
+	// starting supervision, so the first registration uses the final mirror.
+	var history *conversationHistory
+	plan.registered = func(ctx context.Context, c supervise.Claim) {
+		history.recorder.Registered(ctx, c)
+	}
 	s, err := openSupervision(boot, cfg, log, plan, st, apps, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		listener.Close()
@@ -862,6 +871,43 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// under the gate's environment now that the gate has passed.
 		s.imageReport.ModelFallback = plan.modelFallback(ctx)
 	}
+	stopProxy := func() {}
+	if workflow != nil {
+		lookup := environLookup(o.environment())
+		getenv := o.getenv
+		if getenv == nil {
+			getenv = func(key string) string {
+				value, _ := lookup(key)
+				return value
+			}
+		}
+		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
+		if workflow.answers != nil {
+			var err error
+			cfg, plan.answers.backfillDSN, plan.answers.sessionTableURL, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
+			if err != nil {
+				s.stop()
+				listener.Close()
+				workflow.stop()
+				st.Close()
+				return err
+			}
+		}
+	} else if cfg.Answers != nil {
+		// A standalone daemon cannot offer the loop, but its log still reports what config
+		// check can learn about the configured answers.
+		status := CheckAnswerStatus(ctx, cfg, environLookup(o.environment()))
+		status.logMemory(log)
+		status.logTools(log)
+		why := status.releaseErr
+		if why == nil {
+			why = errors.New("the daemon has no configured workflow for the answer loop")
+		}
+		status.logOff(log, why)
+	}
+	defer stopProxy()
+	history = newConversationHistory(cfg, plan, st, o.environment(), workflow != nil && workflow.answers != nil, log)
+	stopAnswers := func() {}
 	// The deployment's capability report (LEGION-578, "The check"): a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
 	s.reportCapabilities()
@@ -963,6 +1009,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		stopAnswers, err = workflow.attachAnswers(ctx, cfg, plan, s, st, o.environment())
+		if err != nil {
+			s.stop()
+			listener.Close()
+			workflow.stop()
+			st.Close()
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
@@ -996,6 +1053,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
 	}
+	stopHistory := history.start(ctx)
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
 	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on
@@ -1080,6 +1138,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
 	// idempotent.
 	closeWorkflowNATS(workflow, log)
+	stopAnswers()
+	stopHistory()
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)
@@ -1741,6 +1801,8 @@ type plan struct {
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	registered              func(context.Context, supervise.Claim)
+	answers                 answersReads
 	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
 	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
 	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is
@@ -2065,7 +2127,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
+		answers: reads.answers,
+		tools:   reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
@@ -2134,6 +2197,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			retry:          bootprobe.Daemon,
 			contract:       api.DaemonAPIVersion(),
 			roleReferences: p.roleReferences,
+			sessionDSN:     reads.sessionDSN,
 			log:            log,
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
@@ -2144,7 +2208,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
 			}
-			return gate.verify(ctx)
+			return gate.verifyPanes(ctx)
 		}
 		p.modelFallback = func(ctx context.Context) string {
 			state, err := capabilities.ReadModelFallback(ctx, image)
@@ -2353,6 +2417,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
+		SessionDSNFile:          cfg.Runtime.Tmux.SessionDSN(),
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
@@ -2427,6 +2492,7 @@ type supervision struct {
 	supervisor *supervisor
 	tokens     *api.BootTokens
 	claims     []supervise.Claim
+	answerGate *answerGate
 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
 	// stream listens. The worker stream and the reach keeper will open their lines through it.
 	alerts *fleetalert.Writer
@@ -2800,13 +2866,26 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	launches := gateLaunch(tokens.Recording(st), p.checkLaunch)
+	var gate *answerGate
+	if cfg.Answers != nil {
+		gate = newAnswerGate(launches, func(token claim.Token) (supervise.ClaimView, bool) {
+			// CheckLaunch reads the view while holding the machine's decision lock.
+			m, ok := sup.supervisedMachine(token)
+			if !ok {
+				return supervise.ClaimView{}, false
+			}
+			return m.View(), true
+		})
+		launches = gate
+	}
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
-		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Store:                     pruning(launches, runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
@@ -2829,6 +2908,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
+		Registered:                p.registered,
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
 		StartAtRefused:            p.startAtRefused,
@@ -2887,6 +2967,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
+	supervisionOf.answerGate = gate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
@@ -3877,7 +3958,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		architectStalls = workflow.admission.ArchitectStallArms
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be.
-		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
+		intakeRecords := workflow.consumers.Records()
+		if workflow.answers != nil {
+			intakeRecords.Handoff = workflow.answers.loop.Receive
+		}
+		replays, err := intake.NewGiveUps(intakeRecords, workflow.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}
@@ -4781,6 +4866,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			return api.State{}, nil, err
 		}
 		state.Repositories = s.repositories.view(live, caches)
+	}
+	state.QuestionsForController, err = questionsForController(ctx, tx, s.store, s.projectToken, now)
+	if err != nil {
+		return api.State{}, nil, err
 	}
 	return state, claims, nil
 }

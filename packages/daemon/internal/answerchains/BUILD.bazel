@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerchains",
+    srcs = ["answerchains.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/answerchains",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/podsafety",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+    ],
+)
+
+go_test(
+    name = "answerchains_test",
+    srcs = ["answerchains_test.go"],
+    deps = [
+        ":answerchains",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testwait",
+    ],
+)

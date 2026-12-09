@@ -1,16 +1,16 @@
 # lib/install-model-gateway.sh
 
-Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's own hawk login, the route a devbox's agent sessions use when it is configured for the gateway (`~/.omp/agent/models.yml`:
-`X-Api-Key: !hawk-token`), so the tmux stage proofs' panes reach Anthropic with no provider key.
+Routes a named Oh My Pi profile's Anthropic requests through the model gateway without a provider key.
+Use the Hawk login route for a devbox or a token command for a gateway that mints its bearer externally.
 
 ```sh
-export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
+export LEGION_E2E_MODEL_GATEWAY_URL=https://gateway.example.com
 key_command=$(bash scripts/e2e/lib/install-model-gateway.sh --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/model-gateway" --cache-dir "$work/model-gateway-cache")
 # → $work/model-gateway/hawk-token
 ```
 
-`LEGION_E2E_MODEL_GATEWAY_URL` is required:
-the gateway's Anthropic endpoint, the one `hawk-token`'s default `HAWK_API_URL` mints keys for, read through [`lib/model-gateway-url.sh`](./model-gateway-url.md#libmodel-gateway-urlsh).
+Set `LEGION_E2E_MODEL_GATEWAY_URL` to the gateway root that serves `/v1/messages`.
+[`lib/model-gateway-url.sh`](./model-gateway-url.md#libmodel-gateway-urlsh) checks the value.
 
 Each item below names a flag, then what it means.
 
@@ -36,10 +36,26 @@ Each item below names a flag, then what it means.
   Refused when it exists and is not an empty directory, so a key left there is never served.
   A private directory of the run, never its evidence: the key is a live gateway credential.
 
-It writes `<dir>/hawk-token`, the key command:
-`hawk-token` (resolved on `PATH`) run under the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories (a variable the caller has unset is unset for it), for that one command.
-It appends one line per invocation, one per mint, one per call that got no key and why, and `hawk-token`'s own stderr to `<dir>/hawk-token.log`, and one line per call and its outcome to `<dir>/hawk-token.calls` ([`lib/model-gateway-unserved.sh`](./model-gateway-unserved.md#libmodel-gateway-unservedsh) reads it); stdout carries the key alone.
-The profile's `agent/models.yml` points the `anthropic` provider at `LEGION_E2E_MODEL_GATEWAY_URL` with `apiKey` and `X-Api-Key` both `!exec <dir>/hawk-token` (Oh My Pi runs a `!command` through `/bin/sh -c`, and `exec` makes the key command the process it started, so the call's clock starts when Oh My Pi started it), and its `agent/config.yml` pins every model role, the roles Legion's task agents name included, to `anthropic/claude-opus-4-8`, sets `enabledModels: [anthropic/*]`, disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`, and sets `startup.setupWizard: false`, so Oh My Pi opens no setup wizard in the fresh profile, whatever setup version its build counts to.
+- `--token-command <path>`
+
+  An executable that prints a fresh gateway token.
+  Use it instead of `--cache-dir` for a gateway that mints its bearer externally.
+  The helper does not cache the token.
+  `answer-loop.sh` takes the command from `LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND`.
+  The provider sends the token in `x-api-key`.
+  For a gateway that reads `Authorization: Bearer`, `answer-loop.sh` uses the recording proxy's `--api-key-as-bearer` to translate the header.
+
+On the Hawk route, the helper writes `<dir>/hawk-token`, which uses the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories.
+The Hawk command unsets any of those variables that the caller left unset.
+It records calls in `hawk-token.log` and `hawk-token.calls` ([`lib/model-gateway-unserved.sh`](./model-gateway-unserved.md#libmodel-gateway-unservedsh) reads the latter).
+`hawk-token.log` records each invocation, each mint, and failures with their reasons, and includes Hawk's standard error.
+The command prints only the key on standard output.
+With `--token-command`, the helper writes `<dir>/gateway-token` and records calls under that name instead.
+The profile's `agent/models.yml` uses the generated command for both `apiKey` and `X-Api-Key`.
+Its `agent/config.yml` pins every model role to `anthropic/claude-opus-4-8` and sets `enabledModels: [anthropic/*]`.
+This includes the model roles that Legion's task agents name.
+It disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`.
+It sets `startup.setupWizard: false` so a fresh profile does not open the setup wizard.
 Stdout is the key command's path.
 
 A pane cannot run `hawk-token` itself, which is why the command, and only it, gets the operator's environment.

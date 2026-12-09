@@ -123,8 +123,8 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window, keep)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep, optedOut bool) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(subject, item, msgID, window, keep, optedOut)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -305,7 +305,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 // heldCopy reads back the forward the stream holds at seq on recipient's agent subject
-// (readStoredFrame), with the time the stream stored it, and reports whether it read it. A copy
+// (readStoredFrame), with its stored metadata, and reports whether it read it. A copy
 // that cannot be read, a sequence of 0 among them, is answered as a refused forward is (refused):
 // the 503 refuseBusUnavailable writes for errStoredCopyUnread, marking the charge with nothing
 // more than the forward already did. After a forward of this send that failed with no refusal
@@ -553,7 +553,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if refuseNoSourceSession {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention, optedOut); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) || keepUnanswered(err) {
@@ -850,12 +850,12 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 // sendToRole delivers a role message through the publish route, answering through record. request
-// is the body the route read, and its keep, connected_only, handoff and expects_reply fields,
-// which are this send's own and travel on no copy the listener forwards or keeps, are read
-// here. retention is the request's verified keep time and original key, which the kept copy and
-// stored forwards carry in headers. The first resolution reads the holder within
-// sendRequestBudget of arrived (resolve). A publish that asks to be kept but names no source
-// session, delivers no Dispatch post and asks for no keep time reads from the buckets' leaders.
+// is the body the route read, and its keep, connected_only, handoff and expects_reply fields
+// are read here. retention is the request's verified keep time and original key, which the
+// kept copy and stored forwards carry in headers alongside the request's hand-off opt-out.
+// The first resolution reads the holder within sendRequestBudget of arrived (resolve).
+// A publish that asks to be kept but names no source session, delivers no Dispatch post and
+// asks for no keep time reads from the buckets' leaders.
 // Other publishes read as GET /v1/roles/<role> does. A failed resolution gets that lookup's 503
 // or 500 (unresolved). noHolder handles a resolution with no live holder; a connected-only
 // request gets its 409 there without a hand-off, keep or wake.
@@ -921,6 +921,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	checked := send.holder
 	forwarded := send.forwarded()
 	resolved := first
+	forwardOptedOut := send.handoffAsked != nil && !*send.handoffAsked
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
@@ -960,8 +961,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
-			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
+			attempt, msgID, optedOut := past.forward(forwarded, send.holder, subject, forwardOptedOut)
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep, optedOut)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
@@ -975,7 +976,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep, optedOut: storedHandoffOptOut(stored.Header)}
 						continue
 					}
 				}

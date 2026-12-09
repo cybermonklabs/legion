@@ -64,11 +64,11 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // so it cannot say whether the stream stores the message at all, and the count asks that first,
 // before any session is matched. It asks no subjects of its own: jetStream is the send's own
 // decision of its transport, which the publish route takes once (bus.Client.PublishTakesJetStream)
-// and publishes on (bus.Client.PublishAckOn), so the count and the send cannot read the deployed
-// subjects apart: a count that judged the transport again could count sessions for a message the
-// send takes over core NATS, on a read made between the two that captures the topic. A core
-// decision leaves both counts out, as a lane read that did not answer does. The route refuses a
-// topic no stream subject captures once a read made for the request agrees
+// and publishes on (bus.Client.PublishAckOnWithHeader), so the count and the send cannot read the
+// deployed subjects apart: a count that judged the transport again could count sessions for a
+// message the send takes over core NATS, on a read made between the two that captures the topic. A
+// core decision leaves both counts out, as a lane read that did not answer does. The route refuses
+// a topic no stream subject captures once a read made for the request agrees
 // (bus.SubjectsAsk.Uncaptured), so a core decision here means no read found it uncaptured: none
 // could be made, or the transport fell back to the subjects the client holds. Whether a stream
 // stores the message is then unknown: during a roll a newer build's subject can capture it, and a

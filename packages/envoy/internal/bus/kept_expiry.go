@@ -57,17 +57,6 @@ func KeepOf(header nats.Header) Keep {
 	return Keep{For: keepFor, Key: header.Get(KeptKeepKeyHeader)}
 }
 
-// header encodes the keep time and the send's original key, or no headers for a default keep.
-func (k Keep) header() nats.Header {
-	if k.For <= 0 {
-		return nil
-	}
-	return nats.Header{
-		KeptKeepForHeader: {k.For.String()},
-		KeptKeepKeyHeader: {k.Key},
-	}
-}
-
 // ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
 // from either a request or a stored message's header. It returns zero and false when the duration
 // cannot be used.

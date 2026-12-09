@@ -49,7 +49,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 	unreachable := Deps{OutboxPublishes: true, Store: &store.Store{Pool: store.NewPool(closed)}}
 	const (
 		heldWarn       = "dispatch: a comment mention's send waits behind an earlier event of its owner"
-		ruleReadFailed = "dispatch: read whether a comment mention's session must take an earlier event first; the send waits"
+		ruleReadFailed = "dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits"
 	)
 
 	t.Run("a sender built with a logger writes every line to it and none to the default", func(t *testing.T) {
@@ -91,11 +91,11 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		sender.claimKnown(c1)
 		waited := c1
 		waited.heldSince = time.Now().Add(-time.Minute)
-		sender.warnHeld(waited, heldWait{session: "s1", by: model.MentionCopyHolder{EventID: 9}}, time.Now())
+		sender.warnHeld(waited, heldWait{recipient: mentionCopyRecipient{session: "s1"}, by: model.MentionCopyHolder{EventID: 9}}, time.Now())
 		// The send of a server bound to the sender: a send that waited before reads the copy rule
 		// alone, which fails, and one that did not begins its whole delivery, which fails.
 		served := &server{deps: unreachable, mentions: sender}
-		waited.heldFor = "s1"
+		waited.heldFor = mentionCopyRecipient{session: "s1"}
 		served.sendCommentMention(ctx, waited)
 		served.sendCommentMention(ctx, c1)
 		// The drain gives back c1's claim, which fails, and c3, queued after the stop, is refused, and
@@ -136,13 +136,13 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		t.Cleanup(func() { stopMentionSender(t, stop, served.mentions) })
 		late := mentionSend{
 			comment: model.Comment{ID: "late", IssueKey: new("T-2")}, mention: ResolvedMention{Target: "session:s2"},
-			attempt: 1, claimed: time.Now(), heldFor: "s2", heldSince: time.Now().Add(-time.Minute),
+			attempt: 1, claimed: time.Now(), heldFor: mentionCopyRecipient{session: "s2"}, heldSince: time.Now().Add(-time.Minute),
 		}
 		early := late
 		early.comment = model.Comment{ID: "early", IssueKey: new("T-2")}
-		served.mentions.warnHeld(early, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 10}}, time.Now())
+		served.mentions.warnHeld(early, heldWait{recipient: mentionCopyRecipient{session: "s2"}, by: model.MentionCopyHolder{EventID: 10}}, time.Now())
 		after := captureLogs(t)
-		served.mentions.warnHeld(late, heldWait{session: "s2", by: model.MentionCopyHolder{EventID: 11}}, time.Now())
+		served.mentions.warnHeld(late, heldWait{recipient: mentionCopyRecipient{session: "s2"}, by: model.MentionCopyHolder{EventID: 11}}, time.Now())
 		served.sendCommentMention(ctx, late)
 
 		if lines := before.Lines(written(heldWarn)); !strings.Contains(lines, " comment=early ") {

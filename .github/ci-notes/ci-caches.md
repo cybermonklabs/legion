@@ -189,13 +189,13 @@ entry every job that restores go-daemon downloads, and the step builds them in a
 (run 43990864191).
 
 The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own. Those five are
-the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
-internal/sessionproxy and internal/shimwire) and of the
-`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
-forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
-`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
+and the race build of five packages: internal/daemon, internal/sessionproxy, internal/launcher,
+internal/intake and internal/shimwire, whose objects are cache entries of their own. The
+`daemon-go/race` and `daemon-go/race-daemon` units run their tests under `--config=race`, whose
+objects Bazel's own caches hold, so a race target added to either unit does not extend this fill.
+The race build's one host-go reader is daemon-go's forced-order targets
+(`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its `legs` unit):
+forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
 daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
@@ -205,7 +205,7 @@ odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages o
 standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
 variant and test main included, 37 neither belong to nats-server nor import it: they and the race
 standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
+are in the five packages' race build above (`go list -race -deps -test` of those five). That
 race build compiles 1,474 packages outside the standard library, so most of it is read by no host
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres

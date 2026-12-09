@@ -309,6 +309,36 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}, "role_token"},
 		{"a role_token of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester" }, "role_token"},
 		{"a role_token of another role", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer" }, "role_token"},
+		// A role's second or later agent takes a numbered name of the role, the role cut so that the
+		// name holds at most 32 bytes, then a dash and the agent's number from 2: no other name, and
+		// no token of another issue or Legion project, is the token of an agent of the role.
+		{"the role_token of another role's second agent", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-448-reviewer-2"
+		}, "role_token"},
+		{"the role_token of a second agent of another issue", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-449-implementer-2"
+		}, "role_token"},
+		{"the role_token of a second agent of another Legion project", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-sjawharlegion-infra-448-implementer-2"
+		}, "role_token"},
+		{"a role_token numbered 1", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-448-implementer-1"
+		}, "role_token"},
+		{"a role_token numbered with a leading zero", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-448-implementer-02"
+		}, "role_token"},
+		{"a role_token whose suffix is no number", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-448-implementer-two"
+		}, "role_token"},
+		{"a numbered role_token of a role cut where its name fits 32 bytes", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = "implementer", "legion-infra-infra-448-implemente-2"
+		}, "role_token"},
+		{"a numbered role_token of a 32-byte role cut below 30 bytes", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = strings.Repeat("r", 32), "legion-infra-infra-448-"+strings.Repeat("r", 29)+"-2"
+		}, "role_token"},
+		{"a numbered role_token of a 31-byte role not cut to 32 bytes", func(e *legionagents.Entry) {
+			e.Role, e.RoleToken = strings.Repeat("r", 31), "legion-infra-infra-448-"+strings.Repeat("r", 31)+"-2"
+		}, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
 		{"a harness outside the two", func(e *legionagents.Entry) { e.Harness = "codex" }, "harness"},
@@ -503,6 +533,40 @@ func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	err = legionagents.ValidateRoleToken(legionclaim.RoleToken(project, issue, strings.Repeat("r", 33)))
 	if !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token is 138 bytes, past 137") {
 		t.Fatalf("the token of a 33-byte role: %v, want role_token is 138 bytes, past 137", err)
+	}
+}
+
+// The entry of a role's second or later agent is valid, by either write, and read back by its role
+// token: the token names the agent as the daemon names it (claim.NumberedAgentName), the role cut
+// so that the name holds at most 32 bytes, then a dash and the agent's number from 2. A role with a
+// dash takes the same names, and a role of 30 bytes takes its second agent's name uncut.
+func TestAnEntryOfANumberedAgentIsValidAndReadByItsToken(t *testing.T) {
+	r := openRegistry(t)
+	numbered := func(role, name, id string) legionagents.Entry {
+		entry := agent("infra", "INFRA-448", role, id, "2026-10-26T02:00:00Z")
+		entry.RoleToken = legionclaim.RoleToken("infra", "INFRA-448", name)
+		return entry
+	}
+	second := numbered("implementer", "implementer-2", "ses-implementer-2")
+	if _, err := r.store.Put(ctx(t), second); err != nil {
+		t.Fatalf("put the second implementer: %v", err)
+	}
+	long := strings.Repeat("r", 32)
+	batch := []legionagents.Entry{
+		numbered("implementer", "implementer-10", "ses-implementer-10"),
+		numbered("code-checker", "code-checker-2", "ses-code-checker-2"),
+		numbered(long, strings.Repeat("r", 30)+"-2", "ses-long-2"),
+		numbered(long, strings.Repeat("r", 29)+"-10", "ses-long-10"),
+		numbered(strings.Repeat("s", 30), strings.Repeat("s", 30)+"-2", "ses-uncut-2"),
+	}
+	if _, err := r.store.PutAll(ctx(t), batch); err != nil {
+		t.Fatalf("put all: %v", err)
+	}
+	for _, entry := range append([]legionagents.Entry{second}, batch...) {
+		byRole, err := r.store.ByRoleToken(ctx(t), entry.RoleToken)
+		if err != nil || !slices.Equal(sessionIDs(byRole), []string{entry.SessionID}) {
+			t.Fatalf("by role token %s = %v, %v; want %s", entry.RoleToken, sessionIDs(byRole), err, entry.SessionID)
+		}
 	}
 }
 

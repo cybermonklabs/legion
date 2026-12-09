@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 
@@ -35,6 +36,7 @@ type bootReads struct {
 	rolePrompts                           []rolePrompt      // the words read for each role with a configured prompt file
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
+	answers                               answersReads
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig).
 	warnings []string
@@ -230,7 +232,58 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.Answers != nil {
+		// A pod without a runner needs none of the answer loop's boot dependencies.
+		if answerPodRefusal(*cfg.Answers, lookup) == nil {
+			r.answers, err = readAnswersBoot(cfg, r.tmux, lookup)
+			if err != nil {
+				return bootReads{}, err
+			}
+		}
+		r.answers.dispatch = answersDispatch(lookup, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall)
+	}
 	return r, nil
+}
+
+type answersReads struct {
+	gh                      string
+	leakCheck, leakCheckTag string
+	backfillDSN             string
+	sessionTableURL         string // Set only after starting the Cloud SQL proxy.
+	dispatch                dispatchFound
+}
+
+func readAnswersBoot(cfg config.Config, tmux tmuxReads, lookup func(string) (string, bool)) (answersReads, error) {
+	var r answersReads
+	var err error
+	if r.gh, err = answersGH(lookup, tmux.tools); err != nil {
+		return answersReads{}, err
+	}
+	if r.leakCheck, r.leakCheckTag, err = answersLeakCheck(cfg.Runtime.Name, cfg.LeakCheck, lookup); err != nil {
+		return answersReads{}, err
+	}
+	r.backfillDSN = tmux.sessionDSN
+	if file := cfg.Answers.ConversationStore.DSNFile; r.backfillDSN == "" && file != "" {
+		r.backfillDSN, err = readPostgresURL("answers.conversation_store.dsn_file", file)
+		if err != nil {
+			return answersReads{}, err
+		}
+	}
+	return r, nil
+}
+
+func readPostgresURL(key, file string) (string, error) {
+	dsn, err := config.ReadSecretPointer(key, file)
+	if err != nil {
+		return "", err
+	}
+	if parsed, err := url.Parse(dsn); err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		return "", fmt.Errorf("%s names %s, which holds no postgres:// URL", key, file)
+	}
+	if err := pgdsn.Refusal(key+" names "+file+", whose URL", dsn); err != nil {
+		return "", err
+	}
+	return dsn, nil
 }
 
 // natsConnection is the NATS credential the daemon's own connection presents, as
@@ -279,8 +332,9 @@ func (c natsConnection) log(log *slog.Logger) {
 // roles run on (resolveLaunchers), and the host's git and jj its own provisioning runs
 // (daemonTools), which no pane is told.
 type tmuxReads struct {
-	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
-	tools    map[string]string               // nil without a repository
+	launches   map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
+	tools      map[string]string               // nil without a repository
+	sessionDSN string                          // "" under the files store
 }
 
 // readTmux is tmux's share of readBoot: each backend's launch (resolveLaunchers), Oh My Pi's only
@@ -298,6 +352,11 @@ func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
 		if r.tools, err = resolveTools(lookup); err != nil {
+			return tmuxReads{}, err
+		}
+	}
+	if file := cfg.Runtime.Tmux.SessionDSN(); file != "" {
+		if r.sessionDSN, err = readPostgresURL("runtime.tmux.session_dsn_file", file); err != nil {
 			return tmuxReads{}, err
 		}
 	}

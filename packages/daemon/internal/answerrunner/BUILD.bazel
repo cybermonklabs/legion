@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerrunner",
+    srcs = [
+        "memory.go",
+        "relay.go",
+        "runner.go",
+        "wire.go",
+        "work.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/answerrunner",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/subreaper",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "answerrunner_test",
+    srcs = [
+        "memory_test.go",
+        "runner_test.go",
+    ],
+    embed = [":answerrunner"],
+    deps = [
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
+)

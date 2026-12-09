@@ -153,6 +153,7 @@ go_test(
         "refresh_turn_credit_test.go",
         "refusedend_test.go",
         "refusedpod_test.go",
+        "registered_test.go",
         "registration_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",

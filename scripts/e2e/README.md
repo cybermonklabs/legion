@@ -27,6 +27,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
+## [answer-loop.sh](docs/answer-loop.md)
+
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
 ### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
@@ -38,6 +40,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
+
+## [answer-runner-kind.sh](docs/answer-runner-kind.md)
+
+## [answer-scope-host.sh](docs/answer-scope-host.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
 

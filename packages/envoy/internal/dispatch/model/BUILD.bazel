@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "deploys.go",
         "display_tree.go",
+        "kept_delivery.go",
         "model.go",
         "spec.go",
     ],
