@@ -130,6 +130,28 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		})
 	})
 
+	t.Run("commit-pulls of the issue's own commit answers 500 while the linked repository's discovery answers, so the linked result reads unknown for read_failed and names no repository, since its own repository's read answered", func(t *testing.T) {
+		// ResultCommitStands.Repo names the linked repository that decided an unknown answer, and a
+		// reader prints it as the repository whose read did not answer (check-results.ts'
+		// read_failed words). Here the read that failed is of the issue's own repository, and the
+		// linked repository's read answered, so naming the linked one sends a reader to the wrong
+		// repository.
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.linksTools(t)
+			rig.recordUnheaded(t)
+			rig.recordLinked(t)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryAnswered("[]"))
+			read, asked := rig.read(t, caller, "the read whose discovery of the issue's own commit GitHub answers 500")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 1)
+			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult)
+			notKnown(t, rig, read, head)
+		})
+	})
+
 	t.Run("commit-pulls answers 500, which is not asked again, so the read answers as at a 502 after one request", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
