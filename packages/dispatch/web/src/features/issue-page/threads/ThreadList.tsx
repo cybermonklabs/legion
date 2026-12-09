@@ -393,8 +393,8 @@ export interface ThreadLists {
   readonly choose: (next: ThreadChoice) => void;
   /** What the choice that is on draws. */
   readonly view: ChoiceView;
-  /** Asks for the next 20 rows unless busy. Only Waiting on me opens an interactive scope and
-   *  marks the page requested before the busy check, so its pending reads can be promoted. */
+  /** Asks for the next 20 rows unless busy. Under Waiting on me it first marks the page requested,
+   *  even while busy, which holds the press's scope (`useReadScopeHold`) and promotes pending reads. */
   readonly showNext: () => void;
   /** Each record a page or a thread's read that the view holds gives, by the record's id. */
   readonly records: ReadonlyMap<string, ThreadRecord>;

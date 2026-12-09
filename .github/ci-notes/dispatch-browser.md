@@ -61,7 +61,7 @@ A job budget is the backstop above the sum of its step budgets, so it never fire
 
 The alone job allows 6 minutes per browser step and 23 minutes per job, from integrated run 48281005114 of the Bazel command.
 [Its budget section](#alone-budget) records the sources and keeps earlier native measurements as history.
-Only this job uses the step-plus-job budget rule above instead of the Bazel fixed-ceiling policy below.
+Only this job's `timeout-minutes` is the rule's step-plus-job sum; every other Bazel job keeps the fixed ceiling below.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -91,7 +91,7 @@ The modelled jobs run rows as Bazel targets; ask-card retains its complete nativ
 For modelled jobs, two steps come before the browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-The alone job follows the step-plus-job budget rule above rather than the fixed-ceiling policy below.
+The alone job's ceiling is the rule's job sum rather than a fixed ceiling.
 Every other modelled job keeps its existing `timeout-minutes` ceiling, which no change raises.
 For those jobs, the rule above holds through the browser-step bound rather than a higher job ceiling.
 Their two Bazel steps carry no budget of their own.
@@ -102,16 +102,16 @@ It must still cover the longest step plus 15 per cent, without exceeding the bou
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone            7 s        60 s    285 s                6 min      6   1,361 s, 22 min 41 s        23
+  alone            7 s        62 s    285 s                6 min      6   1,363 s, 22 min 43 s        23
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The alone row is integrated run 48281005114's reading of the Bazel command, with run 48207550988's set-up and data-build maxima.
+The alone row uses integrated run 48281005114's browser step, run 48207550988's set-up maximum and the earlier model's recorded cold data-build maximum.
 Its 285 s is chromium-alone's browser step on the selected-unit branch.
 The native command's earlier 291 s reading is history, not a Bazel measurement.
-Only this job uses the step-plus-job budget rule above:
-`360 + 4*120 + 454 + 7 + 60 = 1361 seconds`, rounded up to 23 minutes.
+Only the alone job's ceiling is that sum:
+`360 + 4*120 + 454 + 7 + 62 = 1363 seconds`, rounded up to 23 minutes.
 [Alone budget](#alone-budget) gives the sources and the work included in the six-minute browser-step limit.
 
 The other rows retain the earlier model's per-job setup and data-build inputs; this integrated alone reading does not remeasure them.
@@ -119,7 +119,7 @@ That earlier sample contains six shard legs, four alone legs, and one each of mu
 The browser maximum also includes an earlier run and the runs in each job's section.
 An additional main sample has 40 green merge-group runs.
 It contains 72 alone legs at most 64 s, 18 embedder runs at most 94 s and 18 visual runs at most 130 s.
-Those alone readings remain historical inputs, not this merged command's bound.
+Those alone readings remain historical inputs, not the Bazel command's bound.
 For the other jobs, each sum replaces its section's browser budget with the table's bound and adds the two Bazel maxima.
 Each job's workflow comment writes that sum out.
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
@@ -1099,8 +1099,8 @@ job and rides in it, which is what keeps one job list and not two
 digest is a literal.
 
 Both mutually exclusive Bazel browser branches allow six minutes.
-The job allows 23 minutes under the step-plus-job budget rule in this file's head.
-This exception changes no other job's fixed-ceiling policy.
+The job allows 23 minutes, the step-plus-job sum from this file's head.
+No other job's fixed ceiling changes.
 Integrated run 48281005114 measured the Bazel command, and the end of this section derives both limits from it.
 
 The following readings describe the earlier native command.
@@ -1262,13 +1262,14 @@ Setup-bun's post maximum rose from one second to six seconds, adding five second
 Checkout's post maximum stayed at one second.
 There is no new distinct post operation.
 
-Run 48207550988's four alone legs passed, but the run failed elsewhere and lacked this branch's added clock workload.
-Their browser steps do not measure this merged command, and those legs do not establish a cold-cache condition.
-Their two Bazel steps give the job's Bazel maxima.
-Set up Bazel took at most 7 s.
-The data build took 52, 60, 43 and 50 s on chromium-alone, webkit-alone, firefox-alone and chromium-bus, so it counts at webkit-alone's 60 s.
+Run 48207550988's four alone legs passed, but the run failed elsewhere and lacked the `background-read-budget` clock rows (`e2e/background-read-budget.e2e.ts`).
+Their browser steps do not measure the Bazel command with those rows, and those legs do not establish a cold-cache condition.
+The [earlier budget model](https://github.com/cybermonklabs/legion/blob/f6e969538d9747d457ad3cf40e39593b7e7e07c6/.github/ci-notes/dispatch-browser.md#L92-L103) records a 62 s data-build maximum from its no-restored-cache sample.
+Run 48207550988 gives a later 7 s set-up maximum.
+Its data build took 52, 60, 43 and 50 s on chromium-alone, webkit-alone, firefox-alone and chromium-bus.
+Those lower readings do not replace the model's recorded cold maximum.
 
-Integrated run 48281005114, attempt 1 of a pull_request run at aa066ccfb9e186bf660f63f7354e6a8d8f3f9e49, measured the merged Bazel command on all four alone legs.
+Integrated run 48281005114, attempt 1 of a pull_request run at aa066ccfb9e186bf660f63f7354e6a8d8f3f9e49, measured the Bazel command on all four alone legs.
 Each leg passed, but other jobs failed, so the run as a whole did not pass.
 Every leg ran the selected-unit branch, and every target-by-name branch skipped.
 The jobs API gives each leg's whole browser step and whole job, in seconds:
@@ -1289,7 +1290,7 @@ For steps without a budget, each step keeps the larger of its retained maximum a
 Only "What the run left behind" rose, from 0 to 1 s.
 Every other step without a budget stayed at or under its retained maximum, the two Bazel steps among them.
 Set up Bazel took at most 7 s, the retained maximum.
-The data build took at most 52 s, so the larger 60 s from run 48207550988 stays.
+The data build took at most 52 s, below both run 48207550988's 60 s and the retained model's 62 s cold maximum.
 The first binaries download took at most 4 s and the first dashboard download 2 s, inside their 2-minute budgets.
 The steps without a budget, other than the two Bazel steps, sum to 448 + 5 + 1 = 454 s.
 
@@ -1299,10 +1300,10 @@ The two setup-bazel cache actions restore only and add no cache-save post-step.
 Only one browser branch runs in a job.
 The sum therefore counts one browser-step limit and four 120-second artifact attempts.
 
-The job's arithmetic is `360 + 4*120 + 454 + 7 + 60 = 1361 seconds`.
-That is 22 minutes 41 seconds, rounded up to 23 minutes.
+The job's arithmetic is `360 + 4*120 + 454 + 7 + 62 = 1363 seconds`.
+That is 22 minutes 43 seconds, rounded up to 23 minutes.
 These limits replace the provisional 9-minute browser-step and 26-minute job limits that stood before run 48281005114.
-The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988 and 48281005114, and the merged actions:
+The sources are the historical readings above, the completed jobs APIs of runs 48197865098, 48207550988 and 48281005114, and the actions:
 `.github/actions/bazel-test/action.yml` and `.github/actions/setup-bazel/action.yml`.
 The job derivation retains the maximum for each unbudgeted step and counts only its executable path.
 
