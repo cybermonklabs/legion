@@ -269,6 +269,9 @@ const startsACommand =
 const settingWrapper = /^start_(?:held|kept)\s/;
 /** A shell word that gives a name a value, `NAME=value` or `"NAME=value"`: its name and value. */
 const assigned = /^["']?([A-Z][A-Z0-9_]*)=(.*)$/s;
+/** A shell word that gives a setting whose name is a variable, `$name=value`, `"$name=value"`,
+ *  `"${name}=value"` or `"$name"=value`: which setting it is is known only at run time. */
+const variableNamed = /^"?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"?=/;
 /** A name whose value is a credential: a URL carrying a password, a bearer, a key or a seed. A
  *  name ending in _FILE is a path to one, which is why the scripts hand those. */
 const secretName = /(?:DATABASE_URL|DSN|TOKEN|PASSWORD|SECRET|PEM|PEM_B64|SEED|_KEY)$/;
@@ -340,7 +343,8 @@ function secretArgumentNames(text: string, arrays = new Map<string, ArraySetting
  *  why, so the start is refused by name and never read as clean: a splice of an array this file
  *  does not write out, or of one it fills with words known only at run time
  *  (ArraySettings.runTime), wherever the splice stands among the start's arguments, and each
- *  expansion outside quotes among an env's settings (readEnv). */
+ *  expansion outside quotes or setting whose name is a variable among an env's settings
+ *  (readEnv). */
 function runTimeWords(text: string, arrays: ReadonlyMap<string, ArraySettings>): string[] {
   const start = startArguments(text);
   if (start === undefined) return [];
@@ -366,10 +370,11 @@ const envWord = /(?<![\w-])env\s/g;
 
 /** What each `env` of one logical line reads before its command: the secret-named settings of a
  *  word that gives one only where a variable is set (`${set:+"NAME=$value"}`), whose name is
- *  written in the script, and a refusal for each expansion outside quotes, which splits into words
- *  at run time, after which it reads on. An array it splices is read where the start's splices
- *  are (secretArgumentNames, runTimeWords). A quoted expansion (`"$bin"`) that follows env's
- *  options and settings is its command. */
+ *  written in the script, and a refusal for each setting whose name is a variable
+ *  (variableNamed), which may be any setting at run time, and for each expansion outside quotes,
+ *  which splits into words at run time, after each of which it reads on. An array it splices is
+ *  read where the start's splices are (secretArgumentNames, runTimeWords). A quoted expansion
+ *  (`"$bin"`) that follows env's options and settings is its command. */
 function readEnv(text: string): { names: string[]; refused: string[] } {
   const names: string[] = [];
   const refused: string[] = [];
@@ -383,6 +388,10 @@ function readEnv(text: string): { names: string[]; refused: string[] } {
       }
       if (word.startsWith("-") || /^["']?[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
       if (spliceWord.test(word)) continue;
+      if (variableNamed.test(word)) {
+        refused.push(`env ${word}: a setting whose name is a variable, known only at run time`);
+        continue;
+      }
       const given = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?[-+]["']?([A-Za-z_][A-Za-z0-9_]*)=(.*)\}$/.exec(
         word
       );
@@ -480,8 +489,9 @@ type ArrayItem =
 /** The items of the words an array is assigned, each word after a --setting, or every word where
  *  `allSettings`, given as a --setting. A word is made at run time where, outside single quotes,
  *  it is `"$@"`, holds a command substitution or an array expansion other than a whole splice, or
- *  holds an expansion outside quotes, so it may be any number of words; a `NAME=value` word is
- *  read whatever its value holds, since its name is written. */
+ *  holds an expansion outside quotes, so it may be any number of words, and where it gives a
+ *  setting whose name is a variable (variableNamed), so it may be any setting; a `NAME=value`
+ *  word is read whatever its value holds, since its name is written. */
 function arrayItems(words: readonly string[], allSettings: boolean): ArrayItem[] {
   const items: ArrayItem[] = [];
   let setting = allSettings;
@@ -496,7 +506,11 @@ function arrayItems(words: readonly string[], allSettings: boolean): ArrayItem[]
       if (secretName.test(value[1] ?? "") && expands(value[2] ?? ""))
         items.push({ kind: "secret", name: value[1] ?? "", setting });
     } else if (splice !== null) items.push({ kind: "splice", of: splice[1] ?? "", setting });
-    else if (/\$[@*]|\$\(|`|\[[@*]\]/.test(withoutSingleQuotes(word)) || unquotedExpansion(word))
+    else if (
+      variableNamed.test(word) ||
+      /\$[@*]|\$\(|`|\[[@*]\]/.test(withoutSingleQuotes(word)) ||
+      unquotedExpansion(word)
+    )
       items.push({ kind: "runTime", piece: word });
     setting = allSettings;
   }
@@ -785,24 +799,29 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     expect(startsWithSecretArguments()).toEqual([]);
   });
 
-  // A start that splices an array whose words its own file does not write out is read by no row,
-  // so a secret in that array is unseen. Each such splice is refused by name, every one of a start
-  // and not only its first, and these, exactly as written, are all it may refuse: a new one fails
-  // this row, and so does one of these once it no longer occurs. Each array here is written
-  // elsewhere: app_key_unsets (`-u NAME` words) by lib/github-apps.sh; dispatch_identity_listener_env
-  // (the listener's OIDC issuer, audience and principal) and dispatch_identity_dispatch_env
-  // (Dispatch's token file) by lib/dispatch-identity.sh; broker_env and told_env by
-  // nats-callout-sessions.sh, which sources lib/codex-host.sh; and command by the printf %q that
-  // writes install-model-gateway.sh's key command out of its unsets, its HOME and XDG settings and
-  // hawk-token's path. setting_flags is read through the setting_flags calls of its file
-  // (lib/rig.sh), and every call and every assignment of a file counts at each of its splices, so
-  // in a file where one call is given an array that splices a dispatch_identity array, every
-  // splice of setting_flags is refused: envoy-session-states.sh:784 and :1673 too, whose own calls
-  // are given arrays that splice none.
+  // A start that splices an array whose words its own file does not write out, or one that holds
+  // a setting whose name is a variable, is read by no row, so a secret in that array is unseen.
+  // Each such splice is refused by name, every one of a start and not only its first, and these,
+  // exactly as written, are all it may refuse: a new refusal fails this row, and so does a named
+  // refusal that is absent from the tree. Each array here but push_env is written elsewhere:
+  // app_key_unsets (`-u NAME` words) by lib/github-apps.sh; dispatch_identity_listener_env (the listener's OIDC
+  // issuer, audience and principal) and dispatch_identity_dispatch_env (Dispatch's token file) by
+  // lib/dispatch-identity.sh; broker_env and told_env by nats-callout-sessions.sh, which sources
+  // lib/codex-host.sh; and command by the printf %q that writes install-model-gateway.sh's key
+  // command out of its unsets, its HOME and XDG settings and hawk-token's path. push_env, the
+  // environment each measured push of leak-guard-image-probe.sh is made in, is written in that
+  // script itself, and holds "$rules_var=$rule_file", a setting whose name is a variable (rules_var
+  // holds LEGION_PRIVATE_NAME_RULES_FILE, which names the rule file by its path), so each of its
+  // splices in push_in_shape is refused. setting_flags is read through the setting_flags calls of
+  // its file (lib/rig.sh), and every call and every assignment of a file counts at each of its
+  // splices, so in a file where one call is given an array that splices a dispatch_identity array,
+  // every splice of setting_flags is refused: envoy-session-states.sh:784 and :1673 too, whose own
+  // calls are given arrays that splice none.
   test("every start's settings can be read, but for the words named here", () => {
     const notWritten =
       "an array this file does not write out, whose settings are known only at run time";
     const identity = `"\${setting_flags[@]}": an array whose words come at run time, from "\${dispatch_identity_listener_env[@]}" "\${dispatch_identity_dispatch_env[@]}"`;
+    const pushEnv = `"\${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file"`;
     expect(unreadableStarts()).toEqual([
       `scripts/e2e/claude-backend-tmux.sh:571: "\${app_key_unsets[@]}": ${notWritten}`,
       `scripts/e2e/claude-backend-tmux.sh:571: "\${dispatch_identity_listener_env[@]}": ${notWritten}`,
@@ -817,6 +836,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       `scripts/e2e/envoy-session-states.sh:760: ${identity}`,
       `scripts/e2e/envoy-session-states.sh:784: ${identity}`,
       `scripts/e2e/envoy-session-states.sh:826: ${identity}`,
+      `scripts/e2e/leak-guard-image-probe.sh:430: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:431: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:432: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:433: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:434: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:435: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:436: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:437: ${pushEnv}`,
+      `scripts/e2e/leak-guard-image-probe.sh:438: ${pushEnv}`,
       `scripts/e2e/lib/codex-host.sh:96: "\${broker_env[@]}": ${notWritten}`,
       `scripts/e2e/lib/codex-host.sh:96: "\${told_env[@]}": ${notWritten}`,
       `scripts/e2e/lib/install-model-gateway.sh:272: "\${command[@]}": ${notWritten}`,
@@ -1117,6 +1145,94 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/env-forms.sh:4: "${unknown[@]}": an array this file does not write out, whose settings are known only at run time',
           "scripts/e2e/env-forms.sh:5: env $words: an expansion outside quotes, which may split into settings known only at run time",
         ]);
+      }
+    );
+  });
+
+  // An array holding a setting whose name is a variable has words known only at run time, so each
+  // splice is refused by name, with the word that makes it unreadable.
+  test("control: an array holding a setting whose name is a variable is refused at every splice", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/variable-array.sh",
+          text: [
+            'push_env=("PUBLIC_LEAK_CHECK=x" "$rules_var=$rule_file")',
+            'env "${push_env[@]}" cmd',
+            'env "${push_env[@]}" other',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([
+          'scripts/e2e/variable-array.sh:3: "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file"',
+          'scripts/e2e/variable-array.sh:4: "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file"',
+        ]);
+      }
+    );
+  });
+
+  // An env reads on after a setting whose name is a variable, refusing each one by name and
+  // retaining any secret-named setting it can read.
+  test("control: an env setting whose name is a variable is refused by name, and env reads on", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/variable-env.sh",
+          text: [
+            'env -i "$name=$value" "$bin"',
+            'env "${name}=$value" "$bin"',
+            'env "$name=$value" "${other}=$value" ${set:+"DISPATCH_TOKEN=$token"} "$bin"',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([
+          "scripts/e2e/variable-env.sh:4: DISPATCH_TOKEN",
+        ]);
+        expect(unreadableStarts(tree)).toEqual([
+          'scripts/e2e/variable-env.sh:2: env "$name=$value": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/variable-env.sh:3: env "${name}=$value": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/variable-env.sh:4: env "$name=$value": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/variable-env.sh:4: env "${other}=$value": a setting whose name is a variable, known only at run time',
+        ]);
+      }
+    );
+  });
+
+  // A quoted expansion without an equals sign is env's command, not a setting.
+  test("control: env keeps a quoted variable command after its settings or on its own", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/variable-command.sh",
+          text: ['env -i PATH="$PATH" "$bin"', 'env "$bin"'].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  // A --setting among a wrapper's own options gives its value through the environment, even
+  // where its name is a variable.
+  test("control: a wrapper's own --setting whose name is a variable is not refused", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/variable-setting.sh",
+          text: [
+            'start_held svc port LISTEN_FD --setting "$n=$v" -- "$bin"',
+            'start_kept svc keeper LISTEN_FD --setting "${n}=$v" -- "$bin"',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
       }
     );
   });
