@@ -418,7 +418,6 @@ The assignee, repository, document comparison and saved multi-pick changes stay 
 Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
 Each test has its own 360000 ms guard and its own final assertions that no list or closed-trigger keyboard defect was recorded.
-Each independent test repeats the fixture setup.
 
 With the Postgres provider available as described above, run the complete targeted set on Chromium and WebKit:
 

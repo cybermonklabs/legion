@@ -2410,7 +2410,7 @@ const PICK_LIST_GROUPS = [
   ["Delivery", 2, false],
 ] as const;
 
-/** One list of options R3 holds to a text box, as the row below drives it at one width. */
+/** One list of options R3 holds to a text box, as the rows below drive it at one width. */
 interface PickList {
   readonly group: (typeof PICK_LIST_GROUPS)[number][0];
   /** The list as a failure names it: its page, and its trigger's words. */
