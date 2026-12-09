@@ -130,11 +130,9 @@ function answerRow(page: Page, id: string): Locator {
   });
 }
 
-/** Opens ask `id` in Done - its card in the reading column, or on a phone its reading view - and
- *  presses Change answer on the card's record (the panels design, 6.5), which opens the card's
- *  change form. */
+/** Presses Change answer on the answer's own row of the Answered by you page (`/answers`,
+ *  `features/answers/AnswersPage.tsx`), which opens that answer's card in its change form. */
 async function openChangeAnswer(page: Page, id: string): Promise<Locator> {
-  await selectRow(page, id);
   await button(answerRow(page, id), "Change answer").click();
   return ask(page.locator(`[data-answer-card="${id}"]`), id);
 }
@@ -1580,16 +1578,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    // Done, which `/answers` opens (the panels design, 6.3): the answers read and the dismissed
-    // threads' read, which make its rows, the Inbox's own read of the asks, which says which of
-    // them the Inbox lists ("In Inbox"), the read of each ask its reading column opens, and the
-    // targets the person's answer cites (`citedByPersonAnswer`).
+    // The Answered by you page, which `/answers` opens (`features/answers/AnswersPage.tsx`): the
+    // answers read, which makes its rows, the read of the ask whose answer Change answer opens,
+    // and the targets the person's answer cites (`citedByPersonAnswer`).
     if (answers) {
       return (
         sent.pathname === `${api}/me/answers` ||
-        (sent.pathname === `${api}/me/replies` && sent.searchParams.get("state") === "dismissed") ||
-        sent.pathname === `${api}/inbox` ||
-        askReads.has(path) ||
+        path === askRead(data.records.changed) ||
         citedByPersonAnswer(sent, path)
       );
     }
@@ -1884,12 +1879,8 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await page.goto("/answers");
   const answers = (await listMyAnswers()).rows ?? [];
   for (const [part, id] of all) {
+    const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;
-    if (count === 0) continue;
-    // Each answer and reply of the reader's stands in the record of the card its ask opens as in
-    // Done (the panels design, 6.5).
-    await selectRow(page, id);
-    const rows = page.locator(`[data-answer-card="${id}"] [data-answer-row="${id}"]`);
     for (let index = 0; index < count; index += 1) {
       await capture(`Answers/${part}/${index + 1}`, rows.nth(index));
     }

@@ -24,7 +24,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -526,8 +526,9 @@ test("an approval request's chevron opens Ask back, Hand this question to and De
   expect(id).not.toBe("");
   await setModelRules([defineRule("Approve", "Say whether the plan may go ahead.", [])]);
   // The Inbox's reading column, and the reading view below its width, draw an approval request's
-  // document and the head above it rather than a card; the drawer draws every row as its own
-  // card, which is where the request's split button is.
+  // document and the head above it rather than a card; the drawer draws its open row as its own
+  // card, which is where the request's split button is, and every other row short with its mark
+  // checkbox (the design's Part 2, 9.1), so the request's row is pressed open.
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await alice.newPage();
@@ -537,6 +538,7 @@ test("an approval request's chevron opens Ask back, Hand this question to and De
     });
     await page.goto("/agents");
     await peekTrigger(page).click();
+    await openDrawerRow(page, id);
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
     await expectOneSplitButton(card, true);

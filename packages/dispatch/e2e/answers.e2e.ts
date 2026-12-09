@@ -22,11 +22,11 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The reader's answers and replies, which the Answered by you page listed and the Inbox's Done
- * holds now (the panels design, 6.3 to 6.7): one row for each ask the reader answered or replied
+ * The reader's answers and replies, which the Answered by you page lists and the Inbox's Done
+ * holds too (the panels design, 6.3 to 6.7): one row for each ask the reader answered or replied
  * to, newest handled first, and, in the card an ask opens as in the reading column, the record of
  * every answer and reply of the reader's on it, with Change answer on the current one. `/answers`
- * opens Done.
+ * opens the Answered by you page (`features/answers/AnswersPage.tsx`), `main`'s.
  */
 
 const session = {
@@ -46,6 +46,11 @@ function doneRowIds(page: Page): Promise<string[]> {
   return doneRows(page).evaluateAll((rows) =>
     rows.map((row) => row.getAttribute("data-inbox-row") ?? "")
   );
+}
+
+/** The Answered by you page's rows, one for each answer or reply of the reader's. */
+function answerRows(page: Page): Locator {
+  return page.locator("[data-answer-row]");
 }
 
 /** The card an ask opens as in Done's reading column, which holds the reader's record of it. */
@@ -325,16 +330,18 @@ test("Done lists a person's answered and replied asks, opens each ask, and chang
     await alice.close();
   }
 
-  // Another person's Done holds none of alice's answers; `/answers`, the address the Answered
-  // by you page had, opens it.
+  // Another person's Done holds none of alice's answers, nor does their Answered by you page,
+  // which `/answers` opens.
   expect((await listMyAnswers({}, { login: "bob" })).rows).toEqual([]);
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
-    await page.goto("/answers");
-    await expect(page).toHaveURL("/?show=done");
+    await page.goto("/?show=done");
     await expect(page.getByText(DONE_WORDS.empty)).toBeVisible();
     await expect(doneRows(page)).toHaveCount(0);
+    await page.goto("/answers");
+    await expect(page.getByText("You have not answered or replied on an ask yet.")).toBeVisible();
+    await expect(answerRows(page)).toHaveCount(0);
   } finally {
     await bob.close();
   }

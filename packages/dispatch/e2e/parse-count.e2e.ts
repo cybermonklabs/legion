@@ -36,7 +36,6 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { selectRow } from "./inbox-pane";
 import { modKey } from "./keyboard-palette";
 import {
   countParses,
@@ -81,7 +80,6 @@ const relatedDraft = "Zeppelin hangar for the blimps over winter";
 
 /** What the pages this spec opens were seeded with. */
 interface Seeded {
-  readonly answeredAskID: string;
   /** The comment beside the reference preview's target, whose id a second comment shares the
    *  first eight characters of, so the address that writes those eight names both. */
   readonly commentID: string;
@@ -273,7 +271,6 @@ async function seedStoredTexts(): Promise<Seeded> {
   });
 
   return {
-    answeredAskID: ask.id,
     commentID: beside.id,
     documentSlug: document.artifact.slug,
     issueKey: issue.key,
@@ -445,12 +442,9 @@ function surfaces(seeded: Seeded): Surface[] {
       },
     },
     {
-      // Done keeps each ask once. Open the ask whose record holds this answer, rather than the
-      // first row (a later answer or dismissal can stand ahead of it).
-      name: "Done",
+      name: "the Answers page",
       show: async (page) => {
         await page.goto("/answers");
-        await selectRow(page, seeded.answeredAskID);
         await expect(bold(page, "answer")).toBeVisible();
       },
     },

@@ -24,7 +24,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk } from "./editor";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
 import { expandedState, settledState } from "./settled";
@@ -86,8 +86,8 @@ function blockSpec(question: string): string {
 }
 
 /** The surfaces an open question is answered on: the six card surfaces, and the two views
- *  main added to an issue's page since, which draw the ask by its body with no card around it -
- *  the Dashboard tab's waiting list, and the new issue page's opened thread record. */
+ *  main added to an issue's page since, which draw the same ask card - the Dashboard tab's
+ *  waiting list, and the new issue page's opened thread record. */
 export type Surface =
   | "inbox row"
   | "reading pane"
@@ -108,8 +108,8 @@ export const SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The two views of an issue's page whose ask body draws the same split button and keys
- *  (`dashboard/DashboardAskBody.tsx`), and keeps the urgency word beside the kind. */
+/** The two views of an issue's page, which draw the one ask card with its head, the urgency word
+ *  beside the kind (`issue-page/AskRowCard.tsx`, `issue-page/threads/ThreadRecord.tsx`). */
 export const ISSUE_PAGE_SURFACES: readonly Surface[] = ["dashboard tab", "thread record"];
 
 /** One question, seeded for one surface. */
@@ -191,8 +191,7 @@ export async function seedSurface(
 
 /** The card of one question where a surface draws it, and how a reader takes it in hand. */
 export interface Hand {
-  /** The card: its `data-ask-card` article, or on the issue page's two views the ask body
-   *  (`data-ask-body`), which no card stands around. */
+  /** The card: its `data-ask-card` article. */
   readonly card: Locator;
   /** What draws the card and its badge: the card itself, or on a decision block the block's
    *  frame, whose header carries the badge. */
@@ -206,7 +205,8 @@ export interface Hand {
 }
 
 /** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is a
- *  row of the Inbox's drawer, the one Inbox that draws each row as its own card: below 1280 px
+ *  row of the Inbox's drawer, opened as its card: the drawer draws one open row at a time and
+ *  every other row short with its mark checkbox (the design's Part 2, 9.1), and below 1280 px
  *  the Inbox page's row names the ask alone, and the reading view it opens draws the card as the
  *  reading pane does. The thread record is the new issue page's, which this turns on
  *  for alice in the page's context before it loads. */
@@ -229,6 +229,7 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
     case "inbox row": {
       await page.goto("/agents");
       await peekTrigger(page).click();
+      await openDrawerRow(page, askId);
       const card = drawer(page).locator(`[data-inbox-row="${askId}"] ${cardSelector}`);
       await expect(card).toBeVisible();
       return ownHand(card);
@@ -283,16 +284,14 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
         id: askId,
         kind: "question",
       });
-      const card = item.locator("[data-ask-body]");
+      const card = item.locator(cardSelector);
       await expect(card).toBeVisible();
       return ownHand(card);
     }
     case "thread record": {
       await withIssuePage(page.context(), "alice");
       await page.goto(`/issues/${issueKey}/threads/${askId}`);
-      const card = page.locator(
-        `[data-thread-record="${askId}"] [data-thread-entry="${askId}"] [data-ask-body]`
-      );
+      const card = page.locator(`[data-thread-record="${askId}"] ${cardSelector}`);
       await expect(card).toBeVisible();
       return ownHand(card);
     }
