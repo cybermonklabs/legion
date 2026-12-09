@@ -37,6 +37,7 @@ go_test(
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
+        "external",
         "no-sandbox",
         "requires-network",
     ],  # keep
