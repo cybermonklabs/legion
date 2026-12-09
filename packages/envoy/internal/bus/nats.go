@@ -2682,8 +2682,8 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 }
 
 // SubSubject is the subject the subscription this client holds on the JetStream transport actually
-// delivers on. The registration's own subject is empty for a nats.Bind registration, while the
-// subscription nats.go returns carries the consumer's configured DeliverSubject — measured against
+// delivers on. A nats.Bind registration may name a filter subject, while the subscription nats.go
+// returns carries the consumer's configured DeliverSubject — measured against
 // a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind push subscription.
 // The empty string is the honest answer while the client is replacing the subscription it holds.
 func (c *Client) SubSubject() string {
