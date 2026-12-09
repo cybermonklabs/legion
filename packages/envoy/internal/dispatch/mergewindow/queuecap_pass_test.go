@@ -179,9 +179,9 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 }
 
 // twoRepositories is the harness judging two repositories, o/r with #1 and #2 and o/s with #3, #4
-// and #5 once opened, each at a cap of 1 over a queue of one entry, read, so every pull request
-// waits. Each window is o/r's facts with its own pull requests and its own queue; loading, where
-// set, runs as a repository's window is loaded.
+// and #5 once opened. Their rules require merge-window, and each has a cap of 1 over a queue of
+// one entry, read, so every pull request waits. Each window is o/r's facts with its own pull
+// requests and its own queue; loading, where set, runs as a repository's window is loaded.
 type twoRepositories struct {
 	h       *mergewindowtest.Harness
 	w       *writes
