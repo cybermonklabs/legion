@@ -21,12 +21,6 @@ const giveUpMargin = margin
 // is still a time after now, as a read deadline or a timer built from it needs.
 const unboundedRemaining = time.Duration(1 << 60)
 
-// deadlineOf is where Remaining and Receive read the test binary's deadline: t.Deadline. Only the
-// package's own tests replace it, with a deadline of their own, so each child shows its wait's end
-// while its own alarm is what is left of its parent's deadline: no starved child reaches that alarm
-// first.
-var deadlineOf = (*testing.T).Deadline
-
 // Remaining is how long a wait that begins now in t may last: the test binary's deadline, the one
 // go test's -timeout sets, less giveUpMargin, less now; and unboundedRemaining under -timeout 0.
 // A wait bounded by it ends on its fact or gives up 30 s before the deadline, never at a fixed
@@ -42,7 +36,7 @@ var deadlineOf = (*testing.T).Deadline
 // must be called from the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := deadlineOf(t)
+	deadline, ok := t.Deadline()
 	if !ok {
 		return unboundedRemaining
 	}

@@ -3,17 +3,9 @@ package testwait
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	shared "github.com/sjawhar/envoy/testwait"
 )
-
-// diagnostics is the shared stateful diagnostic of a wait that ended. started and end are the
-// caller's clock values; endDescription names the caller's own end in a collateral line.
-func diagnostics(t testing.TB, what string, started, end time.Time, spent bool, endDescription string) string {
-	shared.MarkExplicit(t)
-	return shared.Diagnostics(t, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: endDescription})
-}
 
 // fail fails t with text through t.Fatalf and, once t has failed, prints wait's diagnostics after
 // that line (shared.Fail).
@@ -24,4 +16,4 @@ func fail(t testing.TB, text string, wait shared.Wait) {
 
 // packagePrefix begins the name of each function of this package, its closures and the instances
 // of its generic functions among them.
-var packagePrefix = reflect.TypeOf(realClock{}).PkgPath() + "."
+var packagePrefix = reflect.TypeFor[standInDeadline]().PkgPath() + "."

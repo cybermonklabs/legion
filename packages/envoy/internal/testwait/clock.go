@@ -12,11 +12,10 @@ import (
 )
 
 // waitsClock is the time the waits here read and arm their timer by: the wall clock, until a child
-// test binary gives them a clock it moves itself (stepClock). testwait's own tests give theirs one
-// from the start (useStepClock); a child another package's row runs takes one once its setup has
-// reported done (SetUpDone). A wait's margin then passes at a step the child takes, never at a
-// moment a loaded machine moves, and the child's verdict follows from what its waits did, not from
-// how long the machine took to do it.
+// test binary gives them a clock it moves itself (stepClock) once its setup has reported done
+// (SetUpDone). A wait's margin then passes at a step the child takes, never at a moment a loaded
+// machine moves, and the child's verdict follows from what its waits did, not from how long the
+// machine took to do it.
 type waitsClock interface {
 	// Now is the time now.
 	Now() time.Time
@@ -31,11 +30,10 @@ type waitsClock interface {
 type clockBox struct{ waitsClock }
 
 // clock holds the waitsClock of this binary: the wall clock from the package's init, and a step
-// clock while a test holds one (useStepClock), which SetUpDone gives a child and testwait's own
-// child rows take from their start. Goroutines a fixture started before a test took its step clock
-// read the clock beside the goroutine that stores it, and beside the cleanup that stores the wall
-// clock back, and the package cannot count on anything of the caller's to order the two, so every
-// read loads it (currentClock) and every change stores it.
+// clock while a child holds one (useStepClock), which SetUpDone gives it. Goroutines a fixture
+// started before the child took its step clock read the clock beside the goroutine that stores it,
+// and beside the cleanup that stores the wall clock back, and the package cannot count on anything
+// of the caller's to order the two, so every read loads it (currentClock) and every change stores it.
 var clock atomic.Pointer[clockBox]
 
 func init() { clock.Store(&clockBox{wallClock{}}) }
@@ -96,16 +94,14 @@ func Within[T any](ch <-chan T, d time.Duration) (T, bool) {
 func Pause(d time.Duration) { Within[struct{}](nil, d) }
 
 // stepClock is the clock a child test binary gives the waits here (waitsClock). Its time moves only
-// when the child sets it (set), or when a timer armed on it fires, which moves it to the timer's
-// moment when that is later. A timer fires only once a wait is blocked waiting on a timer and no
-// timer still pending is due before it (fireOnceWaited): timers fire in the order of their moments,
-// as the wall clock's do, so a stand-in that answers on this clock answers before a bound due after
-// it ends; a wait that gives up without waiting never gets its tick, and a value that came before
-// the wait blocked is taken first. A clock with a deadline, the test binary's own (SetUpDone), ends
-// the binary as go test's alarm would once the next timer to fire is due past it. The child reads
-// which timers its waits armed and whether each wait took its timer's tick (armed, armedTimers).
-// Its lock lets a wait on a goroutine other than the test's, such as a hook's, read it beside the
-// test goroutine.
+// when a timer armed on it fires, which moves it to the timer's moment when that is later. A timer
+// fires only once a wait is blocked waiting on a timer and no timer still pending is due before it
+// (fireOnceWaited): timers fire in the order of their moments, as the wall clock's do, so a stand-in
+// that answers on this clock answers before a bound due after it ends; a wait that gives up without
+// waiting never gets its tick, and a value that came before the wait blocked is taken first. A clock
+// with a deadline, the test binary's own (SetUpDone), ends the binary as go test's alarm would once
+// the next timer to fire is due past it. Its lock lets a wait on a goroutine other than the test's,
+// such as a hook's, read it beside the test goroutine.
 type stepClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -129,13 +125,6 @@ func (c *stepClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
-}
-
-// set moves c's time to now.
-func (c *stepClock) set(now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = now
 }
 
 // setDeadline gives c the test binary's deadline on c, past which no timer of c fires (alarm).
@@ -223,36 +212,6 @@ func (c *stepClock) earlierThan(timer *stepTimer) bool {
 func alarm(deadline, at time.Time) {
 	panic(fmt.Sprintf("test timed out: the step clock came to the test binary's deadline, %s, before a timer due at %s (%s past it)",
 		deadline.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), at.Sub(deadline)))
-}
-
-// armed is the moment of each timer the waits armed on c, in the order they armed them.
-func (c *stepClock) armed() []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	moments := make([]time.Time, 0, len(c.timers))
-	for _, timer := range c.timers {
-		moments = append(moments, timer.at)
-	}
-	return moments
-}
-
-// armedTimer is what a child reads of a timer a wait armed on a stepClock: its moment, whether it
-// fired, and whether its tick is still in its channel, untaken by the wait.
-type armedTimer struct {
-	at      time.Time
-	sent    bool
-	untaken bool
-}
-
-// armedTimers is what c holds of each timer the waits armed on it, in the order they armed them.
-func (c *stepClock) armedTimers() []armedTimer {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	timers := make([]armedTimer, 0, len(c.timers))
-	for _, timer := range c.timers {
-		timers = append(timers, armedTimer{at: timer.at, sent: timer.sent, untaken: len(timer.fired) != 0})
-	}
-	return timers
 }
 
 // useStepClock gives the waits of this test binary a stepClock whose time is now, until t ends.

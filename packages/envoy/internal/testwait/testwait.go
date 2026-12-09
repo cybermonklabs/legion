@@ -112,8 +112,7 @@
 // clock, under the shared wait's own bound, and then takes the give-up as a step of its own
 // (SetUpDone): from then on its waits read a clock that stands where they give up, so what the
 // child reports follows from what its waits did, not from how long a loaded machine took over the
-// setup. This package's own child rows give their waits such a clock from their start, and move it
-// themselves or let the timers their waits arm on it move it.
+// setup.
 //
 // A fixture that keeps a span or a deadline of its own, a hang guard on a request, a stand-in's
 // latency, a socket's deadline at the give-up, reads it on the same clock (Now, Within, Pause,

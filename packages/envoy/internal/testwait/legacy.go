@@ -9,10 +9,9 @@ import (
 
 // This file holds the waits and constants main had before the one wait of testwait.go, for the
 // tests of the Envoy module that have not moved to that wait yet. Their callers are tests of other
-// packages (this package's own tests only hold UntilPolling to its pace and sleep a Poll), and
-// internal/testnats, whose waits on a server's own fact keep main's end through Holds at Poll's
-// pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is left
-// (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
+// packages and internal/testnats, whose waits on a server's own fact keep main's end through Holds at
+// Poll's pace: 30 s before the test binary's deadline, or halfway to it when less than a minute is
+// left (testnats' testDeadline), which is then later than the moment every wait of testwait.go but
 // Eventually gives up.
 // The change that moves a package's tests onto the one wait moves its callers off these, and each
 // goes with its last caller.

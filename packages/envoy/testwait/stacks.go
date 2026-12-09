@@ -64,35 +64,6 @@ var binary struct {
 	stacksPrinted bool
 }
 
-// ResetForTest clears process state for a test that must isolate a test binary's diagnostics.
-// Production wait packages never call it.
-func ResetForTest() {
-	binary.Lock()
-	binary.longest, binary.stacksPrinted = nil, false
-	binary.Unlock()
-}
-
-// BoundTimersRan reports whether every timer Watch armed for t's lifetime has run or been stopped.
-// It is true where none was armed. A test that observes a wall-clock bound calls it outside any
-// bubble; a test observing a bubble's bound uses synctest.Wait inside that bubble instead.
-// Production wait packages never call it.
-func BoundTimersRan(t testing.TB) bool {
-	value, ok := watchers.Load(watcherKey(t))
-	if !ok {
-		return true
-	}
-	w := value.(*watcher)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for i := range w.bounds {
-		b := &w.bounds[i]
-		if b.timer != nil && !b.ended {
-			return false
-		}
-	}
-	return true
-}
-
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
 func longer(a, b *waited) *waited {
 	if a == nil || (b != nil && b.duration > a.duration) {
@@ -190,7 +161,7 @@ func printStacks(t testing.TB, stacks string) {
 // Fail fails t with text through t.Fatalf, for every testing.TB, so a double whose Fatalf fails no
 // test reads a give-up's text at the moment it fails. Fatalf ends the goroutine (by runtime.Goexit,
 // or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
-// then reports true, it marks t's watch explicit (MarkExplicit) and prints wait's Diagnostics,
+// then reports true, it marks t's watch explicit (markExplicit) and prints wait's Diagnostics,
 // which records a wait that reached its end in the binary's state (a spent wait records none) and
 // reads the stacks on the waiting goroutine inside Fatalf's exit, so that goroutine's stack is
 // still first and still runs through the wait's frames. A test, or a double that keeps its test's
@@ -200,7 +171,7 @@ func Fail(t testing.TB, text string, wait Wait) {
 	t.Helper()
 	defer func() {
 		if t.Failed() {
-			MarkExplicit(t)
+			markExplicit(t)
 			printStacks(t, Diagnostics(t, wait))
 		}
 	}()

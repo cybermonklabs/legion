@@ -192,10 +192,10 @@ func (w *watcher) endedBound(ended func(*observedBound) bool) *waited {
 	return &waited{test: w.name, what: longest.ownWait(), duration: longest.End.Sub(longest.Began)}
 }
 
-// MarkExplicit tells t's watch that a give-up prints its own diagnostics (Fail), so the watch's
+// markExplicit tells t's watch that a give-up prints its own diagnostics (Fail), so the watch's
 // cleanup must not add a second dump. A lifetime with no watcher gets one, published as Watch
 // publishes it (watcherOf), so a deadline bound a later cleanup of that lifetime takes is dropped.
-func MarkExplicit(t testing.TB) {
+func markExplicit(t testing.TB) {
 	w := watcherOf(t)
 	w.explicit = true
 	w.mu.Unlock()
