@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "email": {
+      "type": "string"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "limited"
+      ],
+      "type": "string"
+    },
+    "signed_in": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "email",
+    "member_kind",
+    "signed_in"
+  ],
+  "type": "object"
+}
