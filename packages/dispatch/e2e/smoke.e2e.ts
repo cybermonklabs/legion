@@ -1,3 +1,5 @@
+/** @stack real the reader nobody signed in, where the stubbed layer's page is always signed in
+ *  because its recording answers /auth/whoami */
 import { expect, test } from "./test";
 
 /**

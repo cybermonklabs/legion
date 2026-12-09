@@ -500,6 +500,9 @@ func New(cfg Config) (*Client, error) {
 // under the minted credential signs with it.
 func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
+// Now is the present on the client's clock: Config.Now's, time.Now where it names none.
+func (c *Client) Now() time.Time { return c.now() }
+
 // Token is a live access token: the held one until the renewal moment stored on it as it landed
 // (Token.renewsAt, as the TypeScript client holds HeldToken.renewsAt in
 // packages/cipher-client/src/token-client.ts), and otherwise a fresh trade. A trade the broker did

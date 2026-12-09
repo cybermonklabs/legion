@@ -50,8 +50,8 @@ type stoppedReleaseRuntime struct {
 
 // PodWorkspaceWork is the rig's read through the pod's launcher, with every commit the disk holds
 // unbookmarked on the pod the read names counted where the read is of every head and was made.
-func (r stoppedReleaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
-	work, err := r.releaseRuntime.PodWorkspaceWork(ctx, issue, allHeads)
+func (r stoppedReleaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.releaseRuntime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads {
 		return work, err
 	}

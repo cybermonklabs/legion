@@ -11,7 +11,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 
 ## The scripts
 
-`dispatch_read.py` is the read-only client the others share: `DISPATCH_URL` and the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
+`dispatch_read.py` is the read-only client the others share: `DISPATCH_URL`, read through the `dispatch proxy` socket `DISPATCH_PROXY_SOCKET` names or with the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
 
@@ -20,6 +20,7 @@ The measurement scripts harvest and measure the server through its read API, wit
 `harvest.py` writes a corpus into a directory under `$TMPDIR`.
 
 - It reads every project, every issue of every project, every document of every project and every issue's primary document, each document's latest markdown, and every issue's comments, asks and messages.
+  It reads each project's issues in one unpaged `GET /api/v1/issues?project=`, so a write during the harvest cannot move an issue across a page and skip or repeat it.
 
 - An issue's primary document is read from the issue's own artifact list, because `GET /api/v1/projects/{key}/artifacts` answers `and not is_primary` and leaves every spec out.
 
@@ -317,6 +318,10 @@ A case whose sentence its document no longer holds is refused by the runner and 
 ## A run against a deployment
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
+`score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
+A command given an explicit `--url` with a token keeps the bearer, and so does one given a `--url` other than `DISPATCH_URL`, since the proxy sends only to the session's Dispatch.
 Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.
 Each run is serial, so pass its output as both the main and serial input to `analyze.py`.
 

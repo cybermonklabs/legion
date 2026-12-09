@@ -180,14 +180,15 @@ func (r *podUpdateRig) parkLaunch(role claim.Role) {
 }
 
 // readScopes is each read of the pod's workspace the runtime was asked for, in order: "through" a
-// role's process (WorkspaceWork), or by the pod's launcher (PodWorkspaceWork), of every head of the
-// disk or the ordinary read.
+// role's process (WorkspaceWork, named by the slot of the claim it reads through), or by the pod's
+// launcher (PodWorkspaceWork), of every head of the disk or the ordinary read.
 func (r *podUpdateRig) readScopes() []string {
 	var scopes []string
 	for _, call := range r.rt.Calls() {
 		switch {
 		case call.Method == "WorkspaceWork":
-			scopes = append(scopes, "through the "+string(call.Role))
+			agent, _ := call.Token.Slot()
+			scopes = append(scopes, "through the "+string(agent))
 		case call.Method == "PodWorkspaceWork" && call.AllHeads:
 			scopes = append(scopes, "launcher, every head")
 		case call.Method == "PodWorkspaceWork":

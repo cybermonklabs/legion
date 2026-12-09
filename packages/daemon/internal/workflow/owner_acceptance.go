@@ -419,8 +419,7 @@ const (
 // owner that fails at each start for a cause that stays: the architect above a child by stopping
 // its task (stop_task), which holds the issue, or, where stop_task answers PLAN_NOT_TAKEN, by
 // asking a person whether to park the child; the controller a root by asking whether to park it.
-// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing. A caller reads noStartOfItsOwn first: a
-// failure whose cause starts nothing by itself is not restarted.
+// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
@@ -522,8 +521,7 @@ const (
 //     acceptance. The one restart of a failed owner queues a start of the claim
 //     (restartFailedOwner), and the owner is told its acceptance once where its run is open
 //     (tellOwedStep), unless an owner-step of the run is still queued (owedOwnersStep), as run 2's
-//     is where the first repair ran too. An owner held for OpenAI's cyber-policy refusal is left
-//     held, as claimFailed leaves it (noStartOfItsOwn): its start is a person's or the controller's.
+//     is where the first repair ran too.
 //
 // A second apply finds nothing more to repair: run 2 names the owner, and the start is queued.
 func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
@@ -566,7 +564,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.Claim.HeldForCyberPolicy() {
+		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
 		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {

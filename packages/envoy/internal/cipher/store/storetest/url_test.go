@@ -59,7 +59,7 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return testdb.DatabaseOn(t, login.String(), "", "broker_lock_test", "application_name="+app), app
+		return login.databaseOn(t, "", "broker_lock_test", "application_name="+app), app
 	}
 	build := func(databaseURL string) <-chan error {
 		done := make(chan error, 1)

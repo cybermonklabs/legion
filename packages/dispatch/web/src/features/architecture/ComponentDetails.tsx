@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -41,6 +41,13 @@ function readExpansion(storageKey: string): string[] {
   }
 }
 
+/** What a link to a component carries: the address of that component, which is its `href`, and
+ *  the click that moves the page there (`componentLink` in `ArchitecturePage.tsx`). */
+export interface ComponentLinkProps {
+  readonly onClick: MouseEventHandler<HTMLAnchorElement>;
+  readonly to: string;
+}
+
 /**
  * A component's details, full width under the rows once `?component=` names it (spec items 7,
  * 9–11): **Work** — its own issue rows, unfinished first by lifecycle status then newest
@@ -53,13 +60,13 @@ function readExpansion(storageKey: string): string[] {
  */
 export function ComponentDetails({
   component,
+  componentLink,
   project,
-  rowSearch,
   tree,
 }: {
   component: ArchitectureComponentRead;
+  componentLink: (id: string) => ComponentLinkProps;
   project: string;
-  rowSearch: (id: string) => string;
   tree: ArchitectureTree;
 }): ReactNode {
   const storageKey = expansionStorageKey(project, component.id);
@@ -81,6 +88,19 @@ export function ComponentDetails({
   };
   const issues = component.issues ?? [];
   const { done, open } = splitWork(issues);
+  /** The rows of one Work list, open or done. */
+  const workRows = (list: readonly ArchitectureTreeIssue[]): ReactNode =>
+    list.map((issue) => (
+      <WorkRow
+        component={component.id}
+        componentLink={componentLink}
+        expanded={expanded.includes(issue.key)}
+        issue={issue}
+        key={issue.key}
+        onToggle={() => toggleExpanded(issue.key)}
+        tree={tree}
+      />
+    ));
   const headingId = `component-details-${component.id}`;
   const dependencies = (component.depends_on ?? []).map((id) => ({
     id,
@@ -128,17 +148,7 @@ export function ComponentDetails({
             <p className={`mt-1 text-sm ${textMutedOnSurface}`}>Every issue here is done.</p>
           ) : (
             <ul aria-label={`Open work on ${component.title}`} className="mt-1 space-y-1">
-              {open.map((issue) => (
-                <WorkRow
-                  component={component.id}
-                  expanded={expanded.includes(issue.key)}
-                  issue={issue}
-                  key={issue.key}
-                  onToggle={() => toggleExpanded(issue.key)}
-                  rowSearch={rowSearch}
-                  tree={tree}
-                />
-              ))}
+              {workRows(open)}
             </ul>
           )}
           {done.length === 0 ? null : (
@@ -151,17 +161,7 @@ export function ComponentDetails({
               />
               {showDone ? (
                 <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
-                  {done.map((issue) => (
-                    <WorkRow
-                      component={component.id}
-                      expanded={expanded.includes(issue.key)}
-                      issue={issue}
-                      key={issue.key}
-                      onToggle={() => toggleExpanded(issue.key)}
-                      rowSearch={rowSearch}
-                      tree={tree}
-                    />
-                  ))}
+                  {workRows(done)}
                 </ul>
               ) : null}
             </div>
@@ -221,7 +221,7 @@ export function ComponentDetails({
                   ) : (
                     <Link
                       className={`${linkText} ${linkHoverText}`}
-                      to={{ search: rowSearch(dependency.id) }}
+                      {...componentLink(dependency.id)}
                     >
                       {dependency.title}
                     </Link>
@@ -250,17 +250,17 @@ function AttachedMarker({ issue }: { issue: ArchitectureTreeIssue }): ReactNode 
  *  activity, PR links — not assignee, not priority), with a chevron that expands its children. */
 function WorkRow({
   component,
+  componentLink,
   expanded,
   issue,
   onToggle,
-  rowSearch,
   tree,
 }: {
   component: string;
+  componentLink: (id: string) => ComponentLinkProps;
   expanded: boolean;
   issue: ArchitectureTreeIssue;
   onToggle: () => void;
-  rowSearch: (id: string) => string;
   tree: ArchitectureTree;
 }): ReactNode {
   return (
@@ -301,7 +301,12 @@ function WorkRow({
         <AttachedMarker issue={issue} />
       </div>
       {expanded ? (
-        <IssueChildren component={component} parent={issue.key} rowSearch={rowSearch} tree={tree} />
+        <IssueChildren
+          component={component}
+          componentLink={componentLink}
+          parent={issue.key}
+          tree={tree}
+        />
       ) : null}
     </li>
   );
@@ -313,13 +318,13 @@ function WorkRow({
  *  architectural, or unassigned renders dimmed with a note saying which. */
 function IssueChildren({
   component,
+  componentLink,
   parent,
-  rowSearch,
   tree,
 }: {
   component: string;
+  componentLink: (id: string) => ComponentLinkProps;
   parent: string;
-  rowSearch: (id: string) => string;
   tree: ArchitectureTree;
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
@@ -357,7 +362,7 @@ function IssueChildren({
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}
-                to={{ search: rowSearch(placement.component) }}
+                {...componentLink(placement.component)}
               >
                 elsewhere · {placement.component}
               </Link>

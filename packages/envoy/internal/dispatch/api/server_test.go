@@ -43,8 +43,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -72,10 +74,11 @@ import (
 const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
-// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
-// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
-// test binary that the walks of the list of terms share (removeCountedWalkBuild).
+// the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
+// binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
+// databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
+// broker harness wraps the run. Once the tests end it removes the counted test binary that the
+// walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -152,6 +155,9 @@ type testServerOptions struct {
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
+	// mergeWindowQueueCaps is each of those repositories' queue cap
+	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
+	mergeWindowQueueCaps mergewindow.QueueCaps
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -239,9 +245,10 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
-	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
-	// passes a clocktest.Fake.
+	// on, which the deploy routes and every agent-state cutoff read their now from, and which
+	// dates a Define use and a Rewrite request's row: nil is clock.Real(), and a test that drives
+	// a timer, or sets the moment a route judges against or a row is dated at, passes a
+	// clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
@@ -279,13 +286,29 @@ type testServerOptions struct {
 	// dashboardEntry is the entry chunk of the dashboard build the server serves; empty is a
 	// server with no dashboard, as the Go test rigs are.
 	dashboardEntry string
+	// rewriteDefine is a person's Rewrite and Define (Deps.RewriteDefine); nil is a deployment
+	// that sets no model group for them.
+	rewriteDefine *RewriteDefine
+	// testModels are the models a request may name in its Dispatch-Test-Model header
+	// (Deps.TestModels), which a server with testHooks reads.
+	testModels map[string]reviewer.Model
 	// buildCommit is the commit the server says it was built from (Deps.BuildCommit), which its
 	// list validators name; empty is a build nothing stamped, as every `go test` binary is.
 	buildCommit string
+	// dashboardAssets is the store of the files the dashboard builds published
+	// (Deps.DashboardAssets), which GET /api/v2/source-maps/{file} reads a map from; nil is a
+	// server with none, as the Go test rigs are, which answers every map 404.
+	dashboardAssets DashboardAssets
+	// browserPeers admits a browser peer to the document service's rooms (connectBrowserPeer),
+	// which dials with the X-Dispatch-User header its Identity reads: a test that writes as a
+	// person's own editor does. Without it the service holds no identity and admits no peer.
+	browserPeers bool
 	// duplicateBound is the near-copy gate's bound (server.duplicateBound); zero keeps
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
+	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
@@ -294,6 +317,10 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// Only a test sets it.
+	cutStatementBound time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -345,6 +372,15 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
+	// testSigningKey.Derive(QuestionMapETagKeyInfo).
+	questionMapETagKeys [][]byte
+	// questionBlocksCache replaces the server's parsed-blocks cache for tests that isolate
+	// per-server cache counters. Nil keeps the one register gives every server,
+	// refs.DefaultQuestionBlocksCache().
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
+	questionMapHooks *questionMapReadHooks
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -495,7 +531,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
 	var socketIdentity identity.Identity
-	if options.documentSocket {
+	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
@@ -526,6 +562,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.agentSecretsURL != "" {
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
+	questionMapKeys := options.questionMapETagKeys
+	if questionMapKeys == nil {
+		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            database,
 		Identity:         people,
@@ -547,7 +587,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
-		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
+		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
@@ -567,13 +607,18 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
+		RewriteDefine:          options.rewriteDefine,
+		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
+		QuestionMapETagKeys:    questionMapKeys,
+		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
+		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 	})
 	if err != nil {
@@ -588,12 +633,20 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
 	served.inboxStatementBound = options.inboxStatementBound
+	served.cutStatementBound = options.cutStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	if options.questionBlocksCache != nil {
+		served.questionBlocksCache = options.questionBlocksCache
+	}
+	served.questionMapHooks = options.questionMapHooks
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.

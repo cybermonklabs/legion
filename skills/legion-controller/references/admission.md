@@ -9,7 +9,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 
 - `admission.active`: every issue holding a slot, a root or a child, at work, `held` or waiting on a person.
   The regular cap counts only holders that are not P0 (`admission.p0Holders` gives how many are P0), so `admission.active` can hold more issues than `admission.cap`.
-  An issue in `accepting`, `retro` or `merging` holds none (in the default steps, the phases after the review), and a step after `accepting` whose phase keeps a slot waits for one again.
+  An issue in `accepting` or `merging` (in the default steps, the phases after the review), or in `retro` on a run that started before the retro moved beside the merge, holds none unless it has a live binding to an effective review approval, and a step after `accepting` whose phase keeps a slot waits for one again.
   A started issue that waits on another issue holds none either, except three roots that keep theirs:
   one in `awaiting_person`, one at `admitted` whose gate has never opened, and one carried from another tree.
 
@@ -22,17 +22,19 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Use this, not `admission.active`, for which trees run.
 
 - `admission.waiting`: the line, in order.
-  It is ordered by the priority Dispatch resolves first: P0, P1, P2, P3, then the issues with no priority.
-  Within one priority, first the issues whose work came back, oldest first; then the issues whose first phase can start, by their root's Dispatch rank and then their own.
-  A priority changed in Dispatch moves the issue at the next admission pass; priority takes no slot back from work that runs.
-  `issues.<KEY>.priority` is the issue's own priority (0 for P0 to 3 for P3, null for none), `resolvedPriority` is what Dispatch resolves (with `priorityFrom` naming the ancestor when inherited), and `waitingLine.priority` is the one it waits at (null for one that waits after P3).
+  Dispatch decides the order of the line.
+  In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
+  Under board rank alone there is one band.
+  The daemon starts nothing from the line when Dispatch's decision is not current. Read `admission.rank.unread` for the reason.
+  `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
+  `waitingLine.priority` gives the decision's band under priority first.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
   A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
 
 - `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
-  `waitingOn.answeredAt` means the daemon has put it in `admission.waiting` as well, within its priority, among the issues whose work came back, oldest first, where it stands until the pass that resumes it.
+  `waitingOn.answeredAt` puts the root in `admission.waiting`, within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it.
 
 - `phase: admitted`, in no list, under a parent of its own project: an unstarted child.
   Leave it to its tree.

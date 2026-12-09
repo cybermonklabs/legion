@@ -1,3 +1,5 @@
+/** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
+ *  server's */
 import {
   createAsk,
   createIssue,
@@ -485,6 +487,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     const picker = listTrigger(head, `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
     await pickFromList(picker, "P1");
+    await page.mouse.move(0, 0);
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
 
     // The pick leaves the focus on the list's trigger, where a typed `j` searches the list. The
@@ -551,6 +554,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
     const head = await headControls(page);
     const refusal = answerTo(page, "PATCH", path);
     await pickFromList(listTrigger(head, `Priority of ${issue.key}`), "P1");
+    await page.mouse.move(0, 0);
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
 
@@ -734,6 +738,7 @@ test("Open page opens the document of the question, at its section, for each kin
 
     // 4. `o` follows a thread row's Open page, so on item 8 it opens the same address.
     await selectRow(page, thread.row);
+    await page.mouse.move(0, 0);
     await expect(openPage).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
     await page.locator("body").focus();
     await page.keyboard.press("o");
@@ -808,14 +813,10 @@ test("on a phone the reading view answers a decision block, steps and approves a
       )
       .toBe("changes_requested");
 
-    // A question's card in the view hands it on, as the card in its row did.
+    // A question's card in the view hands it on, as the card in its row did: Hand this question
+    // to… in its split button's menu, and the person in the picker it opens.
     await selectRow(page, seed.plainAskId);
-    await handTo(
-      pane
-        .locator(`[data-ask-hand-on="${seed.plainAskId}"]`)
-        .getByRole("button", { name: "Hand this question to" }),
-      "bob"
-    );
+    await handTo(pane.getByTestId(`ask-${seed.plainAskId}`), "bob");
     await expect
       .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
       .toBe("bob");

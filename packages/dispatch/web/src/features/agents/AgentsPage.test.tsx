@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -44,7 +45,6 @@ import type {
   Message,
   MessageDelivery,
   MessageDeliveryMode,
-  MessageRead,
   UserAgentState,
   UserAgentStates,
 } from "../../api/types";
@@ -61,6 +61,7 @@ import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
@@ -170,8 +171,8 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
 }
 
 // The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
+// on them, which is what the server answers in `waiting_on_person` for an ask without an explicit
+// recipient whose issue is theirs.
 let inbox: InboxRow[];
 beforeEach(() => {
   inbox = [1, 2].map((number) => ({
@@ -263,7 +264,7 @@ function renderAgents({
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
-  messages?: MessageRead[];
+  messages?: AgentConversationRead[];
   /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
@@ -784,6 +785,25 @@ test("Agents shows the shared empty state when Envoy has no live sessions", asyn
   try {
     const emptyState = await screen.findByRole("region", { name: "Agents empty state" });
     expect(within(emptyState).getByText("No agents are connected.")).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The Agents page draws no ask, so of the selection bar's keys it registers Quote reply alone:
+// Define there would be a row of `?` that never applies.
+test("Agents registers the selection bar's Quote reply and no Define", async () => {
+  const page = renderAgents();
+  try {
+    await waitFor(() =>
+      expect(
+        appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("q"))
+      ).not.toHaveLength(0)
+    );
+    expect(
+      appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("d"))
+    ).toEqual([]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -2177,7 +2197,13 @@ for (const [name, session, read, headline, retries] of [
     "Sent to Reviewer (Aside)",
     1,
   ],
-] as const satisfies readonly (readonly [string, string, MessageRead, string, number])[]) {
+] as const satisfies readonly (readonly [
+  string,
+  string,
+  AgentConversationRead,
+  string,
+  number,
+])[]) {
   test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
     const user = userEvent.setup();
     // As a current Dispatch answers: a direct message no broadcast sent reads broadcast_id null.
@@ -2210,7 +2236,7 @@ function exchange(
   body: string,
   createdAt: string,
   reply?: { body: string; createdAt: string; unread?: boolean }
-): MessageRead {
+): AgentConversationRead {
   const root = message(body, { created_at: createdAt, id });
   return {
     message: root,
@@ -3988,8 +4014,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     const notice = within(composer()).getByText(/^Not confirmed:/);
     expect(notice.textContent).toContain("Sending as Aside: Reviewer");
     // Nobody is refused or left out, so the line is context, in the muted tone, not a warning.
-    expect(notice.className).toContain("text-slate-500");
-    expect(notice.className).not.toContain("text-rose-700");
+    expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
+    expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
     const field = within(composer()).getByRole("textbox", { name: "Broadcast message" });
     await type(user, field, "Status?");
@@ -4192,7 +4218,8 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
 
 // An outage would hold a late broadcast, and every send behind it, for good. Stop trying ends it
 // between attempts: none follows, the row says it was stopped and offers Retry and Restore draft as
-// a refusal does, and Retry sends the very request again, key included.
+// a refusal does, and Discard, since a write that ended without Dispatch's verdict is always its
+// person's to drop; and Retry sends the very request again, key included.
 test("Stop trying ends a late broadcast, and Retry sends it again under the same key", async () => {
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
@@ -4216,6 +4243,7 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
       within(sends).getByText(`Stopped sending to 1 agent: ${new SendStoppedError().message}`)
     ).toBeTruthy();
     expect(within(sends).getByRole("button", { name: "Restore draft" })).toBeTruthy();
+    expect(within(sends).getByRole("button", { name: "Discard" })).toBeTruthy();
     await jump(30 * 60_000);
     expect(page.createBroadcast).toHaveBeenCalledTimes(5);
 
@@ -5810,7 +5838,7 @@ test("a reply refused before a reload quotes no word of its message until the co
   reloadTab();
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
-  const conversation = Promise.withResolvers<MessageRead[]>();
+  const conversation = Promise.withResolvers<AgentConversationRead[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");

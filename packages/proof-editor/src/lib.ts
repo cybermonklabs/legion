@@ -21,153 +21,267 @@
  * any app-shell singleton.
  */
 
-import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from './editor/schema/block-ids';
-import { withoutLeafMarks } from './editor/schema/leaf-marks';
-import { documentFromJSON, type DocumentJSON } from './document-json';
 import {
-  assertCreatable,
-  blockSchemaPlugins,
-  creatableDomParser,
-  type BlockSchema,
-  type HostBlockRenderer,
-} from './block-schema';
-import { createTypedBlockCommands, type TypedBlockCommands } from './typed-block-commands';
-import {
-  Editor,
-  rootCtx,
   defaultValueCtx,
+  Editor,
   editorViewCtx,
   parserCtx,
+  prosePluginsCtx,
   remarkCtx,
+  remarkStringifyOptionsCtx,
+  rootCtx,
   schemaCtx,
   serializerCtx,
-  remarkStringifyOptionsCtx,
-  prosePluginsCtx,
-} from '@milkdown/core';
-import { ParserState } from '@milkdown/transformer';
-import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
-import { gfm } from '@milkdown/preset-gfm';
-import { history } from '@milkdown/plugin-history';
-import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
-import { listener } from '@milkdown/plugin-listener';
-import { cursor } from '@milkdown/plugin-cursor';
-import { clipboard } from '@milkdown/plugin-clipboard';
-import { nord } from '@milkdown/theme-nord';
-import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
-import { collabCursorPlugin } from './collab-cursor-plugin';
+} from "@milkdown/core";
+import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { clipboard } from "@milkdown/plugin-clipboard";
+import {
+  type CollabService,
+  collab,
+  collabServiceCtx,
+  type YSyncOpts,
+} from "@milkdown/plugin-collab";
+import { cursor } from "@milkdown/plugin-cursor";
+import { history } from "@milkdown/plugin-history";
+import { listener } from "@milkdown/plugin-listener";
+import {
+  commonmark,
+  linkSchema,
+  remarkAddOrderInListPlugin,
+  remarkHtmlTransformer,
+  remarkInlineLinkPlugin,
+  remarkLineBreak,
+  remarkMarker,
+  remarkPreserveEmptyLinePlugin,
+} from "@milkdown/preset-commonmark";
+import { gfm, remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
+import { nord } from "@milkdown/theme-nord";
+import { ParserState } from "@milkdown/transformer";
+import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
+import {
+  agentCursorCtx,
+  agentCursorPlugin,
+} from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
+import { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
+import { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
+import {
+  collabCursorBuilder,
+  collabSelectionBuilder,
+} from "proof-sdk-upstream/src/editor/plugins/collab-cursors";
+import { findHighlightsPlugin } from "proof-sdk-upstream/src/editor/plugins/find-highlights";
+import type { HeatMapMode } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
+import {
+  heatmapCtx,
+  heatmapPlugin,
+} from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
+import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
+import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
+import {
+  applyRemoteMarks as applyRemoteMarksMutation,
+  marksPlugins,
+  type StoredMark,
+  setDefaultMarkdownParser,
+} from "proof-sdk-upstream/src/editor/plugins/marks";
+import { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/placeholder";
+import { suggestionsPlugins } from "proof-sdk-upstream/src/editor/plugins/suggestions";
+import { tableKeyboardPlugin } from "proof-sdk-upstream/src/editor/plugins/table-keyboard";
+import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
+import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
+import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
+import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
+import { relaxAskContentCheck } from "./ask-content";
+import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import {
+  assertCreatable,
+  type BlockSchema,
+  blockSchemaPlugins,
+  creatableDomParser,
+  type HostBlockRenderer,
+} from "./block-schema";
+import { caretAfterTypingPlugin } from "./caret-after-typing";
+import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretOnFocusPlugin } from "./caret-on-focus";
+import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
+import { clipboardPastePlugin } from "./clipboard-paste";
+import type { CodeHighlighter } from "./code-highlighting";
+import { codeHighlightingPlugin } from "./code-highlighting-plugin";
+import { collabCursorPlugin } from "./collab-cursor-plugin";
+import type { ProofEditorAccess } from "./dispatch-action-bar";
+import {
+  commentOnSelection,
+  defineSelection,
+  dispatchActionBarPlugin,
+  setAccess,
+} from "./dispatch-action-bar";
+import { configureDispatchLinks } from "./dispatch-links";
+import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
+import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
+import { registerPopoverHookInstance } from "./dispatch-popover-hook";
+import type { BlockMark, ChangeDecorations } from "./display-decorations";
+import { type DocumentJSON, documentFromJSON } from "./document-json";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
+import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import {
+  setChangeDecorations as applyChangeDecorations,
+  editorChangeDecorationsPlugin,
+} from "./editor-change-decorations";
+import {
+  setBlockMarks as applyBlockMarks,
+  editorHighlightsPlugin,
+  pulseHighlight,
+  setActiveHighlights,
+} from "./editor-highlights";
+import { menuKeyDown } from "./editor-menu";
+import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import {
+  type EditorInsertHost,
+  fileIntakePlugin,
+  insertPendingPicture,
+  type PendingPicture,
+  type RetryPlace,
+  removePendingPicture,
+  resolvePendingPicture,
+  setEditorInsertHost,
+} from "./file-insertion";
+import { hardBreakHandlers } from "./hard-break-before-html";
+import { insertMenuPlugin } from "./insert-menu";
+import { configureListTab, listTabPlugin } from "./list-tab";
+import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
+import type { MermaidDrawer } from "./mermaid-svg";
 import {
   afterTheComposition,
   buildTheDocumentInBatches,
   endOfTask,
   type ProsemirrorMapping,
   readThePage,
-} from './progressive-build';
-import { keepTheEditableInItsBox } from './view-container';
-import type { Awareness } from 'y-protocols/awareness';
-import type * as Y from 'yjs';
-import type { EditorView } from '@milkdown/kit/prose/view';
-import type { Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import type { Ctx, MilkdownPlugin } from '@milkdown/ctx';
-
-import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks';
-import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
-import { libraryRemarkFrontmatterPlugin } from './lib-remark-frontmatter-plugin';
-import { libraryRemarkDirectivePlugin } from './lib-remark-directive-plugin';
-import { libraryRemarkHtmlBlockPlugin, libraryRemarkHtmlFlowPlugin } from './html-blocks';
-import { libraryRemarkNestedLinksPlugin } from './nested-links';
-import { libraryRemarkKeepAddressesWholePlugin } from './whole-addresses';
-import { liveTypedBlocksRemarkPlugin } from './read-only-directives';
-import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from './ask-content';
-import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
-import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
-
-import { authoredTrackerPlugin } from 'proof-sdk-upstream/src/editor/plugins/authored-tracker';
-import { heatmapPlugin, heatmapCtx } from 'proof-sdk-upstream/src/editor/plugins/heatmap-decorations';
-import type { HeatMapMode } from 'proof-sdk-upstream/src/editor/plugins/heatmap-decorations';
-import { agentCursorPlugin, agentCursorCtx } from 'proof-sdk-upstream/src/editor/plugins/agent-cursor';
-import { setCurrentActor } from 'proof-sdk-upstream/src/editor/actor';
-import { suggestionsPlugins } from 'proof-sdk-upstream/src/editor/plugins/suggestions';
-import { markPopoverPlugin } from 'proof-sdk-upstream/src/editor/plugins/mark-popover';
-import { arrowCommentPlugin } from 'proof-sdk-upstream/src/editor/plugins/arrow-comment';
-import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find-highlights';
-import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
-import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
-import type { MermaidDrawer } from './mermaid-svg';
-import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
-import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table-keyboard';
-import { placeholderPlugin } from 'proof-sdk-upstream/src/editor/plugins/placeholder';
-import { collabCursorBuilder, collabSelectionBuilder } from 'proof-sdk-upstream/src/editor/plugins/collab-cursors';
+} from "./progressive-build";
+import { recordMarkHistoryPlugin } from "./record-mark-history";
+import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
-  marksPlugins,
-  setDefaultMarkdownParser,
-  applyRemoteMarks as applyRemoteMarksMutation,
-  type StoredMark,
-} from 'proof-sdk-upstream/src/editor/plugins/marks';
-
-import { dispatchMarkPlugins, remarkDispatchMarksPlugin, dispatchMarkHandler } from './dispatch-marks';
-import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from './dispatch-marks';
-import { commentOnSelection, dispatchActionBarPlugin, setAccess } from './dispatch-action-bar';
-import type { ProofEditorAccess } from './dispatch-action-bar';
-import { registerPopoverHookInstance } from './dispatch-popover-hook';
-import { dispatchMarkEventsPlugin } from './dispatch-mark-events';
-import { remarkSoftBreakAsSpace } from './dispatch-soft-breaks';
-import { configureDispatchLinks } from './dispatch-links';
-import { caretAfterTypingPlugin } from './caret-after-typing';
-import { trailingNewlineInputPlugin } from './trailing-newline-input';
-import { recordMarkHistoryPlugin } from './record-mark-history';
+  remarkRecordMark,
+  removeRecordMark,
+  retypeMark as retypeRecordMark,
+} from "./record-mark-retype";
+import type { EditorReferences } from "./reference-decorations";
 import {
-  editorHighlightsPlugin,
-  pulseHighlight,
-  setActiveHighlights,
-  setBlockMarks as applyBlockMarks,
-} from './editor-highlights';
-import type { BlockMark } from './editor-highlights';
-import {
-  editorChangeDecorationsPlugin,
-  setChangeDecorations as applyChangeDecorations,
-} from './editor-change-decorations';
-import type { ChangeDecorations } from './editor-change-decorations';
-import {
-  referenceDecorationsPlugin,
   setReferences as applyReferences,
-} from './reference-decorations';
-import type { EditorReferences } from './reference-decorations';
+  referenceDecorationsPlugin,
+} from "./reference-decorations";
+import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
 import {
   insertReference as applyReferenceInsertion,
-  referencePickerPlugin,
   setReferencePicker as applyReferencePicker,
-} from './reference-picker';
-import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
-import { configureListTab, listTabPlugin } from './list-tab';
-import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
-import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
+  referencePickerPlugin,
+} from "./reference-picker";
+import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import {
+  createEditorUndoManager,
+  type EditorUndoManager,
+  sharedUndoBatchPlugin,
+  sharedUndoBeforeInput,
+  sharedUndoKeyDown,
+} from "./shared-undo";
+import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import { tableMenuPlugin } from "./table-menu";
+import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { trailingNewlineInputPlugin } from "./trailing-newline-input";
+import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
+import { keepTheEditableInItsBox } from "./view-container";
 
-export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
-export type { ProofEditorAccess } from './dispatch-action-bar';
-export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOutcome } from './record-mark-retype';
-export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
-export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
-export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
-export type { BlockMark } from './editor-highlights';
-export type { DocumentJSON, DocumentMarkJSON } from './document-json';
+export { TextSelection } from "@milkdown/kit/prose/state";
+export type {
+  EditorView,
+  NodeView,
+  NodeViewConstructor,
+  ViewMutationRecord,
+} from "@milkdown/kit/prose/view";
+export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
+export type { Doc as YDoc } from "yjs";
+export { holdEditsToBlock } from "./block-edit-hold";
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockSchema,
   BlockTypeSchema,
   HostBlockRenderer,
-} from './block-schema';
-export type { StoredMark } from 'proof-sdk-upstream/src/editor/plugins/marks';
-export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock } from './editor/schema/block-ids';
-export { createTypedBlockCommands } from './typed-block-commands';
+} from "./block-schema";
+export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
-  TypedBlockAttributeValue,
+  MarkAction,
+  PopoverActionKind,
+  RecordMarkPlacement,
+  SelectionBarActionKind,
+} from "./dispatch-marks";
+export { DOMSerializer, type ProseMirrorNode } from "./display";
+export type {
+  BlockMark,
+  BlockWidget,
+  ChangeDecorations,
+  TextDecoration,
+} from "./display-decorations";
+export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
+export {
+  BLOCK_ID_ATTR,
+  BLOCK_ID_DOM_ATTR,
+  blockIdOf,
+  isIdentifiedBlock,
+} from "./editor/schema/block-ids";
+export type {
+  EditorInsertHost,
+  FileInsertion,
+  PendingPicture,
+  RetryPlace,
+} from "./file-insertion";
+export { createProofDoc } from "./proof-doc";
+export type {
+  RemarkOutcome,
+  RemarkRefusal,
+  RetypedMark,
+  RetypeOutcome,
+  RetypeRefusal,
+} from "./record-mark-retype";
+export type {
+  EditorReferences,
+  OfferedReference,
+  ReferenceCandidate,
+  ReferenceTarget,
+} from "./reference-decorations";
+export type {
+  EditorReferencePicker,
+  ReferenceInsertion,
+  ReferencePickerCaret,
+} from "./reference-picker";
+export type {
   TypedBlockAttributes,
+  TypedBlockAttributeValue,
   TypedBlockCommandContext,
   TypedBlockCommands,
   TypedBlockMenuItem,
-} from './typed-block-commands';
+} from "./typed-block-commands";
+export { createTypedBlockCommands } from "./typed-block-commands";
+export {
+  type AnchoredBlock,
+  type AnchoredBlockHost,
+  AnchoredBlockView,
+  type AskStateOf,
+  askBlockEditingPlugin,
+  editingAskBlockPos,
+  portalSlot,
+  readingsInOpenAsks,
+  readingsInOpenAsksPlugin,
+  SlottedBlockView,
+} from "./typed-block-views";
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -175,7 +289,7 @@ export type {
  *  painting at its own height instead of its estimate — `features/doc/refocus-when-settled.ts`
  *  in Dispatch). Over a document of 400,000 characters an animated scroll was still being cut
  *  short and restarted when the reader gave up: the link never landed. */
-const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: 'auto', block: 'center' };
+const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: "auto", block: "center" };
 
 export interface ProofEditorUser {
   name: string;
@@ -197,6 +311,9 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
+   *  changes through Yjs after the live binding connects. */
+  undo?: "shared" | "local";
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
    *  fresh markId over [from,to]; a rejected promise removes it), Comment on
@@ -206,6 +323,10 @@ export interface CreateProofEditorOptions {
    *  local mutation is applied for these — the host's server is expected to
    *  mutate and the change arrives back through the shared Y.Doc). */
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
+  /** Offers Define on the selection bar, on every access, for a selection that holds text, and
+   *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
+   *  reads the selected words and their place on screen from the selection itself. */
+  onDefine?: () => void;
   /** Margin mode: report clicks and hover on mark spans and register neither
    *  the mark popover nor the arrow-comment plugin; the host renders threads
    *  itself. */
@@ -226,6 +347,8 @@ export interface CreateProofEditorOptions {
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
   drawMermaid?: MermaidDrawer;
+  /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
+  highlightCode?: CodeHighlighter;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -304,7 +427,10 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  Proof marks (comment/suggestion/flagged/approved) only — see
    *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
    *  this system. */
-  applyRemoteMarks(metadata: Record<string, StoredMark>, options?: { hydrateAnchors?: boolean }): void;
+  applyRemoteMarks(
+    metadata: Record<string, StoredMark>,
+    options?: { hydrateAnchors?: boolean }
+  ): void;
   /** Removes the margin composer's provisional record mark - a comment, suggestion or ask - from
    *  every span it covers, text and inline atoms alike. The removal is the composer's own, so it
    *  is never an undo step, and it leaves no tombstone and touches no metadata the way upstream's
@@ -330,6 +456,11 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  while the document is read-only and takes no comments, where the bar offers no Comment, and
    *  in an editor built with `proofMarks: false`, which has no bar. */
   commentOnSelection(): boolean;
+  /** Defines the current selection exactly as the selection bar's Define button does, `onDefine`
+   *  included, and answers whether it did: false for a selection that holds no text, for an
+   *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
+   *  bar. */
+  defineSelection(): boolean;
   /** Scrolls a mark's anchor into view and pulses it. Works for both the
    *  unified marks system and dispatchAsk marks: both render `data-id`. */
   focusMark(markId: string): void;
@@ -364,6 +495,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  transaction, and answers whether it did: an insertion the document has moved under is
    *  refused and changes nothing. See ./reference-picker.ts. */
   insertReference(insertion: ReferenceInsertion): boolean;
+  /** Enables the document menus with this file host. Null removes the host. */
+  setInsertHost(host: EditorInsertHost | null): void;
+  /** Replaces pending images with the stored picture address or a bare file reference. */
+  resolvePendingPicture(address: string, markdown: string): boolean;
+  /** Removes pending images and keeps the first image's place for Retry. */
+  removePendingPicture(address: string): RetryPlace | undefined;
+  /** Re-inserts a pending image at its kept place for Retry. */
+  insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   /** The stable id of the block containing the selection head, if any. */
   blockIdAtSelection(): string | null;
   /**
@@ -389,9 +528,10 @@ function installCollabCursorsWhenReady(
   ctx: Ctx,
   collabService: CollabService,
   awareness: Awareness,
-  isAlive: () => boolean,
+  isAlive: () => boolean
 ): void {
-  const hasCursorPlugin = () => view.state.plugins.some((plugin) => plugin.spec.key === yCursorPluginKey);
+  const hasCursorPlugin = () =>
+    view.state.plugins.some((plugin) => plugin.spec.key === yCursorPluginKey);
 
   const maxAttempts = 120;
   const attemptInstall = (attempt: number) => {
@@ -410,8 +550,9 @@ function installCollabCursorsWhenReady(
       // a ProsemirrorBinding whose `mapping` is a Map<Y type, PM node>.
       const ystate = ySyncPluginKey.getState(view.state);
       const mapping = ystate?.binding?.mapping;
-      if (mapping && typeof mapping.size === 'number' && mapping.size > 0) mappingReady = true;
+      if (mapping && typeof mapping.size === "number" && mapping.size > 0) mappingReady = true;
     } catch {
+      // ignore and retry
     }
 
     if (!mappingReady) {
@@ -433,7 +574,7 @@ function installCollabCursorsWhenReady(
       readThePage(view);
       view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
     } catch (error) {
-      console.warn('[@sjawhar/proof-editor] failed to install yCursor plugin', error);
+      console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
     }
   };
 
@@ -441,8 +582,8 @@ function installCollabCursorsWhenReady(
 }
 
 function cssEscapeAttrValue(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
-  return value.replace(/["\\]/g, '\\$&');
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+  return value.replace(/["\\]/g, "\\$&");
 }
 
 /**
@@ -452,8 +593,8 @@ function cssEscapeAttrValue(value: string): string {
  * refuses - a mark span of a kind this schema has no parser for, the same throw
  * `markdown-engine.ts`'s headless parser guards against for the display surfaces - leaves that
  * `ParserState`'s stack open, so every later call through it throws too, for the editor's whole
- * life. `@milkdown/plugin-clipboard` reads `ctx.get(parserCtx)` fresh on every text/plain paste
- * (uncaught), so one refused paste broke every later paste in the same document until a reload;
+ * life. `parsePlainText` (./clipboard-paste.ts) reads `ctx.get(parserCtx)` fresh on each paste
+ * of plain text (uncaught), so one refused paste would break every later one until a reload;
  * `defaultMarkdownParser` (`proof-sdk-upstream`'s marks plugin) holds whatever function this call
  * passes it, so it heals the same way. The wrapper itself never changes once installed: it
  * rebuilds its own closed-over parser from the schema and remark processor the broken one used,
@@ -546,9 +687,9 @@ export interface ProofEditorConstruction {
  */
 export async function constructProofEditor(
   root: HTMLElement,
-  opts: CreateProofEditorOptions,
+  opts: CreateProofEditorOptions
 ): Promise<ProofEditorConstruction> {
-  root.classList.add('proof-editor');
+  root.classList.add("proof-editor");
   // Hidden from here rather than from the first batch, because a host that draws the document
   // itself may run the construction while the reader is reading that draw: an editor standing
   // empty in front of it for the length of a sync is a second document, blank, above the one
@@ -593,30 +734,64 @@ function holdsRoot(root: HTMLElement, claim: object): boolean {
 
 /** Takes the editor's root off the screen, for as long as it holds no document to read. */
 function hide(root: HTMLElement): void {
-  root.style.setProperty('display', 'none');
+  root.style.setProperty("display", "none");
 }
 
 /** Gives the root back to the stylesheet, which is where its `display` comes from. */
 function show(root: HTMLElement): void {
-  root.style.removeProperty('display');
+  root.style.removeProperty("display");
 }
+
+/**
+ * The remark plugins the commonmark and gfm presets register, which the editor's own list
+ * (./remark-plugins.ts) replaces: the headless engine registers none of them, so an editor that
+ * kept them would read a body otherwise than the engine. A `$remark` is a pair, its options'
+ * context and its plugin, and both go. The paragraph's writer writes an empty paragraph as
+ * `<br />` while `remarkPreserveEmptyLinePlugin`'s context stands (`shouldPreserveEmptyLine` in
+ * the preset), which every reader of the document, this editor's parse among them, reads as that
+ * text; without it the editor writes an empty paragraph and an empty cell as the engine writes
+ * them.
+ */
+const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
+  [
+    remarkAddOrderInListPlugin,
+    remarkInlineLinkPlugin,
+    remarkLineBreak,
+    remarkHtmlTransformer,
+    remarkMarker,
+    remarkPreserveEmptyLinePlugin,
+    remarkGFMPlugin,
+  ].flat()
+);
+
+/** The commonmark preset: every schema, input and paste rule, command, keymap and ProseMirror
+ *  plugin of it, and none of its remark plugins. */
+const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+
+/** The gfm preset the same way, whose `tableEditing` waits for a table's first edit to repair it
+ *  (./table-editing.ts). */
+const gfmPreset = gfm
+  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
+  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
 
 /** The whole of a construction, under the root `constructProofEditor` has hidden and holds for
  *  it as `claim`. */
 async function theConstruction(
   root: HTMLElement,
   opts: CreateProofEditorOptions,
-  claim: object,
+  claim: object
 ): Promise<ProofEditorConstruction> {
   setCurrentActor(`human:${opts.user.name}`);
   let alive = true;
-  const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
+  const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
+  const sharedUndo = opts.undo === "shared";
+  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root);
-      ctx.set(defaultValueCtx, '');
+      ctx.set(defaultValueCtx, "");
       configureDispatchLinks(ctx);
       configureListTab(ctx);
     })
@@ -629,23 +804,41 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
-    .use(commonmark)
-    .use(gfm)
-    // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
-    // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
-    // address whole (./whole-addresses.ts), as the headless engine and Go's reader keep it.
-    .use(libraryRemarkKeepAddressesWholePlugin)
-    // Frontmatter and typed directives register before their node schemas claim their AST nodes.
-    .use(libraryRemarkFrontmatterPlugin)
-    .use(libraryRemarkDirectivePlugin)
-    .use(libraryRemarkHtmlFlowPlugin)
+    .use(commonmarkPreset)
+    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
+    .use(clipboardPastePlugin)
+    .use(gfmPreset)
+    // The remark plugins of the editor's parse: the one list the headless engine registers too
+    // (./remark-plugins.ts), in its order, so a paste and a suggestion's accept read a body as the
+    // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
+    // serializer, holds them, and `stringify` runs none of their transforms. A soft break reads
+    // as the commonmark preset's `remarkLineBreak` read it, a hard break drawn as a space, which a
+    // text/plain paste makes a visible one (./clipboard-paste.ts).
+    .use(
+      milkdownRemarkPlugins({
+        rawHtml: "refuse",
+        softBreaks: "inline",
+        typedBlocks: opts.blockSchema
+          ? { mode: "live", blockSchema: opts.blockSchema }
+          : { mode: "none" },
+      })
+    )
     .use(frontmatterSchema)
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
-    .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
+    .use(
+      opts.blockSchema
+        ? (blockSchemaPlugins(
+            opts.blockSchema,
+            opts.renderBlock,
+            opts.documentRef
+          ) as unknown as MilkdownPlugin[])
+        : []
+    )
     .use(blockIdPlugins)
+    .use(sublistOnMarkerLineSchema)
     .use(history)
     .use(listener)
     .use(collab)
@@ -654,22 +847,10 @@ async function theConstruction(
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
-    .use(remarkProofMarksPlugin)
-    .use(remarkDispatchMarksPlugin)
-    // After the mark plugins, whose own block-level span is a pair of HTML blocks until they have
-    // read it: a block of HTML becomes a paragraph holding the same text, which the schema has a
-    // node for. Before the fit check below, which reads that paragraph as the block's content.
-    .use(libraryRemarkHtmlBlockPlugin)
-    // Last of the remark plugins that shape inline content, so the links it splits are every link
-    // the tree holds: a link inside a link label (an autolink, the only nesting CommonMark allows)
-    // is hoisted beside the runs around it (./nested-links.ts). `$remark` puts it in `remarkCtx`,
-    // which is the processor behind both the shared `parserCtx` and the `ParserState`
-    // `setMarkdown` builds, and `stringify` runs no transformer, so the editor's output is as it was.
-    .use(libraryRemarkNestedLinksPlugin)
-    // After the mark plugins, so a block-level mark span is a mark node when the fit check reads it.
-    .use(opts.blockSchema ? liveTypedBlocksRemarkPlugin(opts.blockSchema) : [])
+    // Register contexts
     .use(heatmapCtx)
     .use(agentCursorCtx)
+    // Register plugins
     .use(proofMarks ? authoredTrackerPlugin : [])
     .use(heatmapPlugin)
     .use(agentCursorPlugin)
@@ -677,19 +858,29 @@ async function theConstruction(
 
   const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
   if (marginMode) {
-    builder.use(dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover }));
+    builder.use(
+      dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
+    );
   } else if (proofMarks) {
     builder.use(markPopoverPlugin).use(arrowCommentPlugin);
   }
-  // This library's own Comment/Suggest/Ask bar replaces upstream's
+  // This library's own Comment/Suggest/Ask/Define bar replaces upstream's
   // markSelectionBarPlugin, which has no extension point for Ask or a hook
   // for Comment/Suggest.
-  if (proofMarks) builder.use(dispatchActionBarPlugin({ by: opts.user.name, onMarkAction: opts.onMarkAction }));
+  if (proofMarks)
+    builder.use(
+      dispatchActionBarPlugin({
+        by: opts.user.name,
+        onMarkAction: opts.onMarkAction,
+        onDefine: opts.onDefine,
+      })
+    );
 
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(codeHighlightingPlugin(opts.highlightCode))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -699,6 +890,12 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)
+    // Another person's change keeps the caret the browser shows, read by ProseMirror or not
+    .use(caretThroughTheirChangesPlugin(opts.ydoc))
+    // Enter acts at the caret the browser shows, also where it is handled before the keydown read
+    .use(caretBeforeEnterPlugin)
+    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
+    .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -707,7 +904,12 @@ async function theConstruction(
     .use(referencePickerPlugin)
     .use(listTabPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    .use(tableRepairPlugin)
+    .use(tableMenuPlugin)
+    .use(insertMenuPlugin)
+    .use(fileIntakePlugin)
+    .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -715,7 +917,13 @@ async function theConstruction(
           ...(prev.handlers ?? {}),
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
+          // A hard break keeps its line ending before inline HTML, and after a backslash is two
+          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
+          ...hardBreakHandlers,
         },
+        // A blank line goes between an item's paragraph holding text and a sublist right after it
+        // that cannot interrupt it (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
@@ -730,12 +938,28 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
-  let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
+  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
+  // take their keys first.
+  view.setProps({
+    ...brokenAskInputGuards,
+    handleKeyDown(view, event) {
+      if (menuKeyDown(view, event)) return true;
+      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
+      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
+    },
+    handleDOMEvents: {
+      ...brokenAskInputGuards.handleDOMEvents,
+      beforeinput(view, event) {
+        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
+        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+      },
+    },
+  });
+  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
     setAccess(view, access);
-    view.setProps({ editable: () => access === 'edit' });
+    view.setProps({ editable: () => access === "edit" });
   };
   applyAccess(currentAccess);
 
@@ -753,13 +977,13 @@ async function theConstruction(
   // Before the shared document renders: an ask or a decision two collaborators left off its
   // content rule must not be deleted from it (see ./ask-content.ts).
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
-  const unregisterPopoverHook = marginMode || !proofMarks
-    ? () => {}
-    : registerPopoverHookInstance(view, opts.onMarkAction);
+  const unregisterPopoverHook =
+    marginMode || !proofMarks ? () => {} : registerPopoverHookInstance(view, opts.onMarkAction);
 
   const typedBlockCommands = createTypedBlockCommands({
     blockSchema: opts.blockSchema,
@@ -796,23 +1020,39 @@ async function theConstruction(
     },
     setMarkdown(markdown: string): void {
       if (view.isDestroyed) return;
-      // Markdown import only: soft line breaks become spaces here and in the headless parser,
-      // never in the shared parserCtx, which the clipboard plugin also runs text/plain pastes
-      // through - a pasted "alpha\nbeta" must keep its line break. The commonmark preset's own
-      // remark-inline-links resolves reference-style links here already, as it does in the
-      // headless parser for the display surfaces; remarkCtx holds a frozen processor, so calling
-      // it yields an unfrozen copy to extend.
+      // Markdown import, through a processor of its own over the parse list
+      // (./remark-plugins.ts) with the headless engine's document policy: soft line breaks become
+      // spaces here and in the headless parser, never in the shared parserCtx, which the
+      // clipboard plugin also runs text/plain pastes through - a pasted "alpha\nbeta" must keep
+      // its line break. A parser is built for each import, so a refused parse leaves no broken
+      // one behind.
       const importParser = ParserState.create(
         editor.ctx.get(schemaCtx),
-        editor.ctx.get(remarkCtx)().use(remarkSoftBreakAsSpace),
+        applyParseRemarkPlugins(unified().use(remarkParse), {
+          rawHtml: "refuse",
+          softBreaks: "space",
+          typedBlocks: opts.blockSchema
+            ? {
+                mode: "live",
+                blockSchema: opts.blockSchema,
+                getSchema: () => editor.ctx.get(schemaCtx),
+              }
+            : { mode: "none" },
+        }) as never
       );
       // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
       const parsed = withoutLeafMarks(importParser(markdown));
-      if (opts.blockSchema && currentAccess === 'edit')
+      if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
+      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
+      // (./table-editing.ts).
+      view.dispatch(
+        state.tr
+          .replaceWith(0, state.doc.content.size, parsed.content)
+          .setMeta(DOCUMENT_LOAD_META, true)
+      );
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -821,12 +1061,17 @@ async function theConstruction(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, document.content));
+      // A load too, which repairs no table (./table-editing.ts).
+      view.dispatch(
+        state.tr
+          .replaceWith(0, state.doc.content.size, document.content)
+          .setMeta(DOCUMENT_LOAD_META, true)
+      );
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
-      for (const span of view.dom.querySelectorAll<HTMLElement>('[data-id]')) {
+      for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
         if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
       }
@@ -836,7 +1081,10 @@ async function theConstruction(
       if (view.isDestroyed) return;
       applyAccess(access);
     },
-    applyRemoteMarks(metadata: Record<string, StoredMark>, options?: { hydrateAnchors?: boolean }): void {
+    applyRemoteMarks(
+      metadata: Record<string, StoredMark>,
+      options?: { hydrateAnchors?: boolean }
+    ): void {
       if (view.isDestroyed) return;
       applyRemoteMarksMutation(view, metadata, options);
     },
@@ -863,6 +1111,10 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return commentOnSelection(view);
     },
+    defineSelection(): boolean {
+      if (view.isDestroyed) return false;
+      return defineSelection(view);
+    },
     focusMark(markId: string): void {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
@@ -875,7 +1127,7 @@ async function theConstruction(
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
       elements[0].scrollIntoView(FOCUS_SCROLL);
-      pulseHighlight(view, 'mark', markId);
+      pulseHighlight(view, "mark", markId);
     },
     focusBlock(blockId: string): void {
       const escaped = cssEscapeAttrValue(blockId);
@@ -883,13 +1135,13 @@ async function theConstruction(
       if (element === null) return;
       // The editor's own focus scroll again, for a block.
       element.scrollIntoView(FOCUS_SCROLL);
-      pulseHighlight(view, 'block', blockId);
+      pulseHighlight(view, "block", blockId);
     },
     setActiveMarks(markIds: readonly string[]): void {
-      setActiveHighlights(view, 'mark', markIds);
+      setActiveHighlights(view, "mark", markIds);
     },
     setActiveBlocks(blockIds: readonly string[]): void {
-      setActiveHighlights(view, 'block', blockIds);
+      setActiveHighlights(view, "block", blockIds);
     },
     setBlockMarks(marks: readonly BlockMark[]): void {
       applyBlockMarks(view, marks);
@@ -904,7 +1156,23 @@ async function theConstruction(
       applyReferencePicker(view, picker);
     },
     insertReference(insertion: ReferenceInsertion): boolean {
-      return applyReferenceInsertion(view.state, (transaction) => view.dispatch(transaction), insertion);
+      return applyReferenceInsertion(
+        view.state,
+        (transaction) => view.dispatch(transaction),
+        insertion
+      );
+    },
+    setInsertHost(host: EditorInsertHost | null): void {
+      if (alive) setEditorInsertHost(view, host);
+    },
+    resolvePendingPicture(address, markdown) {
+      return alive && resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
+    },
+    removePendingPicture(address) {
+      return alive ? removePendingPicture(view, address) : undefined;
+    },
+    insertPendingPicture(place, picture) {
+      return alive && insertPendingPicture(view, place, picture);
     },
     blockIdAtSelection(): string | null {
       const $head = view.state.selection.$head;
@@ -936,6 +1204,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
+      undoManager?.release();
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -977,15 +1246,29 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
+          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
+          if (sharedUndo) {
+            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment("prosemirror"));
+            collabService.mergeOptions({ yUndoOpts: { undoManager } });
+          }
           collabService.connect();
+          if (beforeConnect) {
+            // Write edits to Yjs before plugin views dispatch their own non-history updates.
+            const collabPlugins = view.state.plugins.filter(
+              (plugin) => !beforeConnect.includes(plugin)
+            );
+            const plugins = [...collabPlugins, ...beforeConnect];
+            editor.ctx.set(prosePluginsCtx, plugins);
+            view.updateState(view.state.reconfigure({ plugins }));
+          }
         },
         betweenBatches: opts.betweenBatches,
-        fragment: opts.ydoc.getXmlFragment('prosemirror'),
+        fragment: opts.ydoc.getXmlFragment("prosemirror"),
         live: () => {
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);
-            root.dataset.writePath = 'live';
+            root.dataset.writePath = "live";
           }
         },
         onBatch: opts.onBatch,
@@ -1018,7 +1301,7 @@ async function theConstruction(
     if (opts.awareness) {
       // Mirrors CollabClient#setLocalUser: yCursorPlugin's cursor builder reads
       // `awareness.getStates().get(clientId).user`.
-      opts.awareness.setLocalStateField('user', opts.user);
+      opts.awareness.setLocalStateField("user", opts.user);
       installCollabCursorsWhenReady(view, editor.ctx, collabService, opts.awareness, () => alive);
       // The fourth task: the host's continuation, which runs when `createProofEditor` resolves,
       // so it never joins the reconfigure above.
@@ -1047,7 +1330,7 @@ async function theConstruction(
  */
 export async function createProofEditor(
   root: HTMLElement,
-  opts: CreateProofEditorOptions,
+  opts: CreateProofEditorOptions
 ): Promise<ProofEditorHandle> {
   const construction = await constructProofEditor(root, opts);
   return construction.bind();

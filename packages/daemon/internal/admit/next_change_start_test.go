@@ -187,6 +187,7 @@ type nextChangeRetryRow struct {
 // issues and each start stays in the outbox where this reads it, and one pass, the controller
 // tick, between the fixture and the retries.
 func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T) {
+	t.Parallel()
 	rows := []nextChangeRetryRow{
 		{name: "a retry after the pass ended the start the stop outlived", root: "LEGION-910", key: "LEGION-911", startsAtBranch: true,
 			why: "the pass ended the change's first start, which never ran, so the retry's start is the change's first start to run and must move the working copy to the branch the merge moved"},
@@ -239,10 +240,10 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
 			// The retry's start is the one start of a phase worker that hands the entry its row
-			// already names, at a person's request (workflow's restart): marked a resend and decided.
-			if len(starts) != 1 || !starts[0].ResendEntry || !starts[0].Decided ||
+			// already names, at a person's request (workflow's restart): marked a resend.
+			if len(starts) != 1 || !starts[0].ResendEntry ||
 				starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
-				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a decided resend of the entry %d its row names in generation %d",
+				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its row names in generation %d",
 					row.key, starts, seededEntry, changeGeneration)
 			}
 			got := starts[0].StartAt
@@ -270,6 +271,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 // named the branch ever reached the worker, and the working copy it would work on is the
 // generation that merged.
 func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
+	t.Parallel()
 	const root, key = "LEGION-940", "LEGION-941"
 	pool := migratedPool(t)
 	token := nextChangeMember(t, pool, root, key, phase.Implementing, supervise.StateSuspended, supervise.SuspendedByDaemon, seededEntry-1)
@@ -311,6 +313,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 // retry's claim is retired, as an operator's stop leaves it, so the pass sends it nothing, and the
 // operator's retry follows the pass.
 func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name      string
 		root, key string
@@ -358,8 +361,8 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
 			if len(starts) != 1 || starts[0].Entry != seededEntry+1 || starts[0].Generation != changeGeneration ||
-				starts[0].ResendEntry != row.retried || starts[0].Decided != row.retried {
-				t.Fatalf("the worker starts of %s = %+v, want one of the second entry %d in generation %d, a decided resend %t",
+				starts[0].ResendEntry != row.retried {
+				t.Fatalf("the worker starts of %s = %+v, want one of the second entry %d in generation %d, a resend %t",
 					row.key, starts, seededEntry+1, changeGeneration, row.retried)
 			}
 			if !row.retried && starts[0].Task != laterEntryTask(row.key) {
@@ -394,6 +397,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 // Then the child closes, and the next pass takes the parent back to implementing, whose start it
 // writes on the entry after the one the wait stopped.
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"
 	role := phase.RoleFor(phase.Implementing)
 	for _, row := range []struct {

@@ -29,9 +29,9 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` is null; an `--image`
- *   item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` there
- *   count as a stdin reader too, while `-` names the local file `-`;
+ *   sends an empty list; in an array of numbers that admits null, `none` or `null` is null; an
+ *   `--image` item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
+ *   there count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
  *   writes for such a list so every list round-trips;
@@ -774,7 +774,9 @@ function appendedItem(
     };
   }
   if (typeof kind !== "object" || kind.array === "string") return { value };
-  if (kind.array === "number-or-null" && value === "none") return { value: null };
+  if (kind.array === "number-or-null" && (value === "none" || value === "null")) {
+    return { value: null };
+  }
   const parsed = number(flag, value);
   return parsed === undefined ? undefined : { value: parsed };
 }

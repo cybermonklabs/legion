@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -1018,7 +1020,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.autoStart.Store(true)
 	start := rigNow
 	g.now.Store(&start)
-	g.dyn.PrependReactor("patch", "sandboxes", k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()}))
+	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
@@ -1193,6 +1195,22 @@ func (t generationTracker) specChanged(gvr schema.GroupVersionResource, obj k8sr
 	before, isBefore := stored.(*unstructured.Unstructured)
 	after, isAfter := obj.(*unstructured.Unstructured)
 	return !isBefore || !isAfter || !reflect.DeepEqual(before.Object["spec"], after.Object["spec"])
+}
+
+// applySandboxPatches applies a Sandbox patch to tracker as the fake does
+// (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
+// server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
+// as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
+// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
+	apply := k8stesting.ObjectReaction(tracker)
+	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		handled, object, err := apply(a)
+		if patch, ok := a.(k8stesting.PatchAction); ok && errors.Is(err, jsonpatch.ErrTestFailed) {
+			return handled, nil, fenceRefused(patch.GetName())
+		}
+		return handled, object, err
+	}
 }
 
 // advance moves the present the runtime reads ages against (now, Options.Now), not the clock its
@@ -1503,18 +1521,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedRolesOf returns a snapshot of the launcher tokens the rig wants in the named pod.
+func (g *rig) wantedRolesOf(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reconnect []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			reconnect = append(reconnect, token)
+		}
+	}
+	return reconnect
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1700,9 +1724,15 @@ func nextGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec
 // recreatePod has the controller stand-in make the Sandbox name's pod again outside any launch, as
 // Agent Sandbox does after an eviction or a node loss: the pod with uid bound goes, and the
 // controller creates one from the template the Sandbox stores, under the same name, a new uid and
-// the same owner. It returns the new pod's uid once the pod store holds it.
+// the same owner. The stand-in then connects again, on its own goroutine, the fake launcher of each
+// role the rig wants in that pod (createPod). recreatePod snapshots those roles with wantedRolesOf
+// before it deletes the pod. It returns the new pod's uid once the pod store holds that pod and
+// launchers.state reports a ready, open session of that uid for every snapshotted role.
+// A reconnect that came after the return would close the session the caller had made for that
+// role since (redial), because the newest accept replaces the one before it.
 func (g *rig) recreatePod(name, bound string) string {
 	g.t.Helper()
+	reconnect := g.wantedRolesOf(name)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		g.t.Fatal(err)
 	}
@@ -1713,6 +1743,14 @@ func (g *rig) recreatePod(name, bound string) string {
 			return false
 		}
 		recreated = string(pod.UID)
+		return true
+	})
+	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
+		for _, token := range reconnect {
+			if _, ready := g.r.launchers.state(token, recreated); !ready {
+				return false
+			}
+		}
 		return true
 	})
 	return recreated
@@ -1928,6 +1966,24 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
+}
+
+// workspaceReadsSent is every workspace read any fake launcher of the rig received, each
+// launcher's in the order it received them, the launchers in their tokens' order: which launcher
+// of a pod a read goes to is the runtime's choice (launchers.workspaceReader), and a test of what a
+// read carries reads it wherever it went.
+func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var reads []shimwire.WorkspaceWork
+	for _, token := range slices.Sorted(maps.Keys(g.commands)) {
+		for _, frame := range g.commands[token] {
+			if read, ok := frame.(shimwire.WorkspaceWork); ok {
+				reads = append(reads, read)
+			}
+		}
+	}
+	return reads
 }
 
 // sandboxObject is a Sandbox as the API would hold it, for a test's starting state: an issue

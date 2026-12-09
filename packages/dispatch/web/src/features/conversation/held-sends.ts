@@ -1,3 +1,4 @@
+import type { MessageWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
@@ -6,15 +7,20 @@ import {
   type MutationKey,
   partialMatchKey,
   type QueryClient,
+  type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
+import { readInboxAfterSend } from "../inbox/inbox-read-back";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { partyMention } from "../refs/party-mention";
 import {
   endedWithoutVerdict,
@@ -33,19 +39,27 @@ import {
   type Writes,
   writesOf,
 } from "../writes/write-store";
+import { SEND_KIND_WORDS } from "../writes/write-words";
+import type { CarriedBlock } from "./block-spans";
 import { commentListKey, type ReplyTarget } from "./composer-model";
 import {
   type Address,
   type CarriedAddress,
-  type CarriedBlockIds,
+  checkKeptEdit,
+  commentEditRequest,
+  editAttempt,
   heldSeeds,
+  isSessionSend,
   requestFor,
   SendMovedError,
   type SentDraft,
+  type SentEdit,
   type SentRequest,
   sameAddress,
   saveCommentEdit,
   sendAttempt,
+  sendKind,
+  sendMethod,
   unedited,
 } from "./send-request";
 
@@ -69,6 +83,12 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  /** The focus hand-off of this press, in memory only. */
+  readonly focus?: WritePress;
+  /** The first request's key identifies the live row even when Retry changes the HTTP key. */
+  readonly rowKey: string;
+  /** The tab resumed this Send, rather than pressing it in this page. */
+  readonly restored?: true;
   /** The request a send the reader stopped went out as, while they have carried its draft to
    *  another address (`HeldSends.carry`): `request` is then the draft's at that address, under a
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
@@ -76,20 +96,37 @@ export interface ComposerSend {
   readonly stoppedSend?: SentRequest;
 }
 
-/** A comment edit as a send keeps it across a reload: which comment it saves, the ids its press
- *  carried (`SentRequest.edit.carried`), and the body it was written over (`base`), since the
- *  host that gave the page its save and the blocks the editor followed are both gone with the
- *  page. A record the build before this one kept holds the comment's id alone: that build kept no
- *  ids, so its edit restores carrying none, and the server matches its blocks by their text. */
-type KeptEdit =
-  | string
-  | { readonly base?: string; readonly carried?: CarriedBlockIds; readonly id: string };
+/** A comment edit as a send keeps it across a reload: which comment it saves and the body it was
+ *  written over (`base`). What a save held to the body its editor read sends beside the body is
+ *  kept beside the edit, in the request (`KeptSentRequest.editSave`), not in it. A record that
+ *  keeps no such save - the comment's id alone, or an edit that holds only `base`, `carried`
+ *  (`{base_revision, blocks}`) or `revision` - is a build's that saved over
+ *  `PATCH /api/v1/comments/{id}`, which holds no save to a body whatever its request carried, so
+ *  it is never sent again, and the comment is read instead (`SentEdit.olderBuild`); those fields
+ *  are read past, and its record is never written again (`Entry.takenUpFrom`). */
+type KeptEdit = string | { readonly base?: string; readonly id: string };
 
-/** A send's request as it is kept across a reload: an edit by what it saves, not how, and its
- *  draft as the shape an older record may still hold (`KeptDraft`). */
+/** What the save of an edit held to the body its editor read sends beside the body, kept since
+ *  the host that gave the page its save is gone with the page: the ETag that editor read, which
+ *  it sends as `If-Match` (`ifMatch`), and the block ids it carried at that revision (`blocks`).
+ *  It is kept beside the edit, not in it, because the build before this one builds a kept edit
+ *  again as `{base, carried, id}` each time it keeps the write (its `keptRequestOf`), which drops
+ *  every other field of the edit, while it spreads the rest of the request as it stands, through
+ *  its restore and its keep alike. So the save keeps the ETag its edit was made against through a
+ *  rollback that rewrites its record, and a page of this build that takes it up again sends that
+ *  ETag (`restoredEdit`). */
+interface KeptEditSave {
+  readonly blocks?: CarriedBlock[];
+  readonly ifMatch: string;
+}
+
+/** A send's request as it is kept across a reload: an edit by what it saves, not how, with what a
+ *  save held to the body its editor read sends beside the body (`editSave`), and its draft as the
+ *  shape an older record may still hold (`KeptDraft`). */
 type KeptSentRequest = Omit<SentRequest, "draft" | "edit"> & {
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
+  readonly editSave?: KeptEditSave;
 };
 
 /** A composer's send as it is kept across a reload: each draft as the shape an older record may
@@ -98,6 +135,7 @@ interface KeptComposerSend {
   readonly draft: { readonly ask: SentRequest["ask"]; readonly draft: KeptDraft };
   readonly mutationKey: readonly string[];
   readonly request: KeptSentRequest;
+  readonly rowKey?: string;
   readonly stoppedSend?: KeptSentRequest;
 }
 
@@ -114,9 +152,12 @@ export type HeldSend = {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  readonly focus?: WritePress;
   /** When Send or Retry was pressed for it, which a reload keeps: a send kept for longer than
    *  `KEPT_SEND_RESUME_MS` is not made again on its own. */
   readonly pressedAt: number;
+  readonly rowKey: string;
+  readonly restored?: true;
   /** Whether the person's sign-out in another tab holds it: nothing of it goes out until that tab
    *  says how the sign-out ended (`Write.signingOutElsewhere`). */
   readonly signingOutElsewhere: boolean;
@@ -137,32 +178,46 @@ export function stoppable(held: HeldSend | undefined): boolean {
 }
 
 /** What became of a held send: it landed, with Dispatch's answer (`null` for a landing it had no
- *  answer to give for), the server refused it, or the reader dropped its refusal. */
+ *  answer to give for) and its Inbox read, the server refused it, or the reader dropped its refusal. */
 export type HeldSendOutcome =
-  | { readonly kind: "landed"; readonly send: HeldSend; readonly answer: unknown }
+  | {
+      readonly kind: "landed";
+      readonly send: HeldSend;
+      readonly answer: unknown;
+      readonly readBack?: Promise<void>;
+    }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- *  caches it is named by its own request. */
-function refreshAfter(client: QueryClient, { anchor, owner }: SentRequest): void {
+ * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+function refreshAfter(
+  client: QueryClient,
+  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
+): Promise<void> | void {
+  const { anchor, owner } = request;
+  const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+  const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    void client.invalidateQueries({ queryKey: agentMessagesQuery(owner.sessionId).queryKey });
-    return;
-  }
-  void client.invalidateQueries({ queryKey: commentListKey(owner) });
-  void client.invalidateQueries({ queryKey: ["inbox"] });
-  if (anchor !== undefined) {
-    void client.invalidateQueries({ queryKey: ["artifact", anchor.artifact, "blocks"] });
-  }
-  if (owner.kind === "issue") {
-    void client.invalidateQueries({ queryKey: ["events", owner.issueKey] });
-    void client.invalidateQueries({ queryKey: ["issue", owner.issueKey] });
-    // The Conversation lists the issue's messages itself, so a message the reader just wrote is
-    // a new card in that list; a comment is one already, through the issue's comments above.
-    void client.invalidateQueries({ queryKey: ["issue-messages", owner.issueKey] });
+    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
-    void client.invalidateQueries({ queryKey: ["artifact", owner.artifactId] });
-    void client.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
+    keys.push(commentListKey(owner));
+    if (!inInbox) keys.push(inboxQuery().queryKey);
+    if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
+    if (owner.kind === "issue") {
+      // The Conversation lists the issue's messages itself, and comments in the read above.
+      keys.push(
+        ["events", owner.issueKey],
+        ["issue", owner.issueKey],
+        ["issue-messages", owner.issueKey]
+      );
+    } else {
+      keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
+    }
+  }
+  for (const queryKey of keys) void client.invalidateQueries({ queryKey });
+  if (inInbox) {
+    const read = readInboxAfterSend(client, owner.kind !== "session");
+    return holdReadThrough(client, mutationKey, read, focus ?? null);
   }
 }
 
@@ -237,22 +292,19 @@ const keptActor = shape.either(
   shape.record({ id: shape.string, kind: shape.oneOf("system") })
 ) satisfies Shape<Actor>;
 
-/** The ids a kept edit carries, as its press worked them out (`carriedIdsOf`). */
-const keptCarried = shape.record({
-  base_revision: shape.number,
-  blocks: shape.array(shape.record({ from: shape.number, id: shape.string })),
-}) satisfies Shape<CarriedBlockIds>;
-
-/** A kept edit: the comment it saves with the ids its press carried and the body it was written
- *  over, or, from the build before those ids were kept, that comment's id alone. */
+/** A kept edit: the comment it saves with the body it was written over, or, from a build before
+ *  that body was kept, that comment's id alone. A field a record of an older build holds beside
+ *  these (`carried`, `revision`) is read past. */
 const keptEdit = shape.either(
   shape.string,
-  shape.record({
-    base: shape.optional(shape.string),
-    carried: shape.optional(keptCarried),
-    id: shape.string,
-  })
+  shape.record({ base: shape.optional(shape.string), id: shape.string })
 ) satisfies Shape<KeptEdit>;
+
+/** What a save held to the body its editor read sends beside the body (`KeptEditSave`). */
+const keptEditSave = shape.record({
+  blocks: shape.optional(shape.array(shape.record({ from: shape.number, id: shape.string }))),
+  ifMatch: shape.string,
+}) satisfies Shape<KeptEditSave>;
 
 /** The words of a document a margin compose is about (`ComposerAnchor`): the mark the selection
  *  bar wrote over them, or, on a closed issue's document, which takes no mark, the quote and which
@@ -321,6 +373,10 @@ const keptRequest = shape.record({
   ask: keptAsk,
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
+  // What a save held to the body its editor read sends beside the body (`KeptEditSave`): a
+  // record of a build that saved over the old route holds none, and one whose save is not one is
+  // dropped.
+  editSave: shape.optional(keptEditSave),
   kind: keptKind,
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   owner: keptOwner,
@@ -343,6 +399,7 @@ const keptComposerSend = shape.record({
   draft: shape.record({ ask: keptAsk, draft: keptDraft }),
   mutationKey: shape.array(shape.string),
   request: keptRequest,
+  rowKey: shape.optional(shape.string),
   stoppedSend: shape.optional(keptRequest),
 }) satisfies Shape<KeptComposerSend>;
 
@@ -365,30 +422,53 @@ function hold(client: QueryClient, mutationKey: MutationKey, answer: () => Promi
 }
 
 /** A kept edit as the send it belongs to saves it again: through the default save - the host
- *  that gave the page its save is gone with it - carrying the ids its press carried, so every
- *  attempt under the send's own key, however many reloads it outlives, sends the very body
- *  Dispatch judged under that key. A record from the build before those ids were kept carries
- *  none: that build kept no ids, and the server matches the edit's blocks by their text. */
-function restoredEdit(edit: KeptEdit): NonNullable<SentRequest["edit"]> {
-  return typeof edit === "string"
-    ? { carried: undefined, id: edit, save: saveCommentEdit }
-    : { base: edit.base, carried: edit.carried, id: edit.id, save: saveCommentEdit };
+ *  that gave the page its save is gone with it - held to the `If-Match` its press read, with the
+ *  block ids its press carried, both as the request kept them beside the edit (`KeptEditSave`),
+ *  so every attempt, however many reloads and rollbacks it outlives, sends the precondition that
+ *  press read and no other, never one read since. A record that keeps no such save is a build's
+ *  that saved over the old route (`KeptEdit`): it is never saved again, and each attempt of it
+ *  reads the comment (`olderBuild`, `checkKeptEdit`). */
+function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit {
+  const { base, id } = typeof edit === "string" ? { base: undefined, id: edit } : edit;
+  return kept === undefined
+    ? { base, id, olderBuild: true, save: saveCommentEdit }
+    : { base, blocks: kept.blocks, id, ifMatch: kept.ifMatch, save: saveCommentEdit };
 }
 
-/** `request` as it is kept across a reload: its edit by what it saves. */
+/** `request` as it is kept across a reload: its edit by what it saves, and, for a save held to
+ *  the body its editor read, its `If-Match` and its block ids beside the edit (`KeptEditSave`).
+ *  An edit an older build kept is kept with neither, though its own record is never written again
+ *  (`Entry.takenUpFrom`). */
 function keptRequestOf({ edit, ...request }: SentRequest): KeptSentRequest {
+  if (edit === undefined) return { ...request, edit: null };
+  const { base, blocks, id, ifMatch } = edit;
+  const kept = { ...request, edit: { base, id } };
+  if (ifMatch === undefined) return kept;
   return {
-    ...request,
-    edit: edit === undefined ? null : { base: edit.base, carried: edit.carried, id: edit.id },
+    ...kept,
+    editSave: blocks === undefined ? { ifMatch } : { blocks: [...blocks], ifMatch },
   };
 }
 
+/** The first part of the name a save held to the body its editor read is kept under in the tab,
+ *  before its composer's own (`composerSend.keep`): a build that saved edits over the old route
+ *  looks for an edit under its composer's name alone, or names that begin with it, so it never
+ *  takes this one up in its editor, whose Save and Retry would make it a save over the old route.
+ *  The save is kept as a write Pending changes shows (`composerSend.keptInIndicator`), so that
+ *  build's Pending changes lists it as not saved after a reload of the same tab, with Retry and
+ *  Discard. That build keeps no request headers (its `KeptRequest`), so its Retry sends the kept
+ *  `PUT` with no `If-Match`, which a server of this build refuses (`400 PRECONDITION_REQUIRED`)
+ *  and that build's own server answers `404` no route: nothing is stored, and the save stays
+ *  listed with Discard. This build reads the name back as its composer's (`composerSend.restore`),
+ *  and finds a record of that build's under the composer's name itself, as it was kept. */
+const HELD_EDIT_NAME = "comment-body-save";
+
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`). */
-function restoredRequest({ draft, edit, ...request }: KeptSentRequest): SentRequest {
+function restoredRequest({ draft, edit, editSave, ...request }: KeptSentRequest): SentRequest {
   return {
     ...request,
     draft: restoredDraft(draft),
-    edit: edit === null ? undefined : restoredEdit(edit),
+    edit: edit === null ? undefined : restoredEdit(edit, editSave),
   };
 }
 
@@ -462,6 +542,12 @@ function isInboxComposeIssueComment({ mutationKey, request }: ComposerSend): boo
   );
 }
 
+/** Whether `send` saves an edit held to the body its editor read (`GuardedEdit`): one whose
+ *  save sends the `If-Match` its press read. */
+function savesHeldEdit({ request }: ComposerSend): boolean {
+  return request.edit?.ifMatch !== undefined;
+}
+
 /**
  * A composer's send, one write of the store per press (`Writes`), kept across a reload with its
  * name, its request and its draft, and the request a stopped send went out as while its draft is
@@ -470,31 +556,70 @@ function isInboxComposeIssueComment({ mutationKey, request }: ComposerSend): boo
  * refreshes what it wrote whether or not a composer is mounted (`refreshAfter`). A send a
  * composer owns also holds its name in TanStack's mutation cache, under `pastDeadlineKey` once
  * past its deadline, so a host's hold on the name (`useSending`) counts it. Its `untilDeadline`
- * hold ends at the deadline.
+ * hold ends at the deadline. A save of an edit held to the body its editor read is kept under a
+ * name an older build's editor does not look under (`HELD_EDIT_NAME`), as a write Pending changes
+ * shows (`keptInIndicator`), which a take-up here gives back to its editor, and made again from
+ * its own record, held to the `If-Match` that record keeps (`KeptEditSave`). A kept edit an older
+ * build sent over the old route is never sent again: each attempt of it reads the comment instead
+ * (`checkKeptEdit`), against the text the reader last held, and a reload takes it up with that
+ * read at once, however the older page left it (`checksOnTakeUp`), under a key of its own, its
+ * record standing as that page kept it.
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
+  checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
   draft: (write) => write.detail.draft.draft.body,
-  keep: ({ draft, mutationKey, request, stoppedSend }) => ({
-    draft,
-    mutationKey,
-    request: keptRequestOf(request),
-    stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
-  }),
+  keep: (send) => {
+    const { draft, mutationKey, request, rowKey, stoppedSend } = send;
+    return {
+      draft,
+      mutationKey: savesHeldEdit(send) ? [HELD_EDIT_NAME, ...mutationKey] : mutationKey,
+      request: keptRequestOf(request),
+      rowKey: rowKey === request.sendKey ? undefined : rowKey,
+      stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
+    };
+  },
   kept: keptComposerSend,
-  landed: (client, write) => refreshAfter(client, write.detail.request),
+  // The build before this one takes such a save up in no editor (`HELD_EDIT_NAME`), so its Pending
+  // changes lists it.
+  keptInIndicator: savesHeldEdit,
+  landed: refreshAfter,
   name: "composer",
   recoverInIndicator: isInboxComposeIssueComment,
-  restore: ({ draft, mutationKey, request, stoppedSend }) => ({
-    draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
-    mutationKey:
-      request.owner.kind === "session" && isComposeSend(mutationKey)
-        ? releasedComposeName(request.sendKey)
-        : mutationKey,
-    request: restoredRequest(request),
-    stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
-  }),
-  resume: ({ request }, wire) =>
-    wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
+  // A server of this build refuses a save of a comment's body that sends no `If-Match`
+  // (`400 PRECONDITION_REQUIRED`), and this build sends one with every save of an edit held to the
+  // body its editor read: that refusal answered the request a build before this one made of the
+  // record, with no headers (`HELD_EDIT_NAME`), and stored nothing.
+  refusalOfAnotherBuild: (send, refusal) =>
+    savesHeldEdit(send) &&
+    refusal.kind === "api" &&
+    refusal.status === 400 &&
+    refusal.code === "PRECONDITION_REQUIRED",
+  restore: ({ draft, mutationKey: kept, request, rowKey, stoppedSend }) => {
+    const mutationKey = kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept;
+    return {
+      draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
+      mutationKey:
+        request.owner.kind === "session" && isComposeSend(mutationKey)
+          ? releasedComposeName(request.sendKey)
+          : mutationKey,
+      request: restoredRequest(request),
+      restored: true,
+      rowKey: rowKey ?? request.sendKey,
+      stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
+    };
+  },
+  // An older build's kept edit is made from its record, which reads the comment against the text
+  // the reader last held, never from the request it went out as. A save held to the body its
+  // editor read is made from its record too, through the default save (`sendAttempt`), held to
+  // the `If-Match` the record keeps and never to one read since. Every other request is made
+  // again as it last went out.
+  resume: ({ draft, request }, wire) => {
+    const { edit } = request;
+    if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
+    return edit !== undefined || wire === null
+      ? sendAttempt(request)
+      : (bounds) => api.send(wire, bounds);
+  },
   started: (client, write, settled, late) => {
     if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) return;
     const name = write.detail.mutationKey;
@@ -520,7 +645,8 @@ const views = new WeakMap<Write, HeldSend>();
 
 /** `write`, a composer's send, as its composers read it: one value while the write stands. A
  *  stopped send whose draft the reader has carried to another address reads as stopped there in
- *  words of its own (`SendMovedError`): the first write may have been delivered where it went. */
+ *  words of its own (`SendMovedError`): the first write may have been posted or delivered where
+ *  it went, as what it was there. */
 function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   // A newly opened Inbox dialog cannot take or act on a recovered write.
   if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) {
@@ -531,10 +657,13 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   const { request, stoppedSend } = write.detail;
   const base = {
     draft: write.detail.draft,
+    focus: write.detail.focus,
     id: write.id,
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
     request,
+    restored: write.detail.restored,
+    rowKey: write.detail.rowKey,
     signingOutElsewhere: write.signingOutElsewhere,
   };
   switch (write.status) {
@@ -616,8 +745,9 @@ function heldUnder(
  *  whose key is used only at its own address. The statement it is on is `to`'s, so a send the
  *  issue page's box carries off a statement is on none, and it keeps none of the mentions the box
  *  wrote for the reply it leaves (`SentRequest.seeds`). `at` is the words and kind of a margin
- *  compose the reader takes the draft into (`carryInto`), which is another address of the same
- *  owner. */
+ *  compose the reader takes the draft into (`carryInto`), another address of the same owner unless
+ *  it names the stopped send's own words in its own kind (`sameAddress`): other words, the same
+ *  words at another occurrence, or another kind there take the draft on under a new key. */
 function carriedTo(
   { stoppedSend, ...detail }: ComposerSend,
   refusal: Error,
@@ -769,7 +899,7 @@ export class HeldSends {
       if (send === undefined) return;
       listener(
         outcome.kind === "landed"
-          ? { answer: outcome.answer, kind: "landed", send }
+          ? { answer: outcome.answer, kind: "landed", readBack: outcome.readBack, send }
           : { kind: outcome.kind, send }
       );
     });
@@ -777,19 +907,30 @@ export class HeldSends {
 
   /** Sends `request` under `mutationKey` and holds it until it lands - unless a send under that
    *  name is out already, which refuses this one: a composer holds one draft. A refused send's
-   *  entry gives way to the new one, its Retry, which is no Discard (`Writes.supersede`): a
-   *  margin compose's mark stays in the document for it. The refused draft lives at its send's
+   *  entry gives way to the new one, its Retry, which is no Discard: a margin compose's mark stays
+   *  in the document for it, and what the refused send kept stands for the reader's text until
+   *  the new one's record is kept (`WriteSpec.takesPlaceOf`), so a storage that refuses the new
+   *  record loses neither. The refused draft lives at its send's
    *  address, or at the one the reader carried it to (`carry`), so only a request to that address
    *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
    *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands.
-   *  Inbox Compose can send at another address without changing an earlier request. */
+   *  Inbox Compose can send at another address without changing an earlier request. A save of
+   *  an edit goes as the one request its press makes (`commentEditRequest`), kept from the press,
+   *  through the host's save (`editAttempt`); its unedited Retry under its key makes that request
+   *  again from the send's own record, the `If-Match` that press read with it, whatever request a
+   *  build before this one kept beside the record. An edit an older build kept is never sent: it
+   *  is no press, and its Check again reads (`retry`). */
   send(mutationKey: MutationKey, request: SentRequest, visibleDraft = request.draft): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
+    if (request.edit?.olderBuild === true) return false;
     let wire: WriteRequest | undefined;
+    let takesPlaceOf: number | undefined;
+    let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
       if (prior !== undefined) {
+        retry = prior.detail;
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
@@ -800,27 +941,42 @@ export class HeldSends {
       }
     } else if (held !== undefined) {
       if (!sameAddress(held.request, request)) return false;
-      this.#writes.supersede(held.id);
+      retry = held;
+      takesPlaceOf = held.id;
     }
-    const method = request.edit === undefined ? "POST" : "PATCH";
-    const { owner } = request;
+    const method = sendMethod(request);
+    const { edit, owner } = request;
+    const body = request.draft.body.trim();
+    const save =
+      edit?.ifMatch === undefined ? undefined : { edit, request: commentEditRequest(edit, body) };
     this.#writes
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
+          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : pressOfWrite(),
           mutationKey: sendName(mutationKey),
           request,
+          restored: retry?.restored,
+          rowKey: retry?.rowKey ?? request.sendKey,
         },
         issue: owner.kind === "issue" ? owner.issueKey : undefined,
         key: request.sendKey,
         kind: composerSend,
-        label: "Message",
+        // What a row names the send, and what it says the send may have been once it ends
+        // without Dispatch's verdict: a message delivered, a comment posted.
+        label: SEND_KIND_WORDS[sendKind(request)].label,
+        made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
+        takesPlaceOf,
         target:
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
-        ...(wire === undefined ? { method, write: sendAttempt(request) } : { request: wire }),
+        ...(save !== undefined
+          ? { request: save.request, write: editAttempt(save.edit, save.request, body) }
+          : wire === undefined
+            ? { method, write: sendAttempt(request) }
+            : { request: wire }),
       })
       .catch(() => {});
     return true;
@@ -832,8 +988,9 @@ export class HeldSends {
     return held !== undefined && this.#writes.stop(held.id);
   }
 
-  /** Drops the refused send under `mutationKey`, its draft and refusal with it, and says whether
-   *  there was one. */
+  /** Drops the refused or still waiting send under `mutationKey`, its draft and refusal with it,
+   *  and says whether there was one. A send discarded before its first attempt never goes out, so
+   *  its press gives no mark: the store ends its run as the send ends (`endNamedWrite`). */
   discard(mutationKey: MutationKey): boolean {
     const held = this.get(mutationKey);
     return held !== undefined && this.#writes.discard(held.id);
@@ -879,10 +1036,10 @@ export class HeldSends {
    *  there. Only a refusal whose draft lives at `from`, the address the composer showed before
    *  the move, goes along (`sameAddress`): one the host moved the composer off stays with the
    *  address it was written for. A refusal Dispatch gave judged the send's key, so that Retry is
-   *  a new write anyway. A send the reader stopped may have been delivered where it went, so its
-   *  key is used only there: carried away, it keeps the request it went out as (`stoppedSend`)
-   *  and the draft goes on under a key nothing has gone out under, its refusal saying the first
-   *  may have been delivered (`SendMovedError`); carried back, it is that request again, under
+   *  a new write anyway. A send the reader stopped may have landed where it went, so its key is
+   *  used only there: carried away, it keeps the request it went out as (`stoppedSend`) and the
+   *  draft goes on under a key nothing has gone out under, its refusal saying the first may have
+   *  been posted or delivered (`SendMovedError`); carried back, it is that request again, under
    *  its own key. A move of the host's carries nothing (`send`). */
   carry(mutationKey: MutationKey, from: Address, to: CarriedAddress): void {
     // Compose derives its refusal from the new address, without changing any stored request.
@@ -940,10 +1097,18 @@ export class HeldSends {
    *  makes one message of the two. Edited, it is another message, in the mode this one went in,
    *  under a key of its own. A refusal Dispatch gave is its verdict on that send's key, so that
    *  attempt too goes out under a key of its own (`requestFor`): a second body under the
-   *  answered key would be replayed that verdict or refused outright. */
+   *  answered key would be replayed that verdict or refused outright. An edit an older build kept
+   *  is never saved again, so its Retry - the composer's Check again - is no press of its own: the
+   *  store reads the comment again for the write it holds (`Writes.retry`), as Pending changes'
+   *  Check again does, and the record that build kept stays as it was kept until the write goes
+   *  (`Entry.takenUpFrom`). */
   retry(mutationKey: MutationKey): void {
     const held = this.get(mutationKey);
     if (held?.status !== "refused") return;
+    if (held.request.edit?.olderBuild === true) {
+      this.#writes.retry(held.id);
+      return;
+    }
     const { sendKey: _refused, ...addressed } = held.request;
     this.send(
       mutationKey,
@@ -1023,21 +1188,47 @@ export function useHeldSendsUnder(prefix: MutationKey): readonly HeldSend[] {
 export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
   return useWriteSelection(`session:${sessionId}`, (rows) =>
     heldIn(rows).filter(
-      ({ mutationKey, request: { edit, owner }, status }) =>
-        owner.kind === "session" &&
-        owner.sessionId === sessionId &&
-        edit === undefined &&
+      ({ mutationKey, request, status }) =>
+        isSessionSend(request) &&
+        request.owner.sessionId === sessionId &&
         (status !== "refused" || !isComposeSend(mutationKey))
     )
   );
 }
 
-/** Calls `listener` each time a held send lands or is refused while the caller is mounted. */
+/** Calls `listener` each time a held send lands, is refused or is discarded while the caller is
+ *  mounted. */
 export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void): void {
   const store = useHeldSends();
   const latest = useRef(listener);
   latest.current = listener;
   useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
+}
+
+/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted. */
+export function useSessionSendLandings(
+  sessionId: string,
+  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+): void {
+  const store = useHeldSends();
+  const latest = useRef(listener);
+  latest.current = listener;
+  useEffect(
+    () =>
+      store.onOutcome((outcome) => {
+        const { send } = outcome;
+        const { request } = send;
+        if (
+          outcome.kind === "landed" &&
+          isSessionSend(request) &&
+          request.owner.sessionId === sessionId
+        ) {
+          // The write store erases the POST's result type; null means the answer was unavailable.
+          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+        }
+      }),
+    [sessionId, store]
+  );
 }
 
 /** The reply target a composer named `mutationKey` must show for a Reply tap on `target`: the

@@ -97,8 +97,8 @@ func (d *podDisk) counted(work runtime.WorkspaceWork) runtime.WorkspaceWork {
 
 // PodWorkspaceWork is the fake runtime's read through the issue pod's launcher, with every commit
 // podDisk holds unbookmarked on the pod the read names counted where the read is of every head.
-func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
-	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads)
+func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads || r.disk == nil {
 		return work, err
 	}

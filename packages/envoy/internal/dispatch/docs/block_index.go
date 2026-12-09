@@ -95,11 +95,13 @@ type BlockIndexTick struct {
 	Comments     int
 	AnotherBuild bool
 	// ObjectNodes is how many issues, documents, asks and messages whose row named no node the
-	// tick wrote the node of, and OrphansGone how many document nodes whose row another build
-	// removed it stated gone, while this build owed the object pass
-	// (writeObjectNodesAnotherBuildWrote).
-	ObjectNodes int
-	OrphansGone int
+	// tick wrote the node of, OrphansGone how many document nodes whose row another build removed
+	// it stated gone, and StaleLensesGone how many nodes of stale lenses - each lens whose recorded
+	// row no longer stands at its document's address, and everything under it - it stated gone,
+	// while this build owed the object pass (writeObjectNodesAnotherBuildWrote).
+	ObjectNodes     int
+	OrphansGone     int
+	StaleLensesGone int
 	// OwedDocuments, OwedTexts, OwedItems and OwedItemBlocks are what is still owed after the tick.
 	OwedDocuments  int
 	OwedTexts      int
@@ -202,7 +204,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	}
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.ObjectNodes > 0 || tick.OrphansGone > 0 ||
+		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -214,14 +216,16 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		// changes - the drain reaching it, or a new backlog starting - and not as it ages.
 		// events= is how many events the tick read after its build's event cursor, marked= and
 		// comments= the documents it marked owed and the comments it gave their nodes from those
-		// events, object_nodes= and orphans_gone= the rows the object pass gave their nodes and the
-		// orphaned document nodes it stated gone, and another_build= whether a live server process
+		// events, object_nodes=, orphans_gone= and stale_lenses_gone= the rows the object pass gave
+		// their nodes, the orphaned document nodes it stated gone and the nodes of stale lenses it
+		// stated gone, and another_build= whether a live server process
 		// of another build served, which decides nothing of which events the tick reads and makes
 		// it owe the object pass (readEventsAfterCursor).
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
 			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
+			"stale_lenses_gone", tick.StaleLensesGone,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -340,10 +344,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 			// Another build wrote an element this build does not know, during a release; a build
 			// that reads it indexes the document, which stays owed until then.
 			s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
-				"artifact", document.id, "error", err)
+				"artifact", document.id, "error", LoggedError(err))
 		case err != nil:
 			s.log().Error("dispatch: block index skipped a document it could not index",
-				"artifact", document.id, "error", err)
+				"artifact", document.id, "error", LoggedError(err))
 		case ahead:
 			tick.LiveAhead++
 			if cold && !document.markedAt.IsZero() && s.srv.GetDoc(document.id) == nil {
@@ -369,7 +373,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped an item it could not index",
-				"kind", item.Kind, "id", item.ID, "error", err)
+				"kind", item.Kind, "id", item.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -388,7 +392,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped the blocks of an item it could not index",
-				"kind", item.Kind, "id", item.ID, "error", err)
+				"kind", item.Kind, "id", item.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -407,7 +411,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 				return tick, ctx.Err()
 			}
 			s.log().Error("dispatch: block index skipped text it could not index with the whole grammar",
-				"kind", source.Kind, "id", source.ID, "error", err)
+				"kind", source.Kind, "id", source.ID, "error", LoggedError(err))
 			continue
 		}
 		if indexed {
@@ -1103,18 +1107,22 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // nothing, and a mark of a higher rule written in between stays.
 //
 // settle is the forms queue's row the caller drains with this index (drainFormsDocument), nil for
-// the block index's own batch. It is read under the document owner's lock, after every check
+// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed,
+// refs_decisions_forms_seed_owed or refs_store_forms_owed. It is read under the document owner's
+// lock, after every check
 // above, and the index runs for it only while it holds the enqueued_at it was listed with
-// (refs.StillOwed): a row this index did not run for - a document another process indexed first,
-// one whose live text is ahead, one whose latest version moved - is left owed, and so is one a
-// write moved meanwhile, with nothing written for it. The index then settles every queue the
-// document is in, after its own deletes from block_refs and from refs (refs.BlockIndexing.Queue,
-// then the reconciliation of its references, which settles the forms queue:
-// refs.Replacement.SettlingForms), each of which owes the forms queue the document it rewrites
-// (migrations 20261117025906 and 20261117025907). It settles it only where its block pass won the
-// revision fence (indexRenderedVersion): a pass that lost writes no block, and leaves the row owed
-// for the next pass, as it leaves the block index's own mark. So a document rebuild-refs left
-// owed is settled by this build's block index of it, which writes its blocks, and not before.
+// (refs.StillOwed): a row this index did
+// not run for - a document another process indexed first, one whose live text is ahead, one whose
+// latest version moved - is left owed, and so is one a write moved meanwhile, with nothing
+// written for it. The index then settles every queue the document is in, after its own deletes
+// from block_refs and from refs (refs.BlockIndexing.Queue, then the reconciliation of its
+// references, which settles the document's row of each forms queue it is in:
+// refs.Replacement.SettlingForms), each of which owes the first forms queue the document it
+// rewrites (migrations 20261117025906 and 20261117025907). It settles them only where its block
+// pass won the revision fence
+// (indexRenderedVersion): a pass that lost writes no block, and leaves the row owed for the next
+// pass, as it leaves the block index's own mark. So a document rebuild-refs left owed is settled
+// by this build's block index of it, which writes its blocks, and not before.
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil
@@ -1126,7 +1134,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
-			"artifact", document.id, "error", err)
+			"artifact", document.id, "error", LoggedError(err))
 		unreadable = true
 	case err != nil:
 		return false, false, err
@@ -1192,7 +1200,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
-	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil)
+	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil)
 	if err != nil {
 		return false, false, err
 	}
