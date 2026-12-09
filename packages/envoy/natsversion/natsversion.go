@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,17 +96,22 @@ func fixed(major, minor, patch int, prerelease bool) bool {
 // it, and so does the daemon's test fixture (packages/daemon/internal/testnats), which refuses a
 // server older than 2.15.3, so the two read a server's version alike.
 func Parse(version string) (major, minor, patch int, prerelease, ok bool) {
-	release, build, hasBuild := strings.Cut(strings.TrimPrefix(version, "v"), "+")
-	core, pre, prerelease := strings.Cut(release, "-")
-	if (prerelease && !identifiers(pre)) || (hasBuild && !identifiers(build)) {
+	fields := strings.SplitN(strings.TrimPrefix(version, "v"), ".", 3)
+	if len(fields) != 3 {
 		return 0, 0, 0, false, false
 	}
-	majorText, rest, _ := strings.Cut(core, ".")
-	minorText, patchText, _ := strings.Cut(rest, ".")
-	major, majorOK := component(majorText)
-	minor, minorOK := component(minorText)
-	patch, patchOK := component(patchText)
-	if !majorOK || !minorOK || !patchOK {
+	if end := strings.IndexFunc(fields[2], func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+		prerelease = fields[2][end] == '-'
+		fields[2] = fields[2][:end]
+	}
+	var err error
+	if major, err = strconv.Atoi(fields[0]); err != nil {
+		return 0, 0, 0, false, false
+	}
+	if minor, err = strconv.Atoi(fields[1]); err != nil {
+		return 0, 0, 0, false, false
+	}
+	if patch, err = strconv.Atoi(fields[2]); err != nil {
 		return 0, 0, 0, false, false
 	}
 	return major, minor, patch, prerelease, true
