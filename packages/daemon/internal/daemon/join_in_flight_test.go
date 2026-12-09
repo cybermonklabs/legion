@@ -123,9 +123,9 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 // migration but joinMigrations),
 // seeded with an issue in testing and an issue in implementing, each on that release's default
 // steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
-// A third issue at admitted has no plan rows and starts after the boot (stepRecordsRig.seed).
-// The daemon applies the pending migrations, the old claims resume in their sessions, and the
-// third issue's architect is met at the boot's relaunch.
+// The daemon applies the pending migrations and the old claims resume in their sessions.
+// A person then creates and hands over a third issue in Dispatch (approvedIssue, todoAgain).
+// Its newly admitted architect registers the approved spec through the gate API to start planning.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -172,13 +172,6 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	if migrated != 0 {
 		t.Fatalf("fixture applied %d join migrations before daemon boot, want both pending", migrated)
 	}
-	created, spec := r.approvedIssue("Later issue keeps serial steps")
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
-	r.issues = append(r.issues, r.later)
-	r.on(r.later.key)
-	r.github.open("legion/"+r.key, r.number)
-	r.seed(created.Rank, created.LastSeq, spec)
 	r.boot()
 	for _, issue := range r.walks {
 		r.on(issue.key)
@@ -186,8 +179,19 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 			r.resume(issue, role)
 		}
 	}
+	created, spec := r.approvedIssue("Later issue keeps serial steps")
+	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
+	r.issues = append(r.issues, r.later)
 	r.on(r.later.key)
-	r.worker(claim.RoleArchitect)
+	r.github.open("legion/"+r.key, r.number)
+	r.todoAgain()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
+	}
+	r.waitPhase(phase.Planning)
 	return r
 }
 
