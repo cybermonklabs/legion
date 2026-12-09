@@ -172,7 +172,7 @@ func TestACreateIndexesItsSpecWholeInItsOwnTransaction(t *testing.T) {
 	// The requirement, the check and the plan task: live nodes of the supertag block caused by
 	// issue.created, and the serves' block_refs rows.
 	for _, block := range []string{"r1", "c1", "t1"} {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, spec.address(block))
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, spec.address(block))
 		if err != nil || !held {
 			t.Fatalf("at issue.created the create wrote no node of %s (%v)", spec.address(block), err)
 		}
@@ -408,7 +408,7 @@ func TestAnEditOfASpecPastTheBoundStatesGoneTheCreatedNodesItDrops(t *testing.T)
 					state  string
 				}{{write.kept, graphstore.StateLive}, {write.dropped, graphstore.StateGone}} {
 					for _, block := range want.blocks {
-						node, held, err := graphstore.ReadNode(t.Context(), database.Pool, refs.BlockNodeKind, issue.Key+"/spec#"+block)
+						node, held, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, refs.BlockNodeKind, issue.Key+"/spec#"+block)
 						if err != nil || !held || node.State != want.state {
 							t.Fatalf("%s: the node of %s is %+v (held %t, %v), want %s", when, block, node, held, err, want.state)
 						}
