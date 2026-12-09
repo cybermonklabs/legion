@@ -12793,7 +12793,10 @@ describe("executeDispatchTool", () => {
     expect(paths).toContain("/api/v1/projects/CORE/artifacts?unlinked=true");
   });
 
-  test("rejects a filename shared by more than one unlinked project document", async () => {
+  // Dispatch's own filename match counts documents alone and refuses a filename two documents
+  // share with 400 ARTIFACT_REFERENCE_AMBIGUOUS, so the route answers 404 for a filename that two
+  // files share, and the project's list, which holds every kind, finds both.
+  test("rejects a filename shared by more than one unlinked project file", async () => {
     const duplicateDoc = (id: string) => ({
       id,
       issue_key: null,
@@ -12801,7 +12804,7 @@ describe("executeDispatchTool", () => {
       ref_key: `CORE/${id}`,
       slug: id,
       name: "notes.md",
-      kind: "doc",
+      kind: "file",
       primary: false,
       created_by: { kind: "user", id: "alice" },
       created_at: "2026-09-11T00:00:00Z",
@@ -12860,7 +12863,8 @@ describe("executeDispatchTool", () => {
   const unlinkedList = "/api/v1/projects/GREF/artifacts?unlinked=true";
   /** Dispatch's project routes over `documents`, as `resolveDocumentReference` answers them: the
    * slug route answers a slug, of `retired` documents too, then a filename that one document alone
-   * holds, counting documents (kind `doc`) that are not retired; and the unlinked list is every
+   * holds, counting documents (kind `doc`) that are not retired, and refuses a filename two such
+   * documents share with 400 ARTIFACT_REFERENCE_AMBIGUOUS; and the unlinked list is every
    * one of `documents`. An answer to a read that sends `as_of` names that cut, and the request
    * `failing` names (its path and query) fails with Dispatch's 503. `requests` records each call as
    * its method, path and query. */
@@ -12883,9 +12887,19 @@ describe("executeDispatchTool", () => {
         const named = documents.filter(
           (document) => document.kind === "doc" && document.name === reference
         );
-        const hit =
-          [...documents, ...retired].find((document) => document.slug === reference) ??
-          (named.length === 1 ? named[0] : undefined);
+        const slugged = [...documents, ...retired].find((document) => document.slug === reference);
+        if (slugged !== undefined) return response(slugged);
+        if (named.length > 1) {
+          const choices = named.map((document) => `${document.slug} (${document.name})`).join(", ");
+          return response(
+            {
+              code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+              error: `"${reference}" names ${named.length} documents on this project; use a slug: ${choices}`,
+            },
+            400
+          );
+        }
+        const [hit] = named;
         return hit === undefined
           ? response({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, 404)
           : response(hit);

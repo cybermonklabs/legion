@@ -86,13 +86,14 @@ export async function resolveArtifact(
     }
     // A bare reference the route did not settle is matched as an issue's is, over the project's
     // unlinked documents with the route's answer among them: an id outranks another document's
-    // slug, and a slug another document's filename. The list decides after a slug that is a UUID,
-    // which can be another artifact's id; after a filename, which can be another artifact's id, or
-    // the filename of a file or picture as well, which the route's filename match does not count
-    // and which makes the reference ambiguous; and after Dispatch's 404, where only the list holds
-    // an id match, a file's or picture's filename and the documents a refusal names. The
-    // unlinked-only collection keeps an issue-attached artifact of the same name from becoming the
-    // document owner.
+    // slug, and a slug another document's filename. The list decides after a slug of a UUID's
+    // shape, which in Dispatch's own spelling can be another artifact's id (a slug in another
+    // spelling reads the list too, where it changes nothing); after a filename, which can be
+    // another artifact's id, or the filename of a file or picture as well, which the route's
+    // filename match does not count and which makes the reference ambiguous; and after Dispatch's
+    // 404, where only the list holds an id match, a file's or picture's filename and the documents
+    // a refusal names. The unlinked-only collection keeps an issue-attached artifact of the same
+    // name from becoming the document owner.
     const unlinked = await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
