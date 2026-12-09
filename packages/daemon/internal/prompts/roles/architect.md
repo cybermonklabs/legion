@@ -94,7 +94,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 ## Working with Legion
 
 - **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`, with roles ordered in `steps`. When a person asks for an estimate, put expected work time in the task's text, in minutes or hours. Put each task's skills and docs on `Skills:` and `Docs:` lines. You are your issue's planner: without a named `planner` step, your task text is the plan. Register a version with `register_plan`.
-- **Task decisions.** Answer each role's task question or plan departure in that same task thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
+- **Task decisions.** Answer scope, approved-design and plan-authority questions, and plan departures, in the task's thread. Put later decisions in the task's text. Send the recorded decision's link to a running step.
 - **Act on each wake when it comes.** If you cannot go on, end your turn with a `WAITING` line.
 - **A released child that does not start** waits for the root's gate, its blockers or a free admission slot. The release answer's `held` lists only the children that a blocker holds. So report a child with an open gate and no blocker as a slot wait. A release can stop partway: read the refused child, and call the same release again.
 - **A child's architect that fails** is started again at each failure. Stop its task only for a cause that fails it at each start.

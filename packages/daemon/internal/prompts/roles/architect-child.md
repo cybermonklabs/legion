@@ -7,7 +7,7 @@ This part follows the architect's part, for the architect of a child issue. Wher
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
 - **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
 - **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
-- **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Send there too each request for the person to act, and your own children's questions.
+- **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Include only such questions from your own children. Send requests for the person to act there too.
 - **The root's spec at acceptance.** Your acceptance also reads the root's approved spec where it applies to your part.
 - **An early decision on children.** An open child stops your issue's own steps, and those steps can be at work already.
 - **Siblings settle between themselves.** Settle merge order and changes to the same code with your siblings' architects, in a comment on their issue. Ask the architect above you to decide a contract between two siblings.
