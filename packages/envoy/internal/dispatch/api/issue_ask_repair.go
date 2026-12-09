@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -113,14 +114,14 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry
 // the issues it did not repair; or markedSince and retry as they were, when it could not list its
 // candidates.
 func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Time, retry []string) (*time.Time, []string) {
-	passCtx, cancel := context.WithTimeout(ctx, issueAskRepairTimeout)
+	passCtx, cancel := s.clock().WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()
 	repair, began, unrepaired, err := s.repairIssueAsks(passCtx, markedSince, retry)
 	if repair.Changed() || (markedSince == nil && err == nil) {
 		slog.Info("dispatch: repaired the asks of closed and reopened issues", repair.LogArgs()...)
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", err)...)
+		slog.Error("dispatch: repair the asks of closed and reopened issues", append(repair.LogArgs(), "error", docs.LoggedFault(err))...)
 	}
 	if began.IsZero() {
 		return markedSince, retry
@@ -230,7 +231,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		}
 		repair, err := s.repairIssueAsksOf(ctx, issueKey)
 		if err != nil {
-			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
+			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
 			unrepaired = append(unrepaired, issueKey)
 			continue

@@ -119,10 +119,16 @@ func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, de
 	return job.run(passCtx, deps)
 }
 
+// logBootRepair preserves ordinary diagnostics, but logs document refusals as safe groups
+// that retain joined operational causes without the document text.
 func logBootRepair(ctx context.Context, failed, done string, err error, counts ...any) bool {
 	if err != nil {
 		if ctx.Err() != context.Canceled {
-			slog.Error(failed, append(counts, "error", err)...)
+			logged := slog.AnyValue(err)
+			if docs.RefusalClass(err) != "" {
+				logged = docs.LoggedFault(err)
+			}
+			slog.Error(failed, append(counts, "error", logged)...)
 		}
 		return false
 	}

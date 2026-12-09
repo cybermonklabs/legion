@@ -3,27 +3,29 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first leased repair withdraws an ask an older close left open, naming that close's
-// actor and logging the counts.
-func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
+// seedClosedBootRepair leaves the older-release condition shared by the repair tests.
+func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Store) (*events.Broker, string) {
+	t.Helper()
 	for _, query := range []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank, closed_at) values ('TEST-1', 'TEST', 1, 'Closed issue', 'done', '{"kind":"user","id":"alice"}', 'U', now() - interval '1 hour')`,
@@ -60,6 +62,18 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	return broker, ask
+}
+
+// The first leased repair withdraws an ask an older close left open, naming that close's
+// actor and logging the counts.
+func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
+	ctx := store.WithTransactionTracking(context.Background())
+	database := storetest.Open(t)
+	broker, ask := seedClosedBootRepair(t, ctx, database)
+	issueKey := "TEST-1"
+	closer := model.Actor{Kind: "user", ID: "alice"}
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	var logs logtest.Buffer
@@ -100,6 +114,148 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	}
 	if count := 0; database.Pool.QueryRow(ctx, `select count(*) from events where type = 'ask.resolved' and payload->>'id' = $1`, ask).Scan(&count) != nil || count != 1 {
 		t.Errorf("the ask has %d ask.resolved events, want 1", count)
+	}
+}
+
+func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	const address = "person-7@example.com"
+	ctx := store.WithTransactionTracking(context.Background())
+	database := storetest.Open(t)
+	broker, ask := seedClosedBootRepair(t, ctx, database)
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('TEST-1', 'TEST', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&document); err != nil {
+		t.Fatalf("seed the stored document: %v", err)
+	}
+	// The artifact row needs a stored Yjs document before the crafted update can read it.
+	tree, err := pmdoc.Parse("Before.\n")
+	if err != nil {
+		t.Fatalf("parse the initial document: %v", err)
+	}
+	stored := crdt.New()
+	fragment := stored.GetXmlFragment("prosemirror")
+	if err := stored.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.Update(transaction, fragment, tree)
+	}); err != nil {
+		t.Fatalf("write the initial document: %v", err)
+	}
+	if _, err := docs.NewPgVersioned(database).AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
+		t.Fatalf("store the initial document: %v", err)
+	}
+	if err := docs.AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		callout := crdt.NewYXmlElement("callout")
+		fragment.InsertElement(transaction, 0, callout)
+		callout.SetAttributeValue(transaction, pmdoc.BlockIDAttr, "boot-private-value")
+		callout.SetAttributeValue(transaction, "kind", address)
+		callout.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
+		return nil
+	}); err != nil {
+		t.Fatalf("store the private enum value: %v", err)
+	}
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	deps := api.Deps{Store: database, Docs: documents, Events: broker}
+	_, refusal := documents.Text(ctx, document)
+	if !errors.Is(refusal, docs.ErrDocNewerContent) || !strings.Contains(refusal.Error(), address) {
+		t.Fatalf("document read returned %v, want the full refusal quoting the stored value", refusal)
+	}
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry)
+	}()
+	testwait.Eventually(t, "the first leased repair's refusal", func() bool {
+		for _, record := range logs.Records() {
+			if record.Message == "dispatch: repair the asks of closed and reopened issues" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	testwait.Receive(t, "the refused repair loop to stop", stopped)
+
+	const sharedFailure = "boot repair failed"
+	if logBootRepair(ctx, sharedFailure, "boot repair finished", refusal, "changed", 0) {
+		t.Error("the refused repair reported success")
+	}
+	repairs, shared := 0, 0
+	for _, record := range logs.Records() {
+		if strings.Contains(record.Message, address) {
+			t.Errorf("repair message contains document text: %q", record.Message)
+		}
+		record.Attrs(func(attribute slog.Attr) bool {
+			if strings.Contains(attribute.Value.String(), address) {
+				t.Errorf("repair log contains document text in %s: %s", attribute.Key, attribute.Value)
+			}
+			if (record.Message == "dispatch: repair the asks of closed and reopened issues" || record.Message == sharedFailure) && attribute.Key == "error" {
+				if record.Message == sharedFailure {
+					shared++
+				} else {
+					repairs++
+				}
+				class := ""
+				if attribute.Value.Kind() == slog.KindGroup {
+					for _, field := range attribute.Value.Group() {
+						if field.Key == "refusal" {
+							class = field.Value.String()
+						}
+					}
+				}
+				if class != pmdoc.ErrUnknownElement.Error() {
+					t.Errorf("repair log omits refusal class: %s", attribute.Value)
+				}
+			}
+			return true
+		})
+	}
+	if repairs != 1 || shared != 1 {
+		t.Errorf("logged %d leased repair errors and %d shared repair errors, want one of each", repairs, shared)
+	}
+	var state string
+	if err := database.Pool.QueryRow(ctx, `select state from asks where id = $1::uuid`, ask).Scan(&state); err != nil || state != "open" {
+		t.Fatalf("the refused leased repair left state=%q err=%v, want the ask left open", state, err)
+	}
+}
+
+func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
+	// Not parallel: it replaces the default logger with logtest.SetDefault.
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	failure := errors.New("storage diagnostic detail")
+	if logBootRepair(context.Background(), "boot task failed", "boot task finished", failure, "changed", 2) {
+		t.Error("the failed repair reported success")
+	}
+	records := logs.Records()
+	if len(records) != 1 {
+		t.Fatalf("logged %d boot task records, want one", len(records))
+	}
+	fields := map[string]slog.Value{}
+	records[0].Attrs(func(attribute slog.Attr) bool {
+		fields[attribute.Key] = attribute.Value
+		return true
+	})
+	if logged, ok := fields["error"].Any().(error); !ok || logged != failure {
+		t.Errorf("non-document boot diagnostic changed: %s", fields["error"])
+	}
+	if records[0].Message != "boot task failed" || records[0].Level != slog.LevelError || fields["changed"].Int64() != 2 {
+		t.Errorf("boot task lost its failure message, level or counts: %+v %v", records[0], fields)
 	}
 }
 
