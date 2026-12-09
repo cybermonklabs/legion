@@ -10,7 +10,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",
-        "//packages/envoy/logtest",
         "//packages/envoy/testport",
     ],
 )
