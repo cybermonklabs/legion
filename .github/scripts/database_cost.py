@@ -1450,7 +1450,7 @@ def log_groups(log: Path) -> list[dict]:
     time of their own keeps them), and, for a step that uses an action, the lines after its
     `##[endgroup]` up to the next step's group. The log is read a line at a time, as read_spans reads
     a span file, so only the groups stay in memory, never the log's text. It reads in text mode: UTF-8
-    with each byte it cannot decode replaced, and a line ending at a \\n, a \\r\\n or a \\r. The text
+    with replacement decoding, and a line ending at a \\n, a \\r\\n or a \\r. The text
     after the last line end is one line more, an empty one where the log ends at a line end or holds
     no text. A log that cannot be read to its end holds none."""
     groups: list[dict] = []
@@ -1846,8 +1846,8 @@ def read_spans(directory: Path, base: Path) -> tuple[list[dict], set[str], list[
     """Every span line of every database-cost/ under the directory, each with its file, the
     names of the files, and the lines that are no span. Each file is read a line at a time, as
     read_event_file reads an event file, so only the spans it keeps stay in memory, never the file's
-    text. It reads in text mode, as go_cpu_record.json_events reads events: UTF-8 with each byte it
-    cannot decode replaced, and a record ending at a \\n, a \\r\\n or a \\r. A file that cannot be read
+    text. It reads in text mode, as go_cpu_record.json_events reads events: UTF-8 with replacement
+    decoding, and a record ending at a \\n, a \\r\\n or a \\r. A file that cannot be read
     to its end gives no span and no lack."""
     spans, files, problems = [], set(), []
     for path in sorted(directory.rglob("database-cost/*.jsonl")):
@@ -3479,7 +3479,7 @@ class Model:
 def parse_case_lines(log: Path) -> list[tuple[str, str, list[str], bool]]:
     """Each case line of a skip counter log: its name, real or stand-in, its packages, and
     whether the lines up to the next case line show the counter ran go test. The log is read a
-    line at a time in text mode (UTF-8 with each undecodable byte replaced), so only the cases
+    line at a time in text mode (UTF-8 with replacement decoding), so only the cases
     stay in memory, never the log's text. A log that cannot be read to its end holds none."""
     cases: list[list] = []
     try:
@@ -4486,7 +4486,7 @@ def phase_figures(ex: Execution, tests: set[str], which: str,
 def read_checkout(log: Path) -> tuple[str | None, str | None]:
     """The last checked-out commit (the 40-hex line after `git log -1 --format=%H`) and the first
     merge's target parent (`Merge <sha> into <parent>`) in a job log. The log is read a line at a
-    time in text mode (UTF-8 with each undecodable byte replaced), so only the two hashes stay in
+    time in text mode (UTF-8 with replacement decoding), so only the two hashes stay in
     memory, never the log's text. A log that cannot be read to its end gives `(None, None)`."""
     commit = parent = None
     expect_commit = False

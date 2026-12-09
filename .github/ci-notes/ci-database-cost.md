@@ -301,12 +301,13 @@ Every supplied figure still requires exact heads, runs, attempts, a common main 
 The two-attempt R2 work-selection evidence and matched design-trial records remain required where their rules apply.
 In particular, `--trial` and `--wal-trial` retain their two-attempt requirements.
 
-`database_cost.py` reads each job log a line at a time, and `report` writes its document and its `--detail` file a line at a time.
+`database_cost.py report` and `check` read each job log a line at a time, and `report` writes its document and its `--detail` file a line at a time.
 Only what a log reader parses stays in memory: `.github/scripts/database_cost.py#log_groups` keeps the log's step groups, `.github/scripts/database_cost.py#parse_case_lines` the skip counter's cases and `.github/scripts/database_cost.py#read_checkout` the checked-out commit and the first merge's target parent.
 `report` and `check` still build the lines of every rendered table in memory, and `report` writes them only after the whole document is built.
 So neither command holds a whole job log as one string, and `report` never joins the document or the detail file into one string.
 This does not cap either command's total memory.
 `check` still reads `--doc` and `--detail` whole.
+`collect` still fetches each whole job log as one string through `.github/scripts/go_cpu_record.py#read_log` and writes it whole to `job-<id>.log`.
 
 ## Full population and reporting cohort
 
