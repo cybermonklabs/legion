@@ -394,7 +394,7 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	return (busy1 - busy0) / (total1 - total0), true
 }
 
-// loop samples every sampleInterval on the sampler's clock until ctx ends: the first sample at
+// loop samples every sampleInterval on the wall clock until ctx ends: the first sample at
 // once, and each after it on a clock.Ticker, which arms the next tick only once the sample before
 // it is stored. A failed read is marked in its sample and logged as readErrors does, one count
 // each for the Postgres, the pprof, the metrics and the NATS reads. Without a metrics endpoint
@@ -551,7 +551,7 @@ type heapRead struct {
 	err            error
 }
 
-// readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the sampler's
+// readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the wall
 // clock, one read at a time: a slot that falls while a read is in flight, or waits for a sample to
 // take it, is skipped. It hands each ended read to out, stamped with the clock's moment, and
 // returns once ctx has ended.

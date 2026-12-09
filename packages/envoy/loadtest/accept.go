@@ -24,6 +24,9 @@ const (
 	procVersion   = "/proc/version"
 )
 
+// procNetTCPFiles is the two TCP socket tables, in the order listenQueues reads them.
+var procNetTCPFiles = []string{procNetTCP, procNetTCP6}
+
 // acceptSampler reads, once a second, the queue of connections that wait for Dispatch's API
 // listener to accept them, and the box's TCP opens.
 //
@@ -90,11 +93,6 @@ type acceptSummary struct {
 
 func newAcceptSampler(dispatchURL string) *acceptSampler {
 	a := &acceptSampler{}
-	a.prepare(dispatchURL)
-	return a
-}
-
-func (a *acceptSampler) prepare(dispatchURL string) {
 	if v, err := readInt(procSomaxconn); err != nil {
 		a.limitErr = err.Error()
 	} else {
@@ -106,11 +104,12 @@ func (a *acceptSampler) prepare(dispatchURL string) {
 	}
 	if err != nil || a.port <= 0 {
 		a.backlogErr = fmt.Sprintf("the Dispatch URL %s names no port to find its LISTEN socket by", redactURL(dispatchURL))
-		return
+		return a
 	}
 	if why, ok := gvisorKernel(procVersion); ok {
 		a.backlogErr = why
 	}
+	return a
 }
 
 // gvisorKernel says why the queue cannot be read when versionFile names a gVisor kernel. gVisor's
@@ -190,7 +189,7 @@ func (a *acceptSampler) lastOpens() *acceptReading {
 func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	read, found := 0, false
 	var errs []error
-	for _, f := range [...]string{procNetTCP, procNetTCP6} {
+	for _, f := range procNetTCPFiles {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			errs = append(errs, err)
@@ -210,7 +209,7 @@ func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	case read == 0:
 		return 0, 0, errors.Join(errs...)
 	case !found:
-		errs = append(errs, fmt.Errorf("no LISTEN socket on port %d in %s", a.port, procNetTCP+" or "+procNetTCP6))
+		errs = append(errs, fmt.Errorf("no LISTEN socket on port %d in %s", a.port, strings.Join(procNetTCPFiles, " or ")))
 		return 0, 0, errors.Join(errs...)
 	}
 	return rx, tx, nil

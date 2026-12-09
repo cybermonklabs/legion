@@ -12,8 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // staleBacklog is how far below the event log's max(id) a stale socket (-live-stale) resumes: an
@@ -263,7 +261,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
 	jitter := rand.New(rand.NewPCG(s.seed, uint64(i)))
-	clk := clock.Real()
 	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
@@ -272,7 +269,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			head, err := s.head(ctx)
 			if err != nil {
 				failed++
-				sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 				continue
 			}
 			rec.Head = head
@@ -292,7 +289,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				_ = resp.Body.Close()
 			}
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		var refetched chan *refetchRec
@@ -332,7 +329,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		sockEnd = time.Now()
 		if !started {
 			failed++
-			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
 		attempt = 0
@@ -349,7 +346,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			s.mu.Unlock()
 		}
 		opened = true
-		sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
 }
 
