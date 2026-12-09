@@ -184,8 +184,7 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 }
 
 // formsBinaryVariable names the agent-secrets binary every e2e form runs as a child process, in
-// place of the in-process CLI: c-op-live runs a binary built from this tree, and c-op-released the
-// released one.
+// place of the in-process CLI: a binary built from this tree, or a released one.
 const formsBinaryVariable = "CIPHER_E2E_AGENT_SECRETS_BIN"
 
 // formsBinary is the file formsBinaryVariable names, or "" where it is unset. A value that is no

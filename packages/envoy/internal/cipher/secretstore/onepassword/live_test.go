@@ -26,8 +26,8 @@ import (
 // control (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service
 // account's token that may only read it. Every item they make is titled under a random prefix of
 // their own and archived at the end, so the vault's other items are untouched. They run only under
-// the tag, with both tokens and op on PATH, and each name holds OnePassword, which c-op-live's run
-// selects; a test whose token is unset skips, which a live run counts as failed:
+// the tag, with both tokens and op on PATH, and each name holds OnePassword, so one -run selects
+// them all; a test whose token is unset skips, which a live run counts as failed:
 //
 //	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
 //	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
@@ -117,11 +117,12 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	})
 }
 
-// TestOnePasswordLiveReadOnlyTokensCreateIsADenial is c-op-live's read-only control, shown through the
-// writer itself: signed in with a token the vault lets only read (OP_SERVICE_ACCOUNT_TOKEN_READONLY),
-// a create's write is refused by 1Password, and the refusal is ErrDenied, a definite refusal after
-// which nothing was written: not secretstore.ErrNotFound and not the request limit. The vault then
-// holds no item of that title, as the read-write token lists it.
+// TestOnePasswordLiveReadOnlyTokensCreateIsADenial is the live tests' read-only control, shown
+// through the writer itself: signed in with a token the vault lets only read
+// (OP_SERVICE_ACCOUNT_TOKEN_READONLY), a create's write is refused by 1Password, and the refusal
+// is ErrDenied, a definite refusal after which nothing was written: not secretstore.ErrNotFound
+// and not the request limit. The vault then holds no item of that title, as the read-write token
+// lists it.
 func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 	vault := liveVault(t)
 	readOnly := os.Getenv("OP_SERVICE_ACCOUNT_TOKEN_READONLY")

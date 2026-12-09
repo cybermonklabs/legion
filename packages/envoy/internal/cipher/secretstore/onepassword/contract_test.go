@@ -32,10 +32,10 @@ func TestTheStoreContractOverTheFake(t *testing.T) {
 	})
 }
 
-// TestTheStoreContractCatchesADroppedCipherSection is c-op-contract's control, run on every push:
-// over a fake whose Get answers each item without its cipher section, as a GetAll that dropped the
-// section would, the store contract fails on the first tags it reads, so a store that lost its
-// tags cannot pass it.
+// TestTheStoreContractCatchesADroppedCipherSection is the store contract's own control, run on
+// every push: over a fake whose Get answers each item without its cipher section, as a GetAll that
+// dropped the section would, the store contract fails on the first tags it reads, so a store that
+// lost its tags cannot pass it.
 func TestTheStoreContractCatchesADroppedCipherSection(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestTheStoreContractOverTheFake$", "-test.count=1", "-test.timeout=60s")
 	cmd.Env = append(os.Environ(), dropSectionVariable+"=1")
