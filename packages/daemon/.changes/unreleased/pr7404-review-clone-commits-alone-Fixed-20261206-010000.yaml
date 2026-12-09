@@ -8,4 +8,4 @@ body: |-
     Each provision sets the clone's `core.abbrev` to the length git abbreviates object ids to by itself in the shared clone, read from the object counts of the shared clone's pack indexes (loose objects left out, as git's own count leaves them out): the clone holds a bounded history, so git's own length there would be shorter than the one a clone of the whole repository prints (9 hex digits where that clone printed 12 on a shared clone of 15.5 million objects), and a reviewer's `git log`, `git show` and `git show --remerge-diff` would print other ids.
 time: 2026-12-06T01:00:00Z
 custom:
-    Issue: LINUX-2822
+    Issue: pr7404
