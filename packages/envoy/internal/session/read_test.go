@@ -150,8 +150,7 @@ func listed(t *testing.T, r *SessionRegistry) []string {
 	return idsOf(entries)
 }
 
-// listedByIDs is the ids of the named sessions ListByIDs answers, the read behind
-// GET /v1/sessions?ids=. Each kept-row test asks it beside List, since the two must agree.
+// listedByIDs is the ids of the named sessions ListByIDs answers.
 func listedByIDs(t *testing.T, r *SessionRegistry, ids ...string) []string {
 	t.Helper()
 	entries, err := r.ListByIDs(ids)
@@ -676,9 +675,8 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if err != nil || len(all) != 2 || states["ses_old"] != Live || states["ses_stalled"] != Unresponsive {
 		t.Fatalf("listed with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", all, err)
 	}
-	byID, err := r.ListByIDs([]string{"ses_old", "ses_stalled"}, IncludeUnresponsive())
-	if err != nil || len(byID) != 2 || byID[0].SessionID != "ses_old" || byID[0].State != Live || byID[1].State != Unresponsive {
-		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want ses_old live and ses_stalled unresponsive", byID, err)
+	if byID, err := r.ListByIDs([]string{"ses_old", "ses_stalled"}, IncludeUnresponsive()); err != nil || !reflect.DeepEqual(byID, all) {
+		t.Fatalf("listed by ids with the unresponsive rows during the read = %+v, %v; want the rows List answers, %+v", byID, err, all)
 	}
 	if entry, state := r.Lookup("ses_old"); state != Live || entry.UpdatedAt != heartbeat.UpdatedAt {
 		t.Fatalf("Lookup(ses_old) during the read = %+v, %s; want its record and %s", entry, state, Live)

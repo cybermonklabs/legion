@@ -123,7 +123,7 @@ completed before the episode began, so a copy on its first read gets no exceptio
 stops being served once the episode is longer than the stale bound: 2 minutes, or half the
 bucket's `MaxAge` when that is shorter.
 
-While the copy can still be served, those six readers measure each row's age at the moment the
+While the copy can still be served, those readers measure each row's age at the moment the
 episode began, since the copy cannot see the heartbeats that could renew a session during the
 episode. So a row that read `live` when the episode began still reads `live` to them:
 `GET /v1/sessions` lists it (`List`, or `ListByIDs` for its `ids` filter), and the
