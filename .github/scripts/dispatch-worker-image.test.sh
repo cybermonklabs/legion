@@ -2,7 +2,7 @@
 # Tests for `dispatch-worker-image.sh`, the head-worker-image step of e2e.yaml.
 # It builds the branch head's worker image before a kind proof reads it.
 # The script validates worker-image.yaml's dispatched runs of SHA before it selects a reusable build.
-# It refuses incomplete history before it can dispatch a moved REF.
+# It refuses incomplete, capped or otherwise invalid history before it can dispatch a moved REF.
 # It reuses a queued, in-progress or successful run, including one on a later page.
 # Otherwise, it dispatches worker-image.yaml on REF. It refuses a run at another commit.
 # It waits for the run's build job and passes only on success.

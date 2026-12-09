@@ -23,8 +23,8 @@
 #   GH_RETRY_SECONDS   optional: gh-read.sh's pause before a refused read is made again.
 #
 # It prints one ::error:: line and exits 1 when:
-#   * every read of worker-image.yaml's runs of SHA is refused, or their list is incomplete
-#     (it then dispatches nothing),
+#   * every read of worker-image.yaml's runs of SHA is refused, or their list is incomplete,
+#     capped or otherwise invalid (it then dispatches nothing),
 #   * the dispatch call fails,
 #   * GitHub's answer to the dispatch names no run (no workflow_run_id),
 #   * the run builds a commit other than SHA, at its first read,

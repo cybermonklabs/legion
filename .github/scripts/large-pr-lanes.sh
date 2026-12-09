@@ -34,12 +34,11 @@
 #          key on image and commit, and GitHub keeps one pending run per group, cancelling it when a
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
-#          If the run list is incomplete, capped or cannot be sorted, `lead` fails without
-#          writing a decision, and `hold` fails naming that failed lead and its URL: it neither
-#          follows nor borrows a verdict. A genuine follower (a skipped caller after a
-#          successful `lead`) whose list is then incomplete, capped or unsortable fails with
-#          that completeness or sort refusal, not a verdict about an omitted run, and does not
-#          retry it; one whose read GitHub refuses waits and reads the list again.
+#          An incomplete, capped or otherwise invalid run list, or a sort failure, leaves no
+#          lead decision. A completed unsuccessful current lead makes hold fail with that
+#          job's conclusion and URL. A genuine follower after a successful lead propagates
+#          structural and sort refusals without retrying that list. A transport refusal
+#          instead keeps its readable-list wait.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
@@ -61,17 +60,23 @@
 #          * when CALLER is skipped (`lead` chose to follow), it chooses again by to_follow, waits
 #            for that run's ci-ok and concludes as it did. When no run is open or passed any more,
 #            it fails;
-#          * when neither is listed LARGE_PR_HOLD_START_SECONDS after `lead` ended (or after this
-#            job began, with no `lead` listed), it fails, naming why: with no `lead` listed, the
-#            missing lead decision; with only an older `lead` that did not succeed, that lead's
-#            attempt, conclusion and URL; after a successful `lead`, the caller was cancelled, or
-#            it waits behind another approval-time run of this merge commit, which starts it once
-#            it ends.
-#          Every failure, and `lead`'s warning when it cannot read the runs, prints one remedy
-#          (remedy): a `gh run rerun <id> --failed` for each approval-time run at this head whose
-#          ci-ok failed, oldest first, this run's among them, then each later one the same way. A
-#          run that followed another does not take that run's next verdict on its own, and GitHub
-#          refuses a re-run of a run that is still running.
+#          * when the rules above admit neither caller nor follower, it uses this invocation's
+#            metadata-wait clock. The first readable unresolved jobs response starts it.
+#            A pending lead clears it. A refused read neither starts nor clears it.
+#            One clock can span a missing lead, an older unsuccessful lead, and a successful
+#            lead whose eligible caller work or skip is not listed. On a readable unresolved
+#            response once that clock reaches LARGE_PR_HOLD_START_SECONDS, the hold fails.
+#            With no lead, it names the missing decision. With an older unsuccessful lead,
+#            it names that attempt, conclusion and URL. With a successful lead but no eligible
+#            caller metadata, it reports cancellation or concurrency waiting as possible causes.
+#            A completed unsuccessful lead of this attempt fails immediately, naming its
+#            conclusion and URL, without waiting for this limit.
+#            The default limit is 300 seconds. It is not measured from an older lead's end
+#            or from the beginning of the job's checkout.
+#          To recover failed approval-time runs at this head, use remedy's oldest-first
+#          order with gh run rerun <id> --failed. Rerun each only after it ends.
+#          A follower does not adopt its source's next verdict automatically.
+#          Missing-input and usage errors name the missing input or accepted mode.
 #
 # Its inputs, from the step's env:
 #   label: GH_TOKEN, and GITHUB_EVENT_PATH and GITHUB_REPOSITORY as Actions sets them.
@@ -97,9 +102,9 @@ LABEL='large-pr'
 LARGE_FILES=100
 LARGE_LINES=10000
 WORKFLOW_PATH='.github/workflows/large-pr-lanes.yaml'
-# The hold's three settings, read once: how long it sleeps between reads, how many reads in a row
-# of a run with every job ended and no verdict of this attempt listed fail it, and how long after
-# `lead` ended it waits for the caller to list a job. `lead`'s warning quotes the last.
+# The hold settings configure the polling interval, the ended-without-verdict read limit,
+# and the metadata-wait limit. The header defines when that clock starts and clears.
+# The lead transport warning quotes the metadata-wait limit.
 HOLD_POLL=${LARGE_PR_HOLD_POLL_SECONDS:-60}
 HOLD_ENDED_READS=${LARGE_PR_HOLD_ENDED_READS:-3}
 HOLD_START_LIMIT=${LARGE_PR_HOLD_START_SECONDS:-300}
@@ -178,7 +183,8 @@ label() {
 # earlier_runs: one line `<run id> <status> <conclusion>` for each run of large-pr-lanes.yaml at
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
 # ci-ok, its job skipped under another name, has neither field). Returns 1 when GitHub refused a
-# read at every attempt, 2 when the run IDs could not be sorted, and 3 for an incomplete run list.
+# read at every attempt, 2 when the run IDs could not be sorted, and 3 for an incomplete, capped
+# or otherwise invalid run list.
 earlier_runs() {
   local pages runs ordered id state
   pages=$(gh_read gh api --paginate \
@@ -221,7 +227,6 @@ rerun_lines() {
 # order, once this run's ci-ok has failed or may: every approval-time run at this head whose ci-ok
 # failed, oldest first, this one among them, then each later one. Without rows it reads them again,
 # since by the time a run fails the runs before it may have failed too (a follower of a follower).
-# The one text every failure of this script prints.
 remedy() {
   local rows earlier
   if [ $# -gt 0 ]; then
@@ -291,12 +296,14 @@ caller_rows() {
     "index(\$1, caller) == 1 && \$1 != want && ($2)" <<<"$1" | wc -l
 }
 
-# hold_caller <jobs> <lead-attempt floor>: this approval runs the suites, so the verdict is
+# hold_caller <jobs> <attempt floor>: this approval runs the suites, so the verdict is
 # ci.yaml's own ci-ok under CALLER. Its first pass reads the eligible <jobs> hold handed it.
 # A verdict of this attempt decides. One of an earlier attempt decides only when no job of
-# CALLER ran in this attempt (a re-run of this job alone), and never below the lead's attempt:
-# when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates it the
-# newest one listed is the earlier attempt's. Every later read keeps the same attempt floor.
+# CALLER ran in this attempt (a re-run of this job alone), and never below the supplied attempt
+# floor: when its jobs re-ran, ci.yaml's ci-ok re-runs after them, and until GitHub creates it
+# the newest one listed is the earlier attempt's.
+# The floor is the successful lead's attempt, or the current attempt when no lead is listed.
+# It applies to the initial rows and every later read.
 hold_caller() {
   local want="$CALLER / ci-ok" ended=0 jobs=$1 floor=$2 verdict status conclusion attempt url
   while true; do

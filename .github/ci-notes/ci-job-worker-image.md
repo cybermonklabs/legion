@@ -336,7 +336,7 @@ The worker-image script waits on the first run that is queued, in progress or co
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
 When GitHub refuses every read of that list, the script cannot tell whether a build of `$SHA` already runs, and exits 1 without dispatching.
-An incomplete list also fails with its cause, without a retry or a dispatch.
+An incomplete, capped or otherwise invalid list fails with its reason, without a retry or dispatch.
 In particular, an omitted build of `$SHA` is not evidence that the build must be dispatched again on a branch whose head may have moved.
 
 Only a run of `$SHA` itself can stand in for the build.

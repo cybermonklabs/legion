@@ -10,15 +10,10 @@
 #   lead   runs the suites unless an older run of the workflow at the same head has a ci-ok
 #          still open or passed, which it follows; a run of another workflow, a newer run and a
 #          failed one are no reason to follow. A refused read runs the suites.
-#          Incomplete history makes lead fail without a decision.
-#   hold   the job named ci-ok of large-pr-lanes.yaml concludes exactly as `approval / ci-ok`
-#          does, waits while that job is absent, and while it is queued or running through any
-#          number of reads with every other job ended, reads an earlier attempt's verdict only
-#          when nothing else re-ran, and fails a run that ends with no verdict; when `approval` is
-#          skipped it concludes as the ci-ok of the run it follows, or fails when no run is left
-#          to follow; and it fails when the caller never starts.
-#          It judges lead before any caller or follower row: a failed lead of this attempt fails
-#          it, naming lead, and a pending or missing lead lets no older row decide.
+#          Incomplete, capped or otherwise invalid history makes lead fail without a decision.
+#   hold   covers unsuccessful lead conclusions, attempt-scoped caller and follower verdicts,
+#          missing metadata and the separate wait limits. The cases retain older proven
+#          decisions in hold-only reruns and reject rows below the applicable attempt floor.
 #
 # Each case runs the script with a stand-in `gh` first on PATH.
 # The run-list read passes no --jq. The stand-in returns raw pages under --paginate and page one without it.

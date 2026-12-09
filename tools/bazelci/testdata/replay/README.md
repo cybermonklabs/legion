@@ -31,8 +31,6 @@ An older saved file that concatenated independent queries without markers cannot
 An empty unmarked save also has no query to validate and must be captured again.
 Split an old multi-query save only when the original query provenance identifies each boundary; counts alone cannot identify them.
 
-`FetchRuns` validates each query before writing its marker, captured response bytes and delimiter directly to the save writer.
-It returns no runs on a write error; any partial output from a direct writer is unusable and must be discarded.
 The CLI publishes `--save-runs` only after the entire fetch and file close succeed, before Git mapping or simulation.
 A later mapping gap can therefore leave valid saved history beside an incomplete replay.
 The CLI creates a same-directory regular temporary file with mode 0600 before umask, so the destination directory must be writable.

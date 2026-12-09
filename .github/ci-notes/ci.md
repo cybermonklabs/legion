@@ -1502,9 +1502,11 @@ Two workflows make it:
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
     ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
     and one pending run per group, and a third arrival cancels the pending one, whatever
-    cancel-in-progress says, which would leave a failed ci-ok with nothing failed. A second call
-    that does start, after a refused read, lists no job while it waits in that group, so its own
-    ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
+    cancel-in-progress says, which would leave a failed ci-ok with nothing failed.
+    A second call that starts after a refused read lists no job while it waits in that group.
+    Its own `ci-ok` fails on a readable unresolved response once the metadata-wait clock below
+    reaches its limit, 300 seconds by default.
+    The group keeps that call waiting rather than
     cancelling it (`cancel-in-progress` is false; only a third call would cancel it), so it starts
     once the first run ends and runs every suite again (#5347's run 45411425611: its `approval / changes` started 5 s after the
     first run's `approval / ci-ok` ended). Its failed ci-ok stays until that run has ended and its
@@ -1517,15 +1519,17 @@ Two workflows make it:
     Both `lead` and a following `ci-ok` validate the entire filtered run list before selecting earlier runs of this workflow.
     Every page must give the same nonnegative integer `total_count`, below GitHub's filtered-list cap of 1,000, and the distinct run IDs must account for that count without any duplicate IDs.
     A missing or disagreeing count, a duplicate ID, a short list, or a count at the cap fails with its cause: `lead` writes no decision, and the follower neither retries that list nor concludes that an omitted run failed.
-    A transport refusal keeps the existing behavior: `lead` warns and runs the suites, while a follower waits for a readable list.
+    On a transport refusal, `lead` warns and runs the suites, while a genuine follower waits for a readable list.
     A completed unsuccessful `lead` of the current attempt makes the hold fail immediately, naming that job and its URL; a skipped caller is not evidence of a follow decision.
     The hold waits while `lead` is pending, ignoring older caller work and skips.
     A successful current lead admits only current-attempt caller work or a current skip.
-    An older successful lead permits a hold-only rerun to use caller work or a skip at that lead's attempt or later.
+    An older successful `lead` admits caller work or a skip from its own attempt or later.
+    A hold-only rerun can therefore retain that proven decision.
     The caller's verdict wait keeps that attempt floor on every later jobs read, including when borrowing an older verdict because no caller work re-ran in the current attempt.
-    With no lead listed, current-attempt called work proves the successful dependency decision, but stale work and any skip do not.
-    Without that proof, the hold waits under the existing five-minute start bound and then fails for the missing lead decision.
-    An older failed lead also waits for current metadata under that bound, then fails naming the lead and its URL rather than following or borrowing an old success.
+    Without a listed lead, only current-attempt called work proves a run decision.
+    Otherwise, the hold uses its invocation-local metadata-wait clock.
+    An older unsuccessful lead also waits for current metadata under that clock.
+    An unresolved readable response at the limit fails with the relevant missing-decision or lead-conclusion message.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`!steps.event.outputs.pull_request || …`) is true, so each takes its
@@ -1538,9 +1542,18 @@ Two workflows make it:
     there from 02:43:54Z while 23 jobs ran, and no ci-ok check run was. So `approval / ci-ok`
     appears only at the run's end, and this job, which needs nothing, holds a pending ci-ok on
     the head from the run's first seconds, then concludes as `approval / ci-ok` concluded, or as
-    the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`). A run that ends
-    with no verdict fails it, and so does a caller that never starts, five minutes after `lead`
-    ended, so a broken or cancelled run never holds the head pending until the job's timeout.
+    the ci-ok of the run it follows (`.github/scripts/large-pr-lanes.sh hold`).
+    A completed unsuccessful `lead` of the current attempt fails the hold immediately.
+    Without eligible decision or caller metadata, the default five-minute metadata-wait
+    limit applies.
+    The clock starts at the first readable unresolved response.
+    A pending `lead` clears it.
+
+    Once caller work is selected, an eligible completed verdict decides first.
+    Otherwise, closed caller work without a current-attempt verdict reaches the configured
+    ended-read limit and fails the hold.
+    A listed pending verdict of this attempt instead waits until completion or the job timeout.
+    The follower keeps its separate source-verdict wait.
 
 What an approval's run runs beside a merge group's. The jobs and steps of ci.yaml's tree that
 test the event, read at this head: dispatch-two-builds-same runs on both
