@@ -3419,10 +3419,6 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 		return pmdoc.Range{}, nil
 	case "end":
 		position := pmdoc.Size(tree.node)
-		// PLANTED FAULT R3: the "end" anchor resolves to the boundary before the document's last top-level block instead of after it.
-		if blocks := tree.node.Children; len(blocks) > 1 {
-			position -= pmdoc.Size(blocks[len(blocks)-1])
-		}
 		return pmdoc.Range{From: position, To: position}, nil
 	}
 	if title, ok := strings.CutPrefix(anchor, "heading:"); ok {
