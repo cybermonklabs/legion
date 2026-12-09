@@ -22,7 +22,9 @@ type DriftKind string
 // heads out where the issue's record names a merged head, the two reasons the daemon decides
 // itself (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two
 // kinds: the drift under which a launch into the pod is refused until a round replaces it, and
-// every other drift of it.
+// every other drift of it. The deployment's identity of the pods' startup configuration data
+// (runtime.kubernetes.pod.config_digest) is a key of the recorded shape with a kind of its own,
+// apart from the operator's volumes and mounts that carry that data.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -30,6 +32,7 @@ const (
 	DriftMounts                 DriftKind = "mounts"
 	DriftDisk                   DriftKind = "disk"
 	DriftSandbox                DriftKind = "sandbox"
+	DriftConfigDigest           DriftKind = "config_digest"
 	DriftUnreadableShape        DriftKind = "unreadable_shape"
 	DriftRoles                  DriftKind = "roles"
 	DriftLeakCheck              DriftKind = "leak_check"
@@ -61,7 +64,8 @@ type DriftDeclaration struct {
 
 // driftDeclarations is every kind's answer, each with its reason beside it. A kind drains where
 // the old pod keeps what it was made with and its roles keep working, pushing and answering under
-// it; a kind breaks where a role can lose a credential or a store it writes.
+// it; a kind breaks where a role can lose a credential or a store it writes, or keeps reading
+// configuration data the deployment has replaced.
 var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftImage, Drains: true, Reason: "A pod is built whole from one image, and its launcher, shim, workspace-init, " +
 		"gh wrapper and Oh My Pi run that image's release for the pod's life. The stale-plugin lane " +
@@ -80,6 +84,10 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftSandbox, Drains: true, Reason: "The sandbox class is where the pod runs, fixed when it was made: the old pod " +
 		"keeps the sandbox, the disk class and the metadata endpoint it was made with, and its roles " +
 		"keep working in it."},
+	{Kind: DriftConfigDigest, Reason: "The deployment's startup configuration data reaches each role of the pod through " +
+		"sub_path mounts, which never refresh: every role keeps reading the data the pod started with, which " +
+		"the deployment has replaced, for the pod's whole life. So the pod is replaced, an issue pod through " +
+		"its update round and the controller's pod through its relaunch."},
 	{Kind: DriftUnreadableShape, Reason: "A recorded shape this daemon cannot read says nothing it can " +
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +

@@ -127,6 +127,85 @@ func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testin
 	}
 }
 
+// The deployment's config_digest names the startup data its pods read through sub_path mounts,
+// which never refresh, so a pod built under another digest reads data the deployment replaced for
+// as long as it runs. No round covers the controller's pod, and nothing else need ever launch the
+// controller again, so a daemon restarted under another digest re-adopts the controller as
+// StaleAddress, naming the digest its pod was built under and the one the daemon holds now
+// (movedConfigDigest): the supervisor relaunches it at once (supervise's repoint), and that
+// relaunch replaces the pod. The new pod records the daemon's digest, so it reads as moved no
+// more, and nothing relaunches it again. The issue pod under the same two daemons is re-adopted
+// Alive, never repointed mid-turn: its drift is its update round's (PodDrift, config_digest).
+// A daemon restarted under the digest the pods were built under, or under none, re-adopts both
+// Alive, and neither pod has drifted.
+func TestAControllerPodBuiltUnderAnotherConfigDigestIsObservedStale(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// was is the digest both pods are built under, now the one the restarted daemon holds,
+		// and stale what the controller's StaleAddress names, "" where it is re-adopted Alive.
+		was, now, stale string
+	}{
+		"another digest": {testConfigDigest, nextConfigDigest,
+			(movedAddress{configDigestKey, testConfigDigest, nextConfigDigest}).String()},
+		"a digest supplied over pods built under none": {"", testConfigDigest,
+			(movedAddress{configDigestKey, "(unset)", testConfigDigest}).String()},
+		"the same digest": {testConfigDigest, testConfigDigest, ""},
+		"no digest supplied over pods built under one": {testConfigDigest, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(withConfigDigest(tc.was)))
+			spec := controllerSpec(t)
+			loc := g.spawn(spec)
+			issue := g.spawn(workerSpec(t))
+			r2 := secondRuntime(t, g, withConfigDigest(tc.now))()
+			g.connectRunning(controllerToken, loc.Sandbox.Generation)
+			g.connectRunning(workerToken, issue.Sandbox.Generation)
+			g.eventually("both launchers to report their children to the restarted daemon", func() bool {
+				controller, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				worker, workerConnected := r2.launchers.state(workerToken, issue.Sandbox.PodUID)
+				return connected && controller.Child != nil && workerConnected && worker.Child != nil
+			})
+			observed := map[runtime.Locator]runtime.Observation{}
+			for _, obs := range readopt(t, g.ctx, r2, loc, issue) {
+				observed[obs.Locator] = obs
+			}
+			obs := observed[loc]
+			switch {
+			case tc.stale == "" && obs.Kind != runtime.Alive:
+				t.Fatalf("the controller is re-adopted as %s (%s), want Alive: the digest its pod was built under did not move", obs.Kind, obs.Detail)
+			case tc.stale != "" && (obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, tc.stale)):
+				t.Fatalf("the controller is re-adopted as %s (%s), want StaleAddress naming %q: no round covers its pod, so its observation is what relaunches it", obs.Kind, obs.Detail, tc.stale)
+			}
+			if worker := observed[issue]; worker.Kind != runtime.Alive {
+				t.Errorf("the issue pod's role is re-adopted as %s (%s), want Alive: its update round, not a repoint, answers its digest", worker.Kind, worker.Detail)
+			}
+			drifted := driftOf(t, g, r2, issue)
+			if digest := slices.ContainsFunc(drifted, func(reason string) bool { return strings.HasPrefix(reason, "config_digest ") }); digest != (tc.stale != "") {
+				t.Errorf("the issue pod's drift %q names its config_digest: %t, want %t", drifted, digest, tc.stale != "")
+			}
+			if tc.stale == "" {
+				return
+			}
+
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-controller-g2", controllerSession
+			next, err := r2.Resume(g.ctx, &loc, spec)
+			if err != nil {
+				t.Fatalf("Resume the controller: %v", err)
+			}
+			if next.Sandbox.PodUID == loc.Sandbox.PodUID {
+				t.Fatalf("the relaunch kept pod %s, built under another config_digest, so the repoint would come again at every observation", loc.Sandbox.PodUID)
+			}
+			replaced := g.sandbox(loc.Sandbox.Name)
+			if shape, want := replaced.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation], r2.podShapes[controllerInGVisor]; shape != want {
+				t.Errorf("the controller's new pod records the shape\n%s\nwant the configured one\n%s", shape, want)
+			}
+			if moved, ok := r2.movedConfigDigest(replaced, claim.RoleController); ok {
+				t.Errorf("the controller's new pod still reads as moved: %s", moved)
+			}
+		})
+	}
+}
+
 // The project controller's pod is the one pod no update round covers (roundCovers): PodDrift
 // answers nothing for it, so every facet of driftedInPod reaches it through movedInPod's rule
 // for an uncovered pod (addresses.go), and its next launch replaces it, as it always has. A

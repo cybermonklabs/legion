@@ -99,6 +99,7 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
     pod:
       env: {PI_CONFIG_FILES: /etc/legion-operator/overlay.yml, CLAUDE_CODE_USE_FOUNDRY: 0, GEMINI_API_KEY_FILE: /var/run/operator/gemini}
       service_account: legion-worker
+      config_digest: `+testConfigDigest+`
       volumes:
         - name: operator-config
           config_map: {name: legion-operator, items: [{key: models.yml, path: models.yml}, {key: overlay.yml, path: overlay.yml}]}
@@ -159,6 +160,7 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 				"GEMINI_API_KEY_FILE": "/var/run/operator/gemini",
 			},
 			ServiceAccount: "legion-worker",
+			ConfigDigest:   testConfigDigest,
 			Volumes: []corev1.Volume{
 				{Name: "operator-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator"},
@@ -211,6 +213,58 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 	}
 	if want := []ProviderKey{{Env: "ANTHROPIC_API_KEY", Secret: "anthropic_api_key"}}; !reflect.DeepEqual(cfg.ProviderKeys, want) {
 		t.Errorf("ProviderKeys = %+v, want %+v: under runtime kubernetes each names a key of the providers Secret", cfg.ProviderKeys, want)
+	}
+}
+
+// testConfigDigest is a config_digest of the shape the loader takes: 64 lowercase hex digits.
+const testConfigDigest = "b52058c35b5e3cf53ac2ced04fa24807860de6d7f0b99a49a07325c4f109972b"
+
+// runtime.kubernetes.pod.config_digest is the deployment's identity of the startup data its pods
+// read, a sha256 as `sha256sum` prints one: 64 lowercase hex digits, read as written, and absent
+// it is empty, which leaves every pod's recorded shape as it was before the key existed. Any other
+// value is refused naming the key and the shape, never the value, as leak_check's digest is: one
+// in capitals, one a digit short or long, one that is no hex at all, and a blank one.
+func TestThePodsConfigDigestIsSixtyFourLowercaseHexDigits(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    pod: {config_digest: "+testConfigDigest+"}\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation with a config_digest: %v", err)
+	}
+	if got := cfg.Runtime.Kubernetes.Pod.ConfigDigest; got != testConfigDigest {
+		t.Errorf("the pod block settled config_digest %q, want %q", got, testConfigDigest)
+	}
+	for name, body := range map[string]string{
+		"no pod block":                   kubernetesFile,
+		"a pod block with no digest":     kubernetesFile + "    pod: {service_account: legion-worker}\n",
+		"a digest written with no value": kubernetesFile + "    pod: {config_digest: }\n",
+	} {
+		cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation with %s: %v", name, err)
+		}
+		if got := cfg.Runtime.Kubernetes.Pod.ConfigDigest; got != "" {
+			t.Errorf("with %s the pod block settled config_digest %q, want none", name, got)
+		}
+	}
+	const refusal = "runtime.kubernetes.pod.config_digest must be the digest of the deployment's startup configuration data, 64 lowercase hex digits"
+	for name, tc := range map[string]struct{ digest, want string }{
+		"capitals":       {strings.ToUpper(testConfigDigest), refusal},
+		"a digit short":  {testConfigDigest[:63], refusal},
+		"a digit long":   {testConfigDigest + "0", refusal},
+		"no hex at all":  {strings.Repeat("g", 64), refusal},
+		"a sha256 label": {"sha256:" + testConfigDigest, refusal},
+		"blank":          {`" "`, "runtime.kubernetes.pod.config_digest must not be empty"},
+		"empty":          {`""`, "runtime.kubernetes.pod.config_digest must not be empty"},
+		"not a string":   {"[" + testConfigDigest + "]", "runtime.kubernetes.pod.config_digest must be a string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    pod: {config_digest: "+tc.digest+"}\n"), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want a refusal naming %q", err, tc.want)
+			}
+			if bare := strings.Trim(tc.digest, `"[] `); bare != "" && strings.Contains(err.Error(), bare) {
+				t.Errorf("the refusal %q quotes the value %q, want the key named alone", err, bare)
+			}
+		})
 	}
 }
 

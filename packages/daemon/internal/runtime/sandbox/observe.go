@@ -288,7 +288,8 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // — repointing one of them would end the pod's turns mid-flight, which this verdict must never do.
 // In a pod no update round covers (roundCovers, today the project controller's) movedInPod holds
 // every facet, so each of those reads StaleAddress there and its launch replaces the pod, which is
-// what keeps such a pod from being left behind by a configuration it cannot carry.
+// what keeps such a pod from being left behind by a configuration it cannot carry; so does a
+// config_digest other than the runtime's in the shape its Sandbox records (movedConfigDigest).
 // A role running its recorded generation whose Sandbox records it was started with other
 // addresses than a generation started now in its pod is handed (movedEnvironment, which reads the
 // pod for the one thing that pod decides, whether the generation holds the secrets broker) is
@@ -341,7 +342,11 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	default:
 		return observe(runtime.Uncertain, "pod %s (uid %s) phase %s", name, pod.UID, pod.Status.Phase)
 	}
-	if moved := r.movedInPod(pod, role); len(moved) > 0 {
+	moved := r.movedInPod(pod, role)
+	if digest, ok := r.movedConfigDigest(v.sandbox, role); ok {
+		moved = append(moved, digest)
+	}
+	if len(moved) > 0 {
 		return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s", name, pod.UID, describeMoved(moved))
 	}
 	if pod.Status.Phase != corev1.PodRunning {

@@ -500,14 +500,18 @@ func DefaultResources() PodResources {
 // creates the image probe's pod at boot, which carries all of it but controller_service_account:
 // that pod runs as service_account (sandbox's probeManifest), so the API server would first read
 // the controller's account at the controller's launch, and the loader checks that name itself
-// (readPod). Its fields are sandbox.Pod's, one for one, since the daemon converts the one into the
-// other.
+// (readPod). ConfigDigest is config_digest, the identity the deployment computes of the nonsecret
+// ConfigMap data its issue and controller pods read at startup, "" where the file sets none: it
+// reaches no container, and the Sandbox runtime records it in the shape each pod is built from
+// (the runtime's podShape), so a pod built under another digest is replaced. Its fields are
+// sandbox.Pod's, one for one, since the daemon converts the one into the other.
 type PodConfig struct {
 	Env                      map[string]string
 	Volumes                  []corev1.Volume
 	VolumeMounts             []corev1.VolumeMount
 	ServiceAccount           string
 	ControllerServiceAccount string
+	ConfigDigest             string
 }
 
 const (
@@ -1689,7 +1693,9 @@ func ReadPodFile(path string) (PodConfig, error) {
 // ServiceAccount's name is refused too (serviceAccountName), a DNS-1123 subdomain as the API server
 // requires, as readClaimSource refuses a claim's: for the controller's, no pod at boot runs as that
 // account, so the API server would refuse the name only at the controller's launch, after load,
-// `legion config check` and boot had all passed it.
+// `legion config check` and boot had all passed it. A config_digest that is not 64 lowercase hex
+// digits, the shape manifestSHA256 holds a sha256 to, is refused naming the key and never the
+// value, as leak_check's digest is: a value that is no digest need not be one at all.
 func readPod(value *yaml.Node) (PodConfig, error) {
 	if value == nil {
 		return PodConfig{}, nil
@@ -1729,6 +1735,12 @@ func readPod(value *yaml.Node) (PodConfig, error) {
 	}
 	if err := serviceAccountName(podKey+".controller_service_account", pod.ControllerServiceAccount); err != nil {
 		return PodConfig{}, err
+	}
+	if pod.ConfigDigest, err = optionalString(fields["config_digest"], podKey+".config_digest"); err != nil {
+		return PodConfig{}, err
+	}
+	if pod.ConfigDigest != "" && !manifestSHA256.MatchString(pod.ConfigDigest) {
+		return PodConfig{}, fmt.Errorf("%s.config_digest must be the digest of the deployment's startup configuration data, 64 lowercase hex digits", podKey)
 	}
 	return pod, nil
 }

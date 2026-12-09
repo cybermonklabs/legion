@@ -106,6 +106,19 @@ func movedReservation(o *Options) {
 	o.Resources = resources
 }
 
+// testConfigDigest and nextConfigDigest are two values of runtime.kubernetes.pod.config_digest,
+// the deployment's identity of the startup data its pods read: the one a pod is built under and
+// the one a deployment that changed that data supplies.
+const (
+	testConfigDigest = "b52058c35b5e3cf53ac2ced04fa24807860de6d7f0b99a49a07325c4f109972b"
+	nextConfigDigest = "e0bdfc8539f6b877208e91f8661cb683f06b09ff75aedc8f7387a0c0a6d1bbf7"
+)
+
+// withConfigDigest is a deployment that supplies digest as its config_digest, "" for none.
+func withConfigDigest(digest string) func(*Options) {
+	return func(o *Options) { o.Pod.ConfigDigest = digest }
+}
+
 // shapedOptions are the configuration whose shapes
 // TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom pins: an issue reservation, a disk size and an
 // operator volume and mount of the test's own.
@@ -273,6 +286,45 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 	}
 }
 
+// The deployment's config_digest is the last member of the shape of every pod it builds, an issue
+// pod's and the controller's, in either sandbox, written as the deployment supplied it. A
+// deployment that supplies none records each shape byte for byte as every release before the key
+// recorded it, the pinned shapes above among them, so the key's arrival drifts no pod.
+func TestPodShapeRecordsTheConfigDigestADeploymentSupplies(t *testing.T) {
+	t.Parallel()
+	shaped := func(digest string) *Runtime {
+		t.Helper()
+		opts := testOptions()
+		shapedOptions(&opts)
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+		withConfigDigest(digest)(&opts)
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	without, with := shaped(""), shaped(testConfigDigest)
+	// pinned is the shape a deployment with no digest records for each key, byte for byte, where a
+	// constant above pins it; the controller's gVisor shape is pinned by no constant.
+	for key, pinned := range map[podShapeKey]string{
+		issueInGVisor: shapedGVisorShape, issueInMicroVM: shapedMicroVMShape,
+		controllerInGVisor: "", controllerInMicroVM: shapedControllerMicroVMShape,
+	} {
+		bare := without.podShapes[key]
+		if pinned != "" && bare != pinned {
+			t.Errorf("%T in %s with no config_digest records\n%s\nwant the shape recorded before the key existed\n%s", key.kind, key.sandbox, bare, pinned)
+		}
+		if strings.Contains(bare, "config_digest") {
+			t.Errorf("%T in %s with no config_digest records %s, want no config_digest member", key.kind, key.sandbox, bare)
+		}
+		want := strings.TrimSuffix(bare, "}") + `,"config_digest":"` + testConfigDigest + `"}`
+		if got := with.podShapes[key]; got != want {
+			t.Errorf("%T in %s under a config_digest records\n%s\nwant\n%s", key.kind, key.sandbox, got, want)
+		}
+	}
+}
+
 // Two configurations that mean the same must never encode differently, or every pod of the fleet
 // reads as drifted the moment a daemon restarts: a reservation's keys written in another order
 // encode the same, since Go sorts a map's keys; a quantity the operator spelled 8192Mi encodes as
@@ -410,14 +462,15 @@ func TestPodShapeIgnoresTheCacheTrimmersSettings(t *testing.T) {
 
 // A pod a launch just created has drifted from nothing: the single highest-consequence failure of
 // this rule is a false positive, which would open an update round over every pod of the fleet at
-// once. It holds for a pod of either kind, and for an issue pod with the operator's own volumes and
-// mounts on it.
+// once. It holds for a pod of either kind, for an issue pod with the operator's own volumes and
+// mounts on it, and for a pod built under the deployment's config_digest, which matches it.
 func TestPodDriftIsNothingForAPodALaunchJustCreated(t *testing.T) {
 	t.Parallel()
 	for name, options := range map[string][]rigOption{
 		"a bare deployment":                 nil,
 		"with the operator's volume":        {withOptions(withOperatorVolume)},
 		"with the operator's volume mounts": {withOptions(withOperatorMount)},
+		"under a config_digest":             {withOptions(withConfigDigest(testConfigDigest))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil, options...)
@@ -433,8 +486,11 @@ func TestPodDriftIsNothingForAPodALaunchJustCreated(t *testing.T) {
 
 // Each key of a pod's shape reads as drifted on its own, and the reason names that key: a daemon
 // restarted onto another image, another reservation for the issue pod, an operator volume or mount
-// added, or another disk size, over the pod the release before it left running. A deployment
-// restarted on the configuration it already ran has drifted from nothing.
+// added, another disk size, or another config_digest, over the pod the release before it left
+// running. A deployment restarted on the configuration it already ran has drifted from nothing.
+// The config_digest is read one way: a pod built under no digest, whose recorded shape has no
+// member for it, has drifted from a digest the deployment now supplies, and a deployment that
+// supplies none, having supplied one, has drifted no pod.
 func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -447,6 +503,10 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 		"an operator volume added": {func(*Options) {}, withOperatorVolume, "volumes"},
 		"an operator mount added":  {withOperatorVolume, withOperatorMount, "mounts"},
 		"another disk size":        {func(*Options) {}, func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, "disk"},
+		"another config_digest":    {withConfigDigest(testConfigDigest), withConfigDigest(nextConfigDigest), "config_digest"},
+		"a config_digest set":      {func(*Options) {}, withConfigDigest(testConfigDigest), "config_digest"},
+		"the same config_digest":   {withConfigDigest(testConfigDigest), withConfigDigest(testConfigDigest), ""},
+		"a config_digest dropped":  {withConfigDigest(testConfigDigest), func(*Options) {}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(tc.before))
@@ -469,8 +529,8 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 // A Sandbox whose stored template records no shape was written before this release, so there is
 // nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is,
 // and by the roles its launcher names against the roles it is read for, here the tester's
-// (rolesDrift). A moved reservation, operator volume or mount, or disk size on it is no drift — a
-// guess there would replace pods no operator changed — and a moved image is.
+// (rolesDrift). A moved reservation, operator volume or mount, disk size or config_digest on it is
+// no drift — a guess there would replace pods no operator changed — and a moved image is.
 func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -482,6 +542,7 @@ func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 		"an operator volume added": {func(*Options) {}, withOperatorVolume, false},
 		"an operator mount added":  {withOperatorVolume, withOperatorMount, false},
 		"another disk size":        {func(*Options) {}, func(o *Options) { o.IssueVolume = resource.MustParse("40Gi") }, false},
+		"a config_digest supplied": {func(*Options) {}, withConfigDigest(testConfigDigest), false},
 		"another image":            {func(*Options) {}, func(o *Options) { o.Image = nextImage }, true},
 	} {
 		t.Run(name, func(t *testing.T) {

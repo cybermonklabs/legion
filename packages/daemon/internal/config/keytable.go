@@ -823,6 +823,8 @@ var nestedKeys = []memberGroup{
 			Description: "The ServiceAccount the agents' pods run as; it needs no permission of its own, and its projected token can be the model route's credential."},
 		{Name: "controller_service_account", Default: "the controller's pod runs as `service_account`", RequiredBy: "no",
 			Description: "The ServiceAccount the daemon-launched controller's pod runs as in place of `service_account`, so that pod presents a cloud identity of its own; only `controller: daemon` may set it, since `controller: operator` launches no controller pod."},
+		{Name: "config_digest", Default: "no identity of the pods' configuration data: no running pod is replaced for that data", RequiredBy: "no",
+			Description: "The digest, 64 lowercase hex digits, that the deployment computes from the nonsecret ConfigMap data its issue pods and daemon-launched controller's pod read at startup; a change of it replaces those running pods, each issue pod through an update round and the controller's pod through its relaunch, and absent, the pods have no identity of that data and no pod is ever replaced for it."},
 	}},
 	{Path: podKey + ".volumes[]", Members: []member{
 		{Name: "name", Default: "none: a volume that names no name is refused", RequiredBy: "yes",

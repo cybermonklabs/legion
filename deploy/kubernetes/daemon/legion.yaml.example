@@ -599,6 +599,8 @@ runtime:
         # — since one such member costs the pod every attribute of the variable:
         # OTEL_RESOURCE_ATTRIBUTES: acme.project=widgets,acme.lane=widgets-platform
       service_account: legion-worker
+      # Your deployment's sha256 of the nonsecret ConfigMap data its pods read at startup; a change of it replaces those pods:
+      # config_digest: <64 lowercase hex digits>
       volumes:
         - name: operator-route
           config_map:
