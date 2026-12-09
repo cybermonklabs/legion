@@ -50,8 +50,8 @@ interface RecordedSearch {
 }
 
 /** A host where every check passes: three task agents, a provider answering the search, no MCP
- * server, a workspace holding nothing to discover, and both commands exiting 0. `overrides`
- * replace members. */
+ * server, a workspace holding nothing to discover, and both commands exiting 0. Every member
+ * answers from memory, so no check waits on the machine's disk. `overrides` replace members. */
 function fakeHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost & {
   readonly runs: RecordedRun[];
   readonly searches: RecordedSearch[];
