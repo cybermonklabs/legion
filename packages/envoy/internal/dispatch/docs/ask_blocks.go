@@ -1171,25 +1171,36 @@ type invalidAskBlock struct {
 }
 
 func validateEditedAskBlocks(before, after *pmdoc.Node) error {
-	return refuseChangedAsks(before, after, readAskBlockStrictly, func() func(*pmdoc.Node) (string, error) { return nodeToken })
+	return refuseChangedAsks(before, after, readAskBlockStrictly, func() func(*pmdoc.Node) (string, error) { return nodeToken }, nil)
 }
 
 // refuseChangedAsks is the first reason check gives against an ask in after that before does not
-// hold as it is - an ask after wrote or changed - or nil. Two asks are the same when their
-// fingerprints are. fingerprints makes the function that gives one side's fingerprints: one gives
-// every ask of before its fingerprint and another the asks of after theirs, each side in document
-// order, so a fingerprint that depends on the asks before it, as newAskMarkdown's budgets make it,
-// depends on its own side's. After's asks are fingerprinted only once check refuses one: the asks
-// check took before it are then fingerprinted first, in order, so a write whose every ask check
-// takes costs no fingerprint. An ask a browser edit already left unreadable, which the write carries
-// through unchanged, is not the write's to refuse: refusing it would refuse every write to the
-// document until someone repairs that ask in the browser, and settlement flags it `invalid`
-// meanwhile.
-func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprints func() func(*pmdoc.Node) (string, error)) error {
+// hold as it is - an ask after wrote or changed - or nil. An ask a browser edit already left
+// unreadable, which the write carries through unchanged, is not the write's to refuse: refusing it
+// would refuse every write to the document until someone repairs that ask in the browser, and
+// settlement flags it `invalid` meanwhile.
+//
+// before holds an ask as it is where the two have the same fingerprint. fingerprints makes the
+// function that gives one side's fingerprints: one gives every ask of before its fingerprint and
+// another the asks of after theirs, each side in document order, so a fingerprint that depends on
+// the asks before it, as newAskMarkdown's budgets make it, depends on its own side's. After's asks
+// are fingerprinted only once check refuses one: the asks check took before it are then
+// fingerprinted first, in order, so a write whose every ask check takes costs no fingerprint.
+//
+// Where the fingerprints differ and inPlace is given, before holds the ask as it is too where the
+// two hold the same bytes for it in place: inPlace gives each ask's bytes as its side's whole
+// render writes them (askMarkdownInPlace), read once for each side, the first time two
+// fingerprints differ. Each comparison alone refuses an unchanged ask the other takes, which
+// newAskMarkdown names, so an ask is refused only where both find it changed. A token
+// (nodeToken) depends on nothing outside its ask, and its path passes no inPlace and renders
+// nothing.
+func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprints func() func(*pmdoc.Node) (string, error), inPlace func(tree *pmdoc.Node) (map[string]string, error)) error {
 	var held map[string]string
 	var fingerprint func(*pmdoc.Node) (string, error)
 	// passed is each ask of after that check took since after's last fingerprint.
 	var passed []*pmdoc.Node
+	// heldInPlace and writtenInPlace are inPlace's answers for before and after.
+	var heldInPlace, writtenInPlace map[string]string
 	var refusal, walkErr error
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
 		if refusal != nil || walkErr != nil {
@@ -1222,6 +1233,20 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		}
 		if held[node.ID()] == value {
 			return true
+		}
+		if inPlace != nil {
+			if heldInPlace == nil {
+				if heldInPlace, walkErr = inPlace(before); walkErr != nil {
+					return false
+				}
+				if writtenInPlace, walkErr = inPlace(after); walkErr != nil {
+					return false
+				}
+			}
+			stored, inBefore := heldInPlace[node.ID()]
+			if written, inAfter := writtenInPlace[node.ID()]; inBefore && inAfter && stored == written {
+				return true
+			}
 		}
 		refusal = reason
 		return false
@@ -1355,11 +1380,47 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 // document wrote it by the safe rule. Where a block outside the asks spent some of it first, the
 // document can have written an ask's code by the safe rule where the fingerprint reads its line
 // endings, and the ask reads as changed where the safe rule joined one.
+//
+// So where an ask's two fingerprints differ, refuseChangedAsks compares its bytes in each side's
+// whole render (askMarkdownInPlace), which spends the span cells and the code line budget as far
+// as every block before the ask spent them, as the stored markdown and the upload's own render do,
+// and takes the ask where those bytes are equal: an upload of the document's own markdown carries
+// each ask as the stored markdown holds it, whatever the blocks outside the asks spent before it.
+// That comparison alone would refuse an unchanged ask the upload moves into another container,
+// whose later lines then take that container's prefix, or writes after blocks that now spend the
+// budgets otherwise, which the fingerprints take. Both refuse an unchanged ask only where the
+// stored markdown writes it otherwise than its rendering alone and the upload writes it otherwise
+// in place: an ask that blocks outside the asks had the stored markdown write by the safe rule,
+// which the upload moves into another container.
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
 		return budget.Render(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
 	}
+}
+
+// askMarkdownInPlace is each ask's bytes as tree's whole render writes them, taken as an upload is
+// (asUploaded), so that each is written with the span cells and the code line budget every block
+// before it left: by block id (pmdoc.BlockOffset), for each ask whose id no other block of the
+// render holds, since an id two blocks hold does not say which of them an ask is.
+func askMarkdownInPlace(tree *pmdoc.Node) (map[string]string, error) {
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(asUploaded(tree))
+	if err != nil {
+		return nil, err
+	}
+	places := make(map[string]string, len(offsets))
+	seen := make(map[string]bool, len(offsets))
+	for _, offset := range offsets {
+		if seen[offset.ID] {
+			delete(places, offset.ID)
+			continue
+		}
+		seen[offset.ID] = true
+		if pmdoc.TypeWaitsOnPerson(offset.Type) {
+			places[offset.ID] = markdown[offset.From:offset.To]
+		}
+	}
+	return places, nil
 }
 
 func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBlock, error) {

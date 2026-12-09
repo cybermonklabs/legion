@@ -958,7 +958,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 		} else {
-			if err := refuseChangedAsks(current, target, readWrittenAskBlockStrictly, newAskMarkdown); err != nil {
+			if err := refuseChangedAsks(current, target, readWrittenAskBlockStrictly, newAskMarkdown, askMarkdownInPlace); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}
 			}
 			// A writer that is not a person may not take an answered ask's block out of the
