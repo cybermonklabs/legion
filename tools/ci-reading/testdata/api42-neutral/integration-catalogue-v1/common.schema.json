@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/common.schema.json",
+  "title": "API42 producer integration evidence common definitions, revision 1",
+  "$comment": "Schema identifiers resolve from this fixed local catalogue, never a network service. EvidenceRef is API42 Background manifest form: file version is a canonical positive DECIMAL STRING (verified against unchanged legacy examples v5), not an integer. EvidenceRef.digest hashes RFC8785(files), retaining order. ArtifactPayload and InventoryRef reuse API42 closed forms. Private projection types add no public report/index field. JsonValue intentionally permits arbitrary matrix keys/JSON values as API42 specifies. Semantic validators must independently verify source bytes, source/run/attempt joins, time order and digest predicates; schema validation alone grants no evidence or service credit.",
+  "$defs": {
+    "Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "DecimalId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "UtcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "MemberName": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\u0000]+$"
+    },
+    "EvidenceRef": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "artifact": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "artifact",
+              "version",
+              "digest"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "digest",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "NullableEvidenceRef": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "artifact": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "version": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "artifact",
+                  "version",
+                  "digest"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "digest",
+            "files"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "RunAttempt": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "run_id",
+        "run_attempt"
+      ],
+      "additionalProperties": false
+    },
+    "ArtifactPayload": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\u0000]+$"
+        }
+      },
+      "required": [
+        "run_id",
+        "run_attempt",
+        "member"
+      ],
+      "additionalProperties": false
+    },
+    "BoundArtifactMember": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "run_attempt": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "member": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\u0000]+$"
+            }
+          },
+          "required": [
+            "run_id",
+            "run_attempt",
+            "member"
+          ],
+          "additionalProperties": false
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "payload",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "Acquisition": {
+      "type": "object",
+      "properties": {
+        "execution_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "root": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "run_attempt": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "run_id",
+            "run_attempt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "execution_digest",
+        "item_id",
+        "root"
+      ],
+      "additionalProperties": false
+    },
+    "InventoryRef": {
+      "type": "object",
+      "properties": {
+        "execution_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "root": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "run_attempt": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "run_id",
+            "run_attempt"
+          ],
+          "additionalProperties": false
+        },
+        "result_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "execution_digest",
+        "item_id",
+        "root",
+        "result_digest"
+      ],
+      "additionalProperties": false
+    },
+    "Interval": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "end": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "PartDescriptor": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\u0000]+$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "ObservedRequestId": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "request": {
+          "type": "string",
+          "pattern": "^[^/]+/[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "run_id",
+        "run_attempt",
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "Reason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "demand_invalid",
+            "demand_missing",
+            "week_mismatch",
+            "roster_unmapped",
+            "reader_binding",
+            "pace_threshold",
+            "source_coverage",
+            "cost_unknown",
+            "service_unproven",
+            "headroom_unknown",
+            "unread_at_week_end",
+            "unreadable_job"
+          ]
+        },
+        "item_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "item_id"
+      ],
+      "additionalProperties": false
+    },
+    "Mode": {
+      "enum": [
+        "seeded",
+        "operational"
+      ]
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
+        }
+      ]
+    }
+  }
+}

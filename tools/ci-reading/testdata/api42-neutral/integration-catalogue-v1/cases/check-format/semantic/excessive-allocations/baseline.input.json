@@ -1,0 +1,1 @@
+{"candidate_document_id":"baseline-candidate","check_id":"c-ceiling","mutation_document_id":"mutation","predicate":"ceiling_allocations","provenance":"derived-synthetic","schema_revision":1,"source_document_id":"baseline-source","subject_id":"fixture-excessive-allocations","variant":"baseline"}

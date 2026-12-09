@@ -1,0 +1,1 @@
+{"history":{"commits":[{"committed_at":"2026-12-01T00:00:00.000000Z","parents":[],"sha":"1234567890abcdef1234567890abcdef12345678","workflow_paths":[".github/workflows/ci.yml",".github/workflows/reader.yml"]}],"next":null,"total_count":1},"repository":{"created_at":"2026-12-01T00:00:00.000000Z","full_name":"fixture-owner/fixture-repository","id":"9007199254740993"}}

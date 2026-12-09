@@ -1,0 +1,1 @@
+[{"canonical_value":"\"forwarded\"","kind":"client_configuration","name":"authorization_header_transport","value_type":"string"},{"canonical_value":"\"absent\"","kind":"environment_auth_presence","name":"GITHUB_TOKEN","value_type":"string"},{"canonical_value":"\"workflow_dispatch\"","kind":"event","name":"event_name","value_type":"string"}]

@@ -1,0 +1,477 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/operation-input.schema.json",
+  "title": "Derived API42 component-conformance input projections, revision 1",
+  "$comment": "These closed inputs are test adapters only, not additional API42 wire types or evidence authority. A case operation defines the selected predicate and full ordered expected reasons; no numerical, captured-source or service pass follows. Raw GitHub response bytes remain original external-system inputs rather than being redefined by this schema.",
+  "$defs": {
+    "CanonicalConnections": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "enum": [
+            "pricing",
+            "runtime"
+          ]
+        },
+        "owner_item_id": {
+          "type": "string",
+          "pattern": "^item-[0-9]{1,6}$"
+        },
+        "known": {
+          "type": "boolean"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "family": {
+                "type": "string",
+                "pattern": "^family-[0-9]+$"
+              },
+              "connection": {
+                "$ref": "common.schema.json#/$defs/JsonValue"
+              },
+              "source_domain": {
+                "enum": [
+                  "pricing",
+                  "runtime"
+                ]
+              }
+            },
+            "required": [
+              "family",
+              "connection",
+              "source_domain"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "domain",
+        "owner_item_id",
+        "known",
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "FamilyArithmetic": {
+      "type": "object",
+      "properties": {
+        "owner_item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "raw_rows_per_connection": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "transport": {
+          "enum": [
+            "rest",
+            "graphql"
+          ]
+        },
+        "graphql_points_per_request": {
+          "$comment": "con-v42 Price, units and failure precedence / IP-33: null is unknown; two evidenced exact prices must agree before points can be computed. An integer is the retained exactly-priced arithmetic projection, not measured price evidence.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "points": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "evidence_ref": {
+                    "$ref": "common.schema.json#/$defs/EvidenceRef"
+                  }
+                },
+                "required": [
+                  "points",
+                  "evidence_ref"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        },
+        "primary_units_per_request": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "owner_item_id",
+        "raw_rows_per_connection",
+        "page_size",
+        "batch_size",
+        "transport",
+        "graphql_points_per_request",
+        "primary_units_per_request"
+      ],
+      "additionalProperties": false
+    },
+    "WeeklyQueue": {
+      "$comment": "con-v42 Reading demand, 168-hour queue. other_use[h][r] is O_r(h) for hour h. H_r(h) = max(0, floor((pace_pause_used[r] - other_use[h][r]) / 2)); a null other_use value makes H_r(h) unknown (headroom_unknown), and the bounding queue then uses floor(pace_pause_used[r] / 2). Hour h serves s_r(h) = min(caps[r], proven_service[r], H_r(h)) units, or fewer when fewer are queued, in released_at then item_id order; core units are physical REST requests and graphql units are points. items[].primary_core_units_per_request computes only the primary_core observation (sum of required.core times that charge, null when a used charge is null). It never enters s_r(h), H_r(h), caps, service or completion.",
+      "type": "object",
+      "properties": {
+        "week": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        },
+        "caps": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "proven_service": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "pace_pause_used": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "primary_hourly_limits": {
+          "$comment": "con-v42 pace_pause_used: each pace value must equal floor(0.8 * the supplied primary limit). A null limit cannot establish that resource's threshold and gives pace_threshold. This private adapter does not supply a default limit.",
+          "$ref": "#/$defs/NullableResourceMap"
+        },
+        "other_use": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NullableResourceMap"
+          },
+          "minItems": 168,
+          "maxItems": 168
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_at": {
+                "$ref": "common.schema.json#/$defs/UtcTimestamp"
+              },
+              "primary_core_units_per_request": {
+                "$comment": "Explicit synthetic REST primary-charge premise, not a measured price. required.core is physical REST requests. primary_core sums required.core times this charge across items; a positive request count with null charge makes that total unknown, never zero. Queue caps and core service still count physical requests, including free ones.",
+                "type": ["integer", "null"],
+                "minimum": 0
+              },
+              "required": {
+                "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+              }
+            },
+            "required": [
+              "item_id",
+              "release_at",
+              "primary_core_units_per_request",
+              "required"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "week",
+        "caps",
+        "proven_service",
+        "pace_pause_used",
+        "primary_hourly_limits",
+        "other_use",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "NullableResourceMap": {
+      "type": "object",
+      "properties": {
+        "core": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "graphql": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
+      },
+      "required": ["core", "graphql"],
+      "additionalProperties": false
+    },
+    "ReportContext": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "event": {
+          "enum": [
+            "schedule",
+            "workflow_dispatch",
+            "push"
+          ]
+        },
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "attempt_metadata": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "run_id": {
+                  "$ref": "common.schema.json#/$defs/DecimalId"
+                },
+                "run_attempt": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "run_started_at": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "created_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "head_branch": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "head_sha": {
+                  "$ref": "common.schema.json#/$defs/Commit"
+                },
+                "workflow_path": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "run_id",
+                "run_attempt",
+                "run_started_at",
+                "created_at",
+                "head_branch",
+                "head_sha",
+                "workflow_path"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "independent_call_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/MemberName"
+          }
+        }
+      },
+      "required": [
+        "repository",
+        "repository_id",
+        "workflow_path",
+        "default_branch",
+        "source_revision",
+        "event",
+        "run",
+        "attempt_metadata",
+        "independent_call_evidence"
+      ],
+      "additionalProperties": false
+    },
+    "ViewPair": {
+      "type": "object",
+      "properties": {
+        "request_inventory_view": {
+          "type": "object",
+          "properties": {
+            "inventory_ref": {
+              "$ref": "common.schema.json#/$defs/InventoryRef"
+            }
+          },
+          "required": [
+            "inventory_ref"
+          ],
+          "additionalProperties": false
+        },
+        "day_verdict_inventory_ref": {
+          "$ref": "common.schema.json#/$defs/InventoryRef"
+        },
+        "inventory_artifact_ref": {
+          "$ref": "common.schema.json#/$defs/EvidenceRef"
+        }
+      },
+      "required": [
+        "request_inventory_view",
+        "day_verdict_inventory_ref",
+        "inventory_artifact_ref"
+      ],
+      "additionalProperties": false
+    },
+    "ReaderBindingContext": {
+      "type": "object",
+      "properties": {
+        "stream_repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_mapping": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repository": {
+                "type": "string",
+                "minLength": 1
+              },
+              "repository_id": {
+                "$ref": "common.schema.json#/$defs/DecimalId"
+              },
+              "default_branch": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "repository",
+              "repository_id",
+              "default_branch"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "stream_repository",
+        "source_mapping"
+      ],
+      "additionalProperties": false
+    },
+    "ServiceBindingContext": {
+      "$comment": "Private K31 test adapter for con-v42 proven_service (Reading demand) and the expanded-workload rule (Control ownership and measured service). It adds no public member: the demand's ProvenService/Measurement shape is unchanged. measured is the frozen, retained synthetic binding record of the measured runs; measurement_ref is its EvidenceRef. The operation compares, from inputs only: (1) measurement_ref equals reading_demand.proven_service.evidence_ref, its digest equals sha256 of RFC 8785 JSON of its files, and its one file digest equals sha256 of RFC 8785 JSON of measured; (2) measured.repository_id equals population.repository_id; (3) measured.workflow_path equals reading_demand.reader.workflow_path and population.reader_schedule.workflow_path; (4) measured.source_revision equals population.reader_schedule.source_revision; (5) measured.query_profile_digest equals reading_demand.query_plan.revision; (6) measured.items_digest equals proven_service.measurement.items_digest and sha256 of RFC 8785 JSON of reading_demand.items; (7) measured run_ids, start, end, core_units, graphql_units and slice_transitions equal the demand measurement; (8) end - start is at least 3600 seconds; (9) slice_transitions is at least 1; (10) proven_service.core equals floor(core_units * 3600 / seconds) and proven_service.graphql equals floor(graphql_units * 3600 / seconds). A failed comparison gives service_unproven with a null item. The replay checks only these arithmetic, digest and frozen-binding comparisons. Proof that the runs were real, read these items in full and kept both resources backlogged stays the producer's c-reading/c-inventory evidence. A pass grants no measured-service or R5 credit.",
+      "type": "object",
+      "properties": {
+        "measurement_ref": {
+          "$ref": "common.schema.json#/$defs/EvidenceRef"
+        },
+        "measured": {
+          "type": "object",
+          "properties": {
+            "provenance": {
+              "const": "derived"
+            },
+            "repository_id": {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            "workflow_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_revision": {
+              "$ref": "common.schema.json#/$defs/Commit"
+            },
+            "query_profile_digest": {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            "items_digest": {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            "run_ids": {
+              "type": "array",
+              "items": {
+                "$ref": "common.schema.json#/$defs/DecimalId"
+              },
+              "minItems": 1
+            },
+            "start": {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            "end": {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            "core_units": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "graphql_units": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "slice_transitions": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "provenance",
+            "repository_id",
+            "workflow_path",
+            "source_revision",
+            "query_profile_digest",
+            "items_digest",
+            "run_ids",
+            "start",
+            "end",
+            "core_units",
+            "graphql_units",
+            "slice_transitions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "measurement_ref",
+        "measured"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"component_outcomes":[{"component":"control_detector_failure","outcome":"fail","subject_id":"fixture-harness-success-not-detector-failure"},{"component":"execution_qualification","outcome":"unknown","subject_id":"fixture-harness-success-not-detector-failure"}],"outcome":"fail"}

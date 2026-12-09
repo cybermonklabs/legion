@@ -1,0 +1,226 @@
+{
+  "field_schema": {
+    "rule": "subset_by_schema",
+    "by_schema": {
+      "wire-forms.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "invocation-proof.schema.json": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "opening-proof.schema.json": [
+        "producer",
+        "replay"
+      ],
+      "census-proof.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "verification-part.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "sole-health-proof.schema.json": [
+        "producer",
+        "replay"
+      ],
+      "check-proof.schema.json": [
+        "producer"
+      ],
+      "operation-input.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "common.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "operational-input.schema.json": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "combined-day-input.schema.json": [
+        "producer",
+        "pod",
+        "replay"
+      ]
+    },
+    "item_states": "empty",
+    "mandatory_observations": []
+  },
+  "demand_shape": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": []
+  },
+  "population_binding": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "r5_credit"
+    ]
+  },
+  "invocation_multiset": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "r5_credit"
+    ]
+  },
+  "private_selector_assignment": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "r5_credit"
+    ]
+  },
+  "report_history": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay"
+    ],
+    "item_states": "valid_history_part_items",
+    "mandatory_observations": [
+      "r5_credit"
+    ]
+  },
+  "not_released_evidence": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay"
+    ],
+    "item_states": "admitted_entry",
+    "mandatory_observations": [
+      "operational_not_released_shape_valid",
+      "r5_credit"
+    ]
+  },
+  "canonical_connections": {
+    "rule": "exact",
+    "components": [
+      "producer",
+      "pod",
+      "replay",
+      "runtime"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "connections_digest"
+    ]
+  },
+  "family_arithmetic": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "graphql_points",
+      "graphql_requests",
+      "r5_credit"
+    ]
+  },
+  "weekly_completion": {
+    "rule": "exact",
+    "components": [
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "demand_core_requests",
+      "r5_credit"
+    ]
+  },
+  "operational_derivation": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay",
+      "runtime"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "operational_continues",
+      "operational_execution_digest",
+      "operational_selected_day",
+      "r5_credit"
+    ]
+  },
+  "journal_progress": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "pod",
+      "replay",
+      "runtime"
+    ],
+    "item_states": "acquisition_item",
+    "mandatory_observations": [
+      "journal_complete",
+      "journal_mode",
+      "r5_credit",
+      "result_digest"
+    ]
+  },
+  "sole_health_receipt": {
+    "rule": "subset",
+    "components": [
+      "producer",
+      "replay"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "source_classification"
+    ]
+  },
+  "check_proof_receipt": {
+    "rule": "exact",
+    "components": [
+      "producer"
+    ],
+    "item_states": "empty",
+    "mandatory_observations": [
+      "component_outcomes"
+    ]
+  }
+}

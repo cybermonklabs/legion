@@ -1,0 +1,1 @@
+{"candidate_document_id":"mutant-candidate","check_id":"c-records","mutation_document_id":"mutation","predicate":"control_detector_failure","provenance":"derived-synthetic","schema_revision":1,"source_document_id":"mutant-source","subject_id":"fixture-harness-success-not-detector-failure","variant":"mutant"}

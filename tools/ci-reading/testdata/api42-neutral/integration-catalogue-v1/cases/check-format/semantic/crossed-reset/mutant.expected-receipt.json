@@ -1,0 +1,1 @@
+{"component_outcomes":[{"component":"download_debit","outcome":"fail","subject_id":"fixture-crossed-reset"},{"component":"execution_qualification","outcome":"unknown","subject_id":"fixture-crossed-reset"}],"outcome":"fail"}

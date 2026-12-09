@@ -1,0 +1,1 @@
+[{"authentication":"anonymous_possible","caller_id":"caller-health","execution":"reachable","machine_relation":"same_machine","manifest_caller_id":"manifest-health","method":"GET","node_id":"node-health","origin":"runner_health","routes":["api.github.com/rate_limit"],"witness_ids":["witness-health","witness-health-machine"]}]

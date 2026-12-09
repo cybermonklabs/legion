@@ -1,0 +1,1 @@
+{"allowed_os":["linux"],"allowed_variant":[null],"calculation":{"literal_jobs":5,"os_values":1,"product":5,"variant_values":1},"literal_job_keys":["a","b","c","d","e"],"maximum_raw_slots":5,"provenance":"derived_synthetic","revision":"2222222222222222222222222222222222222222"}

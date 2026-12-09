@@ -1,0 +1,1 @@
+{"dynamic_matrix":{"maximum":2,"unit":"legs"},"evidence_kind":"derived_synthetic","pagination":{"maximum":3,"unit":"pages"},"polling":{"maximum":60,"unit":"seconds"},"retry":{"maximum":2,"unit":"attempts"}}

@@ -1,0 +1,7 @@
+name: Derived health fixture
+on: workflow_dispatch
+jobs:
+  fixture:
+    runs-on: fixture-runner
+    steps:
+      - run: ./fixture-step.sh

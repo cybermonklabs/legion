@@ -1,0 +1,719 @@
+{
+  "slice": "opening",
+  "observations": [
+    {
+      "name": "opening_arrival_copy_multiplier_applied",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "boolean",
+      "computation": "OP20 and S10: whether the selected event derivation applies arrival_copy multiplicity. The selected once_at_recorded_time calendar/manual classes are independent of arrivals and compute false."
+    },
+    {
+      "name": "opening_attempt_pages",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "attempt-list pages",
+      "computation": "OP04 and S4/S6: sum the retained successful pages of the selected run attempt traversal, including later attempt pages."
+    },
+    {
+      "name": "opening_baseline_queue_count_used",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "boolean",
+      "computation": "OP21 and S10: whether the target queue event derivation uses recorded_baseline_queue_count. The con-v42 simulated_queue rule selects only replay-created state transitions and computes false."
+    },
+    {
+      "name": "opening_calendar_firings",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "calendar firings",
+      "computation": "OP20 and S10/con-v42 cron expansion: independently expand each distinct pinned UTC cron string over source_calendar_day; count pairs of exact cron string and UTC instant, not distinct instants."
+    },
+    {
+      "name": "opening_carry_finite_count",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "finite carry slots",
+      "computation": "OP22 and S10: enumerate the literal finite_bound.allowed_slots, verify their independently justified maximum and count the complete unique set; finite_slot_count alone supplies no authority."
+    },
+    {
+      "name": "opening_carry_placements",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "slot": {
+              "type": "string",
+              "minLength": 1
+            },
+            "created_at": {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            }
+          },
+          "required": [
+            "slot",
+            "created_at"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "carry slot placements",
+      "computation": "OP22 and S10: join each independently finite carry slot to its retained source-backed replay created_at; emit {slot,created_at} rows in slot byte order, preserving each pre-simulation instant."
+    },
+    {
+      "name": "opening_carry_slots",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "finite carry slot identities",
+      "computation": "OP22 and S10: independently enumerate finite_bound.allowed_slots and compare each to the opening/workload placement relation; emit slot identities in byte order."
+    },
+    {
+      "name": "opening_child_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "physical REST requests",
+      "computation": "OP05 and con-v42 CountRule creation_ranges: sum the actual retained physical page requests of the two child leaf traversals linked by split_children and parent_traversal_id. Reused first leaf probes count once."
+    },
+    {
+      "name": "opening_child_wire_occurrences",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "wire rows",
+      "computation": "OP05 and S4/S5: sum raw row lengths on the two uncapped child leaves before deduplicating their shared closed midpoint row."
+    },
+    {
+      "name": "opening_copied_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP12/OP16 and S7: count retained raw resource rows whose source-bound kind is copied, before completion-day or request-record filtering."
+    },
+    {
+      "name": "opening_copy_identities",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "arrival copy identities",
+      "computation": "OP19 and S10: independently join ready-arrival PR identity, final head, ready instant and seed provenance to workload copies. Emit the complete copy_identity set in byte order, comparing set equality with CopyWitness rows."
+    },
+    {
+      "name": "opening_copy_offsets_ns",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]*)$"
+        }
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "signed integer nanoseconds",
+      "computation": "OP19 and S3/S10: in opening_copy_identities order, subtract each retained source_ready_at from replay_ready_at using exact nanoseconds and check the associated TimeMap and workload relation. Each result must fit signed INT64."
+    },
+    {
+      "name": "opening_day_completed_attempts",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "completed run attempts",
+      "computation": "OP04/OP12 and con-v42 \"Independent population and completion membership\": translate source attempt completions using their proved time map; count distinct (source_run_id,attempt) completions in the half-open operation_input completion-day interval. A null parent completion contributes zero."
+    },
+    {
+      "name": "opening_day_originating_jobs",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "originating job executions",
+      "computation": "OP04/OP12 and S7/S9: follow each raw copied resource to its originating execution, deduplicate by full source execution identity, translate its completion and count those in the half-open operation_input completion-day interval."
+    },
+    {
+      "name": "opening_deduplicated_candidates",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "source run identities",
+      "computation": "OP05/OP08 and S5: cardinality of the distinct run ID union of the selected closed leaf/root response rows after wire pricing."
+    },
+    {
+      "name": "opening_dependency_edges",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ],
+          "items": false,
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "uniqueItems": true
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "dependency edges",
+      "computation": "OP17 and S9: project the source-proven dependency graph to ordered [prerequisite.job_key,dependent.job_key] pairs, sort by both job-key byte strings and remove duplicates. This selected fixture has one unambiguous matrix/ordinal per job key."
+    },
+    {
+      "name": "opening_derived_children",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "workflow-chain events",
+      "computation": "OP21 and S10: join each retained replayed parent-copy completion to the pinned workflow_chain_rule and emit its one child; count those children once per parent-copy completion."
+    },
+    {
+      "name": "opening_executed_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP12/OP16 and S7: count retained raw resource rows whose source-bound kind is executed, before completion-day or request-record filtering."
+    },
+    {
+      "name": "opening_execution_closure",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "rerun job keys",
+      "computation": "OP17 and S9: start with the independently bound failed JobKeys, compute the transitive dependent closure over retained pinned edges, then project to the fixture-unique job_key strings sorted by bytes."
+    },
+    {
+      "name": "opening_failed_job_keys",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uniqueItems": true
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "failed job keys",
+      "computation": "OP17 and S9: project the source-proven actual rerun failed set to job_key strings, sorted by bytes. This selected fixture has one unambiguous JobKey for each job_key."
+    },
+    {
+      "name": "opening_full_original_item_preserved",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "boolean",
+      "computation": "OP24 and S11: recompute the original item projection after removing only the reference fields specified in the Population projection section; compare the complete retained requesting/state projection and UnfinishedItem.item_projection_digest, including selector, source, rule, read mode and release."
+    },
+    {
+      "name": "opening_historical_page_credit",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "target-load page requests",
+      "computation": "OP24 and con-v42 \"Private items and release\": the historical-page deduction from the original full target-load traversal is exactly zero. Never subtract state.prior_baseline_pages_read or replace the original rule with remaining baseline work."
+    },
+    {
+      "name": "opening_independent_recorded_events",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "recorded events",
+      "computation": "OP20 and S10: count distinct retained non-calendar once_at_recorded_time source_id/source_event_id pairs once each, without arrival-copy multiplication."
+    },
+    {
+      "name": "opening_item_capture_coverage",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "item_id": {
+              "type": "string",
+              "pattern": "^item-[0-9]{1,6}$"
+            },
+            "capture_at": {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            "source_covered": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "item_id",
+            "capture_at",
+            "source_covered"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "item capture results",
+      "computation": "OP09 and S5: for each supplied inventory item in item ID order, compute capture_at = inventory.day.end + 24h. source_covered is true exactly when the independently bound population fence and mapped source interval cover that full capture; compare each item independently."
+    },
+    {
+      "name": "opening_layout_count_basis",
+      "value_schema": {
+        "enum": [
+          "exact",
+          "upper_bound"
+        ]
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "layout count basis",
+      "computation": "OP14 and S8: derive exact only from complete source materialization, or upper_bound from independently expanded finite workflow/input dimensions for the selected layouts. Every selected layout must agree."
+    },
+    {
+      "name": "opening_layout_finite_maximum",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "potential raw slots per attempt",
+      "computation": "OP14 and S8: multiply the independently retained number of literal jobs by every finite allowed input/matrix dimension, retaining all potential slots. Recompute the product rather than trusting maximum_raw_slots."
+    },
+    {
+      "name": "opening_layout_raw_slots",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw slots per attempt",
+      "computation": "OP14 and S8: expand the selected workflow literal jobs and matrix/input dimensions, then count the complete logical raw slots in each selected exact layout; all selected layouts must have the same count."
+    },
+    {
+      "name": "opening_merge_count",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "merges",
+      "computation": "OP24 and S11: the complete original legacy after_change rule retains window.merge_count (100), not the number of already-read baseline pages or a fixed-cost replacement."
+    },
+    {
+      "name": "opening_observed_execution_credit",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "boolean",
+      "computation": "OP14 and S8: true only if the selected slot evidence establishes actual executions. An upper-bound layout of potential slots with null production identities/times computes false, even when separate exemplar source rows exist."
+    },
+    {
+      "name": "opening_origin_attempt_chain",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "attempt chain",
+      "computation": "OP18 and S9: start at the latest selected copied resource in chain.resource_observations and follow full earlier CopyOrigin JobKeys until the originating execution. Emit traversed attempts from newest to origin; path order is not sorted."
+    },
+    {
+      "name": "opening_original_selector",
+      "value_schema": {
+        "enum": [
+          "after_change",
+          "explicit_interval",
+          "worst_100_merges",
+          "worst_interval"
+        ]
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "legacy window selector",
+      "computation": "OP24 and S11: retain the original legacy window.selector selected by the independently retained requesting/state item projection."
+    },
+    {
+      "name": "opening_originating_executions",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding",
+        "family_arithmetic"
+      ],
+      "unit": "originating job executions",
+      "computation": "OP12/OP16/OP18 and S7/S9: follow copied origins to earlier actual executions and count distinct originating execution identities in the selected source scope; OP18 selects only chain.resource_observations."
+    },
+    {
+      "name": "opening_parent_completions",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "parent-copy completions",
+      "computation": "OP21 and S10: count the distinct parent copy identities with independently retained completion instants in chain_event.parent_copy_completions."
+    },
+    {
+      "name": "opening_parent_probe_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "physical REST requests",
+      "computation": "OP05 and S4: count retained physical internal-node probes with total_count > result_limit and the required two linked children; each physical probe counts once."
+    },
+    {
+      "name": "opening_prior_baseline_pages",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "baseline page requests",
+      "computation": "OP24 and S11: read the independently retained unfinished-work state prior_baseline_pages_read as past baseline progress; keep it separate from zero target-load historical-page credit."
+    },
+    {
+      "name": "opening_raw_resource_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding",
+        "family_arithmetic"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP04/OP12/OP16 and S7: count every retained raw job row in the selected source connections before filtering or deduplication. OP18 selects chain.resource_observations, so its three attempt-resource occurrences count separately."
+    },
+    {
+      "name": "opening_retained_physical_pages",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "physical REST page requests",
+      "computation": "OP07 and S4: in the explicitly selected arithmetic-scope traversal_ids, count retained successful required page requests including the endpoint-required empty terminal page; each observed physical request identity counts once."
+    },
+    {
+      "name": "opening_root_row_counts",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "wire rows per root",
+      "computation": "OP08 and S5: enumerate the selected clipped discovery roots in replay range order and count their raw wire membership before deduplication, preserving closed versus half-open bounds."
+    },
+    {
+      "name": "opening_second_attempt_executions",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw executed rows",
+      "computation": "OP16 and S9: apply the retained all_jobs action to attempt 2 and count its raw rows with kind executed; skipped or unstarted resources stay rows but do not count as executions."
+    },
+    {
+      "name": "opening_second_attempt_raw_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP16/OP17 and S9: count every raw resource row of the selected second attempt before filtering, including copied/skipped/unstarted rows."
+    },
+    {
+      "name": "opening_selector_day",
+      "value_schema": {
+        "$ref": "common.schema.json#/$defs/Interval"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "half-open UTC day",
+      "computation": "OP24 and S11: retain exactly the original inventory.day interval from the bound original item; do not change its selector to remaining baseline work."
+    },
+    {
+      "name": "opening_simulator_queue_events",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "queue events",
+      "computation": "OP21 and S10: independently apply queue.queue_event_rule to simulator state_transitions and count only matching waiting-to-running transitions times their retained events_per_transition; removals emit none."
+    },
+    {
+      "name": "opening_simultaneous_firings",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "calendar firings",
+      "computation": "OP20 and S10: group independently expanded calendar firings by UTC instant and sum the multiplicities of groups with more than one distinct cron string. Do not merge them into one firing."
+    },
+    {
+      "name": "opening_skipped_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP12/OP16 and S7: count retained raw resource rows whose source-bound kind is skipped, before completion-day or request-record filtering."
+    },
+    {
+      "name": "opening_source_run_id",
+      "value_schema": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "source run identity",
+      "computation": "OP04/OP10 and S6: the unique retained candidate source_run_id in the selected one-run scope. Deletion does not remove that identity."
+    },
+    {
+      "name": "opening_sourced_copies",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "arrival copies",
+      "computation": "OP19 and S10: count independently joined ready/workload copies even when CopyWitness rows are absent; a baseline multiplier supplies no additional member."
+    },
+    {
+      "name": "opening_split_midpoint",
+      "value_schema": {
+        "$ref": "common.schema.json#/$defs/UtcTimestamp"
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "UTC instant",
+      "computation": "OP05 and S4: floor the midpoint of the retained parent source-wire endpoints to an integer UTC second, then translate through its proved TimeMap to replay UTC."
+    },
+    {
+      "name": "opening_supplied_source_job_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "mapped raw source rows",
+      "computation": "OP12 and S7: count supplied SourceJob entries in the selected raw membership scope; compare them with opening_raw_resource_rows before request-record filtering."
+    },
+    {
+      "name": "opening_terminal_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "raw wire rows",
+      "computation": "OP07 and S4: sum raw response row lengths of the source-proven successful terminal pages in arithmetic-scope traversal_ids. A required read-until-empty terminal page has zero rows."
+    },
+    {
+      "name": "opening_tombstone",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "boolean",
+      "computation": "OP10 and S6: the retained selected population opening row is a tombstone; derive the boolean from the bound tombstone/deletion source, never from an empty 404 body."
+    },
+    {
+      "name": "opening_unstarted_rows",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "raw resource rows",
+      "computation": "OP12/OP16 and S7: count retained raw resource rows whose source-bound kind is unstarted, before completion-day or request-record filtering."
+    },
+    {
+      "name": "opening_unsupported_baseline_product",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "claimed target instances",
+      "computation": "OP19 and con-v42 \"Closed population input and target derivation\": multiply retained substitution.baseline_runs by substitution.multiplier. This records the rejected competing count, not accepted target membership."
+    },
+    {
+      "name": "opening_wire_occurrences",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic"
+      ],
+      "unit": "wire rows",
+      "computation": "OP08 and S5: sum opening_root_row_counts; each overlap returned by a distinct query remains a separate wire occurrence."
+    }
+  ]
+}

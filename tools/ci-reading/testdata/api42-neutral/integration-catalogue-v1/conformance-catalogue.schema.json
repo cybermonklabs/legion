@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/conformance-catalogue.schema.json",
+  "title": "API42 integration and derived conformance catalogue revision 1",
+  "type": "object",
+  "properties": {
+    "schema_id": {
+      "const": "https://schemas.example.invalid/legion/api42/integration/v1/conformance-catalogue.schema.json"
+    },
+    "schema_revision": {
+      "const": 1
+    },
+    "contract": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "const": "dispatch://ACME-1012/artifact/api-record-contract-md"
+        },
+        "version": {
+          "const": "42"
+        },
+        "canonical_content_digest": {
+          "const": "sha256:006fd79595f124529a32c3b3116f81b8b5ce094d7a391039e183deef5971bc6e"
+        }
+      },
+      "required": [
+        "artifact",
+        "version",
+        "canonical_content_digest"
+      ],
+      "additionalProperties": false
+    },
+    "provenance": {
+      "const": "derived-conformance-and-format-definitions-only"
+    },
+    "legacy_examples": {
+      "$ref": "common.schema.json#/$defs/EvidenceRef"
+    },
+    "schemas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "schema_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema_revision": {
+            "const": 1
+          },
+          "member": {
+            "$ref": "common.schema.json#/$defs/MemberName"
+          },
+          "digest": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "required": [
+          "schema_id",
+          "schema_revision",
+          "member",
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "components": {
+            "$ref": "conformance-case.schema.json#/properties/components"
+          },
+          "operation": {
+            "$ref": "conformance-case.schema.json#/properties/operation"
+          },
+          "member": {
+            "$ref": "common.schema.json#/$defs/MemberName"
+          },
+          "digest": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          "expected": {
+            "$ref": "conformance-case.schema.json#/properties/expected"
+          }
+        },
+        "required": [
+          "case_id",
+          "components",
+          "operation",
+          "member",
+          "digest",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "source_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "member": {
+            "$ref": "common.schema.json#/$defs/MemberName"
+          },
+          "digest": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "required": [
+          "member",
+          "digest"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_id",
+    "schema_revision",
+    "contract",
+    "provenance",
+    "legacy_examples",
+    "schemas",
+    "cases",
+    "source_files"
+  ],
+  "additionalProperties": false
+}

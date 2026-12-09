@@ -1,0 +1,1 @@
+{"check_id":"c-recorder-fixture","fixture_kind":"check_definition","provenance":"derived-synthetic-input","required_event_paths":["fixture-recorder-path"],"scope":"recorder_only"}

@@ -1,0 +1,1 @@
+{"historical_credit_authorized":false,"logs_required":false,"original_selector":"inventory.day","provenance":"derived_synthetic","repository_id":"9007199254740995","request_kind":"inventory_day","requested_day":{"end":"2026-02-02T00:00:00Z","start":"2026-02-01T00:00:00Z"}}

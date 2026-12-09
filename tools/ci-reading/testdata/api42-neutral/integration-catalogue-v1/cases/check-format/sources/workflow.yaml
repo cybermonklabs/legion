@@ -1,0 +1,11 @@
+name: Derived structural fixture
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - id: caught
+        continue-on-error: true
+        run: "false"

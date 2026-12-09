@@ -1,0 +1,1 @@
+{"boundary_paths":["fixture/ceiling.json",".github/workflows/fixture.yaml"],"edges":[{"from_node":"ceiling-input","kind":"configuration","to_node":"workflow-job"}],"evidence_kind":"derived_synthetic","nodes":["ceiling-input","workflow-job"],"unexamined_paths":[]}

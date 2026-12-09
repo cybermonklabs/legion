@@ -1,0 +1,1 @@
+{"evidence_kind":"derived_synthetic","sequence":[{"client":"gh_rest","request_kind":"initial"},{"client":"gh_rest","request_kind":"retry"},{"client":"curl","request_kind":"redirect"}]}

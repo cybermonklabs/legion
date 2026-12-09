@@ -1,0 +1,3100 @@
+{
+  "cases": [
+    {
+      "case_id": "c42-index-seeded-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:7ad45707b7bd92df9e20cb1761bce763387a6d9e2e5fca06f62613fb987dc8d6",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/index-format/01-seeded-valid/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-missing-part",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:1ea31490dedcaa4e2e9afdda23b75910d19e769f9b0c37c256fb403b77751e82",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 1,
+              "ordered": true,
+              "part_count": 5,
+              "recomputed_source_digest": "sha256:3407c7123067a1f3a3f1dfa4c738788c2ac7119c3c5f41ddbd02d177ff47ecb7",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/02-seeded-missing-part/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-duplicate-part",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:c294d4d17a33a0661bc4a830e443672e8cd26bba2a4c76676af249d73f653760",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 1,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 5,
+              "recomputed_source_digest": "sha256:dd03f5ca99802ff16ad592e9000beac97b083eddb87a97b3ead2e53983eed30c",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/03-seeded-duplicate-part/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-part-order",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:0d954f392afb7b5485305e7b56a85db30297b878ca19b788baa8eed10ba5269d",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": false,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:a1bedda98e51d0de0f1e74391cfe7999ef5679166215840a72a089cdd832ac6c",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/04-seeded-part-order/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-source-digest",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b8bae31167be9ae1b761a08e1ff773cb173a3b386404cb91f40e724098c3941f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": false
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/05-seeded-source-digest/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-part-digest",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:9bfbc4b6abe79b1db4514a3315e7a8577a605c0d164bd285a3e893739483bd52",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 1,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:701ec032eeb29850a57efeb459e32d89c8e821ddcbfde4b33b05c7a743399b4f",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/06-seeded-part-digest/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-standalone-proof",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:31c48b91f6195b2c61c29fe84bd95319b15f1102c5f462f6ce49d8697564ba51",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": false
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/07-seeded-standalone-proof/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-public-evidence-ref",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:276182cce791bb187b96e22ed464b49c0f843864ed7382072942ceff5c7ff572",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": false
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/08-seeded-public-evidence-ref/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-index-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:ab84d1eb1bf94e46e2ce686ec2bdb0ffb01c3f1ea8626dc9c6d79b6831d1b3bd",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": false
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/09-seeded-index-locator/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-report-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:a09ee8e416d943882d5946021a05cd9f14a6470c9ac7267d7ea3f69d73c0c604",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/10-seeded-report-locator/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-index-seeded-view-verdict-mismatch",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:4f17715db8aad85734a6634e7074bd4414ef7f06f6a1307aa27d66ed37b2778d",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:38eb0768faf6d11c0352c88da97d9bfb06970d6628d8ed2302dd218e53a8cf99",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": false
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-seeded-viewpair-field-schema",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:310adb58809222562ccdee43c542fa5f35efa22dcc7a18af2ecf230cd6c0c62c",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-index-seeded-viewpair-missing-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:1280164980f3b55fea89884ed6ef3776270a8048490a01f2f73d8ff9c63b98ec",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-index-operational-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:ffae0fbe07db33e023c13bbe0682cbf503bb7c298ea4347a662d60e04646b84a",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/index-format/01-operational-valid/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-missing-part",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:62b4d78091235e3fd06703e384453edc2e0f9533ec050a126e3577e1f7251123",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 1,
+              "ordered": true,
+              "part_count": 5,
+              "recomputed_source_digest": "sha256:aaae64d996db0fc2f7f89442d21bcd8f386265d5dc90ae4879a23809c7c8d679",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/02-operational-missing-part/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-duplicate-part",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:7da2bdef58c2a37fba6a540b97f385dbdd46443cf9a7ad5292cfd144fa27def9",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 1,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 5,
+              "recomputed_source_digest": "sha256:c3a2c162dd207ac25b367accbf7e1d439c20d9ab7fa9ca47eb24f367e7ee4041",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/03-operational-duplicate-part/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-part-order",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:ef4b60b2914a397af100e13e430509c6143713f0e6ef62b20fbf526f8def667f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": false,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:1f6ebeb20fc388be1dcf743a591a8875c1e8e85c36ab4e3b542d0fb36615e971",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/04-operational-part-order/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-source-digest",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:329e5657b11728618f011b26aade96d3f6318fe3ee58e8e2b1af31f08d7c0b94",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": false
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/05-operational-source-digest/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-part-digest",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:ebcfa97ffb8c4b2295db664e22084cfdf35ca8fc904daaf13c9204ae7c68c448",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 1,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:7f1f9a7926a6e6fe3119ef156d3cc02bebcd680e8fe8537ec6255c533171fce7",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/06-operational-part-digest/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-standalone-proof",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:201f0ba8502fdcb52977fe5c874249f2d8e75b36b9af1484fecabf15869a18b1",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": false
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/07-operational-standalone-proof/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-public-evidence-ref",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b52b6b18e5d599f69b819f427d8d71357c5a6293bf96a55cc66bce43287328a6",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": false
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/08-operational-public-evidence-ref/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-index-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:95743c06909001b034e66e01bd10f10f04eaf81d42e3758b306e6bf2f8fe578c",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": false
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": true
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/09-operational-index-locator/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-report-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:f3ed02ca19c0159538831d77706239b57dbf10eb920b06246637e0ae62fa0239",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/10-operational-report-locator/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-index-operational-view-verdict-mismatch",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:a3ca323b73c403938acb528a72e9b036834e8e55a1b8bf4d392b1859fe4908bd",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "index_exported_recorder_rows",
+            "value": 0
+          },
+          {
+            "name": "index_manifest",
+            "value": {
+              "duplicate_parts": 0,
+              "mismatched_parts": 0,
+              "missing_parts": 0,
+              "ordered": true,
+              "part_count": 4,
+              "recomputed_source_digest": "sha256:3703e6976a485c6f4fffdf3d68e49238e9c47116b1ae1a13ae15a39fc45268ef",
+              "source_digest_matches": true
+            }
+          },
+          {
+            "name": "index_public_shape_valid",
+            "value": true
+          },
+          {
+            "name": "index_route_valid",
+            "value": true
+          },
+          {
+            "name": "index_view_matches_report",
+            "value": true
+          },
+          {
+            "name": "index_views_equal",
+            "value": false
+          },
+          {
+            "name": "index_witness",
+            "value": {
+              "projection_matches": true,
+              "requests": 1,
+              "responses": 1
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-index-operational-viewpair-field-schema",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:7159b8d274843ea29bd3912ddd38fb550687f4e379fdde2b18798c439df48888",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/index-format/12-operational-viewpair-field-schema/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-index-operational-viewpair-missing-locator",
+      "components": [
+        "producer",
+        "pod",
+        "replay",
+        "runtime"
+      ],
+      "digest": "sha256:11f7b74e1ee8dd8ce211adf826587b7072a8ed098348d6f8801a25e0de2701cb",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/case.json",
+      "operation": "field_schema"
+    }
+  ],
+  "source_files": [
+    {
+      "digest": "sha256:ffae0fbe07db33e023c13bbe0682cbf503bb7c298ea4347a662d60e04646b84a",
+      "member": "cases/index-format/01-operational-valid/case.json"
+    },
+    {
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/01-operational-valid/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/01-operational-valid/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:b4b5001be5351aa3ce34d0f38823221d88c899d7eed3588fceb040b7c658b846",
+      "member": "cases/index-format/01-operational-valid/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/01-operational-valid/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/01-operational-valid/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:290430c6f251d5e959d6367f4f99c97c74f87a0a7e9e771be75b13bb38d73c1e",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/01-operational-valid/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:6feb8454a6ec6eac4516d59a5da792e079263612900b7a4c95b3eb0f9a324ded",
+      "member": "cases/index-format/01-operational-valid/source-mapping.json"
+    },
+    {
+      "digest": "sha256:7ad45707b7bd92df9e20cb1761bce763387a6d9e2e5fca06f62613fb987dc8d6",
+      "member": "cases/index-format/01-seeded-valid/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/01-seeded-valid/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/01-seeded-valid/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/01-seeded-valid/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:0bff2a579a96963fd3437652145352462f8a887388bb95632626160084d0752b",
+      "member": "cases/index-format/01-seeded-valid/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/01-seeded-valid/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/01-seeded-valid/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:47be264ca225d87cfdcc38d46812718785051f51f279fd77d8560196a8508229",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/01-seeded-valid/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:8bc494aaf4d4f7fac97e686dd84bfbd1ad173f77594e835efaada48d78c83e95",
+      "member": "cases/index-format/01-seeded-valid/source-mapping.json"
+    },
+    {
+      "digest": "sha256:62b4d78091235e3fd06703e384453edc2e0f9533ec050a126e3577e1f7251123",
+      "member": "cases/index-format/02-operational-missing-part/case.json"
+    },
+    {
+      "digest": "sha256:699e62bfe7bdc710df9e7561c52ca4d8831da014121264e910db901fe3718acb",
+      "member": "cases/index-format/02-operational-missing-part/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/02-operational-missing-part/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:2610722af37f5b115091252d86ef58b4062e2baf45b4e138276b75879e399d7d",
+      "member": "cases/index-format/02-operational-missing-part/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/02-operational-missing-part/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/02-operational-missing-part/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:9a5539956bfb4122dee429d880a9b62adcd0671f2c141aa71d8a3b8f04b70d71",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/02-operational-missing-part/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:afb27d4e8bce2f7c40df5ba37822daf5823416eb12f8fc0dd0d3758c1f3e3edf",
+      "member": "cases/index-format/02-operational-missing-part/source-mapping.json"
+    },
+    {
+      "digest": "sha256:1ea31490dedcaa4e2e9afdda23b75910d19e769f9b0c37c256fb403b77751e82",
+      "member": "cases/index-format/02-seeded-missing-part/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/02-seeded-missing-part/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:9170e441a7c1731c7bf9cbd46b9103fe92571d102d85f79161300b5912449ab8",
+      "member": "cases/index-format/02-seeded-missing-part/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/02-seeded-missing-part/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:dc9a38e1e55a1802031c117e4550fdd5431a1421d68b4e4f8f83fd9caefa2ba9",
+      "member": "cases/index-format/02-seeded-missing-part/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/02-seeded-missing-part/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/02-seeded-missing-part/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:9b86f4f05b6fee182234371073cf72fe4f87336c7a987dc46972cf9faedf5317",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/02-seeded-missing-part/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:3c54e6a49c94e20340ab6492dd1917f994d512fec99cd4973aaf87f021b0ddcb",
+      "member": "cases/index-format/02-seeded-missing-part/source-mapping.json"
+    },
+    {
+      "digest": "sha256:7da2bdef58c2a37fba6a540b97f385dbdd46443cf9a7ad5292cfd144fa27def9",
+      "member": "cases/index-format/03-operational-duplicate-part/case.json"
+    },
+    {
+      "digest": "sha256:0be2301392cb8670ddad7dc5b98281bcc5a70a07165ef33af4ff16672f056fdb",
+      "member": "cases/index-format/03-operational-duplicate-part/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/03-operational-duplicate-part/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:b9a5b572929f8dc71eb34108c50bd3ad87efe1c4051f98cc9eba6c355345b4fd",
+      "member": "cases/index-format/03-operational-duplicate-part/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/03-operational-duplicate-part/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/03-operational-duplicate-part/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:944e64545ff5d7002d6dc37271262109ca46e3ec65a5127454353b20c8b01ad0",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/03-operational-duplicate-part/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:21a52d6ecd8ce58334525a9a9d5ca11919f9f74bb6cd712955cfcd8d639a949d",
+      "member": "cases/index-format/03-operational-duplicate-part/source-mapping.json"
+    },
+    {
+      "digest": "sha256:c294d4d17a33a0661bc4a830e443672e8cd26bba2a4c76676af249d73f653760",
+      "member": "cases/index-format/03-seeded-duplicate-part/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/03-seeded-duplicate-part/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:1428d1341884a4b944b22fa0f97f17b91d7d5441b3a6a835a8c3c276da2e13f3",
+      "member": "cases/index-format/03-seeded-duplicate-part/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/03-seeded-duplicate-part/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:e3b2dfb547cd24d1b83ac1edacd3f7180b21f12d51878b346c894972cf70cee6",
+      "member": "cases/index-format/03-seeded-duplicate-part/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:2b16e74e30dc8bdf81f82e6424e5befa66270eb5ed710aef0de804f7eca7b2e6",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/03-seeded-duplicate-part/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:0d28c8e93609b5201b3da8071f4c0266da51e782454092281ed239f537301731",
+      "member": "cases/index-format/03-seeded-duplicate-part/source-mapping.json"
+    },
+    {
+      "digest": "sha256:ef4b60b2914a397af100e13e430509c6143713f0e6ef62b20fbf526f8def667f",
+      "member": "cases/index-format/04-operational-part-order/case.json"
+    },
+    {
+      "digest": "sha256:b946eaf4c52fbcb9200e609f2f0241f7283f0d85d15c0429ec228cd1811461b7",
+      "member": "cases/index-format/04-operational-part-order/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/04-operational-part-order/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:4fae616394ab6a923bc2b54bb0e0663d7a2cf09890281a85c02670b0159ec3ca",
+      "member": "cases/index-format/04-operational-part-order/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/04-operational-part-order/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/04-operational-part-order/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:0c1e845d88cc4148d1e8e734ab520194b6f3b8e6150284c00615cab223967f57",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/04-operational-part-order/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:b25a3a536f6d183f147de26dce292ca5b9baa8589f41857b4bd7bb82f863a869",
+      "member": "cases/index-format/04-operational-part-order/source-mapping.json"
+    },
+    {
+      "digest": "sha256:0d954f392afb7b5485305e7b56a85db30297b878ca19b788baa8eed10ba5269d",
+      "member": "cases/index-format/04-seeded-part-order/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/04-seeded-part-order/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:2603a6b3120ac2c38b429d566136b4264f1f2efb2e882a08efde91cc5244453c",
+      "member": "cases/index-format/04-seeded-part-order/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/04-seeded-part-order/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:708a994974cbddf6e6d926cbab7da14796d88d32781b0a4bbd4333c82df8aa59",
+      "member": "cases/index-format/04-seeded-part-order/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/04-seeded-part-order/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/04-seeded-part-order/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:61c9c9bf5ad4650f81eed31b4e262f29c1133bf7651573aec8f3373422f4758b",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/04-seeded-part-order/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d7980cd07c43e1a936643ba852cd64351449440a62300b43e95b5dd1936cf095",
+      "member": "cases/index-format/04-seeded-part-order/source-mapping.json"
+    },
+    {
+      "digest": "sha256:329e5657b11728618f011b26aade96d3f6318fe3ee58e8e2b1af31f08d7c0b94",
+      "member": "cases/index-format/05-operational-source-digest/case.json"
+    },
+    {
+      "digest": "sha256:805ede41f49c23bd20f6d4dcdb58a760c9fc276746c378e92ed8314c7673c180",
+      "member": "cases/index-format/05-operational-source-digest/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/05-operational-source-digest/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:d93cb0c3dfc5d4ac1dfaf6e830df82fe77893c20059d13441ed48838d8dc0058",
+      "member": "cases/index-format/05-operational-source-digest/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/05-operational-source-digest/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/05-operational-source-digest/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:4e6c186b40b2d7631a45c58af44eeaa8e46fb2befb3a01d5a3b5b5f4c1e651f8",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/05-operational-source-digest/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:8891c36e6480b77ff7f701720b7ab88594fc433423b11a68f1aa2ce431568e00",
+      "member": "cases/index-format/05-operational-source-digest/source-mapping.json"
+    },
+    {
+      "digest": "sha256:b8bae31167be9ae1b761a08e1ff773cb173a3b386404cb91f40e724098c3941f",
+      "member": "cases/index-format/05-seeded-source-digest/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/05-seeded-source-digest/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:76047c87918026e20b1e9b1d671d9ee4fc2e6774d56363465ab16797938a31ac",
+      "member": "cases/index-format/05-seeded-source-digest/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/05-seeded-source-digest/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:79e1dff919e358caad7b0a9bc1ff2327ba12c5211516d777d9ef02d0cec500ed",
+      "member": "cases/index-format/05-seeded-source-digest/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/05-seeded-source-digest/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/05-seeded-source-digest/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:89789019dcc0854fd72724d942c12af488513b3fe08d457fd52215ac04292ae3",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/05-seeded-source-digest/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:6a38a5c0f5b3ff3fce4a4931c48a78c661d9966fa727679f77421b9161ab0023",
+      "member": "cases/index-format/05-seeded-source-digest/source-mapping.json"
+    },
+    {
+      "digest": "sha256:ebcfa97ffb8c4b2295db664e22084cfdf35ca8fc904daaf13c9204ae7c68c448",
+      "member": "cases/index-format/06-operational-part-digest/case.json"
+    },
+    {
+      "digest": "sha256:2256465b74b40e37b78fd35534f4e8aa39712734311b94922b6424aee63f9222",
+      "member": "cases/index-format/06-operational-part-digest/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/06-operational-part-digest/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:c8f7abd90b2344e69e8ef61a3525f55ec42c90a18b978ce16bcae78d154004b9",
+      "member": "cases/index-format/06-operational-part-digest/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/06-operational-part-digest/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/06-operational-part-digest/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:ba71d889b100579df4b8b8e954faf96469dec2703986e4c8a3a5fc88b60a1dd2",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/06-operational-part-digest/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:ae080f7a0413445761c0a5b454694704b865356aacba295a1e6165fdfd359337",
+      "member": "cases/index-format/06-operational-part-digest/source-mapping.json"
+    },
+    {
+      "digest": "sha256:9bfbc4b6abe79b1db4514a3315e7a8577a605c0d164bd285a3e893739483bd52",
+      "member": "cases/index-format/06-seeded-part-digest/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/06-seeded-part-digest/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:913071da5784187b25031f95c636b8ca0fbc756562e4357e072c7640dd1ba61b",
+      "member": "cases/index-format/06-seeded-part-digest/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/06-seeded-part-digest/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:a9ca50592edf27bdd9358c32136f15e05a8ac4a9d5a84a050e931e370f7877b6",
+      "member": "cases/index-format/06-seeded-part-digest/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/06-seeded-part-digest/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/06-seeded-part-digest/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:1dee35886b4d87166a733f62236546ee232b9402e2d05224659842dd2b6e4585",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/06-seeded-part-digest/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:a483644610320a01a605dd955de17b3d5f582cbe79284b7a27b41881ea3193fd",
+      "member": "cases/index-format/06-seeded-part-digest/source-mapping.json"
+    },
+    {
+      "digest": "sha256:201f0ba8502fdcb52977fe5c874249f2d8e75b36b9af1484fecabf15869a18b1",
+      "member": "cases/index-format/07-operational-standalone-proof/case.json"
+    },
+    {
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/07-operational-standalone-proof/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/07-operational-standalone-proof/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:e3ab8e52784fdddd1a3080af5d1ec76472473f8908e0fbec69fc2be629dee94b",
+      "member": "cases/index-format/07-operational-standalone-proof/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/07-operational-standalone-proof/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/07-operational-standalone-proof/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/standalone-journal-proof/identities.json"
+    },
+    {
+      "digest": "sha256:290430c6f251d5e959d6367f4f99c97c74f87a0a7e9e771be75b13bb38d73c1e",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/standalone-journal-proof/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/standalone-journal-proof/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/standalone-journal-proof/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/07-operational-standalone-proof/members/400-1/standalone-journal-proof/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:4aac6a6829893eb23af257e9453aae9d76fee3f089da8310b0793d2c5b109712",
+      "member": "cases/index-format/07-operational-standalone-proof/source-mapping.json"
+    },
+    {
+      "digest": "sha256:31c48b91f6195b2c61c29fe84bd95319b15f1102c5f462f6ce49d8697564ba51",
+      "member": "cases/index-format/07-seeded-standalone-proof/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/07-seeded-standalone-proof/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:f2a00cae6496535407582fe129b261e492a5278e9070628b525a907c32d39208",
+      "member": "cases/index-format/07-seeded-standalone-proof/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/07-seeded-standalone-proof/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:13641f9627c6f06e9074863ea6d522e1090daed67ab9a06ee020113c916a6c46",
+      "member": "cases/index-format/07-seeded-standalone-proof/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/standalone-journal-proof/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:47be264ca225d87cfdcc38d46812718785051f51f279fd77d8560196a8508229",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/standalone-journal-proof/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/standalone-journal-proof/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/standalone-journal-proof/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/07-seeded-standalone-proof/members/400-1/standalone-journal-proof/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:60880da6cec24497382b1af2598c89e7afa0966e33cd6a346e21ce7b975e796b",
+      "member": "cases/index-format/07-seeded-standalone-proof/source-mapping.json"
+    },
+    {
+      "digest": "sha256:b52b6b18e5d599f69b819f427d8d71357c5a6293bf96a55cc66bce43287328a6",
+      "member": "cases/index-format/08-operational-public-evidence-ref/case.json"
+    },
+    {
+      "digest": "sha256:b628ccb2c1f88d15b39055f1060dbc99bde6e4d5c272196cbefe52b85592d6f9",
+      "member": "cases/index-format/08-operational-public-evidence-ref/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/08-operational-public-evidence-ref/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:b2a34446e9ac2b50485a32bec96a03a0e71bf9b325526cd3faf2d6c17d673a29",
+      "member": "cases/index-format/08-operational-public-evidence-ref/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:de74eb2a6efbf779d124d67251d2821c238b26210889b84efd30f82cef6467ab",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:2876fc58f6983083c76804eceee28268e83731708ec16f5291a91f25e4e761c0",
+      "member": "cases/index-format/08-operational-public-evidence-ref/source-mapping.json"
+    },
+    {
+      "digest": "sha256:276182cce791bb187b96e22ed464b49c0f843864ed7382072942ceff5c7ff572",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:0bd2a241750851faf5744bd43e0f7c928bb6c97f9560657d99f667311e384e68",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:235be39ab5c70d17634ac28d2a85eb4f4bd6b4d33c48e84dbe5237430fe6247f",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:020a532bce9f80dadcedab9f80f3f0bbcfeadd907906b383b50d7e71049372ef",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:b65339d88c72be476c4619095dcf8a6012f66c79f16dbc858db5fc0084795a14",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/source-mapping.json"
+    },
+    {
+      "digest": "sha256:95743c06909001b034e66e01bd10f10f04eaf81d42e3758b306e6bf2f8fe578c",
+      "member": "cases/index-format/09-operational-index-locator/case.json"
+    },
+    {
+      "digest": "sha256:6da746c342cdead264f2367da27932a7448587f4bb844d559b111376fff53478",
+      "member": "cases/index-format/09-operational-index-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/09-operational-index-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:33a4578f76801e7fb0b8fcdb6a28e8b3b8cc91ab99b0529e655a3469967149f4",
+      "member": "cases/index-format/09-operational-index-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/09-operational-index-locator/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/09-operational-index-locator/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:97883f858441f2bb73f5f90173a5e1f9539c3b49d9f80120f111371051ef4e20",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/09-operational-index-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:797ac9657ca4c0c50242bdc74079d916b79815f4f6b31a01284050615cb55f3b",
+      "member": "cases/index-format/09-operational-index-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:ab84d1eb1bf94e46e2ce686ec2bdb0ffb01c3f1ea8626dc9c6d79b6831d1b3bd",
+      "member": "cases/index-format/09-seeded-index-locator/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/09-seeded-index-locator/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:f81e21fc281ab4f7407651b9c525e2f45a91ea6d8d36b65bbbeddd6e2e97312b",
+      "member": "cases/index-format/09-seeded-index-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/09-seeded-index-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:b4acc2729508337e4fe38b64ae089ff0ecd0b7155d44ba3c3c91da1a1c46bcf0",
+      "member": "cases/index-format/09-seeded-index-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/09-seeded-index-locator/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/09-seeded-index-locator/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:e197a659c410419a18eb560a0a3a61229622367d0acbf5bdfe6fad10c66b28c3",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/09-seeded-index-locator/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:ebaa73c12de94180c6a5ae6ce54a451edffd40e01deb23876810e874056bde7a",
+      "member": "cases/index-format/09-seeded-index-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:f3ed02ca19c0159538831d77706239b57dbf10eb920b06246637e0ae62fa0239",
+      "member": "cases/index-format/10-operational-report-locator/case.json"
+    },
+    {
+      "digest": "sha256:e6daca624df9d61e69139fa0478cb717e750d979c05c12b7fbda2c441c3eecad",
+      "member": "cases/index-format/10-operational-report-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/10-operational-report-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:6818310a1986c860001afde04811dad9bd81be9b52348b1fe8dba1ab595a18b6",
+      "member": "cases/index-format/10-operational-report-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/10-operational-report-locator/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/10-operational-report-locator/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:9dee3349eb9b0da098d09f6a32359e8b999a432d10eb41e03d34a8fbb6d5d000",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:d456e03261fd650957a454ec93efad3533eb4f3d509992c08138fd429443523a",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:7906eaf2dc2185954d1d56cbedf3a42920895a0ece9ce125e8c623d99f1dbc33",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:db223707b594a5221a15298ccbeb496e78a97d706598341ceca99e45aabfc8b4",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/10-operational-report-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:bb6a430545eb271c88a1e717eff269e04e9b2082f61ab055658101fa7c47c619",
+      "member": "cases/index-format/10-operational-report-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:a09ee8e416d943882d5946021a05cd9f14a6470c9ac7267d7ea3f69d73c0c604",
+      "member": "cases/index-format/10-seeded-report-locator/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/10-seeded-report-locator/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:371aa795bc4dc39a89e8f6df00f5eeee04a724cf075b28fe72f59d68ffd84286",
+      "member": "cases/index-format/10-seeded-report-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/10-seeded-report-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:921e47ff95cce37e196c4f1a3112f5b52067ff16bbc008fae0884288d4ab2dc3",
+      "member": "cases/index-format/10-seeded-report-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/10-seeded-report-locator/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/10-seeded-report-locator/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:87539ab458c994e80ee9b2edcefd7a96c2937ca02b3b36b4178c26d62bc9444d",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:0424cd36f8bc568fcb1b2dc0b52dc90bd843d6ad22efca3703c4a20557738632",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:f5e125570ccf5f9c6a0b0c1a440e9dcabd9c3f173dccd315f0278b3659311a3b",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:df4f33d9f7496f95647d4314797a8f5e67e838c27fac5b8f641bb1d1864ecede",
+      "member": "cases/index-format/10-seeded-report-locator/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:72d5e0537fc275004b5545a318c48ea4746aa1adaa64f07c0fceb05333d2bb2b",
+      "member": "cases/index-format/10-seeded-report-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:a3ca323b73c403938acb528a72e9b036834e8e55a1b8bf4d392b1859fe4908bd",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:5ce84165106a75111718ffe067dbdf14511e0a0b4714ed1355f649c6305139dc",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:290430c6f251d5e959d6367f4f99c97c74f87a0a7e9e771be75b13bb38d73c1e",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:df513c6df367557e819c37d7b67a6ce39bb0fd34a54a31e794aa9121bd453333",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/source-mapping.json"
+    },
+    {
+      "digest": "sha256:4f17715db8aad85734a6634e7074bd4414ef7f06f6a1307aa27d66ed37b2778d",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:0a5aaa85f36643aa4b5a28b05e969acc28b553f8455a54fb7c823d3ccd297bfd",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:47be264ca225d87cfdcc38d46812718785051f51f279fd77d8560196a8508229",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:2bb6bc9e3a395464f99bc1fbb2f1bd34c7eb4d729b114aa62f30d313c142ff1c",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/source-mapping.json"
+    },
+    {
+      "digest": "sha256:7159b8d274843ea29bd3912ddd38fb550687f4e379fdde2b18798c439df48888",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/case.json"
+    },
+    {
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:2be492a1d7497840b5043cd47daad053af13bcf9996b35c8887ff7de6966f26c",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:290430c6f251d5e959d6367f4f99c97c74f87a0a7e9e771be75b13bb38d73c1e",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:8a4ff46bff3bcb4758d245e7367e0790b6514a3c5540067405ca8ee01223ed92",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/source-mapping.json"
+    },
+    {
+      "digest": "sha256:310adb58809222562ccdee43c542fa5f35efa22dcc7a18af2ecf230cd6c0c62c",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:aaae1b7c94c995244906bcf8945dfef71f252bd44d6107cc85f708f87ee8bcc0",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:47be264ca225d87cfdcc38d46812718785051f51f279fd77d8560196a8508229",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:52d41332b785f931935ad3adff9ec622b650bac26b9120f13eb78d9808908840",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/source-mapping.json"
+    },
+    {
+      "digest": "sha256:11f7b74e1ee8dd8ce211adf826587b7072a8ed098348d6f8801a25e0de2701cb",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/case.json"
+    },
+    {
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:1f6c8ce49d5f062dac61cfcd9757be6075183aeb7d9a1119b93453380513cf9e",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:0ecc38835d471b6c2f0effd777d046c61acd3ffba924040412deed3d31b6f5b8",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/200-1/ci-inventory-day-2026-12-01/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:cc509e86a07c7b4f1bdfd51f6329406b1ff3daf2f68ae88eb0b5ad93744d78bf",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/200-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-inventory-day-2026-12-01/identities.json"
+    },
+    {
+      "digest": "sha256:290430c6f251d5e959d6367f4f99c97c74f87a0a7e9e771be75b13bb38d73c1e",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-inventory-day-2026-12-01/index.json"
+    },
+    {
+      "digest": "sha256:8c72933d5574034d32c1ea63bc8d3c9d802349e249f40459bcfd65380a41204f",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-inventory-day-2026-12-01/proof/census/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:04b6ede070b10ea7b2028e54f2ec58ac896f247a97378b44599bbbfb1e17e86a",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-inventory-day-2026-12-01/proof/verification/ede49c54f0d9f66b4d2a480b964e425b4caafff09556b9f5e3760d21b80bdc67/400-1.json"
+    },
+    {
+      "digest": "sha256:ab4d5e4ce326c1aa9b563c4eb1839496aa4eb9ef328538dac8c000238a1e3be3",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-operational-inventory-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f8cba8479ec99c0d40dad53728c3c12c223efe4b8366102104aee82f12d55f3a",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:b7eacf28cf1bc85a9e0e3dca60f7b34f9b10e379e06beb7eeb360cb4bca53b29",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:1280164980f3b55fea89884ed6ef3776270a8048490a01f2f73d8ff9c63b98ec",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/case.json"
+    },
+    {
+      "digest": "sha256:82d46b43122360818216818ac2a6cf55ffc9fe3ef1f77cd09432a7fbc06e58da",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/controlled-inputs/execution-premise.json"
+    },
+    {
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/controlled-inputs/inventory-artifact.json"
+    },
+    {
+      "digest": "sha256:a812d25c76e29136993a6304e444b75717ffaefc64b6a9755c7a8cf250c1d2fe",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/controlled-inputs/original-job-log.jsonl"
+    },
+    {
+      "digest": "sha256:871800c975e006cc4ef489767b63069e55029a55a7d56a6ef40792bda026199e",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/controlled-inputs/view-pair.json"
+    },
+    {
+      "digest": "sha256:a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/200-1/reading-run-report/inventory/item-1/proof/source/a2790a384d7d281e7395679000c35d27768d89dbd7052f725b8f4688beb59915.bin"
+    },
+    {
+      "digest": "sha256:d42ae75e40aed85f3ad43164342a5a2b3e45cecd4ec43433ab0fea4f3d9297d9",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/200-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d9fd7803bc688b184ad55c02e7763aeca6181f312ae8aba16b7ec28b9536c5b8",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/ci-reader-mode/mode.json"
+    },
+    {
+      "digest": "sha256:34bfb4e5730f6268d0e1ac7c9fd3945fc40d57e9338e094b5872d344a300de58",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/inventory/item-1/identities.json"
+    },
+    {
+      "digest": "sha256:47be264ca225d87cfdcc38d46812718785051f51f279fd77d8560196a8508229",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/inventory/item-1/index.json"
+    },
+    {
+      "digest": "sha256:182de9d9176ea61245fe5c9e312bbf7cb71382a5e7ebe93127b3367cc4358963",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/inventory/item-1/proof/census/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin"
+    },
+    {
+      "digest": "sha256:067be65936fcb250291902ae020dfba9d4b5a27eb93c581e79456362c28d8333",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/inventory/item-1/proof/verification/a2af08de6b6adb4576c2cc3cca1dd7d7320e01376e8b607aa0756b6998fa060f/400-1.json"
+    },
+    {
+      "digest": "sha256:d25ec4e17f875a3ad4cd0e8eda26d17b8192415f5b72f383b9bc2b2ec9214559",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/members/400-1/reading-run-report/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:9c666718848da03e650ad725d65d810289ab126f94a26ae462b282a88147a608",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/source-mapping.json"
+    },
+    {
+      "digest": "sha256:4b2f8a95032fce40bde514affe277345afd4a64f4f3500d4a263f9a11170f0e4",
+      "member": "index-route-format.md"
+    },
+    {
+      "digest": "sha256:466efbddec96638bd0302011897016893f0bebccf154dc596d1779b53927dd13",
+      "member": "observations/index.json"
+    }
+  ],
+  "virtual_evidence": [
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-01-operational-valid-inventory-artifact",
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/01-operational-valid/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-01-seeded-valid-inventory-artifact",
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/01-seeded-valid/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-02-operational-missing-part-inventory-artifact",
+      "digest": "sha256:699e62bfe7bdc710df9e7561c52ca4d8831da014121264e910db901fe3718acb",
+      "member": "cases/index-format/02-operational-missing-part/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-02-seeded-missing-part-inventory-artifact",
+      "digest": "sha256:9170e441a7c1731c7bf9cbd46b9103fe92571d102d85f79161300b5912449ab8",
+      "member": "cases/index-format/02-seeded-missing-part/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-03-operational-duplicate-part-inventory-artifact",
+      "digest": "sha256:0be2301392cb8670ddad7dc5b98281bcc5a70a07165ef33af4ff16672f056fdb",
+      "member": "cases/index-format/03-operational-duplicate-part/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-03-seeded-duplicate-part-inventory-artifact",
+      "digest": "sha256:1428d1341884a4b944b22fa0f97f17b91d7d5441b3a6a835a8c3c276da2e13f3",
+      "member": "cases/index-format/03-seeded-duplicate-part/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-04-operational-part-order-inventory-artifact",
+      "digest": "sha256:b946eaf4c52fbcb9200e609f2f0241f7283f0d85d15c0429ec228cd1811461b7",
+      "member": "cases/index-format/04-operational-part-order/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-04-seeded-part-order-inventory-artifact",
+      "digest": "sha256:2603a6b3120ac2c38b429d566136b4264f1f2efb2e882a08efde91cc5244453c",
+      "member": "cases/index-format/04-seeded-part-order/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-05-operational-source-digest-inventory-artifact",
+      "digest": "sha256:805ede41f49c23bd20f6d4dcdb58a760c9fc276746c378e92ed8314c7673c180",
+      "member": "cases/index-format/05-operational-source-digest/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-05-seeded-source-digest-inventory-artifact",
+      "digest": "sha256:76047c87918026e20b1e9b1d671d9ee4fc2e6774d56363465ab16797938a31ac",
+      "member": "cases/index-format/05-seeded-source-digest/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-06-operational-part-digest-inventory-artifact",
+      "digest": "sha256:2256465b74b40e37b78fd35534f4e8aa39712734311b94922b6424aee63f9222",
+      "member": "cases/index-format/06-operational-part-digest/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-06-seeded-part-digest-inventory-artifact",
+      "digest": "sha256:913071da5784187b25031f95c636b8ca0fbc756562e4357e072c7640dd1ba61b",
+      "member": "cases/index-format/06-seeded-part-digest/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-07-operational-standalone-proof-inventory-artifact",
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/07-operational-standalone-proof/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-07-seeded-standalone-proof-inventory-artifact",
+      "digest": "sha256:f2a00cae6496535407582fe129b261e492a5278e9070628b525a907c32d39208",
+      "member": "cases/index-format/07-seeded-standalone-proof/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-08-operational-public-evidence-ref-inventory-artifact",
+      "digest": "sha256:b628ccb2c1f88d15b39055f1060dbc99bde6e4d5c272196cbefe52b85592d6f9",
+      "member": "cases/index-format/08-operational-public-evidence-ref/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-08-operational-public-evidence-ref-private-metadata",
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/08-operational-public-evidence-ref/members/400-1/ci-inventory-day-2026-12-01/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-08-seeded-public-evidence-ref-inventory-artifact",
+      "digest": "sha256:0bd2a241750851faf5744bd43e0f7c928bb6c97f9560657d99f667311e384e68",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-08-seeded-public-evidence-ref-private-metadata",
+      "digest": "sha256:de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608",
+      "member": "cases/index-format/08-seeded-public-evidence-ref/members/400-1/reading-run-report/inventory/item-1/proof/source/de3645ce809d79a7c5fd1119c9cfd5bb8ae7af6c6947cb706e15dafe3af3e608.bin",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-09-operational-index-locator-inventory-artifact",
+      "digest": "sha256:6da746c342cdead264f2367da27932a7448587f4bb844d559b111376fff53478",
+      "member": "cases/index-format/09-operational-index-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-09-seeded-index-locator-inventory-artifact",
+      "digest": "sha256:f81e21fc281ab4f7407651b9c525e2f45a91ea6d8d36b65bbbeddd6e2e97312b",
+      "member": "cases/index-format/09-seeded-index-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-10-operational-report-locator-inventory-artifact",
+      "digest": "sha256:e6daca624df9d61e69139fa0478cb717e750d979c05c12b7fbda2c441c3eecad",
+      "member": "cases/index-format/10-operational-report-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-10-seeded-report-locator-inventory-artifact",
+      "digest": "sha256:371aa795bc4dc39a89e8f6df00f5eeee04a724cf075b28fe72f59d68ffd84286",
+      "member": "cases/index-format/10-seeded-report-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-11-operational-view-verdict-mismatch-inventory-artifact",
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/11-operational-view-verdict-mismatch/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-11-seeded-view-verdict-mismatch-inventory-artifact",
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/11-seeded-view-verdict-mismatch/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-12-operational-viewpair-field-schema-inventory-artifact",
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/12-operational-viewpair-field-schema/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-12-seeded-viewpair-field-schema-inventory-artifact",
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/12-seeded-viewpair-field-schema/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-13-operational-viewpair-missing-locator-inventory-artifact",
+      "digest": "sha256:31de111a42bae5a0fdea914285c6b6be2ab6eda5386864566654384b8645e962",
+      "member": "cases/index-format/13-operational-viewpair-missing-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-13-seeded-viewpair-missing-locator-inventory-artifact",
+      "digest": "sha256:b4ce40d003efb9301c51e355f4f9a90d3f20ffef0a7c3462936b6df13d713b0e",
+      "member": "cases/index-format/13-seeded-viewpair-missing-locator/controlled-inputs/inventory-artifact.json",
+      "version": "1"
+    }
+  ]
+}

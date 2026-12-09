@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_id": {
+      "const": "https://schemas.example.invalid/legion/api42/integration/v1/fixture-resolution.schema.json"
+    },
+    "schema_revision": {
+      "const": 1
+    },
+    "provenance": {
+      "const": "derived_fixture_resolution_only"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "string",
+            "pattern": "^dispatch://ACME-9/artifact/[^/]+$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "digest": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          "member": {
+            "$ref": "common.schema.json#/$defs/MemberName"
+          }
+        },
+        "required": [
+          "artifact",
+          "version",
+          "digest",
+          "member"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_id",
+    "schema_revision",
+    "provenance",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/fixture-resolution.schema.json",
+  "title": "Derived-only local EvidenceRef file resolution, revision 1"
+}

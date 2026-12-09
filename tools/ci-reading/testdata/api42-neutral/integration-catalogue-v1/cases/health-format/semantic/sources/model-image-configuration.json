@@ -1,0 +1,1 @@
+{"curl_configuration_files":[],"environment_auth_header_injection":false,"fixture_provenance":"derived_synthetic","fixture_semantics":"Finite synthetic shell/client model, not a production image or library attestation.","image_identity":"fixture-image-1","installed_commands":["curl"],"machine_background_entries":[],"post_entries":[],"setup_entries":[],"shell_startup_files":[]}

@@ -1,0 +1,1751 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json",
+  "title": "Private source-backed sole-runner-health eligibility proof, revision 1",
+  "$comment": "Structure only. sole-health-proof-format.md defines mandatory independent source verification, coverage closure, binding, publication and no-credit rules. No public API42 member changes. A captured label, machine identifier, census assertion, check name, digest or schema pass is not eligibility evidence. SourceBytes reuses the catalogue's exact invocation-proof SourceBytes definition.",
+  "type": "object",
+  "properties": {
+    "schema_id": {"type": "string", "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json"},
+    "schema_revision": {"type": "integer", "const": 1},
+    "evidence_kind": {"type": "string", "enum": ["captured", "derived_synthetic"]},
+    "producer_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+    "subject": {"$ref": "#/$defs/Subject"},
+    "identity_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "machine_input": {"$ref": "#/$defs/MachineInput"},
+    "census_input": {"$ref": "#/$defs/CensusInput"},
+    "classification_input": {"$ref": "#/$defs/ClassificationInput"},
+    "trace_inputs": {"type": "array", "items": {"$ref": "#/$defs/TraceInput"}},
+    "manifest_binding": {"$ref": "#/$defs/ManifestBinding"},
+    "health_observation": {"$ref": "#/$defs/HealthObservation"},
+    "gaps": {"type": "array", "items": {"$ref": "#/$defs/Gap"}}
+  },
+  "required": ["schema_id", "schema_revision", "evidence_kind", "producer_revision", "subject", "identity_sources", "machine_input", "census_input", "classification_input", "trace_inputs", "manifest_binding", "health_observation", "gaps"],
+  "additionalProperties": false,
+  "$defs": {
+    "Text": {"type": "string", "minLength": 1},
+    "NullableText": {"type": ["string", "null"], "minLength": 1},
+    "NullableCommit": {"anyOf": [{"$ref": "common.schema.json#/$defs/Commit"}, {"type": "null"}]},
+    "NullableDigest": {"anyOf": [{"$ref": "common.schema.json#/$defs/Digest"}, {"type": "null"}]},
+    "NullableDecimalId": {"anyOf": [{"$ref": "common.schema.json#/$defs/DecimalId"}, {"type": "null"}]},
+    "WorkflowPath": {"type": "string", "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$"},
+    "SourceBytes": {"$ref": "invocation-proof.schema.json#/$defs/SourceBytes"},
+    "NullableSourceBytes": {"anyOf": [{"$ref": "#/$defs/SourceBytes"}, {"type": "null"}]},
+    "TextSet": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/Text"}},
+    "SourceList": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "Matrix": {
+      "$comment": "The explicit API42 arbitrary-JSON matrix exception. This is not a proof assertion or a source of completeness.",
+      "type": "object",
+      "additionalProperties": {"$ref": "common.schema.json#/$defs/JsonValue"}
+    },
+    "Subject": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "repository_name": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
+        "workflow_path": {"$ref": "#/$defs/WorkflowPath"},
+        "workflow_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+        "head_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+        "run_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "run_attempt": {"type": "integer", "minimum": 1},
+        "job_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "job_key": {"$ref": "#/$defs/Text"},
+        "event_name": {"$ref": "#/$defs/Text"},
+        "matrix": {"anyOf": [{"$ref": "#/$defs/Matrix"}, {"type": "null"}]},
+        "interval": {"$ref": "common.schema.json#/$defs/Interval"}
+      },
+      "required": ["repository_id", "repository_name", "workflow_path", "workflow_revision", "head_revision", "run_id", "run_attempt", "job_id", "job_key", "event_name", "matrix", "interval"],
+      "additionalProperties": false
+    },
+    "MachineBinding": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "run_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "run_attempt": {"type": "integer", "minimum": 1},
+        "job_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "machine_id": {"$ref": "#/$defs/NullableText"},
+        "runner_id": {"$ref": "#/$defs/NullableDecimalId"},
+        "runner_name": {"$ref": "#/$defs/NullableText"},
+        "runner_revision": {"$ref": "#/$defs/NullableText"},
+        "image_identity": {"$ref": "#/$defs/NullableText"},
+        "identity_sources": {"$ref": "#/$defs/SourceList"},
+        "runner_source_unit_ids": {"$ref": "#/$defs/TextSet"}
+      },
+      "required": ["repository_id", "run_id", "run_attempt", "job_id", "machine_id", "runner_id", "runner_name", "runner_revision", "image_identity", "identity_sources", "runner_source_unit_ids"],
+      "additionalProperties": false
+    },
+    "MachineInput": {
+      "type": "object",
+      "properties": {
+        "source_document": {"$ref": "#/$defs/NullableSourceBytes"},
+        "document": {"anyOf": [{"$ref": "#/$defs/MachineBinding"}, {"type": "null"}]}
+      },
+      "required": ["source_document", "document"],
+      "additionalProperties": false
+    },
+    "SourceUnit": {
+      "type": "object",
+      "properties": {
+        "unit_id": {"$ref": "#/$defs/Text"},
+        "role": {"type": "string", "enum": ["workflow", "reusable_workflow", "action", "helper", "client", "runner", "image_configuration", "generated_code", "external_dependency"]},
+        "repository_id": {"$ref": "#/$defs/NullableDecimalId"},
+        "repository_name": {"$ref": "#/$defs/NullableText"},
+        "revision": {"$ref": "#/$defs/NullableCommit"},
+        "path": {"$ref": "common.schema.json#/$defs/MemberName"},
+        "format": {"type": "string", "enum": ["yaml", "json", "shell", "javascript", "typescript", "go", "python", "csharp", "text", "binary"]},
+        "content_digest": {"$ref": "#/$defs/NullableDigest"},
+        "bytes": {"$ref": "#/$defs/NullableSourceBytes"},
+        "provenance_sources": {"$ref": "#/$defs/SourceList"}
+      },
+      "required": ["unit_id", "role", "repository_id", "repository_name", "revision", "path", "format", "content_digest", "bytes", "provenance_sources"],
+      "additionalProperties": false
+    },
+    "CodeNode": {
+      "type": "object",
+      "properties": {
+        "node_id": {"$ref": "#/$defs/Text"},
+        "unit_id": {"$ref": "#/$defs/Text"},
+        "symbol": {"$ref": "#/$defs/Text"},
+        "kind": {"type": "string", "enum": ["workflow_entry", "job_entry", "step_entry", "action_entry", "helper_entry", "client_entry", "runner_entry", "setup_entry", "post_entry", "api_site", "non_api_exit"]},
+        "site": {"$ref": "#/$defs/NullableSourceBytes"}
+      },
+      "required": ["node_id", "unit_id", "symbol", "kind", "site"],
+      "additionalProperties": false
+    },
+    "Root": {
+      "type": "object",
+      "properties": {
+        "root_id": {"$ref": "#/$defs/Text"},
+        "kind": {"type": "string", "enum": ["job", "runner_lifecycle", "setup_before_instrumentation", "post_job", "machine_background"]},
+        "node_id": {"$ref": "#/$defs/Text"},
+        "sources": {"$ref": "#/$defs/SourceList"}
+      },
+      "required": ["root_id", "kind", "node_id", "sources"],
+      "additionalProperties": false
+    },
+    "CallEdge": {
+      "type": "object",
+      "properties": {
+        "edge_id": {"$ref": "#/$defs/Text"},
+        "from_node_id": {"$ref": "#/$defs/Text"},
+        "to_node_id": {"$ref": "#/$defs/Text"},
+        "kind": {"type": "string", "enum": ["uses", "exec", "api_client", "token_grant", "action_token_default", "auth_fallback", "redirect", "retry", "setup", "post", "lifecycle", "dynamic_dispatch"]},
+        "site": {"$ref": "#/$defs/NullableSourceBytes"},
+        "input_ids": {"$ref": "#/$defs/TextSet"}
+      },
+      "required": ["edge_id", "from_node_id", "to_node_id", "kind", "site", "input_ids"],
+      "additionalProperties": false
+    },
+    "Resolution": {
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "enum": ["edge", "caller", "no_api", "unreachable", "unresolved"]},
+        "target_id": {"$ref": "#/$defs/NullableText"},
+        "witness_ids": {"$ref": "#/$defs/TextSet"}
+      },
+      "required": ["kind", "target_id", "witness_ids"],
+      "additionalProperties": false
+    },
+    "CoverageObligation": {
+      "type": "object",
+      "properties": {
+        "obligation_id": {"$ref": "#/$defs/Text"},
+        "node_id": {"$ref": "#/$defs/Text"},
+        "kind": {"type": "string", "enum": ["entry", "uses", "exec", "direct_url", "api_client", "token_grant", "action_token_default", "auth_fallback", "redirect", "retry", "setup", "post", "lifecycle", "dynamic_target", "non_api_exit"]},
+        "site": {"$ref": "#/$defs/NullableSourceBytes"},
+        "resolutions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/Resolution"}}
+      },
+      "required": ["obligation_id", "node_id", "kind", "site", "resolutions"],
+      "additionalProperties": false
+    },
+    "SourceCensus": {
+      "type": "object",
+      "properties": {
+        "subject": {"$ref": "#/$defs/Subject"},
+        "source_units": {"type": "array", "items": {"$ref": "#/$defs/SourceUnit"}},
+        "roots": {"type": "array", "items": {"$ref": "#/$defs/Root"}},
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/CodeNode"}},
+        "edges": {"type": "array", "items": {"$ref": "#/$defs/CallEdge"}},
+        "obligations": {"type": "array", "items": {"$ref": "#/$defs/CoverageObligation"}}
+      },
+      "required": ["subject", "source_units", "roots", "nodes", "edges", "obligations"],
+      "additionalProperties": false
+    },
+    "CensusInput": {
+      "type": "object",
+      "properties": {
+        "source_document": {"$ref": "#/$defs/NullableSourceBytes"},
+        "document": {"anyOf": [{"$ref": "#/$defs/SourceCensus"}, {"type": "null"}]}
+      },
+      "required": ["source_document", "document"],
+      "additionalProperties": false
+    },
+    "ClassificationInputRow": {
+      "type": "object",
+      "properties": {
+        "input_id": {"$ref": "#/$defs/Text"},
+        "kind": {"type": "string", "enum": ["event", "matrix", "condition", "workflow_input", "token_grant", "environment_auth_presence", "action_default", "client_configuration", "runner_configuration", "dependency_resolution"]},
+        "name": {"$ref": "#/$defs/Text"},
+        "value_state": {"type": "string", "enum": ["known", "UNKNOWN"]},
+        "value_label": {"$ref": "#/$defs/NullableText"},
+        "sources": {"$ref": "#/$defs/SourceList"}
+      },
+      "required": ["input_id", "kind", "name", "value_state", "value_label", "sources"],
+      "additionalProperties": false
+    },
+    "ClassificationWitness": {
+      "type": "object",
+      "properties": {
+        "witness_id": {"$ref": "#/$defs/Text"},
+        "predicate": {"type": "string", "enum": ["entry_reachable", "entry_unreachable", "auth_always_present", "anonymous_possible", "no_github_api", "same_machine", "different_machine", "runner_health_get", "trace_caller_join"]},
+        "node_ids": {"$ref": "#/$defs/TextSet"},
+        "input_ids": {"$ref": "#/$defs/TextSet"},
+        "sources": {"$ref": "#/$defs/SourceList"},
+        "trace_ids": {"$ref": "#/$defs/TextSet"}
+      },
+      "required": ["witness_id", "predicate", "node_ids", "input_ids", "sources", "trace_ids"],
+      "additionalProperties": false
+    },
+    "CallerSourceRow": {
+      "type": "object",
+      "properties": {
+        "caller_id": {"$ref": "#/$defs/Text"},
+        "node_id": {"$ref": "#/$defs/Text"},
+        "origin": {"type": "string", "enum": ["runner_health", "job_step", "runner_other", "setup_before_instrumentation", "post_job", "machine_background"]},
+        "execution": {"type": "string", "enum": ["reachable", "unreachable", "UNKNOWN"]},
+        "authentication": {"type": "string", "enum": ["anonymous_possible", "authenticated_only", "no_api", "UNKNOWN"]},
+        "machine_relation": {"type": "string", "enum": ["same_machine", "different_machine", "UNKNOWN"]},
+        "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "UNKNOWN"]},
+        "routes": {"$ref": "#/$defs/TextSet"},
+        "witness_ids": {"$ref": "#/$defs/TextSet"},
+        "manifest_caller_id": {"$ref": "#/$defs/NullableText"}
+      },
+      "required": ["caller_id", "node_id", "origin", "execution", "authentication", "machine_relation", "method", "routes", "witness_ids", "manifest_caller_id"],
+      "additionalProperties": false
+    },
+    "ClassificationDocument": {
+      "type": "object",
+      "properties": {
+        "subject": {"$ref": "#/$defs/Subject"},
+        "inputs": {"type": "array", "items": {"$ref": "#/$defs/ClassificationInputRow"}},
+        "witnesses": {"type": "array", "items": {"$ref": "#/$defs/ClassificationWitness"}},
+        "callers": {"type": "array", "items": {"$ref": "#/$defs/CallerSourceRow"}}
+      },
+      "required": ["subject", "inputs", "witnesses", "callers"],
+      "additionalProperties": false
+    },
+    "ClassificationInput": {
+      "type": "object",
+      "properties": {
+        "source_document": {"$ref": "#/$defs/NullableSourceBytes"},
+        "document": {"anyOf": [{"$ref": "#/$defs/ClassificationDocument"}, {"type": "null"}]}
+      },
+      "required": ["source_document", "document"],
+      "additionalProperties": false
+    },
+    "TraceRow": {
+      "type": "object",
+      "properties": {
+        "trace_id": {"$ref": "#/$defs/Text"},
+        "caller_id": {"$ref": "#/$defs/NullableText"},
+        "machine_id": {"$ref": "#/$defs/NullableText"},
+        "at": {"anyOf": [{"$ref": "common.schema.json#/$defs/UtcTimestamp"}, {"type": "null"}]},
+        "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "UNKNOWN"]},
+        "route": {"$ref": "#/$defs/NullableText"},
+        "authentication": {"type": "string", "enum": ["anonymous", "authenticated", "UNKNOWN"]},
+        "recorded_request": {"anyOf": [{"$ref": "common.schema.json#/$defs/ObservedRequestId"}, {"type": "null"}]},
+        "source": {"$ref": "#/$defs/NullableSourceBytes"}
+      },
+      "required": ["trace_id", "caller_id", "machine_id", "at", "method", "route", "authentication", "recorded_request", "source"],
+      "additionalProperties": false
+    },
+    "TraceDocument": {
+      "type": "object",
+      "properties": {
+        "subject": {"$ref": "#/$defs/Subject"},
+        "capture_sources": {"$ref": "#/$defs/SourceList"},
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/TraceRow"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/Gap"}}
+      },
+      "required": ["subject", "capture_sources", "rows", "gaps"],
+      "additionalProperties": false
+    },
+    "TraceInput": {
+      "type": "object",
+      "properties": {
+        "source_document": {"$ref": "#/$defs/NullableSourceBytes"},
+        "document": {"anyOf": [{"$ref": "#/$defs/TraceDocument"}, {"type": "null"}]}
+      },
+      "required": ["source_document", "document"],
+      "additionalProperties": false
+    },
+    "ManifestBinding": {
+      "type": "object",
+      "properties": {
+        "projection_source": {"$ref": "#/$defs/NullableSourceBytes"},
+        "projection_digest": {"$ref": "#/$defs/NullableDigest"},
+        "health_manifest_caller_id": {"$ref": "#/$defs/Text"},
+        "subject_manifest_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "preserved_anonymous_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "unbounded_shared_ip_caller_ids": {"$ref": "#/$defs/TextSet"}
+      },
+      "required": ["projection_source", "projection_digest", "health_manifest_caller_id", "subject_manifest_caller_ids", "preserved_anonymous_caller_ids", "unbounded_shared_ip_caller_ids"],
+      "additionalProperties": false
+    },
+    "HealthObservation": {
+      "type": "object",
+      "properties": {
+        "caller_id": {"$ref": "#/$defs/Text"},
+        "state": {"type": "string", "enum": ["observed", "UNKNOWN"]},
+        "request_count": {"type": ["integer", "null"], "minimum": 0},
+        "request_trace_ids": {"$ref": "#/$defs/TextSet"},
+        "sources": {"$ref": "#/$defs/SourceList"}
+      },
+      "required": ["caller_id", "state", "request_count", "request_trace_ids", "sources"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "observed"}}, "required": ["state"]}, "then": {"properties": {"request_count": {"type": "integer", "minimum": 0}}}},
+        {"if": {"properties": {"state": {"const": "UNKNOWN"}}, "required": ["state"]}, "then": {"properties": {"request_count": {"type": "null"}}}}
+      ]
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "code": {"type": "string", "enum": ["source_missing", "machine_unknown", "census_unclosed", "classification_unknown", "trace_unavailable", "health_count_unknown", "manifest_unavailable", "shared_ip_unbounded"]},
+        "caller_id": {"$ref": "#/$defs/NullableText"},
+        "obligation_id": {"$ref": "#/$defs/NullableText"},
+        "detail": {"$ref": "#/$defs/Text"},
+        "sources": {"$ref": "#/$defs/SourceList"}
+      },
+      "required": ["code", "caller_id", "obligation_id", "detail", "sources"],
+      "additionalProperties": false
+    },
+    "CheckReason": {
+      "type": "object",
+      "properties": {
+        "code": {"type": "string", "enum": ["format_invalid", "not_captured", "evidence_unavailable", "digest_mismatch", "binding_mismatch", "head_changed", "duplicate_identity", "source_missing", "machine_unknown", "census_unclosed", "classification_unknown", "trace_conflict", "health_not_established", "manifest_mismatch", "background_erased", "egress_assumption", "raw_accounting_changed"]},
+        "caller_id": {"$ref": "#/$defs/NullableText"},
+        "obligation_id": {"$ref": "#/$defs/NullableText"}
+      },
+      "required": ["code", "caller_id", "obligation_id"],
+      "additionalProperties": false
+    },
+    "CheckResult": {
+      "$comment": "A private checker receipt. Its supplier is independent of the proof producer. Classification is derived only by the appendix algorithm, not trusted from this result alone.",
+      "type": "object",
+      "properties": {
+        "schema_id": {"type": "string", "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/CheckResult"},
+        "checker_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+        "checked_at": {"$ref": "common.schema.json#/$defs/UtcTimestamp"},
+        "subject": {"$ref": "#/$defs/Subject"},
+        "proof_ref": {"$ref": "common.schema.json#/$defs/NullableEvidenceRef"},
+        "proof_digest": {"$ref": "#/$defs/NullableDigest"},
+        "input_digests": {"type": "array", "uniqueItems": true, "items": {"$ref": "common.schema.json#/$defs/Digest"}},
+        "classification": {"type": "string", "enum": ["excluded", "combined", "unknown"]},
+        "excluded_health_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "same_machine_anonymous_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "preserved_anonymous_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "unbounded_shared_ip_caller_ids": {"$ref": "#/$defs/TextSet"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/CheckReason"}}
+      },
+      "required": ["schema_id", "checker_revision", "checked_at", "subject", "proof_ref", "proof_digest", "input_digests", "classification", "excluded_health_caller_ids", "same_machine_anonymous_caller_ids", "preserved_anonymous_caller_ids", "unbounded_shared_ip_caller_ids", "reasons"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"classification": {"const": "excluded"}}, "required": ["classification"]}, "then": {"properties": {"excluded_health_caller_ids": {"minItems": 1, "maxItems": 1}, "reasons": {"maxItems": 0}}}},
+        {"if": {"properties": {"classification": {"enum": ["combined", "unknown"]}}, "required": ["classification"]}, "then": {"properties": {"excluded_health_caller_ids": {"maxItems": 0}}}}
+      ]
+    }
+,
+    "ModelCopyIdentity": {
+      "type": "object",
+      "properties": {
+        "run_identity": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_event_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "copy_identity": {
+          "$ref": "#/$defs/Text"
+        },
+        "job_key": {
+          "$ref": "#/$defs/Text"
+        },
+        "job_ordinal": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "run_identity",
+        "source_id",
+        "source_event_id",
+        "copy_identity",
+        "job_key",
+        "job_ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "ModelEventSourceScaling": {
+      "type": "object",
+      "properties": {
+        "manifest_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "source_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_event_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_kind": {
+          "type": "string",
+          "enum": [
+            "selected_pr",
+            "outside_pr",
+            "branch_push",
+            "schedule",
+            "manual",
+            "workflow_chain",
+            "queue",
+            "carry_in"
+          ]
+        },
+        "scaling_rule": {
+          "type": "string",
+          "enum": [
+            "arrival_copy",
+            "once_at_recorded_time",
+            "parent_completion",
+            "simulated_queue",
+            "explicit_bound"
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "manifest_digest",
+        "source_id",
+        "source_event_id",
+        "source_kind",
+        "scaling_rule",
+        "source_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelTraceSelection": {
+      "type": "object",
+      "properties": {
+        "selection_rule": {
+          "$ref": "#/$defs/Text"
+        },
+        "selection_rule_source": {
+          "$ref": "#/$defs/NullableSourceBytes"
+        },
+        "source_trace_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_trace_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "source_trace_source": {
+          "$ref": "#/$defs/NullableSourceBytes"
+        },
+        "frozen_event_source": {
+          "$ref": "#/$defs/ModelEventSourceScaling"
+        }
+      },
+      "required": [
+        "selection_rule",
+        "selection_rule_source",
+        "source_trace_id",
+        "source_trace_digest",
+        "source_trace_source",
+        "frozen_event_source"
+      ],
+      "additionalProperties": false
+    },
+    "ModelSourceCopyRelationRecord": {
+      "type": "object",
+      "properties": {
+        "copy_identity": {
+          "$ref": "#/$defs/ModelCopyIdentity"
+        },
+        "source_trace_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_trace_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "selection_rule": {
+          "$ref": "#/$defs/Text"
+        },
+        "frozen_event_source_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "source_run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "source_run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_job_instance_id": {
+          "anyOf": [
+            {"type": "string", "format": "uuid", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+            {"type": "null"}
+          ]
+        },
+        "relation_sources": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "copy_identity",
+        "source_trace_id",
+        "source_trace_digest",
+        "selection_rule",
+        "frozen_event_source_digest",
+        "source_run_id",
+        "source_run_attempt",
+        "source_job_instance_id",
+        "relation_sources"
+      ],
+      "additionalProperties": false
+    },
+    "ModelSourceEligibility": {
+      "type": "object",
+      "properties": {
+        "result_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "result_source": {
+          "$ref": "#/$defs/NullableSourceBytes"
+        },
+        "original_actual_subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "original_actual_machine": {
+          "$ref": "#/$defs/MachineBinding"
+        }
+      },
+      "required": [
+        "result_digest",
+        "result_source",
+        "original_actual_subject",
+        "original_actual_machine"
+      ],
+      "additionalProperties": false
+    },
+    "ModelWorkflowSourceValue": {
+      "type": "object",
+      "properties": {
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "workflow_path": {
+          "$ref": "#/$defs/WorkflowPath"
+        },
+        "workflow_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "source_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workflow_path",
+        "workflow_revision",
+        "source_revision"
+      ],
+      "additionalProperties": false
+    },
+    "ModelEffectiveInputValue": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "event",
+            "workflow_input",
+            "condition",
+            "environment_auth_presence",
+            "client_configuration"
+          ]
+        },
+        "value_type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "boolean",
+            "integer",
+            "null"
+          ]
+        },
+        "canonical_value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "value_type",
+        "canonical_value"
+      ],
+      "additionalProperties": false
+    },
+    "ModelDependencyValue": {
+      "type": "object",
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/Text"
+        },
+        "repository_id": {
+          "$ref": "#/$defs/NullableDecimalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/NullableCommit"
+        },
+        "entrypoint": {
+          "$ref": "#/$defs/Text"
+        },
+        "content_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "identity",
+        "repository_id",
+        "revision",
+        "entrypoint",
+        "content_digest"
+      ],
+      "additionalProperties": false
+    },
+    "ModelRunnerBuildValue": {
+      "type": "object",
+      "properties": {
+        "runner_revision": {
+          "$ref": "#/$defs/Text"
+        },
+        "runner_binary_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "runner_configuration_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "image_identity": {
+          "$ref": "#/$defs/Text"
+        },
+        "image_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "runner_revision",
+        "runner_binary_digest",
+        "runner_configuration_digest",
+        "image_identity",
+        "image_digest"
+      ],
+      "additionalProperties": false
+    },
+    "ModelWorkflowSourceComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelWorkflowSourceValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelWorkflowSourceValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelEffectiveInputsComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ModelEffectiveInputValue"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ModelEffectiveInputValue"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelMatrixComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matrix"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matrix"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelDependencyClosureComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ModelDependencyValue"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ModelDependencyValue"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelRunnerBuildComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRunnerBuildValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRunnerBuildValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelAuthenticationPathsComparison": {
+      "type": "object",
+      "properties": {
+        "source_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CallerSourceRow"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy_value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CallerSourceRow"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_bytes": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "copy_bytes": {
+          "$ref": "#/$defs/SourceList"
+        }
+      },
+      "required": [
+        "source_value",
+        "copy_value",
+        "source_bytes",
+        "copy_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "ModelComparedPredicates": {
+      "type": "object",
+      "properties": {
+        "workflow_source_revision": {
+          "$ref": "#/$defs/ModelWorkflowSourceComparison"
+        },
+        "effective_inputs": {
+          "$ref": "#/$defs/ModelEffectiveInputsComparison"
+        },
+        "matrix": {
+          "$ref": "#/$defs/ModelMatrixComparison"
+        },
+        "action_dependency_closure": {
+          "$ref": "#/$defs/ModelDependencyClosureComparison"
+        },
+        "runner_build": {
+          "$ref": "#/$defs/ModelRunnerBuildComparison"
+        },
+        "authentication_paths": {
+          "$ref": "#/$defs/ModelAuthenticationPathsComparison"
+        }
+      },
+      "required": [
+        "workflow_source_revision",
+        "effective_inputs",
+        "matrix",
+        "action_dependency_closure",
+        "runner_build",
+        "authentication_paths"
+      ],
+      "additionalProperties": false
+    },
+    "ModelHealthCount": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "observed",
+            "UNKNOWN"
+          ]
+        },
+        "request_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source_caller_id": {
+          "$ref": "#/$defs/Text"
+        },
+        "source_observation": {
+          "$ref": "#/$defs/NullableSourceBytes"
+        },
+        "provenance": {
+          "type": "string",
+          "const": "source_trace_model"
+        }
+      },
+      "required": [
+        "state",
+        "request_count",
+        "source_caller_id",
+        "source_observation",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "observed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "request_count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "UNKNOWN"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "request_count": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ModelCopyClassificationInput": {
+      "type": "object",
+      "properties": {
+        "schema_id": {
+          "type": "string",
+          "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/ModelCopyClassificationInput"
+        },
+        "schema_revision": {
+          "type": "integer",
+          "const": 1
+        },
+        "provenance": {
+          "type": "string",
+          "const": "model_derived"
+        },
+        "producer_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "copy_identity": {
+          "$ref": "#/$defs/ModelCopyIdentity"
+        },
+        "selection": {
+          "$ref": "#/$defs/ModelTraceSelection"
+        },
+        "source_to_copy_relation": {
+          "$ref": "#/$defs/NullableSourceBytes"
+        },
+        "source_eligibility": {
+          "$ref": "#/$defs/ModelSourceEligibility"
+        },
+        "compared_predicates": {
+          "$ref": "#/$defs/ModelComparedPredicates"
+        },
+        "other_anonymous_step_callers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerSourceRow"
+          }
+        },
+        "other_anonymous_step_callers_sources": {
+          "$ref": "#/$defs/SourceList"
+        },
+        "health_count": {
+          "$ref": "#/$defs/ModelHealthCount"
+        }
+      },
+      "required": [
+        "schema_id",
+        "schema_revision",
+        "provenance",
+        "producer_revision",
+        "copy_identity",
+        "selection",
+        "source_to_copy_relation",
+        "source_eligibility",
+        "compared_predicates",
+        "other_anonymous_step_callers",
+        "other_anonymous_step_callers_sources",
+        "health_count"
+      ],
+      "additionalProperties": false
+    },
+    "ModelCopyReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "authentication_paths_changed",
+            "dependency_closure_changed",
+            "digest_mismatch",
+            "effective_inputs_changed",
+            "evidence_unavailable",
+            "frozen_scaling_invalid",
+            "health_count_mismatch",
+            "matrix_changed",
+            "model_format_invalid",
+            "model_egress_assumption",
+            "other_anonymous_step_caller",
+            "predicate_unproven",
+            "raw_accounting_changed",
+            "runner_build_changed",
+            "source_binding_rewritten",
+            "source_copy_relation_invalid",
+            "source_copy_relation_missing",
+            "source_result_invalid",
+            "source_result_unavailable",
+            "source_selection_invalid",
+            "workflow_source_changed"
+          ]
+        },
+        "item_id": {
+          "$ref": "#/$defs/NullableText"
+        }
+      },
+      "required": [
+        "code",
+        "item_id"
+      ],
+      "additionalProperties": false
+    },
+    "ModelCopyClassificationResult": {
+      "type": "object",
+      "properties": {
+        "schema_id": {
+          "type": "string",
+          "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/ModelCopyClassificationResult"
+        },
+        "schema_revision": {
+          "type": "integer",
+          "const": 1
+        },
+        "provenance": {
+          "type": "string",
+          "const": "model_derived"
+        },
+        "checker_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "checked_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "input_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "copy_identity": {
+          "$ref": "#/$defs/ModelCopyIdentity"
+        },
+        "source_eligibility_result_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "original_actual_subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "original_actual_machine": {
+          "$ref": "#/$defs/MachineBinding"
+        },
+        "classification": {
+          "type": "string",
+          "enum": [
+            "excluded_model_derived",
+            "combined",
+            "unknown"
+          ]
+        },
+        "health_count": {
+          "$ref": "#/$defs/ModelHealthCount"
+        },
+        "excluded_health_caller_ids": {
+          "$ref": "#/$defs/TextSet"
+        },
+        "other_anonymous_step_caller_ids": {
+          "$ref": "#/$defs/TextSet"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelCopyReason"
+          }
+        }
+      },
+      "required": [
+        "schema_id",
+        "schema_revision",
+        "provenance",
+        "checker_revision",
+        "checked_at",
+        "input_digest",
+        "copy_identity",
+        "source_eligibility_result_digest",
+        "original_actual_subject",
+        "original_actual_machine",
+        "classification",
+        "health_count",
+        "excluded_health_caller_ids",
+        "other_anonymous_step_caller_ids",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "classification": {
+                "const": "excluded_model_derived"
+              }
+            },
+            "required": [
+              "classification"
+            ]
+          },
+          "then": {
+            "properties": {
+              "excluded_health_caller_ids": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "other_anonymous_step_caller_ids": {
+                "maxItems": 0
+              },
+              "reasons": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "classification": {
+                "enum": [
+                  "combined",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "classification"
+            ]
+          },
+          "then": {
+            "properties": {
+              "excluded_health_caller_ids": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+,
+  "SoleHealthSemanticModelContext": {
+    "type": "object",
+    "properties": {
+      "schema_id": {
+        "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/SoleHealthSemanticModelContext"
+      },
+      "schema_revision": {
+        "const": 1
+      },
+      "fixture_provenance": {
+        "const": "derived_synthetic"
+      },
+      "subject": {
+        "$ref": "#/$defs/Subject"
+      },
+      "auth_presence": {
+        "enum": [
+          "present",
+          "absent"
+        ]
+      },
+      "step_auth_transport": {
+        "enum": [
+          "forwarded",
+          "UNKNOWN"
+        ]
+      },
+      "dependencies": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "identity": {
+              "$ref": "#/$defs/Text"
+            },
+            "repository_id": {
+              "$ref": "#/$defs/NullableDecimalId"
+            },
+            "revision": {
+              "$ref": "#/$defs/NullableCommit"
+            },
+            "entrypoint": {
+              "$ref": "#/$defs/Text"
+            },
+            "source": {
+              "$ref": "#/$defs/SourceBytes"
+            }
+          },
+          "required": [
+            "identity",
+            "repository_id",
+            "revision",
+            "entrypoint",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "runner_installation": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/$defs/Text"
+          },
+          "image_identity": {
+            "$ref": "#/$defs/Text"
+          },
+          "binary": {
+            "$ref": "#/$defs/SourceBytes"
+          },
+          "configuration": {
+            "$ref": "#/$defs/SourceBytes"
+          },
+          "image": {
+            "$ref": "#/$defs/SourceBytes"
+          }
+        },
+        "required": [
+          "revision",
+          "image_identity",
+          "binary",
+          "configuration",
+          "image"
+        ],
+        "additionalProperties": false
+      },
+      "source_units": {
+        "$ref": "#/$defs/SourceList"
+      },
+      "machine_configuration": {
+        "$ref": "#/$defs/SourceBytes"
+      },
+      "additional_step_sources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "caller_id": {
+              "$ref": "#/$defs/Text"
+            },
+            "node_id": {
+              "$ref": "#/$defs/Text"
+            },
+            "manifest_caller_id": {
+              "$ref": "#/$defs/Text"
+            },
+            "source": {
+              "$ref": "#/$defs/SourceBytes"
+            }
+          },
+          "required": [
+            "caller_id",
+            "node_id",
+            "manifest_caller_id",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "schema_id",
+      "schema_revision",
+      "fixture_provenance",
+      "subject",
+      "auth_presence",
+      "step_auth_transport",
+      "dependencies",
+      "runner_installation",
+      "source_units",
+      "machine_configuration",
+      "additional_step_sources"
+    ],
+    "additionalProperties": false
+  },
+  "SoleHealthSemanticContext": {
+    "type": "object",
+    "properties": {
+      "schema_id": {
+        "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/SoleHealthSemanticContext"
+      },
+      "schema_revision": {
+        "const": 1
+      },
+      "operation_kind": {
+        "enum": [
+          "actual_source",
+          "model_copy"
+        ]
+      },
+      "catalogue_version": {
+        "const": "1"
+      },
+      "expected_subject": {
+        "$ref": "#/$defs/Subject"
+      },
+      "expected_producer_revision": {
+        "$ref": "common.schema.json#/$defs/Commit"
+      },
+      "expected_copy_identity": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ModelCopyIdentity"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "proof_source": {
+        "$ref": "#/$defs/SourceBytes"
+      },
+      "background_manifest_source": {
+        "$ref": "#/$defs/SourceBytes"
+      },
+      "raw_api42_source": {
+        "$ref": "#/$defs/SourceBytes"
+      },
+      "source_model_context": {
+        "$ref": "#/$defs/NullableSourceBytes"
+      },
+      "copy_model_context": {
+        "$ref": "#/$defs/NullableSourceBytes"
+      },
+      "expected_selection": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ModelTraceSelection"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "expected_source_copy_relation": {
+        "$ref": "#/$defs/NullableSourceBytes"
+      },
+      "other_in_scope_product_manifest_caller_ids": {
+        "$ref": "#/$defs/TextSet"
+      }
+    },
+    "required": [
+      "schema_id",
+      "schema_revision",
+      "operation_kind",
+      "catalogue_version",
+      "expected_subject",
+      "expected_producer_revision",
+      "expected_copy_identity",
+      "proof_source",
+      "background_manifest_source",
+      "raw_api42_source",
+      "source_model_context",
+      "copy_model_context",
+      "expected_selection",
+      "expected_source_copy_relation",
+      "other_in_scope_product_manifest_caller_ids"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "operation_kind": {
+              "const": "actual_source"
+            }
+          },
+          "required": [
+            "operation_kind"
+          ]
+        },
+        "then": {
+          "properties": {
+            "expected_copy_identity": {
+              "type": "null"
+            },
+            "source_model_context": {
+              "type": "null"
+            },
+            "copy_model_context": {
+              "type": "null"
+            },
+            "expected_selection": {
+              "type": "null"
+            },
+            "expected_source_copy_relation": {
+              "type": "null"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "operation_kind": {
+              "const": "model_copy"
+            }
+          },
+          "required": [
+            "operation_kind"
+          ]
+        },
+        "then": {
+          "properties": {
+            "expected_copy_identity": {
+              "$ref": "#/$defs/ModelCopyIdentity"
+            },
+            "source_model_context": {
+              "$ref": "#/$defs/SourceBytes"
+            },
+            "copy_model_context": {
+              "$ref": "#/$defs/SourceBytes"
+            },
+            "expected_selection": {
+              "$ref": "#/$defs/ModelTraceSelection"
+            },
+            "expected_source_copy_relation": {
+              "$ref": "#/$defs/SourceBytes"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "SoleHealthSemanticScope1Result": {
+    "type": "object",
+    "properties": {
+      "basis": {
+        "const": "pre_credit_source_predicate"
+      },
+      "decision": {
+        "enum": [
+          "no_anonymous_product_caller",
+          "incomplete",
+          "undetermined"
+        ]
+      },
+      "health_state": {
+        "enum": [
+          "observed",
+          "UNKNOWN"
+        ]
+      },
+      "health_request_count": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 0
+      },
+      "included_manifest_caller_ids": {
+        "$ref": "#/$defs/TextSet"
+      },
+      "excluded_health_manifest_caller_ids": {
+        "$ref": "#/$defs/TextSet"
+      },
+      "preserved_unbounded_background_ids": {
+        "$ref": "#/$defs/TextSet"
+      },
+      "other_in_scope_unknown_ids": {
+        "$ref": "#/$defs/TextSet"
+      },
+      "background_manifest_digest": {
+        "$ref": "common.schema.json#/$defs/Digest"
+      },
+      "raw_api42_digest": {
+        "$ref": "common.schema.json#/$defs/Digest"
+      },
+      "contract_verdict": {
+        "enum": [
+          "pass",
+          "fail",
+          "incomplete"
+        ]
+      }
+    },
+    "required": [
+      "basis",
+      "decision",
+      "health_state",
+      "health_request_count",
+      "included_manifest_caller_ids",
+      "excluded_health_manifest_caller_ids",
+      "preserved_unbounded_background_ids",
+      "other_in_scope_unknown_ids",
+      "background_manifest_digest",
+      "raw_api42_digest",
+      "contract_verdict"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "health_state": {
+              "const": "observed"
+            }
+          },
+          "required": [
+            "health_state"
+          ]
+        },
+        "then": {
+          "properties": {
+            "health_request_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "health_state": {
+              "const": "UNKNOWN"
+            }
+          },
+          "required": [
+            "health_state"
+          ]
+        },
+        "then": {
+          "properties": {
+            "health_request_count": {
+              "type": "null"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "SoleHealthSemanticReceipt": {
+    "type": "object",
+    "properties": {
+      "schema_id": {
+        "const": "https://schemas.example.invalid/legion/api42/integration/v1/sole-health-proof.schema.json#/$defs/SoleHealthSemanticReceipt"
+      },
+      "schema_revision": {
+        "const": 1
+      },
+      "operation_kind": {
+        "enum": [
+          "actual_source",
+          "model_copy"
+        ]
+      },
+      "outcome": {
+        "enum": [
+          "accept",
+          "reject",
+          "incomplete"
+        ]
+      },
+      "source_classification": {
+        "enum": [
+          "excluded",
+          "combined",
+          "unknown",
+          "excluded_model_derived"
+        ]
+      },
+      "result": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CheckResult"
+          },
+          {
+            "$ref": "#/$defs/ModelCopyClassificationResult"
+          }
+        ]
+      },
+      "scope1": {
+        "$ref": "#/$defs/SoleHealthSemanticScope1Result"
+      }
+    },
+    "required": [
+      "schema_id",
+      "schema_revision",
+      "operation_kind",
+      "outcome",
+      "source_classification",
+      "result",
+      "scope1"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "operation_kind": {
+              "const": "actual_source"
+            }
+          },
+          "required": [
+            "operation_kind"
+          ]
+        },
+        "then": {
+          "properties": {
+            "source_classification": {
+              "enum": [
+                "excluded",
+                "combined",
+                "unknown"
+              ]
+            },
+            "result": {
+              "$ref": "#/$defs/CheckResult"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "operation_kind": {
+              "const": "model_copy"
+            }
+          },
+          "required": [
+            "operation_kind"
+          ]
+        },
+        "then": {
+          "properties": {
+            "source_classification": {
+              "enum": [
+                "excluded_model_derived",
+                "combined",
+                "unknown"
+              ]
+            },
+            "result": {
+              "$ref": "#/$defs/ModelCopyClassificationResult"
+            }
+          }
+        }
+      }
+    ]
+  }
+  }
+}

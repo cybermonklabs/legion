@@ -1,0 +1,1 @@
+{"charged_units":"0","evidence_kind":"derived_synthetic","headers":{"limit":"15000","remaining":"15000","reset":"1767229200","resource":"graphql","used":"0"},"host":"api.github.com","method":"GET","observed_at":"2026-01-01T00:00:25Z","route":"/rate_limit","trace_id":"probe-after"}

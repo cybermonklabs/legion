@@ -1,0 +1,1 @@
+{"completed_at":"2026-12-03T01:00:03.000000Z","id":900,"job_instance_id":"00000000-0000-4000-8000-000000000900","job_key":"inventory","matrix":{},"name":"inventory","repository_id":42,"run_attempt":1,"run_id":200,"runner_id":9,"runner_name":"derived-runner","started_at":"2026-12-03T01:00:00.000000Z","workflow_path":".github/workflows/inventory.yaml"}

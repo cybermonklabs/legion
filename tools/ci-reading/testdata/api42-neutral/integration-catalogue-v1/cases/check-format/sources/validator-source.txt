@@ -1,0 +1,1 @@
+Derived fixture input only. No checker implementation or invocation is supplied. Component exit codes and outcomes in control inputs are synthetic values for shape discrimination, not executed results.

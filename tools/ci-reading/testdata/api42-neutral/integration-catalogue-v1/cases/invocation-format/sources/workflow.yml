@@ -1,0 +1,14 @@
+# DERIVED original fixture; never deployed or executed.
+name: fixture-reader
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+    - cron: '0 0 * * MON'
+  workflow_dispatch:
+permissions:
+  actions: read
+jobs:
+  declaration-only:
+    runs-on: ubuntu-latest
+    steps:
+      - run: printf '%s\n' 'DERIVED fixture only'

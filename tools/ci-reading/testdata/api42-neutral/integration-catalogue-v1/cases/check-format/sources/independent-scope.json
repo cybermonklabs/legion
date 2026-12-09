@@ -1,0 +1,1 @@
+{"captured":false,"evidence_kind":"derived_synthetic","execution_id":"derived-execution","from":"2026-01-01T00:00:00Z","phases":["setup","step","post","finalization"],"processes":["process-a","process-b","runner-process"],"through":"2026-01-01T00:00:40Z","unknown_scopes":["uncaptured-runner-traffic"]}

@@ -1,0 +1,351 @@
+{
+  "slice": "shared",
+  "observations": [
+    {
+      "name": "connections_digest",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "canonical_connections",
+        "journal_progress",
+        "report_history"
+      ],
+      "unit": "digest",
+      "computation": "con-v42 \"Canonical connection keys\": sha256 over J of the ordered known connection set; J([]) for an empty known set; null while the set is unknown."
+    },
+    {
+      "name": "result_digest",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "canonical_connections",
+        "journal_progress",
+        "report_history"
+      ],
+      "unit": "digest",
+      "computation": "con-v42 inventory.result_digest: null until data coverage closes, then sha256 over RFC 8785 JSON of the fields that contract lists; a terminal day keeps it null unless its data closed."
+    },
+    {
+      "name": "demand_core_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "demand_shape",
+        "family_arithmetic",
+        "weekly_completion"
+      ],
+      "unit": "physical REST requests",
+      "computation": "weekly_completion: sum items[].required.core from WeeklyQueue. family_arithmetic: sum the REST physical request counts N[f,k] derived under the declared CountRule (0 for GraphQL-only work). demand_shape: sum recomputed REST demand over the selected complete item set. This is before primary charge; API42 physical-request caps and Inventory query arithmetic apply."
+    },
+    {
+      "name": "observed_core_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "invocation_multiset",
+        "journal_progress",
+        "report_history"
+      ],
+      "unit": "physical REST requests",
+      "computation": "invocation_multiset: count distinct observed_calls request identities with evidenced budget.rate_resource core, reconciling the retained call_sources; unknown/unowned calls still count as physical requests. journal_progress: count every independently retained physical REST request identity belonging to the acquisition in the digest-bound report/index/proof/source history: append-only item requests, census metadata reads (including census raw_sources), verification/archive/fallback reads, and acquisition-owned recovery, redirect, retry, upload and control-tail calls. Deduplicate the complete (run_id,run_attempt,job_instance_id/request_seq) identity across retained copies. Count actual calls, not unused conditional upper-bound slots. Rejection does not erase a retained physical request or its charge; unknown ownership, charge or missing coverage remains explicit rather than zero. report_history: the append-only requests of the newest report of a valid chain, each identity once. API42 Physical request and page rows and Journal verification control work."
+    },
+    {
+      "name": "primary_core",
+      "value_schema": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "family_arithmetic",
+        "invocation_multiset",
+        "journal_progress",
+        "weekly_completion"
+      ],
+      "unit": "charged core units (requests)",
+      "computation": "Units are charged core units, never physical request count. family_arithmetic: multiply the selected variant's derived REST physical requests by its explicit primary_units_per_request premise, or sum its evidenced REST charges as that variant defines. weekly_completion: sum items[].required.core * items[].primary_core_units_per_request; a contributing unknown charge yields null. invocation_multiset: sum observed_calls[].primary_units once per distinct core request identity after source reconciliation; a contributing unknown yields null. journal_progress: sum retained evidenced primary core charges in the selected control/request scope. Keep known lower bounds separately. API42 primary_use and Price rules."
+    },
+    {
+      "name": "graphql_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "family_arithmetic",
+        "journal_progress"
+      ],
+      "unit": "physical GraphQL requests",
+      "computation": "family_arithmetic: sum computed physical request counts N[f,k] for GraphQL transport (0 for REST-only work). journal_progress: count distinct GraphQL physical request identities evidenced in the selected retained scope. This is not GraphQL points. API42 CountRule/Price and physical identity rules."
+    },
+    {
+      "name": "graphql_points",
+      "value_schema": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "family_arithmetic",
+        "journal_progress",
+        "weekly_completion"
+      ],
+      "unit": "GraphQL points",
+      "computation": "family_arithmetic: sum computed GraphQL request counts times the explicit exact per-request point price; null when required price is missing or evidenced prices disagree. weekly_completion: sum items[].required.graphql, whose service units are points. journal_progress: sum reconciled observed point charges in the selected scope, null if a contribution is unknown. API42 primary_use[graphql] and IP-33."
+    },
+    {
+      "name": "unknown_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "invocation_multiset",
+        "journal_progress",
+        "weekly_completion"
+      ],
+      "unit": "physical requests",
+      "computation": "Count distinct retained observed physical request identities whose owner or charge is not proved after the selected operation. This counts known observed unknowns, not a bound on unseen calls. An unclosed census remains an explicit UNKNOWN contribution even if this count is 0. API42 budgets.unknown_requests and missing contribution rules."
+    },
+    {
+      "name": "journal_complete",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "invocation_multiset",
+        "journal_progress",
+        "report_history"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 request_journal_complete of the assigned item after the operation."
+    },
+    {
+      "name": "r7_complete",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 \"Combined day verdict\" data complete. It does not depend on request_journal_complete and grants no priced or served credit."
+    },
+    {
+      "name": "r5_credit",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "population_binding",
+        "invocation_multiset",
+        "private_selector_assignment",
+        "report_history",
+        "not_released_evidence",
+        "family_arithmetic",
+        "weekly_completion",
+        "operational_derivation",
+        "journal_progress"
+      ],
+      "unit": "boolean",
+      "computation": "True only when the computed result grants priced and served R5 credit under con-v42. Derived provenance always computes false. It is mandatory on every non-reject case of an operation listed here, because a component that grants credit from derived input is wrong."
+    },
+    {
+      "name": "cursor_advance",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "journal_progress",
+        "operational_derivation",
+        "weekly_completion"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 \"Terminal day\" and \"Operational scheduled execution\": the operational cursor moves past the day after this execution."
+    },
+    {
+      "name": "selected_target",
+      "value_schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "run_id": {
+                "$ref": "common.schema.json#/$defs/DecimalId"
+              },
+              "run_attempt": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "run_id",
+              "run_attempt"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "run identity",
+      "computation": "The first target in fence order that is neither verified nor terminal-unresolved after the history; null when none is left."
+    },
+    {
+      "name": "served_mode",
+      "value_schema": {
+        "enum": [
+          "seeded",
+          "operational",
+          "none"
+        ]
+      },
+      "operations": [
+        "invocation_multiset",
+        "journal_progress",
+        "operational_derivation"
+      ],
+      "unit": "mode",
+      "computation": "The mode that the execution serves under con-v42 mode selection; none for an execution that exits with no marker, no report and no work."
+    },
+    {
+      "name": "marker_written",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "invocation_multiset",
+        "operational_derivation"
+      ],
+      "unit": "boolean",
+      "computation": "The execution uploads its ci-reader-mode marker."
+    },
+    {
+      "name": "report_written",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "invocation_multiset",
+        "operational_derivation"
+      ],
+      "unit": "boolean",
+      "computation": "The execution uploads a run report."
+    },
+    {
+      "name": "bound_slots_used",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "invocation_multiset"
+      ],
+      "unit": "finite bound slots",
+      "computation": "The finite bound slots that the matched invocations consume, under invocation-proof-format.md."
+    },
+    {
+      "name": "source_population_count",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "population_binding",
+        "invocation_multiset"
+      ],
+      "unit": "population members",
+      "computation": "The number of members of the population projection that the operation computes from its sources."
+    },
+    {
+      "name": "source_classification",
+      "value_schema": {
+        "enum": [
+          "excluded",
+          "combined",
+          "unknown",
+          "excluded_model_derived"
+        ]
+      },
+      "operations": [
+        "sole_health_receipt"
+      ],
+      "unit": "classification",
+      "computation": "sole-health-proof-format.md, \"Separate assessment algorithm\" and \"Model-only source-to-copy classification\"."
+    },
+    {
+      "name": "component_outcomes",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "component": {
+              "type": "string",
+              "minLength": 1
+            },
+            "subject_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "outcome": {
+              "enum": [
+                "pass",
+                "fail",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "component",
+            "subject_id",
+            "outcome"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "operations": [
+        "check_proof_receipt",
+        "sole_health_receipt"
+      ],
+      "unit": "rows",
+      "computation": "check-proof-format.md and sole-health-proof-format.md receipt component rows, in their defined order."
+    }
+  ]
+}

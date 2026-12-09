@@ -1,0 +1,1 @@
+{"clock_domain":"synthetic-comparable-ticks","fixture_kind":"concurrency_facts","provenance":"derived-synthetic-input","requests":[{"interval":{"end":5,"start":1},"process_id":"fixture-process-a","trace_id":"fixture-concurrent-a"},{"interval":{"end":9,"start":6},"process_id":"fixture-process-b","trace_id":"fixture-concurrent-b"}]}

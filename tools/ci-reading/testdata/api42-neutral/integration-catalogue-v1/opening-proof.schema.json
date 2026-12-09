@@ -1,0 +1,1790 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/opening-proof.schema.json",
+  "title": "API42 private opening, carry-in, raw-layout and source-completeness proof, revision 1",
+  "$comment": "Private inner proof. This is not an API42 population/report/index replacement and is never a public artifact part. Null and empty collections preserve missing evidence, not proof of emptiness. No complete/validated assertion supplies source proof. Apply opening-proof-format.md semantic predicates after structural validation. References resolve only within the fixed local integration catalogue.",
+  "type": "object",
+  "properties": {
+    "schema_id": {
+      "const": "https://schemas.example.invalid/legion/api42/integration/v1/opening-proof.schema.json"
+    },
+    "schema_revision": {
+      "const": 1
+    },
+    "evidence_kind": {
+      "enum": [
+        "derived_synthetic",
+        "captured"
+      ]
+    },
+    "producer_revision": {
+      "$ref": "common.schema.json#/$defs/Commit"
+    },
+    "repository_id": {
+      "$ref": "common.schema.json#/$defs/DecimalId"
+    },
+    "repository_name": {
+      "type": "string",
+      "pattern": "^[^/\\s]+/[^/\\s]+$"
+    },
+    "population_projection_digest": {
+      "$ref": "#/$defs/NullableDigest"
+    },
+    "source_domain": {
+      "$ref": "#/$defs/SourceDomain"
+    },
+    "replay_domain": {
+      "$ref": "#/$defs/ReplayDomain"
+    },
+    "inputs": {
+      "$ref": "#/$defs/Inputs"
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Document"
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Binding"
+      }
+    },
+    "history_boundary": {
+      "$ref": "#/$defs/HistoryBoundary"
+    },
+    "time_maps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TimeMap"
+      }
+    },
+    "range_mappings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RangeMapping"
+      }
+    },
+    "traversals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Traversal"
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Candidate"
+      }
+    },
+    "event_mappings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EventMapping"
+      }
+    },
+    "layouts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Layout"
+      }
+    },
+    "attempt_mappings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttemptMapping"
+      }
+    },
+    "source_jobs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SourceJob"
+      }
+    },
+    "unfinished_items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/UnfinishedItem"
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Gap"
+      }
+    }
+  },
+  "required": [
+    "schema_id",
+    "schema_revision",
+    "evidence_kind",
+    "producer_revision",
+    "repository_id",
+    "repository_name",
+    "population_projection_digest",
+    "source_domain",
+    "replay_domain",
+    "inputs",
+    "documents",
+    "bindings",
+    "history_boundary",
+    "time_maps",
+    "range_mappings",
+    "traversals",
+    "candidates",
+    "event_mappings",
+    "layouts",
+    "attempt_mappings",
+    "source_jobs",
+    "unfinished_items",
+    "gaps"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "NullableText": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableTime": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableDigest": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableId": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "BindingIds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "Pointer": {
+      "type": "string",
+      "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
+    },
+    "SignedNanoseconds": {
+      "type": "string",
+      "pattern": "^(?:0|-?[1-9][0-9]*)$"
+    },
+    "JsonLocation": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "const": "json_pointer"
+        },
+        "pointer": {
+          "$ref": "#/$defs/Pointer"
+        }
+      },
+      "required": [
+        "document_id",
+        "kind",
+        "pointer"
+      ],
+      "additionalProperties": false
+    },
+    "JsonlLocation": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "const": "jsonl_pointer"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pointer": {
+          "$ref": "#/$defs/Pointer"
+        }
+      },
+      "required": [
+        "document_id",
+        "kind",
+        "line",
+        "pointer"
+      ],
+      "additionalProperties": false
+    },
+    "ByteLocation": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "const": "byte_range"
+        },
+        "start_byte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_byte": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "document_id",
+        "kind",
+        "start_byte",
+        "end_byte"
+      ],
+      "additionalProperties": false
+    },
+    "SourceLocation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/JsonLocation"
+        },
+        {
+          "$ref": "#/$defs/JsonlLocation"
+        },
+        {
+          "$ref": "#/$defs/ByteLocation"
+        }
+      ]
+    },
+    "Locations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SourceLocation"
+      }
+    },
+    "Subject": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "enum": [
+            "proof",
+            "population",
+            "event_manifest",
+            "ready_arrivals",
+            "opening_snapshot",
+            "workload",
+            "demand",
+            "query_profile"
+          ]
+        },
+        "pointer": {
+          "$ref": "#/$defs/Pointer"
+        }
+      },
+      "required": [
+        "document",
+        "pointer"
+      ],
+      "additionalProperties": false
+    },
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "binding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "source_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "derivation": {
+          "enum": [
+            "identity",
+            "decimal_id",
+            "utc_timestamp",
+            "time_translation",
+            "workflow_expansion",
+            "history_continuity",
+            "wire_policy",
+            "finite_bound",
+            "rerun_policy",
+            "dependency_edge",
+            "copy_origin",
+            "irrelevance"
+          ]
+        },
+        "value_digest": {
+          "$ref": "#/$defs/NullableDigest"
+        }
+      },
+      "required": [
+        "binding_id",
+        "subject",
+        "source_locations",
+        "derivation",
+        "value_digest"
+      ],
+      "additionalProperties": false
+    },
+    "Document": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "repository_history",
+            "bootstrap",
+            "event_manifest",
+            "ready_arrivals",
+            "opening_snapshot",
+            "workload",
+            "raw_response",
+            "request_journal",
+            "workflow_source",
+            "rerun_policy",
+            "layout_bound",
+            "item_source",
+            "query_profile",
+            "normalized_inventory"
+          ]
+        },
+        "evidence_ref": {
+          "$ref": "common.schema.json#/$defs/NullableEvidenceRef"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/MemberName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes_digest": {
+          "$ref": "#/$defs/NullableDigest"
+        },
+        "media_type": {
+          "enum": [
+            "application/json",
+            "application/x-ndjson",
+            "text/plain",
+            "application/octet-stream"
+          ]
+        },
+        "producer_run": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "producer_revision": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Commit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inventory_ref": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/InventoryRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "public_member": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "document_id",
+        "role",
+        "evidence_ref",
+        "member",
+        "bytes_digest",
+        "media_type",
+        "producer_run",
+        "producer_revision",
+        "inventory_ref",
+        "public_member"
+      ],
+      "additionalProperties": false
+    },
+    "Inputs": {
+      "type": "object",
+      "properties": {
+        "event_manifest_document_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "ready_arrivals_document_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "opening_snapshot_document_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "workload_document_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "query_profile_document_id": {
+          "$ref": "#/$defs/NullableText"
+        }
+      },
+      "required": [
+        "event_manifest_document_id",
+        "ready_arrivals_document_id",
+        "opening_snapshot_document_id",
+        "workload_document_id",
+        "query_profile_document_id"
+      ],
+      "additionalProperties": false
+    },
+    "SourceDomain": {
+      "type": "object",
+      "properties": {
+        "history_from": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "capture_at": {
+          "$ref": "#/$defs/NullableTime"
+        }
+      },
+      "required": [
+        "history_from",
+        "capture_at"
+      ],
+      "additionalProperties": false
+    },
+    "ReplayDomain": {
+      "type": "object",
+      "properties": {
+        "simulation_from": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "covered_through": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "week": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        }
+      },
+      "required": [
+        "simulation_from",
+        "covered_through",
+        "week"
+      ],
+      "additionalProperties": false
+    },
+    "HistoryBoundary": {
+      "type": "object",
+      "properties": {
+        "basis": {
+          "enum": [
+            "repository_creation",
+            "complete_pre_actions_history",
+            "retained_bootstrap",
+            "unknown"
+          ]
+        },
+        "source_start": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "replay_start": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "retained_through": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "basis",
+        "source_start",
+        "replay_start",
+        "retained_through",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "TimeMap": {
+      "type": "object",
+      "properties": {
+        "time_map_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_anchor": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "replay_anchor": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "offset_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedNanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "time_map_id",
+        "source_anchor",
+        "replay_anchor",
+        "offset_ns",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "SourceWireRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "end": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "bounds": {
+          "anyOf": [
+            {
+              "enum": [
+                "closed",
+                "half_open"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "bounds"
+      ],
+      "additionalProperties": false
+    },
+    "ReplayWireRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "end": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "bounds": {
+          "enum": [
+            "closed",
+            "half_open"
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "bounds"
+      ],
+      "additionalProperties": false
+    },
+    "RangeMapping": {
+      "type": "object",
+      "properties": {
+        "range_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/SourceWireRange"
+        },
+        "replay": {
+          "$ref": "#/$defs/ReplayWireRange"
+        },
+        "time_map_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "range_id",
+        "source",
+        "replay",
+        "time_map_id",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "TraversalScope": {
+      "type": "object",
+      "properties": {
+        "range_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "source_run_id": {
+          "$ref": "#/$defs/NullableId"
+        },
+        "attempt": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_job_id": {
+          "$ref": "#/$defs/NullableId"
+        },
+        "suite_slot": {
+          "$ref": "#/$defs/NullableText"
+        }
+      },
+      "required": [
+        "range_id",
+        "source_run_id",
+        "attempt",
+        "source_job_id",
+        "suite_slot"
+      ],
+      "additionalProperties": false
+    },
+    "Page": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requested_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "received_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "request_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ObservedRequestId"
+          }
+        },
+        "response_status": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor_in": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "cursor_out": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "has_next": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "response_location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "index",
+        "requested_at",
+        "received_at",
+        "request_ids",
+        "response_status",
+        "cursor_in",
+        "cursor_out",
+        "has_next",
+        "total_count",
+        "row_count",
+        "response_location",
+        "row_locations",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Traversal": {
+      "type": "object",
+      "properties": {
+        "traversal_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "purpose": {
+          "enum": [
+            "creation",
+            "attempts",
+            "jobs",
+            "metadata",
+            "history"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/TraversalScope"
+        },
+        "family_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^family-[0-9]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "enum": [
+                "rest",
+                "graphql"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "page_size": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_limit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parent_traversal_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "split_children": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "capture_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Page"
+          }
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "traversal_id",
+        "purpose",
+        "scope",
+        "family_id",
+        "transport",
+        "page_size",
+        "result_limit",
+        "parent_traversal_id",
+        "split_children",
+        "capture_at",
+        "pages",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "CandidateAttempt": {
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "started_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "completed_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "layout_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "attempt",
+        "started_at",
+        "completed_at",
+        "layout_id",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Irrelevance": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Interval"
+          }
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "days",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Candidate": {
+      "type": "object",
+      "properties": {
+        "source_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "source_event_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "source_run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "created_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "workflow_path": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "event_name": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "workload_revision": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Commit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availability": {
+          "enum": [
+            "available",
+            "deleted",
+            "inaccessible",
+            "unknown"
+          ]
+        },
+        "discovered_by": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CandidateAttempt"
+          }
+        },
+        "irrelevance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Irrelevance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_event_id",
+        "source_run_id",
+        "created_at",
+        "workflow_path",
+        "event_name",
+        "workload_revision",
+        "availability",
+        "discovered_by",
+        "attempts",
+        "irrelevance",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "SourceEventKey": {
+      "type": "object",
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_event_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "source_id",
+        "source_event_id"
+      ],
+      "additionalProperties": false
+    },
+    "CopyWitness": {
+      "type": "object",
+      "properties": {
+        "copy_identity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_pr_identity": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "final_head": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Commit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_ready_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "replay_ready_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "time_map_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "ready_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "opening_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "workload_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "copy_identity",
+        "source_pr_identity",
+        "final_head",
+        "source_ready_at",
+        "replay_ready_at",
+        "time_map_id",
+        "ready_locations",
+        "opening_locations",
+        "workload_locations",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "EventMapping": {
+      "type": "object",
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_kind": {
+          "enum": [
+            "selected_pr",
+            "outside_pr",
+            "branch_push",
+            "schedule",
+            "manual",
+            "workflow_chain",
+            "queue",
+            "carry_in"
+          ]
+        },
+        "scaling_rule": {
+          "enum": [
+            "arrival_copy",
+            "once_at_recorded_time",
+            "parent_completion",
+            "simulated_queue",
+            "explicit_bound"
+          ]
+        },
+        "source_run_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/DecimalId"
+          }
+        },
+        "source_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "parent_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceEventKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finite_slot_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "opening_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "workload_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopyWitness"
+          }
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_event_id",
+        "source_kind",
+        "scaling_rule",
+        "source_run_ids",
+        "source_at",
+        "parent_source",
+        "finite_slot_count",
+        "manifest_locations",
+        "opening_locations",
+        "workload_locations",
+        "copies",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "SourceJob": {
+      "type": "object",
+      "properties": {
+        "source_run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "layout_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "job": {
+          "$ref": "#/$defs/RawJob"
+        }
+      },
+      "required": [
+        "source_run_id",
+        "attempt",
+        "layout_id",
+        "job"
+      ],
+      "additionalProperties": false
+    },
+    "JobKey": {
+      "type": "object",
+      "properties": {
+        "job_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matrix": {
+          "$ref": "common.schema.json#/$defs/JsonValue"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "job_key",
+        "matrix",
+        "ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "CopyOrigin": {
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "job_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matrix": {
+          "$ref": "common.schema.json#/$defs/JsonValue"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attempt",
+        "job_key",
+        "matrix",
+        "ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "RawJob": {
+      "type": "object",
+      "properties": {
+        "job_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matrix": {
+          "$ref": "common.schema.json#/$defs/JsonValue"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suite_slot": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "materialization": {
+          "enum": [
+            "created",
+            "potential"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "executed",
+            "copied",
+            "skipped",
+            "unstarted"
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CopyOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_job_id": {
+          "$ref": "#/$defs/NullableId"
+        },
+        "source_check_run_id": {
+          "$ref": "#/$defs/NullableId"
+        },
+        "source_started_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "source_completed_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "conclusion": {
+          "anyOf": [
+            {
+              "enum": [
+                "success",
+                "failure",
+                "neutral",
+                "cancelled",
+                "skipped",
+                "timed_out",
+                "action_required",
+                "startup_failure",
+                "stale",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "job_key",
+        "matrix",
+        "ordinal",
+        "suite_slot",
+        "materialization",
+        "kind",
+        "origin",
+        "source_job_id",
+        "source_check_run_id",
+        "source_started_at",
+        "source_completed_at",
+        "conclusion",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Dependency": {
+      "type": "object",
+      "properties": {
+        "prerequisite": {
+          "$ref": "#/$defs/JobKey"
+        },
+        "dependent": {
+          "$ref": "#/$defs/JobKey"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "prerequisite",
+        "dependent",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Layout": {
+      "type": "object",
+      "properties": {
+        "layout_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workload_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt_scope": {
+          "enum": [
+            "first",
+            "rerun"
+          ]
+        },
+        "rerun_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "all_jobs",
+                "failed_and_dependents"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count_basis": {
+          "enum": [
+            "exact",
+            "upper_bound"
+          ]
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawJob"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Dependency"
+          }
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "layout_id",
+        "workload_revision",
+        "workflow_path",
+        "event_name",
+        "attempt_scope",
+        "rerun_rule",
+        "count_basis",
+        "jobs",
+        "dependencies",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "AttemptMapping": {
+      "type": "object",
+      "properties": {
+        "source_run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "source_event_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "copy_identity": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "time_map_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "layout_id": {
+          "$ref": "#/$defs/NullableText"
+        },
+        "population_pointer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pointer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workload_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "failed_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobKey"
+          }
+        },
+        "rerun_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "all_jobs",
+                "failed_and_dependents"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "source_run_id",
+        "attempt",
+        "source_id",
+        "source_event_id",
+        "copy_identity",
+        "time_map_id",
+        "layout_id",
+        "population_pointer",
+        "workload_locations",
+        "failed_jobs",
+        "rerun_rule",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "UnfinishedItem": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "pattern": "^item-[0-9]{1,6}$"
+        },
+        "item_projection_digest": {
+          "$ref": "#/$defs/NullableDigest"
+        },
+        "unfinished_at": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "opening_required_from": {
+          "$ref": "#/$defs/NullableTime"
+        },
+        "source_locations": {
+          "$ref": "#/$defs/Locations"
+        },
+        "binding_ids": {
+          "$ref": "#/$defs/BindingIds"
+        }
+      },
+      "required": [
+        "item_id",
+        "item_projection_digest",
+        "unfinished_at",
+        "opening_required_from",
+        "source_locations",
+        "binding_ids"
+      ],
+      "additionalProperties": false
+    },
+    "GapScope": {
+      "type": "object",
+      "properties": {
+        "item_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^item-[0-9]{1,6}$"
+          }
+        },
+        "source_run_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/DecimalId"
+          }
+        },
+        "layout_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "range_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "item_ids",
+        "source_run_ids",
+        "layout_ids",
+        "range_ids"
+      ],
+      "additionalProperties": false
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "history_boundary_unknown",
+            "source_interval_uncovered",
+            "capture_uncovered",
+            "source_missing",
+            "identity_unjoined",
+            "attempt_unknown",
+            "page_unclosed",
+            "capped_range",
+            "deleted_candidate",
+            "inaccessible_candidate",
+            "layout_missing",
+            "materialization_unknown",
+            "scaling_unproved",
+            "rerun_policy_missing",
+            "dependency_missing",
+            "copy_origin_missing",
+            "suite_mapping_unknown",
+            "unfinished_work_unproved"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/GapScope"
+        },
+        "subject_pointers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Subject"
+          }
+        },
+        "source_locations": {
+          "$ref": "#/$defs/Locations"
+        }
+      },
+      "required": [
+        "code",
+        "scope",
+        "subject_pointers",
+        "source_locations"
+      ],
+      "additionalProperties": false
+    },
+    "TraversalArithmeticScope": {
+      "type": "object",
+      "properties": {
+        "family_id": {
+          "type": "string",
+          "pattern": "^family-[0-9]+$"
+        },
+        "traversal_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "count": {
+          "const": "retained_required_pages"
+        }
+      },
+      "required": ["family_id", "traversal_ids", "count"],
+      "additionalProperties": false
+    },
+    "ProvenanceQualification": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "own_token_artifact_provenance"
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "workflow_path": {
+          "$ref": "#/$defs/Text"
+        },
+        "default_branch": {
+          "$ref": "#/$defs/Text"
+        },
+        "producer_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "producer_run": {
+          "anyOf": [
+            {"$ref": "common.schema.json#/$defs/RunAttempt"},
+            {"type": "null"}
+          ]
+        },
+        "inventory_member": {
+          "anyOf": [
+            {"$ref": "common.schema.json#/$defs/BoundArtifactMember"},
+            {"type": "null"}
+          ]
+        }
+      },
+      "required": ["predicate", "repository_id", "workflow_path", "default_branch", "producer_revision", "producer_run", "inventory_member"],
+      "additionalProperties": false
+    },
+    "PredicateScope": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "enum": [
+            "OP01", "OP02", "OP03", "OP04", "OP05", "OP06",
+            "OP07", "OP08", "OP09", "OP10", "OP11", "OP12",
+            "OP13", "OP14", "OP15", "OP16", "OP17", "OP18",
+            "OP19", "OP20", "OP21", "OP22", "OP23", "OP24",
+            "traversal_scope", "retained_bytes", "population_projection",
+            "own_token_artifact_provenance"
+          ]
+        },
+        "proof_document_id": {"$ref": "#/$defs/NullableText"},
+        "source_document_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/Text"},
+          "uniqueItems": true
+        },
+        "traversal_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/Text"},
+          "uniqueItems": true
+        },
+        "layout_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/Text"},
+          "uniqueItems": true
+        },
+        "item_ids": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^item-[0-9]{1,6}$"},
+          "uniqueItems": true
+        },
+        "completion_day_document_id": {"$ref": "#/$defs/NullableText"},
+        "arithmetic_scope_document_id": {"$ref": "#/$defs/NullableText"},
+        "qualification_context_document_id": {"$ref": "#/$defs/NullableText"}
+      },
+      "required": [
+        "predicate", "proof_document_id", "source_document_ids",
+        "traversal_ids", "layout_ids", "item_ids",
+        "completion_day_document_id", "arithmetic_scope_document_id",
+        "qualification_context_document_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

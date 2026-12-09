@@ -1,0 +1,1831 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/census-proof.schema.json",
+  "title": "API42 fixed-first-verifier census proof, revision 1",
+  "$comment": "A source-free inner index part. Structural validity never proves a source, census closure, an actual attempt, no item calls or service. Apply journal-proof-format.md checks J01-J28. All artifact references use the existing run/attempt/member binding. No raw job log, private EvidenceRef, containing-index digest or self digest is included.",
+  "type": "object",
+  "properties": {
+    "schema_id": {
+      "const": "https://schemas.example.invalid/legion/api42/integration/v1/census-proof.schema.json"
+    },
+    "schema_revision": {
+      "const": 1
+    },
+    "mode": {
+      "$ref": "common.schema.json#/$defs/Mode"
+    },
+    "binding": {
+      "$ref": "#/$defs/Binding"
+    },
+    "claim": {
+      "$ref": "#/$defs/Claim"
+    },
+    "produced_by": {
+      "$ref": "#/$defs/Invocation"
+    },
+    "previous": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "open",
+        "closed",
+        "terminal_unknown",
+        "invalidated"
+      ]
+    },
+    "history_boundary": {
+      "$ref": "#/$defs/HistoryBoundary"
+    },
+    "range_policy": {
+      "$ref": "#/$defs/RangePolicy"
+    },
+    "ranges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Range"
+      }
+    },
+    "attempt_traversals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttemptTraversal"
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RunRow"
+      }
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttemptRow"
+      }
+    },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Exclusion"
+      }
+    },
+    "causes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Cause"
+      }
+    },
+    "raw_sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SourceRead"
+      }
+    },
+    "invalidation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Invalidation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_id",
+    "schema_revision",
+    "mode",
+    "binding",
+    "claim",
+    "produced_by",
+    "previous",
+    "state",
+    "history_boundary",
+    "range_policy",
+    "ranges",
+    "attempt_traversals",
+    "runs",
+    "attempts",
+    "exclusions",
+    "causes",
+    "raw_sources",
+    "invalidation"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "invalidated"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "invalidation": {
+            "$ref": "#/$defs/Invalidation"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "invalidation": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Binding": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "common.schema.json#/$defs/Acquisition"
+        },
+        "result_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "read_day": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        },
+        "capture_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "query_profile_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^\\.github/workflows/[^\\r\\n]+\\.ya?ml$"
+        },
+        "producer_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "reader_source_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "acquisition",
+        "result_digest",
+        "repository_id",
+        "read_day",
+        "capture_at",
+        "query_profile_digest",
+        "workflow_path",
+        "producer_revision",
+        "reader_source_digest"
+      ],
+      "additionalProperties": false
+    },
+    "Claim": {
+      "type": "object",
+      "properties": {
+        "claim_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "first_verifier": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "fence": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "claim_digest",
+        "first_verifier",
+        "fence"
+      ],
+      "additionalProperties": false
+    },
+    "Invocation": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "mode": {
+          "$ref": "common.schema.json#/$defs/Mode"
+        },
+        "marker": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        },
+        "call_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        }
+      },
+      "required": [
+        "run",
+        "mode",
+        "marker",
+        "report",
+        "attempt_sources",
+        "call_sources"
+      ],
+      "additionalProperties": false
+    },
+    "SourceSlice": {
+      "type": "object",
+      "properties": {
+        "member": {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        },
+        "pointer": {
+          "type": "string",
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
+        },
+        "value_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "member",
+        "pointer",
+        "value_digest"
+      ],
+      "additionalProperties": false
+    },
+    "EvidenceJoin": {
+      "type": "object",
+      "properties": {
+        "source_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        },
+        "witness_digests": {
+          "$comment": "Digests of existing JobWitness projections, computed as journal-proof-format.md defines. JobWitness and LogRead carry derived digests and counts; recorder rows remain in the original job log and are never public SourceSlice members.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "source_rows",
+        "witness_digests"
+      ],
+      "additionalProperties": false
+    },
+    "Connection": {
+      "oneOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "range"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "enum": [
+                "closed",
+                "half_open"
+              ]
+            }
+          ],
+          "items": false,
+          "minItems": 5,
+          "maxItems": 5
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "run"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "attempt"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            }
+          ],
+          "items": false,
+          "minItems": 4,
+          "maxItems": 4
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "check_suite"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ],
+          "items": false,
+          "minItems": 4,
+          "maxItems": 4
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "job"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "common.schema.json#/$defs/JsonValue"
+            },
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            }
+          ],
+          "items": false,
+          "minItems": 7,
+          "maxItems": 7
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "invocation"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        }
+      ]
+    },
+    "RangeConnection": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "const": "range"
+        },
+        {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        {
+          "enum": [
+            "closed",
+            "half_open"
+          ]
+        }
+      ],
+      "items": false,
+      "minItems": 5,
+      "maxItems": 5
+    },
+    "Next": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "page"
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "cursor"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "PageKey": {
+      "type": "object",
+      "properties": {
+        "family_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^family-[0-9]+$"
+        },
+        "connection": {
+          "$ref": "#/$defs/Connection"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "family_id",
+        "connection",
+        "index"
+      ],
+      "additionalProperties": false
+    },
+    "RetainedPage": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/PageKey"
+        },
+        "bytes": {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        }
+      },
+      "required": [
+        "page",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "PhaseProof": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reader_release": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase_input_report": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase_input_part": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSlice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        },
+        "retained_pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RetainedPage"
+          }
+        },
+        "observed_item_sends": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "control_tail_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        }
+      },
+      "required": [
+        "run",
+        "started_at",
+        "reader_release",
+        "phase_input_report",
+        "phase_input_part",
+        "attempt_sources",
+        "retained_pages",
+        "observed_item_sends",
+        "call_sources",
+        "control_tail_sources"
+      ],
+      "additionalProperties": false
+    },
+    "Exclusion": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "kind": {
+          "enum": [
+            "source_no_item_calls",
+            "retained_byte_verifier",
+            "outside_fence"
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceJoin"
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhaseProof"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "run",
+        "kind",
+        "report",
+        "evidence",
+        "phase"
+      ],
+      "additionalProperties": false
+    },
+    "Invalidation": {
+      "type": "object",
+      "properties": {
+        "invalidated_claim_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "reason": {
+          "enum": [
+            "retained_bytes_missing",
+            "retained_bytes_corrupt",
+            "source_refetch_required"
+          ]
+        },
+        "detected_by": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "detected_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "affected_pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PageKey"
+          },
+          "minItems": 1
+        },
+        "reopening_run": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reopening_report": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_new_item_send": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/ObservedRequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replacement_claim_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "invalidated_claim_digest",
+        "reason",
+        "detected_by",
+        "detected_at",
+        "affected_pages",
+        "reopening_run",
+        "reopening_report",
+        "first_new_item_send",
+        "replacement_claim_digest"
+      ],
+      "additionalProperties": false
+    },
+    "ReadScope": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "enum": [
+            "history_boundary",
+            "creation_range",
+            "attempt_listing",
+            "attempt_metadata",
+            "run_metadata",
+            "job_metadata"
+          ]
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^\\.github/workflows/[^\\r\\n]+\\.ya?ml$"
+        },
+        "fence": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "connection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Connection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "page_index": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested": {
+          "$ref": "#/$defs/Next"
+        }
+      },
+      "required": [
+        "purpose",
+        "repository_id",
+        "workflow_path",
+        "fence",
+        "connection",
+        "run",
+        "page_index",
+        "requested"
+      ],
+      "additionalProperties": false
+    },
+    "SourceRead": {
+      "type": "object",
+      "properties": {
+        "read_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "scope": {
+          "$ref": "#/$defs/ReadScope"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/ObservedRequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "family_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^family-[0-9]+$"
+        },
+        "request_shape_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "success",
+            "http_failure",
+            "timeout",
+            "rate_limited",
+            "partial_error",
+            "missing",
+            "ambiguous"
+          ]
+        },
+        "http_status": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        }
+      },
+      "required": [
+        "read_digest",
+        "scope",
+        "request",
+        "family_id",
+        "request_shape_digest",
+        "started_at",
+        "completed_at",
+        "outcome",
+        "http_status",
+        "raw",
+        "call_sources"
+      ],
+      "additionalProperties": false
+    },
+    "TraversalPage": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requested": {
+          "$ref": "#/$defs/Next"
+        },
+        "next": {
+          "$ref": "#/$defs/Next"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "complete",
+            "unresolved"
+          ]
+        },
+        "read_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "completed_by": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "index",
+        "requested",
+        "next",
+        "state",
+        "read_digests",
+        "completed_by",
+        "raw",
+        "source_count",
+        "row_count",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "complete"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "completed_by": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "raw": {
+                "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+              },
+              "row_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "read_digests": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/Digest"
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "pending",
+                  "unresolved"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "completed_by": {
+                "type": "null"
+              },
+              "raw": {
+                "type": "null"
+              },
+              "next": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "read_digests": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/Digest"
+                },
+                "maxItems": 0
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SourceSlice"
+                },
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unresolved"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "read_digests": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/Digest"
+                },
+                "minItems": 1
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SourceSlice"
+                },
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Range": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/RangeConnection"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          "maxItems": 2
+        },
+        "split_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "open",
+            "split",
+            "closed",
+            "terminal_unresolved"
+          ]
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraversalPage"
+          }
+        },
+        "source_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wire_row_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/DecimalId"
+          }
+        }
+      },
+      "required": [
+        "connection",
+        "parent",
+        "children",
+        "split_at",
+        "state",
+        "pages",
+        "source_count",
+        "wire_row_count",
+        "run_ids"
+      ],
+      "additionalProperties": false
+    },
+    "AttemptTraversal": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "method": {
+          "enum": [
+            "attempt_scoped",
+            "source_enumeration"
+          ]
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraversalPage"
+          }
+        },
+        "attempt_numbers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "maximum_attempt": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "open",
+            "closed",
+            "terminal_unresolved"
+          ]
+        },
+        "mapping_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "run_id",
+        "method",
+        "pages",
+        "attempt_numbers",
+        "maximum_attempt",
+        "state",
+        "mapping_sources"
+      ],
+      "additionalProperties": false
+    },
+    "RunRow": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workflow_path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^\\.github/workflows/[^\\r\\n]+\\.ya?ml$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "present",
+            "deleted",
+            "ambiguous",
+            "inaccessible"
+          ]
+        },
+        "source_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        },
+        "attempt_numbers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "origin": {
+          "enum": [
+            "discovery",
+            "retained_candidate"
+          ]
+        }
+      },
+      "required": [
+        "run_id",
+        "created_at",
+        "workflow_path",
+        "status",
+        "source_rows",
+        "attempt_numbers",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "AttemptRow": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "run_started_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "membership": {
+          "enum": [
+            "possible_item_caller",
+            "excluded_no_item_calls",
+            "excluded_verification_only",
+            "first_verifier",
+            "outside_snapshot",
+            "unknown"
+          ]
+        },
+        "source_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "run",
+        "run_started_at",
+        "completed_at",
+        "membership",
+        "source_rows"
+      ],
+      "additionalProperties": false
+    },
+    "CauseSubject": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "history_boundary",
+            "range",
+            "range_page",
+            "attempt_traversal",
+            "identity",
+            "missing_run",
+            "connections_mismatch"
+          ]
+        },
+        "connection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Connection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_attempt": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "page_index": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "connection",
+        "run_id",
+        "run_attempt",
+        "page_index"
+      ],
+      "additionalProperties": false
+    },
+    "ProgressFact": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "boundary",
+            "range_split",
+            "range_page",
+            "run_identity",
+            "attempt_identity",
+            "exclusion",
+            "cause_resolution"
+          ]
+        },
+        "key_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "value_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "kind",
+        "key_digest",
+        "value_digest"
+      ],
+      "additionalProperties": false
+    },
+    "CauseAttempt": {
+      "type": "object",
+      "properties": {
+        "invocation": {
+          "$ref": "#/$defs/Invocation"
+        },
+        "attempted_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "read_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "outcome": {
+          "enum": [
+            "progress",
+            "failure"
+          ]
+        },
+        "before_progress_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "after_progress_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "advances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProgressFact"
+          }
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "http_failure",
+                "timeout",
+                "rate_limited",
+                "partial_error",
+                "capped",
+                "non_progressing",
+                "deleted",
+                "ambiguous",
+                "unmapped",
+                "missing_source"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "invocation",
+        "attempted_at",
+        "read_digests",
+        "outcome",
+        "before_progress_digest",
+        "after_progress_digest",
+        "advances",
+        "failure_reason"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "progress"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "advances": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ProgressFact"
+                },
+                "minItems": 1
+              },
+              "failure_reason": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failure"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "read_digests": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/Digest"
+                },
+                "minItems": 1
+              },
+              "advances": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ProgressFact"
+                },
+                "maxItems": 0
+              },
+              "failure_reason": {
+                "enum": [
+                  "http_failure",
+                  "timeout",
+                  "rate_limited",
+                  "partial_error",
+                  "capped",
+                  "non_progressing",
+                  "deleted",
+                  "ambiguous",
+                  "unmapped",
+                  "missing_source"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cause": {
+      "type": "object",
+      "properties": {
+        "cause_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "subject": {
+          "$ref": "#/$defs/CauseSubject"
+        },
+        "addressing_families": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^family-[0-9]+$"
+          }
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "closed",
+            "terminal_unresolved"
+          ]
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CauseAttempt"
+          }
+        }
+      },
+      "required": [
+        "cause_digest",
+        "subject",
+        "addressing_families",
+        "state",
+        "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "HistoryBoundary": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "enum": [
+            "repository_history",
+            "complete_checkpoint",
+            "unknown"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        },
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retained_from": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "method",
+        "sources",
+        "checkpoint",
+        "retained_from"
+      ],
+      "additionalProperties": false
+    },
+    "RangePolicy": {
+      "type": "object",
+      "properties": {
+        "family_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^family-[0-9]+$"
+        },
+        "slice_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "result_limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bounds": {
+          "enum": [
+            "closed",
+            "half_open"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "family_id",
+        "slice_seconds",
+        "page_size",
+        "result_limit",
+        "bounds",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "JobIdentity": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "job_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        }
+      },
+      "required": [
+        "run",
+        "job_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

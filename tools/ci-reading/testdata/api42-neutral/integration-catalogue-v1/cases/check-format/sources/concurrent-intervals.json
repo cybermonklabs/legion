@@ -1,0 +1,1 @@
+{"clock":"shared-fixture-clock","evidence_kind":"derived_synthetic","requests":[{"end":"2026-01-01T00:00:05Z","process_id":"process-a","start":"2026-01-01T00:00:02Z","trace_id":"physical-initial"},{"end":"2026-01-01T00:00:06Z","process_id":"process-b","start":"2026-01-01T00:00:03Z","trace_id":"physical-concurrent"}]}

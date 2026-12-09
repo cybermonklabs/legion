@@ -1,0 +1,1191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/verification-part.schema.json",
+  "title": "API42 same-acquisition same-mode journal verification part, revision 1",
+  "$comment": "A source-free inner part listed only by the unchanged acquisition index.parts {name,digest}. The containing report/index and their locators do not gain members. Raw recorder lines and downloaded archives are not public artifact members. Every evidence object uses census-proof EvidenceJoin {source_rows,witness_digests}: call evidence binds existing JobWitness projections and LogRead digests/counts, never public recorder-row SourceSlices. Actual source/run/call and released-path checks are mandatory under journal-proof-format.md J01-J28. A self-reported part cannot prove a complete journal or positive service.",
+  "type": "object",
+  "properties": {
+    "schema_id": {
+      "const": "https://schemas.example.invalid/legion/api42/integration/v1/verification-part.schema.json"
+    },
+    "schema_revision": {
+      "const": 1
+    },
+    "mode": {
+      "$ref": "common.schema.json#/$defs/Mode"
+    },
+    "binding": {
+      "$ref": "census-proof.schema.json#/$defs/Binding"
+    },
+    "claim": {
+      "$ref": "census-proof.schema.json#/$defs/Claim"
+    },
+    "verifier": {
+      "$ref": "census-proof.schema.json#/$defs/Invocation"
+    },
+    "previous": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "census": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "phase": {
+      "$ref": "census-proof.schema.json#/$defs/PhaseProof"
+    },
+    "target_attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TargetAttempt"
+      },
+      "maxItems": 1
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Target"
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobWitness"
+      }
+    },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "$ref": "census-proof.schema.json#/$defs/Exclusion"
+      }
+    },
+    "progress": {
+      "$ref": "#/$defs/Progress"
+    },
+    "item_requests_digest": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "journal_state": {
+      "enum": [
+        "open",
+        "complete",
+        "terminal_unknown",
+        "invalidated"
+      ]
+    },
+    "replaces_claim": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reopen_report": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "invalidation": {
+      "anyOf": [
+        {
+          "$ref": "census-proof.schema.json#/$defs/Invalidation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_id",
+    "schema_revision",
+    "mode",
+    "binding",
+    "claim",
+    "verifier",
+    "previous",
+    "census",
+    "phase",
+    "target_attempts",
+    "targets",
+    "jobs",
+    "exclusions",
+    "progress",
+    "item_requests_digest",
+    "journal_state",
+    "replaces_claim",
+    "reopen_report",
+    "invalidation"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "journal_state": {
+            "const": "invalidated"
+          }
+        },
+        "required": [
+          "journal_state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "invalidation": {
+            "$ref": "census-proof.schema.json#/$defs/Invalidation"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "invalidation": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "journal_state": {
+            "const": "complete"
+          }
+        },
+        "required": [
+          "journal_state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "census": {
+            "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+          },
+          "item_requests_digest": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          "binding": {
+            "properties": {
+              "result_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              }
+            }
+          },
+          "verifier": {
+            "properties": {
+              "marker": {
+                "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+              },
+              "report": {
+                "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+              }
+            }
+          },
+          "phase": {
+            "properties": {
+              "observed_item_sends": {
+                "const": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "replaces_claim": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "replaces_claim"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reopen_report": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reopen_report": {
+            "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "InventoryJoin": {
+      "type": "object",
+      "properties": {
+        "workflow_path": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rendered_job_name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matrix": {
+          "$ref": "common.schema.json#/$defs/JsonValue"
+        },
+        "runner_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runner_name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_started_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_instance_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "workflow_path",
+        "rendered_job_name",
+        "job_key",
+        "matrix",
+        "runner_id",
+        "runner_name",
+        "job_started_at",
+        "job_instance_id",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "SequenceGap": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "additionalProperties": false
+    },
+    "JobWitness": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+        },
+        "state": {
+          "enum": [
+            "verified",
+            "unresolved"
+          ]
+        },
+        "first_read_by": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_open_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_close_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "close_observation_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recomputed_observation_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_request_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_request_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_response_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_response_count": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_request_seq": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_last_request_seq": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unacknowledged_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sequence_gaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SequenceGap"
+          }
+        },
+        "missing_responses": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ObservedRequestId"
+          }
+        },
+        "conflicting_observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "collection_error_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "request_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ObservedRequestId"
+          }
+        },
+        "inventory_join": {
+          "$ref": "#/$defs/InventoryJoin"
+        },
+        "evidence": {
+          "$ref": "census-proof.schema.json#/$defs/EvidenceJoin"
+        },
+        "reused_from": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job",
+        "state",
+        "first_read_by",
+        "log_digest",
+        "job_open_digest",
+        "job_close_digest",
+        "close_observation_digest",
+        "recomputed_observation_digest",
+        "expected_request_count",
+        "observed_request_count",
+        "expected_response_count",
+        "observed_response_count",
+        "last_request_seq",
+        "observed_last_request_seq",
+        "unacknowledged_ids",
+        "sequence_gaps",
+        "missing_responses",
+        "conflicting_observation_ids",
+        "collection_error_ids",
+        "request_ids",
+        "inventory_join",
+        "evidence",
+        "reused_from"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "first_read_by": {
+                "$ref": "common.schema.json#/$defs/RunAttempt"
+              },
+              "log_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "job_open_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "job_close_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "close_observation_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "recomputed_observation_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              },
+              "expected_request_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "observed_request_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "expected_response_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "observed_response_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "last_request_seq": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "observed_last_request_seq": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unacknowledged_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 0
+              },
+              "sequence_gaps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/SequenceGap"
+                },
+                "maxItems": 0
+              },
+              "missing_responses": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.schema.json#/$defs/ObservedRequestId"
+                },
+                "maxItems": 0
+              },
+              "conflicting_observation_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 0
+              },
+              "collection_error_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "LogRead": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "archive",
+            "job_fallback"
+          ]
+        },
+        "selected_job": {
+          "anyOf": [
+            {
+              "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ObservedRequestId"
+          },
+          "minItems": 1
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "success",
+            "http_failure",
+            "timeout",
+            "rate_limited",
+            "partial_error",
+            "missing",
+            "ambiguous"
+          ]
+        },
+        "download_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "held_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "witness_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "evidence": {
+          "$ref": "census-proof.schema.json#/$defs/EvidenceJoin"
+        }
+      },
+      "required": [
+        "kind",
+        "selected_job",
+        "request_ids",
+        "started_at",
+        "completed_at",
+        "outcome",
+        "download_digest",
+        "held_jobs",
+        "witness_digests",
+        "evidence"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "archive"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "selected_job": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "job_fallback"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "selected_job": {
+                "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+              },
+              "held_jobs": {
+                "type": "array",
+                "items": {
+                  "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+                },
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "success"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "download_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TargetAttempt": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "attempted_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "progress",
+            "verified",
+            "failure"
+          ]
+        },
+        "new_verified_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "pending_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "http_failure",
+                "timeout",
+                "rate_limited",
+                "missing_log",
+                "missing_job",
+                "missing_close",
+                "incomplete_records",
+                "ambiguous_join",
+                "missing_source"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retained_witnesses": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+          }
+        },
+        "evidence": {
+          "$ref": "census-proof.schema.json#/$defs/EvidenceJoin"
+        }
+      },
+      "required": [
+        "target",
+        "attempted_at",
+        "archive",
+        "fallback",
+        "outcome",
+        "new_verified_jobs",
+        "pending_jobs",
+        "failure_reason",
+        "retained_witnesses",
+        "evidence"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failure"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "new_verified_jobs": {
+                "type": "array",
+                "items": {
+                  "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+                },
+                "maxItems": 0
+              },
+              "failure_reason": {
+                "enum": [
+                  "http_failure",
+                  "timeout",
+                  "rate_limited",
+                  "missing_log",
+                  "missing_job",
+                  "missing_close",
+                  "incomplete_records",
+                  "ambiguous_join",
+                  "missing_source"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "progress"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "new_verified_jobs": {
+                "type": "array",
+                "items": {
+                  "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+                },
+                "minItems": 1
+              },
+              "failure_reason": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "pending_jobs": {
+                "type": "array",
+                "items": {
+                  "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+                },
+                "maxItems": 0
+              },
+              "failure_reason": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TargetAttemptSummary": {
+      "type": "object",
+      "properties": {
+        "verifier": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "mode": {
+          "$ref": "common.schema.json#/$defs/Mode"
+        },
+        "outcome": {
+          "enum": [
+            "progress",
+            "verified",
+            "failure"
+          ]
+        },
+        "part": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/BoundArtifactMember"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "$ref": "census-proof.schema.json#/$defs/EvidenceJoin"
+        }
+      },
+      "required": [
+        "verifier",
+        "mode",
+        "outcome",
+        "part",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "Target": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "verified",
+            "terminal_unresolved"
+          ]
+        },
+        "relevant_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "verified_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "pending_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TargetAttemptSummary"
+          }
+        },
+        "source_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/SourceSlice"
+          }
+        }
+      },
+      "required": [
+        "target",
+        "state",
+        "relevant_jobs",
+        "verified_jobs",
+        "pending_jobs",
+        "attempts",
+        "source_rows"
+      ],
+      "additionalProperties": false
+    },
+    "Progress": {
+      "type": "object",
+      "properties": {
+        "verified_targets": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/RunAttempt"
+          }
+        },
+        "pending_targets": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/RunAttempt"
+          }
+        },
+        "terminal_targets": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/RunAttempt"
+          }
+        },
+        "verified_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "pending_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "census-proof.schema.json#/$defs/JobIdentity"
+          }
+        },
+        "closed_causes": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "pending_causes": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        },
+        "terminal_causes": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Digest"
+          }
+        }
+      },
+      "required": [
+        "verified_targets",
+        "pending_targets",
+        "terminal_targets",
+        "verified_jobs",
+        "pending_jobs",
+        "closed_causes",
+        "pending_causes",
+        "terminal_causes"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

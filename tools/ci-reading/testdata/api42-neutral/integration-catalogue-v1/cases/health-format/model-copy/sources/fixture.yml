@@ -1,0 +1,13 @@
+name: model-health-fixture
+on: workflow_dispatch
+jobs:
+  source-job:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [arm64]
+        shard: [1]
+    steps:
+      - run: ./fixture-step.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

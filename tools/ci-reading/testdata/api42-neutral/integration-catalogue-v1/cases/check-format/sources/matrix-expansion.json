@@ -1,0 +1,1 @@
+{"evidence_kind":"derived_synthetic","expanded_job_ids":["9007199254741001","9007199254741003"],"include":[{"metadata":{"enabled":true,"labels":["a",null]},"os":"ubuntu-latest","shard":1},{"metadata":{"enabled":false,"labels":["b"]},"os":"ubuntu-latest","shard":2}],"job_key":"fixture","supported_maximum_legs":2}

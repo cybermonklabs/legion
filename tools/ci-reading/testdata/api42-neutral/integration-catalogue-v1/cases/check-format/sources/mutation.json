@@ -1,0 +1,1 @@
+{"evidence_kind":"derived_synthetic","operation":"remove_one_recorded_request","request":"fixture-job-a/2","unchanged_fields":["independent_physical_requests","repository_id","run_id","run_attempt","source_revision"]}

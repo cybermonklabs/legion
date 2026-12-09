@@ -1,0 +1,96 @@
+{
+  "slice": "core",
+  "observations": [
+    {
+      "name": "core_connection_count",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "canonical_connections"
+      ],
+      "unit": "distinct family-isolated connections",
+      "computation": "con-v42 Canonical connection wire keys: cardinality of the complete distinct [family_id,R] set before hashing, including separate identities for equal R under different families."
+    },
+    {
+      "name": "history_retained_requests",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "report_history"
+      ],
+      "unit": "physical request identities",
+      "computation": "con-v42 Physical request and page rows / continuation ledger: cardinality of the append-only inventory requests in the newest report of a valid supplied chain; carried rows count once, retries and refetches count separately. It is not independent call coverage or a charged-unit total."
+    },
+    {
+      "name": "history_completed_pages",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "report_history"
+      ],
+      "unit": "completed page identities",
+      "computation": "con-v42 Physical request and page rows: number of page keys with state complete in the newest report of the valid chain. A refetch changes evidence, not page identity."
+    },
+    {
+      "name": "core_expanded_items_digest",
+      "value_schema": {
+        "$ref": "common.schema.json#/$defs/Digest"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "digest",
+      "computation": "con-v42 Reading demand proven_service items_digest and Control ownership and measured service: sha256 over RFC 8785 JSON of the supplied reading_demand items array, the expanded workload that a measurement must bind."
+    },
+    {
+      "name": "core_service_interval_seconds",
+      "value_schema": {
+        "type": "integer"
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "seconds",
+      "computation": "con-v42 Reading demand proven_service: proven_service.measurement.end minus proven_service.measurement.start, in whole seconds. The proven_service check requires at least 3600."
+    },
+    {
+      "name": "core_service_recomputed_rate",
+      "value_schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "core": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "graphql": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "core",
+              "graphql"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "population_binding"
+      ],
+      "unit": "core REST requests per hour and GraphQL points per hour",
+      "computation": "con-v42 Reading demand proven_service: {core: floor(core_units * 3600 / seconds), graphql: floor(graphql_units * 3600 / seconds)} over the measurement interval; null when the interval is not positive. proven_service.core and proven_service.graphql must equal it. Charged primary units never enter it."
+    }
+  ]
+}

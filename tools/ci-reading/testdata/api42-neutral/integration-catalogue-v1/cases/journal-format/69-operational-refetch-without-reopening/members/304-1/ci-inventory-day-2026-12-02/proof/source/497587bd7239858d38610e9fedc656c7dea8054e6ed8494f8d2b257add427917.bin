@@ -1,0 +1,1 @@
+{"conclusion":"success","created_at":"2026-12-04T03:04:00.000000Z","event":"schedule","head_branch":"main","head_sha":"1234567890abcdef1234567890abcdef12345678","id":"304","path":".github/workflows/reader.yml","repository":{"full_name":"fixture-owner/fixture-repository","id":"9007199254740993"},"run_attempt":1,"run_started_at":"2026-12-04T03:04:00.000000Z","status":"completed"}

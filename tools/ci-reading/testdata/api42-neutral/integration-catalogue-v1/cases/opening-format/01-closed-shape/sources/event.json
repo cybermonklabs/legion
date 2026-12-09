@@ -1,0 +1,1 @@
+{"coverage_source":"history controlled_universe event_tape","events":[{"finite_slot_count":null,"parent_source":null,"scaling_rule":"once_at_recorded_time","source_at":"2026-01-01T12:00:00Z","source_event_id":"event-17","source_id":"fixture-source","source_kind":"manual","source_run_ids":["9007199254740993"]}],"provenance":"derived_synthetic","repository_id":"9007199254740995"}

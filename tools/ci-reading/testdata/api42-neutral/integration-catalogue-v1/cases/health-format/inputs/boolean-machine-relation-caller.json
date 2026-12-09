@@ -1,0 +1,1 @@
+{"authentication":"anonymous_possible","caller_id":"caller-step-fallback","execution":"reachable","machine_relation":true,"manifest_caller_id":"manifest-step","method":"GET","node_id":"node-step-fallback","origin":"job_step","routes":["/repos/acme/fixture"],"witness_ids":["w-fallback-anonymous","w-fallback-reachable","w-fallback-same"]}

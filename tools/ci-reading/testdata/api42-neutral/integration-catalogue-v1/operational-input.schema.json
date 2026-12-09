@@ -1,0 +1,853 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/operational-input.schema.json",
+  "title": "API42 operational and private-boundary derived inputs, revision 1",
+  "$comment": "Closed conformance adapters only. No new public protocol member, selector authority, validation flag, source acquisition or operational replay executor. ReportContext is reused unchanged. A source fixture supplies synthetic premises, not captured proof. Each predicate reads only the documents and fields its appendix names.",
+  "$defs": {
+    "PinnedContext": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "query_profile_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "repository",
+        "repository_id",
+        "workflow_path",
+        "default_branch",
+        "source_revision",
+        "query_profile_digest"
+      ],
+      "additionalProperties": false
+    },
+    "ArtifactMetadata": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "workflow_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "head_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_revision": {
+          "$ref": "common.schema.json#/$defs/Commit"
+        },
+        "event": {
+          "enum": [
+            "schedule",
+            "workflow_dispatch",
+            "push"
+          ]
+        },
+        "expired": {
+          "type": "boolean"
+        },
+        "member": {
+          "$ref": "common.schema.json#/$defs/MemberName"
+        },
+        "digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "name",
+        "repository",
+        "run",
+        "workflow_path",
+        "head_branch",
+        "source_revision",
+        "event",
+        "expired",
+        "member",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "MarkerCandidate": {
+      "type": "object",
+      "properties": {
+        "run_context": {
+          "$ref": "operation-input.schema.json#/$defs/ReportContext"
+        },
+        "artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "marker": {
+          "anyOf": [
+            {
+              "$ref": "wire-forms.schema.json#/$defs/ModeMarker"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "run_context",
+        "artifact",
+        "marker"
+      ],
+      "additionalProperties": false
+    },
+    "IncompleteUnit": {
+      "type": "object",
+      "properties": {
+        "unit_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "addressing_family": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failed_runs": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/RunAttempt"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "unit_id",
+        "addressing_family",
+        "failed_runs"
+      ],
+      "additionalProperties": false
+    },
+    "CursorCandidate": {
+      "type": "object",
+      "properties": {
+        "run_context": {
+          "$ref": "operation-input.schema.json#/$defs/ReportContext"
+        },
+        "artifact": {
+          "$ref": "#/$defs/ArtifactMetadata"
+        },
+        "report": {
+          "$ref": "wire-forms.schema.json#/$defs/RunReport"
+        },
+        "incomplete_units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IncompleteUnit"
+          }
+        }
+      },
+      "required": [
+        "run_context",
+        "artifact",
+        "report",
+        "incomplete_units"
+      ],
+      "additionalProperties": false
+    },
+    "SeedAvailability": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "production_fence": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "resources_still_needed": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "core",
+              "graphql"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "used_at_run_start": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "primary_limits": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        }
+      },
+      "required": [
+        "item_id",
+        "production_fence",
+        "resources_still_needed",
+        "used_at_run_start",
+        "primary_limits"
+      ],
+      "additionalProperties": false
+    },
+    "RuntimeSelection": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "runtime_selection"
+        },
+        "pinned": {
+          "$ref": "#/$defs/PinnedContext"
+        },
+        "run_context": {
+          "$ref": "operation-input.schema.json#/$defs/ReportContext"
+        },
+        "run_start": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "marker_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MarkerCandidate"
+          }
+        },
+        "cursor_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CursorCandidate"
+          }
+        },
+        "seeded_report": {
+          "anyOf": [
+            {
+              "$ref": "wire-forms.schema.json#/$defs/RunReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seeded_availability": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SeedAvailability"
+          }
+        },
+        "work_test_errors": {
+          "type": "object",
+          "properties": {
+            "seeded": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "operational": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "seeded",
+            "operational"
+          ],
+          "additionalProperties": false
+        },
+        "stop_at": {
+          "enum": [
+            "after_report",
+            "after_marker"
+          ]
+        }
+      },
+      "required": [
+        "predicate",
+        "pinned",
+        "run_context",
+        "run_start",
+        "marker_candidates",
+        "cursor_candidates",
+        "seeded_report",
+        "seeded_availability",
+        "work_test_errors",
+        "stop_at"
+      ],
+      "additionalProperties": false
+    },
+    "ReportAdmission": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "enum": [
+            "derivation_check",
+            "artifact_admission"
+          ]
+        },
+        "pinned": {
+          "$ref": "#/$defs/PinnedContext"
+        },
+        "run_context": {
+          "$ref": "operation-input.schema.json#/$defs/ReportContext"
+        },
+        "artifact": {
+          "$ref": "#/$defs/ArtifactMetadata"
+        },
+        "report": {
+          "$ref": "wire-forms.schema.json#/$defs/RunReport"
+        },
+        "day_artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "day_inventory_ref": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/InventoryRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "predicate",
+        "pinned",
+        "run_context",
+        "artifact",
+        "report",
+        "day_artifact",
+        "day_inventory_ref"
+      ],
+      "additionalProperties": false
+    },
+    "InventoryProjectionItem": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "read_mode": {
+          "const": "skip_archives"
+        },
+        "release_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "window": {
+          "type": "null"
+        },
+        "selection": {
+          "type": "null"
+        },
+        "page_sizes": {
+          "type": "null"
+        },
+        "inventory": {
+          "type": "object",
+          "properties": {
+            "day": {
+              "$ref": "wire-forms.schema.json#/$defs/Day"
+            },
+            "repository_id": {
+              "$ref": "common.schema.json#/$defs/DecimalId"
+            },
+            "capture_at": {
+              "$ref": "common.schema.json#/$defs/UtcTimestamp"
+            },
+            "query_profile_digest": {
+              "$ref": "common.schema.json#/$defs/Digest"
+            }
+          },
+          "required": [
+            "day",
+            "repository_id",
+            "capture_at",
+            "query_profile_digest"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "item_id",
+        "read_mode",
+        "release_at",
+        "window",
+        "selection",
+        "page_sizes",
+        "inventory"
+      ],
+      "additionalProperties": false
+    },
+    "ControlProjectionItem": {
+      "type": "object",
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "read_mode": {
+          "const": "skip_archives"
+        },
+        "release_at": {
+          "$ref": "common.schema.json#/$defs/UtcTimestamp"
+        },
+        "window": {
+          "type": "null"
+        },
+        "selection": {
+          "type": "null"
+        },
+        "page_sizes": {
+          "type": "null"
+        },
+        "control": {
+          "type": "object",
+          "properties": {
+            "invocation_key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "query_profile_digest": {
+              "$ref": "common.schema.json#/$defs/Digest"
+            }
+          },
+          "required": [
+            "invocation_key",
+            "query_profile_digest"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "item_id",
+        "read_mode",
+        "release_at",
+        "window",
+        "selection",
+        "page_sizes",
+        "control"
+      ],
+      "additionalProperties": false
+    },
+    "Projection": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "demand_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "week": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        },
+        "caps": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "pace_pause_used": {
+          "$ref": "wire-forms.schema.json#/$defs/ResourceMap"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/InventoryProjectionItem"
+              },
+              {
+                "$ref": "#/$defs/ControlProjectionItem"
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "demand_digest",
+        "week",
+        "caps",
+        "pace_pause_used",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "DispatchRecord": {
+      "type": "object",
+      "properties": {
+        "part_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "execution_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "part": {
+          "$ref": "wire-forms.schema.json#/$defs/Part"
+        },
+        "requests": {
+          "type": "object",
+          "properties": {
+            "item-1": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "item-1"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "part_digest",
+        "execution_digest",
+        "part",
+        "requests"
+      ],
+      "additionalProperties": false
+    },
+    "Owner": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_id": {
+          "const": "item-1"
+        },
+        "repository_id": {
+          "$ref": "common.schema.json#/$defs/DecimalId"
+        },
+        "query_profile_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        }
+      },
+      "required": [
+        "request_id",
+        "item_id",
+        "repository_id",
+        "query_profile_digest"
+      ],
+      "additionalProperties": false
+    },
+    "Assignment": {
+      "type": "object",
+      "properties": {
+        "projection": {
+          "$ref": "#/$defs/Projection"
+        },
+        "dispatch_record": {
+          "$ref": "#/$defs/DispatchRecord"
+        },
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        },
+        "report": {
+          "$ref": "wire-forms.schema.json#/$defs/RunReport"
+        }
+      },
+      "required": [
+        "projection",
+        "dispatch_record",
+        "owner",
+        "report"
+      ],
+      "additionalProperties": false
+    },
+    "SelectorBinding": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "selector_binding"
+        },
+        "assignment": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "dispatch_record_ref": {
+          "$ref": "common.schema.json#/$defs/EvidenceRef"
+        }
+      },
+      "required": [
+        "predicate",
+        "assignment",
+        "dispatch_record_ref"
+      ],
+      "additionalProperties": false
+    },
+    "SelectorSource": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "requesting_source_authorization"
+        },
+        "assignment": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "requesting_source": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required_item": {
+              "oneOf": [
+                {
+                  "$ref": "wire-forms.schema.json#/$defs/InventoryPartItem"
+                },
+                {
+                  "$ref": "wire-forms.schema.json#/$defs/ControlPartItem"
+                }
+              ]
+            }
+          },
+          "required": [
+            "request_id",
+            "required_item"
+          ],
+          "additionalProperties": false
+        },
+        "dispatch_record_ref": {
+          "$ref": "common.schema.json#/$defs/EvidenceRef"
+        }
+      },
+      "required": [
+        "predicate",
+        "assignment",
+        "requesting_source",
+        "dispatch_record_ref"
+      ],
+      "additionalProperties": false
+    },
+    "Call": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "enum": [
+            "selected_item",
+            "run_control",
+            "other_item"
+          ]
+        },
+        "charged_core": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "owner",
+        "charged_core"
+      ],
+      "additionalProperties": false
+    },
+    "CallWitness": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        },
+        "scope": {
+          "enum": [
+            "inventory_item",
+            "control_invocation"
+          ]
+        },
+        "coverage": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        },
+        "required_interval": {
+          "$ref": "common.schema.json#/$defs/Interval"
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "before_part_discovery",
+              "part_work",
+              "after_report_serialization"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "expected_call_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Call"
+          }
+        },
+        "close_digest": {
+          "$ref": "common.schema.json#/$defs/Digest"
+        },
+        "unacknowledged_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "missing_intervals": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Interval"
+          }
+        }
+      },
+      "required": [
+        "run",
+        "scope",
+        "coverage",
+        "required_interval",
+        "phases",
+        "expected_call_count",
+        "calls",
+        "close_digest",
+        "unacknowledged_ids",
+        "missing_intervals"
+      ],
+      "additionalProperties": false
+    },
+    "NotReleasedEvidence": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "not_released_source_evidence"
+        },
+        "assignment": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "run_context": {
+          "$ref": "operation-input.schema.json#/$defs/ReportContext"
+        },
+        "attempt_start_field": {
+          "enum": [
+            "run_started_at",
+            "created_at",
+            "run_attempt_started_at"
+          ]
+        },
+        "call_witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallWitness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "call_witness_ref": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/EvidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retained_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Call"
+          }
+        }
+      },
+      "required": [
+        "predicate",
+        "assignment",
+        "run_context",
+        "attempt_start_field",
+        "call_witness",
+        "call_witness_ref",
+        "retained_calls"
+      ],
+      "additionalProperties": false
+    },
+    "NotReleasedAssignment": {
+      "type": "object",
+      "properties": {
+        "predicate": {
+          "const": "not_released_shape_assignment"
+        },
+        "assignment": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "dispatch_record_ref": {
+          "$ref": "common.schema.json#/$defs/EvidenceRef"
+        }
+      },
+      "required": [
+        "predicate",
+        "assignment",
+        "dispatch_record_ref"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

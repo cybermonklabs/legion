@@ -1,0 +1,5001 @@
+{
+  "cases": [
+    {
+      "case_id": "c42-operational-day-a-enrollment",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:5344f7e60a78b5edb6e45dd42a6f3daa191d6f5708005f879f394afc28b30212",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-a-enrollment/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-day-a-retention-expiry",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:2d1d4865bda592a2a8608961ffe5193bd6d9a7c9a59b3b67f5b6ef3143e96b32",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-a-retention-expiry/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-day-b-pending-continuation",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:15c1ff832e521a9a52f02cfae54b5b7db17916e6f02dcd82d6b02236809f49a6",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": {
+              "run_attempt": 1,
+              "run_id": "600"
+            }
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "b"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:26b6c7a979e5eb8be12e6975a21456dd5723c2de3f2044cfec7521269c711459"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 1
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-04T00:00:00.000000Z",
+              "start": "2026-02-03T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-b-pending-continuation/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-day-b-profile-change-zero-credit",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:99b7141512948c82b76b69fb37e387dae68042f853546e56f6a32dbe353dbfe6",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "b"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:26b6c7a979e5eb8be12e6975a21456dd5723c2de3f2044cfec7521269c711459"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-04T00:00:00.000000Z",
+              "start": "2026-02-03T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-b-profile-change-zero-credit/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-day-c-terminal-next-day",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:1e376a6ae697aafcdf85429e9906f8933fec1338a1b7058e3222cb504dea4438",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "c"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-c-terminal-next-day/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-day-c-next-not-due",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:d5e6497eed7498c3bd1bf0e6693e1deb8b2cd3850ba43757d7fcef6a8503c44e",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "cursor_advance",
+            "value": false
+          },
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "c"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "none"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/day-c-next-not-due/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-scheduled-attempt-two-clean-exit",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:a56376dcfce72ac786a04ec36d644f9c1fbc9ad11f620ba6aa2714014ac9c8af",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "cursor_advance",
+            "value": false
+          },
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "none"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "none"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/scheduled-attempt-two-clean-exit/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-scheduled-seeded-rerun-clean-exit",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:9ef47215ef0a742a6e0e9e7bab0c64077ba4e9432f29c6f1a68ca1f0a9513cce",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "cursor_advance",
+            "value": false
+          },
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "none"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "none"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/scheduled-seeded-rerun-clean-exit/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-older-run-clean-exit",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:7991ea902aa8215c06c36f53cce1402092479921055f6124bd0fd19310ded6ea",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "cursor_advance",
+            "value": false
+          },
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "none"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "none"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/older-run-clean-exit/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-equal-run-clean-exit",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:5c490da286f4ea180be923aa3ae9e156f335853755857c127a472938f6678adb",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "cursor_advance",
+            "value": false
+          },
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "none"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "none"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/equal-run-clean-exit/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-alternate-after-operational",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:01cf405bb32e391b84146ea4a52632cb6e788e02fdfa6ef651d3e15d146fe541",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/alternate-after-operational/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-alternate-after-seeded",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:f80697f3d1d405c047b3167335194b56d2652e4f8cefebd4daef0ff4eb355a65",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "seeded"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/alternate-after-seeded/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-only-operational-work",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:4001169234c5fdc7e9d18af9243fe0b4d49988af3186488f507573c21679ab66",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/only-operational-work/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-only-seeded-work",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:b7b9b87234e5ff34c069899519d2302430d62502511c5cb57fc738cadf8d074d",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "c"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "seeded"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/only-seeded-work/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-unreleased-seed-does-not-consume-tick",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:e269b3f73f5d94ce0b0d6d09fcd01577ff138d2f72083b3b9be37c095687589c",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/unreleased-seed-does-not-consume-tick/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-currently-paused-seed-does-not-consume-tick",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:02cde50804780a6f7bc08b04bc176e7f1cde3e467a25643b91d80d4f258329e5",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/currently-paused-seed-does-not-consume-tick/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-work-test-error-serves-other-mode",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:5ffae889de9a79ea0b1bac326015ed12881c23eccfbfc0bc02d575c516ecd6b5",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/work-test-error-serves-other-mode/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-operational-work-test-error-serves-seed",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:6940e069c0ff2beb47abd5865ef2726ed31cba36b14761e8f2beef745c45e92a",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "none"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/operational-work-test-error-serves-seed/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-marker-valid-at-depth-20",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:bc66f2d6e816f74457f750390ede2ba2c6c151f2ddc8cb88b31904c199bf88a3",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 20
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/marker-valid-at-depth-20/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-marker-valid-at-depth-21-ignored",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:9ebc0d6755bd631ce54834d4b4a588724d2a839b757fdee7e992b4fc67edab1a",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 20
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/marker-valid-at-depth-21-ignored/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-forged-marker-wrong-workflow",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:5aab24b4275e2ffb81d62d1c1b4dde37481a0e2309338e11fcb6eaef66ee54b9",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/forged-marker-wrong-workflow/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-forged-marker-wrong-branch",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:ef0e56217a82e44fda73b71bf728b11b53621800e53af20b8dd821401e7dd167",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/forged-marker-wrong-branch/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-forged-marker-wrong-run",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:92e836658c6ca9aec2e6bd75c93977d8a47aff56cd189c3bc8d22a7def6af392",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/forged-marker-wrong-run/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-forged-marker-payload-run-id",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:4cbf934981755ef2cb1767a7f4d4a2602a8c588144f796c297c0471577f00abd",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/forged-marker-payload-run-id/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-forged-scheduled-attempt-two-marker",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:e879b087c80237f7bc4b37c3237e005028665a11938ad5a061c4d6e52ede90bb",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/forged-scheduled-attempt-two-marker/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-marker-without-report-still-rotates",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:76cfc4f44811d4f674d09a9f7f4bba5fe6e163a3dfd9e7ec807ab200877a6680",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "operational"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 1
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/marker-without-report-still-rotates/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-crash-after-marker-no-report",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:8d52c4f059147c4331699d09046a28092302a133fb3f0db52697ee07a2b9618f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "a"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_failure_count",
+            "value": 0
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/crash-after-marker-no-report/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-spoofed-cursor-report-ignored",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:e8115c16fbe55edeb78df4dec81f2d06ce24c3ed18f4bb9aafbff2098b44f413",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": {
+              "run_attempt": 1,
+              "run_id": "600"
+            }
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "b"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:26b6c7a979e5eb8be12e6975a21456dd5723c2de3f2044cfec7521269c711459"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-04T00:00:00.000000Z",
+              "start": "2026-02-03T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/spoofed-cursor-report-ignored/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-cursor-numeric-newest-run",
+      "components": [
+        "runtime"
+      ],
+      "digest": "sha256:4557a353b7cdefed730ced3a847be6f1f2a131cd729910da169e478cb744c80b",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": true
+          },
+          {
+            "name": "operational_continues",
+            "value": {
+              "run_attempt": 1,
+              "run_id": "1000"
+            }
+          },
+          {
+            "name": "operational_cursor_rule",
+            "value": "b"
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:26b6c7a979e5eb8be12e6975a21456dd5723c2de3f2044cfec7521269c711459"
+          },
+          {
+            "name": "operational_last_served_mode",
+            "value": "none"
+          },
+          {
+            "name": "operational_marker_candidates_inspected",
+            "value": 0
+          },
+          {
+            "name": "operational_reused_pages",
+            "value": 0
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-04T00:00:00.000000Z",
+              "start": "2026-02-03T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "operational_work_units",
+            "value": 1
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": true
+          },
+          {
+            "name": "served_mode",
+            "value": "operational"
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/cursor-numeric-newest-run/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-derivation-report-valid",
+      "components": [
+        "producer",
+        "replay"
+      ],
+      "digest": "sha256:5d67da9f72776f249cafb24a817bdf057cbd95b34c4769b9bb05413c11b0e734",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": true
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/derivation-report-valid/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-derivation-report-caps-mismatch",
+      "components": [
+        "producer",
+        "replay"
+      ],
+      "digest": "sha256:c653addfa96f0c748a41b173e465bf755f4dedef8e407df39e1bd727acebda45",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/derivation-report-caps-mismatch/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-derivation-report-profile-mismatch",
+      "components": [
+        "producer",
+        "replay"
+      ],
+      "digest": "sha256:0b75eee93b831d5b5f018f11baa93c5479aa1c3bb124cc69559f9697bed3e62a",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/derivation-report-profile-mismatch/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-valid",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:579c6ac718b6d52520c9f437a99f08df61160190a5d342d7933d4305c16915ca",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": "sha256:e886b71477fb3ec66a71d2127d323f3d8d7b2f38c54b2b26efc5263bf274ca1a"
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": true
+          },
+          {
+            "name": "operational_selected_day",
+            "value": {
+              "end": "2026-02-05T00:00:00.000000Z",
+              "start": "2026-02-04T00:00:00.000000Z"
+            }
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-valid/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-wrong-repository",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:981e89d0a6536027a8a67d41d3c71acaef52be3449d1c36fcea971f9b63b6a80",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-wrong-repository/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-wrong-workflow",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:e30a3c60064160c8942fdd7ec8e60f715ac74b4d5862ebc939b3c6d0c5d2d9f7",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-wrong-workflow/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-wrong-branch",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:d452c3c7706c60fa13f9da69f51ea3c33e142390b72e147a97273bea82c89f47",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-wrong-branch/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-wrong-event",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:528d5732c65736e2901dd4116535c28bca19d7b805df165a5f61826fb7361edc",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-wrong-event/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-unverified-revision",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:80caefccde35b82c99e9c5fa34db71a461e0cb5b73323234be3d6fb992fdaadb",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-unverified-revision/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-attempt-two",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:ce5dca9b4e7f831bbb91b65ce549262a49cb41c54796e7845b033177c2e4b898",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-attempt-two/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-expired",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:234d99f4ee827f3ba30ccfcc825e77fc894a3c55786e2e57d2fbb6685880499b",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-expired/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-artifact-seeded-report-name",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:28a1d6b74a312da735b4b770d87700670d5571d4c04c13d57bfe062060a48f19",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-artifact-seeded-report-name/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-day-artifact-other-run",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:f94464a29c00714e27b6112c2b77e462cbe472861e513fb58d85cff7886ca24b",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-day-artifact-other-run/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-pod-day-acquisition-root-mismatch",
+      "components": [
+        "pod"
+      ],
+      "digest": "sha256:3ca49f2dd916907f24a7baf930320c3e6d526edaa0d4c5a05fd0e37ebecec89f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_continues",
+            "value": null
+          },
+          {
+            "name": "operational_execution_digest",
+            "value": null
+          },
+          {
+            "name": "operational_report_admitted",
+            "value": false
+          },
+          {
+            "name": "operational_selected_day",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/pod-day-acquisition-root-mismatch/case.json",
+      "operation": "operational_derivation"
+    },
+    {
+      "case_id": "c42-operational-selector-private-record-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:c81216a3717acfa052db0277d9cb564ce81bc54d2e991037e42eb1d55fa0f7d2",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-private-record-valid/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-control-private-record-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:788fb85206773660d5f6126eb2867986c13d333d2540c2cdba42b62d13937d97",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "invocation_key": "invocation-700-1",
+              "not_before": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-control-private-record-valid/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-source-authorized",
+      "components": [
+        "producer"
+      ],
+      "digest": "sha256:45498f646c841d6c9f0a4fa88722e7ac2bd0dd7b1c89f1f09d5f3b1d261387a9",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_source_selector_matches",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-source-authorized/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-control-source-authorized",
+      "components": [
+        "producer"
+      ],
+      "digest": "sha256:cc40027c6be2fbd747c09dd4f143950264e95689abb2e75ae05f50092bc159ac",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_source_selector_matches",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-control-source-authorized/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-producer-quiet-day-refused",
+      "components": [
+        "producer"
+      ],
+      "digest": "sha256:5a4fc4509a9fda5afe26787b536306372bffa437522d474cb2b9e1d0b449435e",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_source_selector_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-producer-early-control-refused",
+      "components": [
+        "producer"
+      ],
+      "digest": "sha256:36a5e61ce0918fb55530a6b7c86015819059aaa533c8566423c42deec402bc57",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_source_selector_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-producer-early-control-refused/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-text-does-not-override-record",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:69f6ac85fc403ed1ffab591a6efe91978ea561f0ae64fa823d4ddec3f8c76b76",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/operational-format/selector-text-does-not-override-record/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-taken-from-text-refused",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:5016503c5a58dad241cccb3b91738d3ffee6ba978c71a8eb1f6ffbd47a007f44",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/selector-taken-from-text-refused/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-other-record-refused",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:d05146e96830c680ef50c9275b0428ada4a5964a455bb7f0212c116f76a64368",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/selector-other-record-refused/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-capture-fence-mismatch",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b521bca9a0d87c3a829a9553f3bf5f6ca607af9a3a75d123c81fe0ea2667e2aa",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/selector-capture-fence-mismatch/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-repository-mismatch",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:f4f848e60345333cdbe9b00102ec2a780ce6846be92d9644f4bdcc1446e34621",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/selector-repository-mismatch/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-selector-owner-mismatch",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:c8440a9609cb26ba56bfe8f07de23b0106a29399b2d80f33515400ff187313f7",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_assigned_selector",
+            "value": {
+              "capture_at": "2026-02-06T00:00:00.000000Z",
+              "query_profile_digest": "sha256:1a35bbec7d6a23ad9904bf1b19d536717d399bf33fc9b8ab0331b4a3acf47df9",
+              "read_day": {
+                "end": "2026-02-05T00:00:00.000000Z",
+                "start": "2026-02-04T00:00:00.000000Z"
+              },
+              "repository_id": "9007199254741001"
+            }
+          },
+          {
+            "name": "operational_assignment_matches",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/selector-owner-mismatch/case.json",
+      "operation": "private_selector_assignment"
+    },
+    {
+      "case_id": "c42-operational-not-released-inventory-valid",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:5e466c7e83d359195189aac5a55f0faf7da8917d45db004768d48cd8a8af9d00",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": []
+      },
+      "member": "cases/operational-format/not-released-inventory-valid/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-null-attempt-start",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:a25fab42a98e445e80bae6936138caf03053f364edeebcd472cfc7c74aaef8a4",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": null
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-null-attempt-start/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-masked-attempt-start",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:ce467e7efebf438a27d466b4bf0dfb138122fc9b8170ebd216a23488388d8cac",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": null
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-masked-attempt-start/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-created-at-substitution",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:33765e47dddff947cf9b58107e4473989ffdca5a7824d588cf799daa63fef0cc",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": null
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-created-at-substitution/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-unjoined-attempt-start",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:bb41133350440d0266f3b90333b850a0d66b88c255ad123237756c9cc6da7307",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": null
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-missing-independent-calls",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:67e32d4b0b2ecd2f8f5f01d6dff1c3c86b6967d619f89c640defe4b5276e96a6",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-missing-independent-calls/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-missing-time-and-calls",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:9ebc84196aafb3e1c339d67789a5450b4d5559efc29473021485768109deb9eb",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": null
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          },
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-missing-time-and-calls/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-control-valid",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:ebcc9575f34851f04a90185c94993e0a53e08846d2d3f0c88a0aecccd5e5a9b8",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": true
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": []
+      },
+      "member": "cases/operational-format/not-released-control-valid/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-control-missing-calls",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:cbf33b493535890a0ea80a6068aed8fde645d90e097262d9ead481da682c6d35",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-control-missing-calls/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-control-before-part-gap",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:311839b33bb3b09b425a0150fda86318c9562047062d4394a16fd0f20a85121e",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-control-before-part-gap/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-control-after-report-gap",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:1f6d01aa57ae8fb4baf5a53c0323eb7a58cdf40d2ae156378563cfa515ec6bb1",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_attempt_start",
+            "value": "2026-02-05T23:00:00.000000Z"
+          },
+          {
+            "name": "operational_no_call_evidence_complete",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_authorized",
+            "value": false
+          },
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "operational_paid_core_lower_bound",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-control-after-report-gap/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-replay-inventory-shape-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b762b51bd4013daa64646a60643c098ef497bc6e1b11e633e73229993719d45c",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": []
+      },
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-replay-control-shape-valid",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:064545192b2e13d3f5e24109b4b6b0a88b1990995da6ab7ce974a66e4a4404c2",
+      "expected": {
+        "item_states": [
+          {
+            "item_id": "item-1",
+            "state": "not_started"
+          }
+        ],
+        "observations": [
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": true
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": []
+      },
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-replay-partial-shape-refused",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:6345b15cd38a61075ccaf35cc1ed6e70d6e062531e80983bcdeccb66ed3ed222",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/case.json",
+      "operation": "not_released_evidence"
+    },
+    {
+      "case_id": "c42-operational-not-released-replay-assignment-refused",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:0fed6848e5b3097ae77640dab76ec6d33f40eaa565638c040a6cb2575b1d401e",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "operational_not_released_shape_valid",
+            "value": false
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "unserved",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/operational-format/not-released-replay-assignment-refused/case.json",
+      "operation": "not_released_evidence"
+    }
+  ],
+  "source_files": [
+    {
+      "digest": "sha256:01cf405bb32e391b84146ea4a52632cb6e788e02fdfa6ef651d3e15d146fe541",
+      "member": "cases/operational-format/alternate-after-operational/case.json"
+    },
+    {
+      "digest": "sha256:ac16b0c01820ecb0bfb209baaee30d587aa59626ac352d021a792ee3c949e470",
+      "member": "cases/operational-format/alternate-after-operational/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/alternate-after-operational/marker-01.json"
+    },
+    {
+      "digest": "sha256:f80697f3d1d405c047b3167335194b56d2652e4f8cefebd4daef0ff4eb355a65",
+      "member": "cases/operational-format/alternate-after-seeded/case.json"
+    },
+    {
+      "digest": "sha256:b525d3ff01d4f4faba0dbb4955ab3fa1d2fbcaf07460d566340b6346ca1e0d1f",
+      "member": "cases/operational-format/alternate-after-seeded/input.json"
+    },
+    {
+      "digest": "sha256:284069560e488e918c85d4e3ab60f0523403061339e284d07c817864457c2d66",
+      "member": "cases/operational-format/alternate-after-seeded/marker-01.json"
+    },
+    {
+      "digest": "sha256:8d52c4f059147c4331699d09046a28092302a133fb3f0db52697ee07a2b9618f",
+      "member": "cases/operational-format/crash-after-marker-no-report/case.json"
+    },
+    {
+      "digest": "sha256:5182e5ef8392e654592d7b7a477b03207fb10f11bf80d105c97a22683e18e05d",
+      "member": "cases/operational-format/crash-after-marker-no-report/input.json"
+    },
+    {
+      "digest": "sha256:02cde50804780a6f7bc08b04bc176e7f1cde3e467a25643b91d80d4f258329e5",
+      "member": "cases/operational-format/currently-paused-seed-does-not-consume-tick/case.json"
+    },
+    {
+      "digest": "sha256:3e977e69156c73c1e0b6067b6a7bcf94eff8b4a345f9af652858ebb59916826a",
+      "member": "cases/operational-format/currently-paused-seed-does-not-consume-tick/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/currently-paused-seed-does-not-consume-tick/marker-01.json"
+    },
+    {
+      "digest": "sha256:4557a353b7cdefed730ced3a847be6f1f2a131cd729910da169e478cb744c80b",
+      "member": "cases/operational-format/cursor-numeric-newest-run/case.json"
+    },
+    {
+      "digest": "sha256:4540eac609375dc87866a2c8aef6ffb63ae16a3a9acc4e2b34dce268dd55e68a",
+      "member": "cases/operational-format/cursor-numeric-newest-run/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:cd641b9120e6df3b23d90551dc67e65c94e0e0327108315432433e35a9bb9845",
+      "member": "cases/operational-format/cursor-numeric-newest-run/cursor-report-2.json"
+    },
+    {
+      "digest": "sha256:41fe4b55e00bf93a183675aa983f10cbf5c55daa0b25fbf47034652fddffad9e",
+      "member": "cases/operational-format/cursor-numeric-newest-run/input.json"
+    },
+    {
+      "digest": "sha256:5344f7e60a78b5edb6e45dd42a6f3daa191d6f5708005f879f394afc28b30212",
+      "member": "cases/operational-format/day-a-enrollment/case.json"
+    },
+    {
+      "digest": "sha256:4541b46af1c4ceb885ed75b4aa28cedf949a59ddf04b7f26e277bc7c217d82af",
+      "member": "cases/operational-format/day-a-enrollment/input.json"
+    },
+    {
+      "digest": "sha256:2d1d4865bda592a2a8608961ffe5193bd6d9a7c9a59b3b67f5b6ef3143e96b32",
+      "member": "cases/operational-format/day-a-retention-expiry/case.json"
+    },
+    {
+      "digest": "sha256:8253ca2c67af4291bbd5fef1fe3ea729f1afc952d38d43821f245ad15eeb5e83",
+      "member": "cases/operational-format/day-a-retention-expiry/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:a597a5115684b1e94825bec00c2c6b3c40e4b694412a90e4829d8098da88dd86",
+      "member": "cases/operational-format/day-a-retention-expiry/input.json"
+    },
+    {
+      "digest": "sha256:15c1ff832e521a9a52f02cfae54b5b7db17916e6f02dcd82d6b02236809f49a6",
+      "member": "cases/operational-format/day-b-pending-continuation/case.json"
+    },
+    {
+      "digest": "sha256:2dfbbab42b4ca2377f2dc52d4bd47be65e5f1129e98558f940c2f1e96a175647",
+      "member": "cases/operational-format/day-b-pending-continuation/cursor-1/retained-page.json"
+    },
+    {
+      "digest": "sha256:25007661f67a871792321fe636c396e61ae106257f54dcee985d42749e9ca42f",
+      "member": "cases/operational-format/day-b-pending-continuation/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:1bf42be73323b93a0584b3ccd15c870e49f73e8c6b312f00576a34503cf6927b",
+      "member": "cases/operational-format/day-b-pending-continuation/input.json"
+    },
+    {
+      "digest": "sha256:99b7141512948c82b76b69fb37e387dae68042f853546e56f6a32dbe353dbfe6",
+      "member": "cases/operational-format/day-b-profile-change-zero-credit/case.json"
+    },
+    {
+      "digest": "sha256:2dfbbab42b4ca2377f2dc52d4bd47be65e5f1129e98558f940c2f1e96a175647",
+      "member": "cases/operational-format/day-b-profile-change-zero-credit/cursor-1/retained-page.json"
+    },
+    {
+      "digest": "sha256:7baadb27040cd51c5f8d64303e6d2ccf10eeef4d6b92a7bdb942349879527c12",
+      "member": "cases/operational-format/day-b-profile-change-zero-credit/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:fc9885bcc2b51c1b50c33b25a3469914d463e83eed417b60e51f9ff4f42e3afe",
+      "member": "cases/operational-format/day-b-profile-change-zero-credit/input.json"
+    },
+    {
+      "digest": "sha256:d5e6497eed7498c3bd1bf0e6693e1deb8b2cd3850ba43757d7fcef6a8503c44e",
+      "member": "cases/operational-format/day-c-next-not-due/case.json"
+    },
+    {
+      "digest": "sha256:20c51891045f44247f59f8d478c74304d24d87368547d4d966c8e04eeba96ca0",
+      "member": "cases/operational-format/day-c-next-not-due/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:07174805d9522407ffb07aacf6a61759c38811f8ee792c83320dfb5f381c14ac",
+      "member": "cases/operational-format/day-c-next-not-due/input.json"
+    },
+    {
+      "digest": "sha256:1e376a6ae697aafcdf85429e9906f8933fec1338a1b7058e3222cb504dea4438",
+      "member": "cases/operational-format/day-c-terminal-next-day/case.json"
+    },
+    {
+      "digest": "sha256:547945f50a650fbada7a57c51e318bea14e7910ac2ee0140341d626deb62d610",
+      "member": "cases/operational-format/day-c-terminal-next-day/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:bc3a3916cf63059017ef1f33bf07f4400c303d828c15bc4fec1de072e424641d",
+      "member": "cases/operational-format/day-c-terminal-next-day/input.json"
+    },
+    {
+      "digest": "sha256:c653addfa96f0c748a41b173e465bf755f4dedef8e407df39e1bd727acebda45",
+      "member": "cases/operational-format/derivation-report-caps-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:82f3c319755c1362727499635963b0e78b135dab177b210ac8383499b2c19b5d",
+      "member": "cases/operational-format/derivation-report-caps-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:813304d9821ed9459b9b3ddbefb7db727db217685bae83230af84537518bbffc",
+      "member": "cases/operational-format/derivation-report-caps-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:0b75eee93b831d5b5f018f11baa93c5479aa1c3bb124cc69559f9697bed3e62a",
+      "member": "cases/operational-format/derivation-report-profile-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:0ca0621fba33847522fabd3e5f38d6f83eb4097d8ee58d166c04edf521ab4811",
+      "member": "cases/operational-format/derivation-report-profile-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/derivation-report-profile-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:5d67da9f72776f249cafb24a817bdf057cbd95b34c4769b9bb05413c11b0e734",
+      "member": "cases/operational-format/derivation-report-valid/case.json"
+    },
+    {
+      "digest": "sha256:8400c40ad4c0ff9314f26eb4a7cd7702b6874209db6570ef1568e68ab10b8ffd",
+      "member": "cases/operational-format/derivation-report-valid/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/derivation-report-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:5c490da286f4ea180be923aa3ae9e156f335853755857c127a472938f6678adb",
+      "member": "cases/operational-format/equal-run-clean-exit/case.json"
+    },
+    {
+      "digest": "sha256:8253ca2c67af4291bbd5fef1fe3ea729f1afc952d38d43821f245ad15eeb5e83",
+      "member": "cases/operational-format/equal-run-clean-exit/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:7897b8112b39ed4806edaaec8bdaac43ad18b600b6aba6a2c8f8ca2c12d7f059",
+      "member": "cases/operational-format/equal-run-clean-exit/input.json"
+    },
+    {
+      "digest": "sha256:4cbf934981755ef2cb1767a7f4d4a2602a8c588144f796c297c0471577f00abd",
+      "member": "cases/operational-format/forged-marker-payload-run-id/case.json"
+    },
+    {
+      "digest": "sha256:9db3d39364d81fbd46017b6727f653b7e4f7182d7843c948440c97d5bf7a2edf",
+      "member": "cases/operational-format/forged-marker-payload-run-id/input.json"
+    },
+    {
+      "digest": "sha256:eca82d7b8c8249f2e33270f642a4e96d460cf21342e01b66a853b06a71e64c99",
+      "member": "cases/operational-format/forged-marker-payload-run-id/marker-01.json"
+    },
+    {
+      "digest": "sha256:ef0e56217a82e44fda73b71bf728b11b53621800e53af20b8dd821401e7dd167",
+      "member": "cases/operational-format/forged-marker-wrong-branch/case.json"
+    },
+    {
+      "digest": "sha256:46589921101371bc573aaa58878cb7d8acda05fe2c17bf8c9a8fb923263d5a51",
+      "member": "cases/operational-format/forged-marker-wrong-branch/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/forged-marker-wrong-branch/marker-01.json"
+    },
+    {
+      "digest": "sha256:92e836658c6ca9aec2e6bd75c93977d8a47aff56cd189c3bc8d22a7def6af392",
+      "member": "cases/operational-format/forged-marker-wrong-run/case.json"
+    },
+    {
+      "digest": "sha256:cc91eedf2abd92e74d90bf62d634d7f6e300b57e3012e864f18df6e448fd8aab",
+      "member": "cases/operational-format/forged-marker-wrong-run/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/forged-marker-wrong-run/marker-01.json"
+    },
+    {
+      "digest": "sha256:5aab24b4275e2ffb81d62d1c1b4dde37481a0e2309338e11fcb6eaef66ee54b9",
+      "member": "cases/operational-format/forged-marker-wrong-workflow/case.json"
+    },
+    {
+      "digest": "sha256:88fa58ac20d4871f32cc1fcb8dbcde6dd6b82be593214d78f6b07208332afbaa",
+      "member": "cases/operational-format/forged-marker-wrong-workflow/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/forged-marker-wrong-workflow/marker-01.json"
+    },
+    {
+      "digest": "sha256:e879b087c80237f7bc4b37c3237e005028665a11938ad5a061c4d6e52ede90bb",
+      "member": "cases/operational-format/forged-scheduled-attempt-two-marker/case.json"
+    },
+    {
+      "digest": "sha256:75ef8ce882cbad35eb5a624d6906489665d269bc05d800b9d1bf183389355613",
+      "member": "cases/operational-format/forged-scheduled-attempt-two-marker/input.json"
+    },
+    {
+      "digest": "sha256:95c7105d33f96b25e33eb6eef387a4e59784ff3afe729f9827b8c5ecb3e7960c",
+      "member": "cases/operational-format/forged-scheduled-attempt-two-marker/marker-01.json"
+    },
+    {
+      "digest": "sha256:bc66f2d6e816f74457f750390ede2ba2c6c151f2ddc8cb88b31904c199bf88a3",
+      "member": "cases/operational-format/marker-valid-at-depth-20/case.json"
+    },
+    {
+      "digest": "sha256:c5806d6368b1b40aa59696681651ae2838cc623a21ed05053b80c44396395cfe",
+      "member": "cases/operational-format/marker-valid-at-depth-20/input.json"
+    },
+    {
+      "digest": "sha256:610fcbbd421cced7905d2ee27ebe633263b9206b2fb466e01c5ad6096683e44f",
+      "member": "cases/operational-format/marker-valid-at-depth-20/marker-20.json"
+    },
+    {
+      "digest": "sha256:9ebc0d6755bd631ce54834d4b4a588724d2a839b757fdee7e992b4fc67edab1a",
+      "member": "cases/operational-format/marker-valid-at-depth-21-ignored/case.json"
+    },
+    {
+      "digest": "sha256:0ea396741de0dc70ef4a7ebbaa1001a468c795304c74336213a81cda6025f5bf",
+      "member": "cases/operational-format/marker-valid-at-depth-21-ignored/input.json"
+    },
+    {
+      "digest": "sha256:832c20b52fd4cd366c10404896b26c61e7ded8a8f3116a666ad2374221749464",
+      "member": "cases/operational-format/marker-valid-at-depth-21-ignored/marker-21.json"
+    },
+    {
+      "digest": "sha256:76cfc4f44811d4f674d09a9f7f4bba5fe6e163a3dfd9e7ec807ab200877a6680",
+      "member": "cases/operational-format/marker-without-report-still-rotates/case.json"
+    },
+    {
+      "digest": "sha256:82f158ea6c5d2057b123d983070542cc39265b6425122186d8c716e6a248c0e5",
+      "member": "cases/operational-format/marker-without-report-still-rotates/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/marker-without-report-still-rotates/marker-01.json"
+    },
+    {
+      "digest": "sha256:1f6d01aa57ae8fb4baf5a53c0323eb7a58cdf40d2ae156378563cfa515ec6bb1",
+      "member": "cases/operational-format/not-released-control-after-report-gap/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-after-report-gap/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:9d8b405cb408068802ce6a3174398ee70e947c680db2776fc32b23c3e94e9a2a",
+      "member": "cases/operational-format/not-released-control-after-report-gap/input.json"
+    },
+    {
+      "digest": "sha256:5e6d2285383f406249c8235ec20c2bda833a3722ae4961f2487ce37a203a9059",
+      "member": "cases/operational-format/not-released-control-after-report-gap/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/not-released-control-after-report-gap/projection.json"
+    },
+    {
+      "digest": "sha256:f5f994f7f899f122b14a8cc71e5fb6f30601c3d29b509e9c652b6dbb1b024f7c",
+      "member": "cases/operational-format/not-released-control-after-report-gap/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:14ba23f12569e11cfe11eff5ef3dcfe3fb7b37d0bd13f3aa206d7cc02878dca0",
+      "member": "cases/operational-format/not-released-control-after-report-gap/report-context.json"
+    },
+    {
+      "digest": "sha256:311839b33bb3b09b425a0150fda86318c9562047062d4394a16fd0f20a85121e",
+      "member": "cases/operational-format/not-released-control-before-part-gap/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-before-part-gap/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:e143a52b2186cb3c7a5f337690bd6a2492a7c1230a531836613f4ce70c548ff5",
+      "member": "cases/operational-format/not-released-control-before-part-gap/input.json"
+    },
+    {
+      "digest": "sha256:bfc3bc8d3eb0a8d6644388cd9a982087ff24920f5130a21aa5eb7a1911ba8eec",
+      "member": "cases/operational-format/not-released-control-before-part-gap/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/not-released-control-before-part-gap/projection.json"
+    },
+    {
+      "digest": "sha256:f5f994f7f899f122b14a8cc71e5fb6f30601c3d29b509e9c652b6dbb1b024f7c",
+      "member": "cases/operational-format/not-released-control-before-part-gap/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:b0a64f8a7f475f002dd720cf65f33a5748f9172bdd496e7cd2cb2c85522063ec",
+      "member": "cases/operational-format/not-released-control-before-part-gap/report-context.json"
+    },
+    {
+      "digest": "sha256:cbf33b493535890a0ea80a6068aed8fde645d90e097262d9ead481da682c6d35",
+      "member": "cases/operational-format/not-released-control-missing-calls/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-missing-calls/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:7e8bc2b2eabffe4f0b5416439e1c76b3fb6e2d3b9c0c89b747d7e5a31d5d975e",
+      "member": "cases/operational-format/not-released-control-missing-calls/input.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/not-released-control-missing-calls/projection.json"
+    },
+    {
+      "digest": "sha256:f5f994f7f899f122b14a8cc71e5fb6f30601c3d29b509e9c652b6dbb1b024f7c",
+      "member": "cases/operational-format/not-released-control-missing-calls/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:fdde395fcf092b637ffad159e3fa2551b11716a221e5e3596c48c199eab8edfb",
+      "member": "cases/operational-format/not-released-control-missing-calls/report-context.json"
+    },
+    {
+      "digest": "sha256:ebcc9575f34851f04a90185c94993e0a53e08846d2d3f0c88a0aecccd5e5a9b8",
+      "member": "cases/operational-format/not-released-control-valid/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:9ecac16d1b3e22373a9d85724206f087cdc4e97164c8acd91e18d093e88e19a7",
+      "member": "cases/operational-format/not-released-control-valid/input.json"
+    },
+    {
+      "digest": "sha256:4c8688244183795a8b6cc6b4b22fb8b59ca4b89fff39bb36028a4f81846f5ba7",
+      "member": "cases/operational-format/not-released-control-valid/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/not-released-control-valid/projection.json"
+    },
+    {
+      "digest": "sha256:f5f994f7f899f122b14a8cc71e5fb6f30601c3d29b509e9c652b6dbb1b024f7c",
+      "member": "cases/operational-format/not-released-control-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:78b3207ec8b2ae8047871cb3d9308ca9b264c3ef9788d08e5d925ca181149ec3",
+      "member": "cases/operational-format/not-released-control-valid/report-context.json"
+    },
+    {
+      "digest": "sha256:33765e47dddff947cf9b58107e4473989ffdca5a7824d588cf799daa63fef0cc",
+      "member": "cases/operational-format/not-released-created-at-substitution/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-created-at-substitution/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:b2fc53faa3479883b72377381672409aa58c42270663a2a3a44d1d9e3d244ac7",
+      "member": "cases/operational-format/not-released-created-at-substitution/input.json"
+    },
+    {
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-created-at-substitution/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-created-at-substitution/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-created-at-substitution/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:1e6ace1a2c99133be687e14c06e1c06506a18776ceaffacebaa66ae69ca355ae",
+      "member": "cases/operational-format/not-released-created-at-substitution/report-context.json"
+    },
+    {
+      "digest": "sha256:5e466c7e83d359195189aac5a55f0faf7da8917d45db004768d48cd8a8af9d00",
+      "member": "cases/operational-format/not-released-inventory-valid/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-inventory-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:0ad5648e1787a4b6b563acc876d42ef473b24ca802a4a8a1b8eade904d627134",
+      "member": "cases/operational-format/not-released-inventory-valid/input.json"
+    },
+    {
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-inventory-valid/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-inventory-valid/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-inventory-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:c1fff739b90b6ea9f73fca297577c7e62eb5e0a3bd8196675d62d21523c6a213",
+      "member": "cases/operational-format/not-released-inventory-valid/report-context.json"
+    },
+    {
+      "digest": "sha256:ce467e7efebf438a27d466b4bf0dfb138122fc9b8170ebd216a23488388d8cac",
+      "member": "cases/operational-format/not-released-masked-attempt-start/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-masked-attempt-start/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:9f38d0f1dff30c60cd103353680e315a3aface7019813105b9fc8a890302c87b",
+      "member": "cases/operational-format/not-released-masked-attempt-start/input.json"
+    },
+    {
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-masked-attempt-start/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-masked-attempt-start/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-masked-attempt-start/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:34e26afa421401df7028362215cd6ab7e2f9ba33d3f06a71f7d3e41f9fa47fdb",
+      "member": "cases/operational-format/not-released-masked-attempt-start/report-context.json"
+    },
+    {
+      "digest": "sha256:67e32d4b0b2ecd2f8f5f01d6dff1c3c86b6967d619f89c640defe4b5276e96a6",
+      "member": "cases/operational-format/not-released-missing-independent-calls/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-missing-independent-calls/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:aea81c76edb04cc96bf45822e5869ae3c211c9cdbfdc13d5d0186bb01a9aaf2b",
+      "member": "cases/operational-format/not-released-missing-independent-calls/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-missing-independent-calls/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-missing-independent-calls/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:fdde395fcf092b637ffad159e3fa2551b11716a221e5e3596c48c199eab8edfb",
+      "member": "cases/operational-format/not-released-missing-independent-calls/report-context.json"
+    },
+    {
+      "digest": "sha256:9ebc84196aafb3e1c339d67789a5450b4d5559efc29473021485768109deb9eb",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:fbfe42d9e56f61189119a9188edc4e1dd89b4840df2a449ddfef9e479dc48f6b",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:13da7c0938aa696da7cebdbc64ce4515a1bf46b31e4bfcec91745c2b797e1203",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/report-context.json"
+    },
+    {
+      "digest": "sha256:a25fab42a98e445e80bae6936138caf03053f364edeebcd472cfc7c74aaef8a4",
+      "member": "cases/operational-format/not-released-null-attempt-start/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-null-attempt-start/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:3e56ecced85b304ddbd5d4b66a2db0d2ab3222d86dd4ca32fe237c1bba5a1954",
+      "member": "cases/operational-format/not-released-null-attempt-start/input.json"
+    },
+    {
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-null-attempt-start/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-null-attempt-start/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-null-attempt-start/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:bcf225bbd6eab5e36ea344f553b9b3ac9257af2f8039b084793d75c9d76311bf",
+      "member": "cases/operational-format/not-released-null-attempt-start/report-context.json"
+    },
+    {
+      "digest": "sha256:0fed6848e5b3097ae77640dab76ec6d33f40eaa565638c040a6cb2575b1d401e",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:0cd3a53a714e77d1531cdba0e704a136d68a3c0f8108f37970279238eafd16cf",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/projection.json"
+    },
+    {
+      "digest": "sha256:d8345eafb8aa4bba9a45069d3811705da150d00333c411d17a0dcdcb0565e9db",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:064545192b2e13d3f5e24109b4b6b0a88b1990995da6ab7ce974a66e4a4404c2",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:dea25ae8f0b984da2197eabf968072249209635d6f5cc5c5159a8f293c8ab406",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/input.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/projection.json"
+    },
+    {
+      "digest": "sha256:f5f994f7f899f122b14a8cc71e5fb6f30601c3d29b509e9c652b6dbb1b024f7c",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:b762b51bd4013daa64646a60643c098ef497bc6e1b11e633e73229993719d45c",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:acd4e94bbf9b4674872d95444b6c06b8e8123589674548d937c859f9cc4493bf",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:6345b15cd38a61075ccaf35cc1ed6e70d6e062531e80983bcdeccb66ed3ed222",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:27fd492e1d01f1108db9b048dd9b0616b24c9f7ef7676a8192f3863ac448b78e",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/projection.json"
+    },
+    {
+      "digest": "sha256:02b5ad43743f9c5c5ad138e2f8717d9186d19e8bff712c97dfb4781ec05742b6",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:bb41133350440d0266f3b90333b850a0d66b88c255ad123237756c9cc6da7307",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:717db705a8fedf36c137d97b09ae4eb627d14704efe66425806e0807f39b0a7a",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/input.json"
+    },
+    {
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/own-token-call-witness.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/projection.json"
+    },
+    {
+      "digest": "sha256:fab94baefff8bb2f22edc3460398a8312580a32d6ec8ce8baa81d50142a9d809",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:8249ff65447790d3f3787028ab190bb7b151fc8ecbc2314ad3995a92ead6dcc4",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/report-context.json"
+    },
+    {
+      "digest": "sha256:7991ea902aa8215c06c36f53cce1402092479921055f6124bd0fd19310ded6ea",
+      "member": "cases/operational-format/older-run-clean-exit/case.json"
+    },
+    {
+      "digest": "sha256:8253ca2c67af4291bbd5fef1fe3ea729f1afc952d38d43821f245ad15eeb5e83",
+      "member": "cases/operational-format/older-run-clean-exit/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:f9d14a0962b594496dbff2d6c459b10f5f7002cd5aa55245b0118812037b5cc3",
+      "member": "cases/operational-format/older-run-clean-exit/input.json"
+    },
+    {
+      "digest": "sha256:4001169234c5fdc7e9d18af9243fe0b4d49988af3186488f507573c21679ab66",
+      "member": "cases/operational-format/only-operational-work/case.json"
+    },
+    {
+      "digest": "sha256:1497bcecf3479fcd7a941d7dad803ddd7bae3ab80447c234c03a5c4b172cd01f",
+      "member": "cases/operational-format/only-operational-work/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/only-operational-work/marker-01.json"
+    },
+    {
+      "digest": "sha256:b7b9b87234e5ff34c069899519d2302430d62502511c5cb57fc738cadf8d074d",
+      "member": "cases/operational-format/only-seeded-work/case.json"
+    },
+    {
+      "digest": "sha256:20c51891045f44247f59f8d478c74304d24d87368547d4d966c8e04eeba96ca0",
+      "member": "cases/operational-format/only-seeded-work/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:e79b5ec8f4f2d9440c95ffaa8fd79d4264c2de5d845b862052f5a356ef9356de",
+      "member": "cases/operational-format/only-seeded-work/input.json"
+    },
+    {
+      "digest": "sha256:284069560e488e918c85d4e3ab60f0523403061339e284d07c817864457c2d66",
+      "member": "cases/operational-format/only-seeded-work/marker-01.json"
+    },
+    {
+      "digest": "sha256:6940e069c0ff2beb47abd5865ef2726ed31cba36b14761e8f2beef745c45e92a",
+      "member": "cases/operational-format/operational-work-test-error-serves-seed/case.json"
+    },
+    {
+      "digest": "sha256:1881fe07a41db71fd70d6fddb3697ea927065a3fdead69741cd0fc7b35b4a89b",
+      "member": "cases/operational-format/operational-work-test-error-serves-seed/input.json"
+    },
+    {
+      "digest": "sha256:ce5dca9b4e7f831bbb91b65ce549262a49cb41c54796e7845b033177c2e4b898",
+      "member": "cases/operational-format/pod-artifact-attempt-two/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-attempt-two/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:4f2d1c1518c70af229d19abb8c0c14d32bf20633e5c7cdc819b0cfe95b29a285",
+      "member": "cases/operational-format/pod-artifact-attempt-two/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-attempt-two/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:234d99f4ee827f3ba30ccfcc825e77fc894a3c55786e2e57d2fbb6685880499b",
+      "member": "cases/operational-format/pod-artifact-expired/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-expired/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:43dfd6a0ef878bda7e9d36b7a640b6cb3b029e2b89311bd6a595166ea8b4322a",
+      "member": "cases/operational-format/pod-artifact-expired/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-expired/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:28a1d6b74a312da735b4b770d87700670d5571d4c04c13d57bfe062060a48f19",
+      "member": "cases/operational-format/pod-artifact-seeded-report-name/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-seeded-report-name/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:d52623521dd4efc70a173a239398b87f032793954d83b780080930620f27b106",
+      "member": "cases/operational-format/pod-artifact-seeded-report-name/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-seeded-report-name/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:80caefccde35b82c99e9c5fa34db71a461e0cb5b73323234be3d6fb992fdaadb",
+      "member": "cases/operational-format/pod-artifact-unverified-revision/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-unverified-revision/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:e0748416cbaf9a176159d0c37096d5412c95ad85d211245871e14f084f6e91db",
+      "member": "cases/operational-format/pod-artifact-unverified-revision/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-unverified-revision/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:579c6ac718b6d52520c9f437a99f08df61160190a5d342d7933d4305c16915ca",
+      "member": "cases/operational-format/pod-artifact-valid/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-valid/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:8719dec7c9aec85bb5dafdd70b13766d5e27ab4580a3434f21348fbbf58cc164",
+      "member": "cases/operational-format/pod-artifact-valid/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d452c3c7706c60fa13f9da69f51ea3c33e142390b72e147a97273bea82c89f47",
+      "member": "cases/operational-format/pod-artifact-wrong-branch/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-wrong-branch/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:785996d539f49fa0c13c276fc9f53e1cce955aa2c626b50d736c5ec7332bb0b5",
+      "member": "cases/operational-format/pod-artifact-wrong-branch/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-wrong-branch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:528d5732c65736e2901dd4116535c28bca19d7b805df165a5f61826fb7361edc",
+      "member": "cases/operational-format/pod-artifact-wrong-event/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-wrong-event/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:e7a086b251950045fe63468831e722608e4fe5b145207d4f192f2ff573911bc1",
+      "member": "cases/operational-format/pod-artifact-wrong-event/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-wrong-event/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:981e89d0a6536027a8a67d41d3c71acaef52be3449d1c36fcea971f9b63b6a80",
+      "member": "cases/operational-format/pod-artifact-wrong-repository/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-wrong-repository/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:e7939360bd2b790f38192c23d903cc3451548890fcf16593bf23b0bea307f09d",
+      "member": "cases/operational-format/pod-artifact-wrong-repository/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-wrong-repository/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:e30a3c60064160c8942fdd7ec8e60f715ac74b4d5862ebc939b3c6d0c5d2d9f7",
+      "member": "cases/operational-format/pod-artifact-wrong-workflow/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-artifact-wrong-workflow/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:c51beec2b693335c1471c75318b238c9066ad8dcee97a0ec40e78b5642f10fae",
+      "member": "cases/operational-format/pod-artifact-wrong-workflow/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-artifact-wrong-workflow/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:3ca49f2dd916907f24a7baf930320c3e6d526edaa0d4c5a05fd0e37ebecec89f",
+      "member": "cases/operational-format/pod-day-acquisition-root-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:eaabbcbc653d4549b234a0d7d3f9a45d10d934e33271d081683233f633ea6119",
+      "member": "cases/operational-format/pod-day-acquisition-root-mismatch/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:ff25eb95e9e47d6679748fa3d88181bf5247909fcf9ebd94d6ab6faf958f2de5",
+      "member": "cases/operational-format/pod-day-acquisition-root-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-day-acquisition-root-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f94464a29c00714e27b6112c2b77e462cbe472861e513fb58d85cff7886ca24b",
+      "member": "cases/operational-format/pod-day-artifact-other-run/case.json"
+    },
+    {
+      "digest": "sha256:57d9b0d612e894888328cf47b15ef26fd336c135741425ee89981486d932b763",
+      "member": "cases/operational-format/pod-day-artifact-other-run/day-acquisition-projection.json"
+    },
+    {
+      "digest": "sha256:09dd8422cf3cd5b8a44f462ebb2d15f5c4668a87a817cbd515f7e18d65af3639",
+      "member": "cases/operational-format/pod-day-artifact-other-run/input.json"
+    },
+    {
+      "digest": "sha256:2d2eb614e9f8bd23cfe3da8bcdcd939fcb00106f998b4a29998048ba409bbd94",
+      "member": "cases/operational-format/pod-day-artifact-other-run/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:a56376dcfce72ac786a04ec36d644f9c1fbc9ad11f620ba6aa2714014ac9c8af",
+      "member": "cases/operational-format/scheduled-attempt-two-clean-exit/case.json"
+    },
+    {
+      "digest": "sha256:ad191eeb495809e6e171589537dee03ff7ec7e62928c158f33220cfac2faec4c",
+      "member": "cases/operational-format/scheduled-attempt-two-clean-exit/input.json"
+    },
+    {
+      "digest": "sha256:9ef47215ef0a742a6e0e9e7bab0c64077ba4e9432f29c6f1a68ca1f0a9513cce",
+      "member": "cases/operational-format/scheduled-seeded-rerun-clean-exit/case.json"
+    },
+    {
+      "digest": "sha256:bfa8a2ba483cba2dcec1d5c8f789d6e91bc14c1a9b1b075c323fc15d9c1e6edc",
+      "member": "cases/operational-format/scheduled-seeded-rerun-clean-exit/input.json"
+    },
+    {
+      "digest": "sha256:284069560e488e918c85d4e3ab60f0523403061339e284d07c817864457c2d66",
+      "member": "cases/operational-format/scheduled-seeded-rerun-clean-exit/marker-01.json"
+    },
+    {
+      "digest": "sha256:b521bca9a0d87c3a829a9553f3bf5f6ca607af9a3a75d123c81fe0ea2667e2aa",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:e955affc5f418456707549a7796d47504524a4623d3c1c887273804e7a182e57",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/projection.json"
+    },
+    {
+      "digest": "sha256:b73f0310bc67bd43f1657c55a3166e706744534cd2c8352b7e41d7e876e77ec4",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:788fb85206773660d5f6126eb2867986c13d333d2540c2cdba42b62d13937d97",
+      "member": "cases/operational-format/selector-control-private-record-valid/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/selector-control-private-record-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:325c4c50f822b508348cf34f98c6d9f1e7f4637500ccfc66d278585c0d0a6e6c",
+      "member": "cases/operational-format/selector-control-private-record-valid/input.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/selector-control-private-record-valid/projection.json"
+    },
+    {
+      "digest": "sha256:2e21cb13a598e68f9bb6b3919aa37bce631af4fdb9f892f0f3b6ded70091899a",
+      "member": "cases/operational-format/selector-control-private-record-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:cc40027c6be2fbd747c09dd4f143950264e95689abb2e75ae05f50092bc159ac",
+      "member": "cases/operational-format/selector-control-source-authorized/case.json"
+    },
+    {
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/selector-control-source-authorized/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:9bcb4dc227f17ba142f5eb6524dc0d3ab79a6b40c78a10aa65310088d0b0894b",
+      "member": "cases/operational-format/selector-control-source-authorized/input.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/selector-control-source-authorized/projection.json"
+    },
+    {
+      "digest": "sha256:2e21cb13a598e68f9bb6b3919aa37bce631af4fdb9f892f0f3b6ded70091899a",
+      "member": "cases/operational-format/selector-control-source-authorized/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:d05146e96830c680ef50c9275b0428ada4a5964a455bb7f0212c116f76a64368",
+      "member": "cases/operational-format/selector-other-record-refused/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-other-record-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:b3ab2f227a2e3e8f0513c1c1e00c328d4f3754686ca38c72e74ade0a57a41517",
+      "member": "cases/operational-format/selector-other-record-refused/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-other-record-refused/projection.json"
+    },
+    {
+      "digest": "sha256:9c6ce15604eac547ff5c9804f64c4a4842ddeb1f7dcc01930da6ce3ba5e868ad",
+      "member": "cases/operational-format/selector-other-record-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:eb8a6833f7946a58e6d2f255923064904e02b5ece870c8d9680081d6c451c62d",
+      "member": "cases/operational-format/selector-other-record-refused/unassigned-record.json"
+    },
+    {
+      "digest": "sha256:c8440a9609cb26ba56bfe8f07de23b0106a29399b2d80f33515400ff187313f7",
+      "member": "cases/operational-format/selector-owner-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:24aff17889edeab93f5ac3b0f5c7c3ac092e04fd07678346cbe6b4be2fa72058",
+      "member": "cases/operational-format/selector-owner-mismatch/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:646de61083e1c69bcb6c1b29ce27e22da7f821e18811dedc7156732fd97c34c6",
+      "member": "cases/operational-format/selector-owner-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-owner-mismatch/projection.json"
+    },
+    {
+      "digest": "sha256:c35c7a32f6ee8d54ab25cb9705c8247d013ec6f9b38d51eb7bfbb10c7add4997",
+      "member": "cases/operational-format/selector-owner-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:c81216a3717acfa052db0277d9cb564ce81bc54d2e991037e42eb1d55fa0f7d2",
+      "member": "cases/operational-format/selector-private-record-valid/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-private-record-valid/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:a0878491e67d42d4f75ff651c1bb0cefa8a0baa5288fff7df9eab31302388878",
+      "member": "cases/operational-format/selector-private-record-valid/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-private-record-valid/projection.json"
+    },
+    {
+      "digest": "sha256:c35c7a32f6ee8d54ab25cb9705c8247d013ec6f9b38d51eb7bfbb10c7add4997",
+      "member": "cases/operational-format/selector-private-record-valid/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:36a5e61ce0918fb55530a6b7c86015819059aaa533c8566423c42deec402bc57",
+      "member": "cases/operational-format/selector-producer-early-control-refused/case.json"
+    },
+    {
+      "digest": "sha256:725d2aa5738c7d7ca46ae7b4fb47aebb073c7035374267e0246d436bfc12923d",
+      "member": "cases/operational-format/selector-producer-early-control-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:9550ecdf72b1efa3ae41f053eb852b5605245262145693cdda6a025d05d05b60",
+      "member": "cases/operational-format/selector-producer-early-control-refused/input.json"
+    },
+    {
+      "digest": "sha256:ae768a3fe39a72577466d84bf65a19c542db315cf43a5ab9eae1da2c7a2c309a",
+      "member": "cases/operational-format/selector-producer-early-control-refused/projection.json"
+    },
+    {
+      "digest": "sha256:b0da5c749daeac88fc4557336f5aa8e184bce5d533199706dfb0eec81e87377c",
+      "member": "cases/operational-format/selector-producer-early-control-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:5a4fc4509a9fda5afe26787b536306372bffa437522d474cb2b9e1d0b449435e",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/case.json"
+    },
+    {
+      "digest": "sha256:eb8a6833f7946a58e6d2f255923064904e02b5ece870c8d9680081d6c451c62d",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:2f83fa5136611b0cfa573329eabde75590b58e20b452c3ea27571ca09390588f",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/projection.json"
+    },
+    {
+      "digest": "sha256:9c6ce15604eac547ff5c9804f64c4a4842ddeb1f7dcc01930da6ce3ba5e868ad",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:f4f848e60345333cdbe9b00102ec2a780ce6846be92d9644f4bdcc1446e34621",
+      "member": "cases/operational-format/selector-repository-mismatch/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-repository-mismatch/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:a8de97c0ae10df7f76961db35d1a1777cf9707016e44b3ab9ece50eaea5f83de",
+      "member": "cases/operational-format/selector-repository-mismatch/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-repository-mismatch/projection.json"
+    },
+    {
+      "digest": "sha256:7a811eeb9cfe75850d91815ba60ff180e676a930109bd9e3a3eb4961f20f86e3",
+      "member": "cases/operational-format/selector-repository-mismatch/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:45498f646c841d6c9f0a4fa88722e7ac2bd0dd7b1c89f1f09d5f3b1d261387a9",
+      "member": "cases/operational-format/selector-source-authorized/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-source-authorized/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:ef78659f2bb2b2ab814af8b1dc9b8e1985dd85ab637d2601add9adc8b2ea3ef6",
+      "member": "cases/operational-format/selector-source-authorized/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-source-authorized/projection.json"
+    },
+    {
+      "digest": "sha256:c35c7a32f6ee8d54ab25cb9705c8247d013ec6f9b38d51eb7bfbb10c7add4997",
+      "member": "cases/operational-format/selector-source-authorized/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:5016503c5a58dad241cccb3b91738d3ffee6ba978c71a8eb1f6ffbd47a007f44",
+      "member": "cases/operational-format/selector-taken-from-text-refused/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-taken-from-text-refused/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:f56cd27a6e33f0091fe4428391d1e2844fe6a156277ccb9451d016654ec8153b",
+      "member": "cases/operational-format/selector-taken-from-text-refused/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-taken-from-text-refused/projection.json"
+    },
+    {
+      "digest": "sha256:095d3961029c8fb85925b239913dea4259d37aa95ae58d2203f6149b1906a0a6",
+      "member": "cases/operational-format/selector-taken-from-text-refused/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:29af1b2a5ea9eba7eae7d0497fcf044f4c69d10ee01265d33b043b6080d5cd5f",
+      "member": "cases/operational-format/selector-taken-from-text-refused/requesting-source.txt"
+    },
+    {
+      "digest": "sha256:69f6ac85fc403ed1ffab591a6efe91978ea561f0ae64fa823d4ddec3f8c76b76",
+      "member": "cases/operational-format/selector-text-does-not-override-record/case.json"
+    },
+    {
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-text-does-not-override-record/dispatcher-record.json"
+    },
+    {
+      "digest": "sha256:57f6fe309310157383a3fb38250fb03b40f853a890ca49d5d0071a1ef766e6e2",
+      "member": "cases/operational-format/selector-text-does-not-override-record/input.json"
+    },
+    {
+      "digest": "sha256:6eabfd41ac684c029ac4822fb36929aaf0dc1baae9bf3cc9bcd830da0e6d27eb",
+      "member": "cases/operational-format/selector-text-does-not-override-record/projection.json"
+    },
+    {
+      "digest": "sha256:c35c7a32f6ee8d54ab25cb9705c8247d013ec6f9b38d51eb7bfbb10c7add4997",
+      "member": "cases/operational-format/selector-text-does-not-override-record/reading-run-report.json"
+    },
+    {
+      "digest": "sha256:29af1b2a5ea9eba7eae7d0497fcf044f4c69d10ee01265d33b043b6080d5cd5f",
+      "member": "cases/operational-format/selector-text-does-not-override-record/requesting-source.txt"
+    },
+    {
+      "digest": "sha256:e8115c16fbe55edeb78df4dec81f2d06ce24c3ed18f4bb9aafbff2098b44f413",
+      "member": "cases/operational-format/spoofed-cursor-report-ignored/case.json"
+    },
+    {
+      "digest": "sha256:7f9e79c3f7b86a94eae6bbd836a37a6ea5ec34c18a3847806b7c56f7a3c830a4",
+      "member": "cases/operational-format/spoofed-cursor-report-ignored/cursor-report-1.json"
+    },
+    {
+      "digest": "sha256:8253ca2c67af4291bbd5fef1fe3ea729f1afc952d38d43821f245ad15eeb5e83",
+      "member": "cases/operational-format/spoofed-cursor-report-ignored/cursor-report-2.json"
+    },
+    {
+      "digest": "sha256:e16b76b025fadab23ad78a14a9dafabc968dabff0400f93d7cebef5d4ceef03b",
+      "member": "cases/operational-format/spoofed-cursor-report-ignored/input.json"
+    },
+    {
+      "digest": "sha256:e269b3f73f5d94ce0b0d6d09fcd01577ff138d2f72083b3b9be37c095687589c",
+      "member": "cases/operational-format/unreleased-seed-does-not-consume-tick/case.json"
+    },
+    {
+      "digest": "sha256:bf92169b6510302b07bfdaa41f1624f474c821ffbb92d96a030c336670c50b41",
+      "member": "cases/operational-format/unreleased-seed-does-not-consume-tick/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/unreleased-seed-does-not-consume-tick/marker-01.json"
+    },
+    {
+      "digest": "sha256:5ffae889de9a79ea0b1bac326015ed12881c23eccfbfc0bc02d575c516ecd6b5",
+      "member": "cases/operational-format/work-test-error-serves-other-mode/case.json"
+    },
+    {
+      "digest": "sha256:b5d756882f04d6dfb5b1fc95bd02791b4909d2c29bf96d47836999fb3606c120",
+      "member": "cases/operational-format/work-test-error-serves-other-mode/input.json"
+    },
+    {
+      "digest": "sha256:27274e1b3a9627b23354e6f28e55f914b6437e631662d5be42b54f79d50cdd1f",
+      "member": "cases/operational-format/work-test-error-serves-other-mode/marker-01.json"
+    },
+    {
+      "digest": "sha256:64586c685e9d480d200f21c26409c28fab7a3a8d26640af7797b8ea85bbd0353",
+      "member": "observations/operational.json"
+    },
+    {
+      "digest": "sha256:7818e72d88d546a1517f15ef48931973064ff888ff2844ca3043261bafcdf462",
+      "member": "operational-format.md"
+    },
+    {
+      "digest": "sha256:ca0b79478a4d7a8fcfdcf8bbe3b9d94a10892d208c288820c690319a02ce4f6c",
+      "member": "operational-input.schema.json"
+    }
+  ],
+  "virtual_evidence": [
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-after-report-gap-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-after-report-gap/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-after-report-gap-own-token-call-witness",
+      "digest": "sha256:5e6d2285383f406249c8235ec20c2bda833a3722ae4961f2487ce37a203a9059",
+      "member": "cases/operational-format/not-released-control-after-report-gap/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-before-part-gap-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-before-part-gap/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-before-part-gap-own-token-call-witness",
+      "digest": "sha256:bfc3bc8d3eb0a8d6644388cd9a982087ff24920f5130a21aa5eb7a1911ba8eec",
+      "member": "cases/operational-format/not-released-control-before-part-gap/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-missing-calls-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-missing-calls/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-valid-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-control-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-control-valid-own-token-call-witness",
+      "digest": "sha256:4c8688244183795a8b6cc6b4b22fb8b59ca4b89fff39bb36028a4f81846f5ba7",
+      "member": "cases/operational-format/not-released-control-valid/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-created-at-substitution-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-created-at-substitution/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-created-at-substitution-own-token-call-witness",
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-created-at-substitution/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-inventory-valid-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-inventory-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-inventory-valid-own-token-call-witness",
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-inventory-valid/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-masked-attempt-start-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-masked-attempt-start/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-masked-attempt-start-own-token-call-witness",
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-masked-attempt-start/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-missing-independent-calls-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-missing-independent-calls/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-missing-time-and-calls-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-missing-time-and-calls/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-null-attempt-start-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-null-attempt-start/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-null-attempt-start-own-token-call-witness",
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-null-attempt-start/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-replay-assignment-refused-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-assignment-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-replay-control-shape-valid-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/not-released-replay-control-shape-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-replay-inventory-shape-valid-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-inventory-shape-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-replay-partial-shape-refused-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-replay-partial-shape-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-unjoined-attempt-start-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-not-released-unjoined-attempt-start-own-token-call-witness",
+      "digest": "sha256:8c0e70b7d3bbe2c2fbda709c6e1a47848f5a0cfa8cbe6892d07e9d398230e02f",
+      "member": "cases/operational-format/not-released-unjoined-attempt-start/own-token-call-witness.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-capture-fence-mismatch-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-capture-fence-mismatch/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-control-private-record-valid-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/selector-control-private-record-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-control-source-authorized-dispatcher-record",
+      "digest": "sha256:cb3173a768fcabef216af0bedc8b6ddfcc5e59f3285bb76315d41bc618fa8536",
+      "member": "cases/operational-format/selector-control-source-authorized/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-other-record-refused-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-other-record-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-owner-mismatch-dispatcher-record",
+      "digest": "sha256:24aff17889edeab93f5ac3b0f5c7c3ac092e04fd07678346cbe6b4be2fa72058",
+      "member": "cases/operational-format/selector-owner-mismatch/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-private-record-valid-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-private-record-valid/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-producer-early-control-refused-dispatcher-record",
+      "digest": "sha256:725d2aa5738c7d7ca46ae7b4fb47aebb073c7035374267e0246d436bfc12923d",
+      "member": "cases/operational-format/selector-producer-early-control-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-producer-quiet-day-refused-dispatcher-record",
+      "digest": "sha256:eb8a6833f7946a58e6d2f255923064904e02b5ece870c8d9680081d6c451c62d",
+      "member": "cases/operational-format/selector-producer-quiet-day-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-repository-mismatch-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-repository-mismatch/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-source-authorized-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-source-authorized/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-taken-from-text-refused-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-taken-from-text-refused/dispatcher-record.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-operational-selector-text-does-not-override-record-dispatcher-record",
+      "digest": "sha256:5c550f28157cabbe05cdf27373b0046e76f4a1f0cec374236caf4534171f4af5",
+      "member": "cases/operational-format/selector-text-does-not-override-record/dispatcher-record.json",
+      "version": "1"
+    }
+  ]
+}

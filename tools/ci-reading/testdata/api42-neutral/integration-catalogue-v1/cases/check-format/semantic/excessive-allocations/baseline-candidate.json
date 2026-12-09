@@ -1,0 +1,1 @@
+{"allocation_sum":8,"allocations":[{"job_key":"fixture-build","total_requests":6},{"job_key":"fixture-audit","total_requests":2}],"fixture_kind":"allocation_report","provenance":"derived-synthetic-input"}

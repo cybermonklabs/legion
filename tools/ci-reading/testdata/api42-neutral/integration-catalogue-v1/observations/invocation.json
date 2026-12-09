@@ -1,0 +1,33 @@
+{
+  "slice": "invocation",
+  "observations": [
+    {
+      "name": "invocation_carry_in_core_requests",
+      "value_schema": {"type": "integer", "minimum": 0},
+      "operations": ["invocation_multiset"],
+      "unit": "physical REST requests (finite model bound)",
+      "computation": "invocation-proof-format.md IP-15 and IP-35; con-v42 Closed population input and Control ownership: sum fixed_cost.core over supplied control items whose associated source release precedes subject.week.start. Retain each full original finite recipe even when carry-in eligibility is unproved; never substitute baseline remaining work. This is declared model work, not observed traffic."
+    },
+    {
+      "name": "invocation_control_complete",
+      "value_schema": {"type": "boolean"},
+      "operations": ["invocation_multiset"],
+      "unit": "boolean",
+      "computation": "invocation-proof-format.md IP-24 through IP-26, IP-28 through IP-30, IP-32 through IP-34 and IP-36 through IP-39: true only when the finite case's attempt census, actual identities (including attempt-scoped start), physical call census, call owners, charges and final control tails are independently reconciled. False when any of those predicates is unproved. This private fixture result is not an item's request_journal_complete, not actual captured qualification, and grants no service or R5 credit."
+    },
+    {
+      "name": "invocation_declared_control_core_requests",
+      "value_schema": {"type": "integer", "minimum": 0},
+      "operations": ["invocation_multiset"],
+      "unit": "physical REST requests (finite model bound)",
+      "computation": "invocation-proof-format.md IP-12 and IP-35; con-v42 Control ownership: sum fixed_cost.core over all supplied one-to-one invocation/control items after recomputing their reader_invocations-rooted Family and finite recovery bounds. Include eligible calendar opportunities even when no actual attempt executed. In the standard fixture one base request plus at most seven recovery requests gives eight per invocation. This is not observed_core_requests or charged primary_core."
+    },
+    {
+      "name": "invocation_paid_core_lower_bound",
+      "value_schema": {"type": "integer", "minimum": 0},
+      "operations": ["invocation_multiset"],
+      "unit": "charged core units (evidenced lower bound)",
+      "computation": "invocation-proof-format.md IP-33 and IP-34 and PaidLowerBound; con-v42 Price, units and failure precedence: sum primary_units_lower_bound once per distinct observed physical call whose evidenced rate_resource is core. Known exact charges contribute their exact value. Missing census, binding, ownership, start, tail or another request's charge never erases this sum. It is not an upper bound or a claim that the total is known."
+    }
+  ]
+}

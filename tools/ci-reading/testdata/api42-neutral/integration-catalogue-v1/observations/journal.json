@@ -1,0 +1,330 @@
+{
+  "slice": "journal",
+  "observations": [
+    {
+      "name": "journal_census_history",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "produced_by": {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "closed",
+                "terminal_unknown",
+                "invalidated"
+              ]
+            },
+            "causes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "cause_digest": {
+                    "$ref": "common.schema.json#/$defs/Digest"
+                  },
+                  "state": {
+                    "enum": [
+                      "pending",
+                      "closed",
+                      "terminal_unresolved"
+                    ]
+                  },
+                  "failure_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "failure_runs": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "common.schema.json#/$defs/RunAttempt"
+                    }
+                  },
+                  "progress_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "cause_digest",
+                  "state",
+                  "failure_count",
+                  "failure_runs",
+                  "progress_count"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "produced_by",
+            "state",
+            "causes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "census snapshots; cause-state rows; distinct served failure/progress pairs",
+      "computation": "journal-proof-format.md J07-J16 and J22: select all census_proof documents of the same claim (and the explicit invalidation/new-claim transition when supplied), ordered by actual numeric produced_by run/attempt. Reconstruct fixed-fence boundary, ranges, attempt mappings, identities and exclusions from the retained metadata sources. A self-reported closed state without those sources computes open. Within each snapshot sort causes by cause_digest; recompute each cause ID and actual relevant advances. Count distinct eligible served same-mode no-progress pairs once, and distinct eligible served pairs adding required validated progress once. Cause state is closed only from its full source predicate, terminal_unresolved after two failures or no addressing family, else pending. Census state follows J16, not its declared state. A valid explicit invalidation computes invalidated."
+    },
+    {
+      "name": "journal_fence",
+      "value_schema": {
+        "$ref": "common.schema.json#/$defs/UtcTimestamp"
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "UTC instant",
+      "computation": "journal-proof-format.md J05: the verification-start instant independently bound to the first verifier of the selected claim. The first retained part pins it and subsequent parts cannot move it. For an explicit reopening select the new claim and new first verifier; never use the wrapper description or an expected value as an input."
+    },
+    {
+      "name": "journal_first_verifier",
+      "value_schema": {
+        "$ref": "common.schema.json#/$defs/RunAttempt"
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "run identity",
+      "computation": "journal-proof-format.md J05 and J24: the first verifier whose independently evidenced verification start pins the active claim fence, after any explicit invalidation and reopening transition."
+    },
+    {
+      "name": "journal_item_request_counts",
+      "value_schema": {
+        "type": "object",
+        "properties": {
+          "before": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "before",
+          "after"
+        ],
+        "additionalProperties": false
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "physical item requests",
+      "computation": "journal-proof-format.md J24-J25: lengths of the append-only item inventory.requests arrays immediately before and after the explicitly supplied data reopening/refetch transition, deduplicated by ObservedRequestId only for identical carried rows. A new paid refetch is another request, not replacement of the earlier paid row."
+    },
+    {
+      "name": "journal_missing_targets",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        }
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "run identities",
+      "computation": "journal-proof-format.md J13 and J17: ordered set difference between the source-derived possible item callers after proved exclusions and the supplied target summaries of the selected part, excluding the first verifier. Order by numeric run ID then attempt."
+    },
+    {
+      "name": "journal_mode",
+      "value_schema": {
+        "enum": [
+          "seeded",
+          "operational"
+        ]
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "acquisition mode",
+      "computation": "journal-proof-format.md J04: the immutable binding mode of the acquisition whose verification and census history is selected. This is not the served_mode of an ignored other-mode/no-work execution."
+    },
+    {
+      "name": "journal_old_claim_invalidated",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "boolean",
+      "computation": "journal-proof-format.md J24: true exactly when the retained old census and verification part contain a valid invalidation before the next item send and the later reopening report/new claim join succeeds; false for refetch under an unchanged live claim."
+    },
+    {
+      "name": "journal_phase_item_sends",
+      "value_schema": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "physical item sends",
+      "computation": "journal-proof-format.md J23-J24: count actual item-scoped sends in the selected invalidating or asserting phase from the independent external producer log and the released path; null if that source is missing. An asserted observed_item_sends field alone does not prove the count."
+    },
+    {
+      "name": "journal_queue_completed",
+      "value_schema": {
+        "type": "object",
+        "properties": {
+          "core": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "graphql": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "core",
+          "graphql"
+        ],
+        "additionalProperties": false
+      },
+      "operations": [
+        "weekly_completion"
+      ],
+      "unit": "core physical REST requests; GraphQL points",
+      "computation": "con-v42 Reading demand, 168-hour FIFO/resource queue: per-resource totals actually served across all 168 hours of the complete queue_input. Release each item on its ceil-to-hour grid boundary, then apply FIFO and min(caps,proven_service,max(0,floor((pace_pause_used-other_use)/2))) separately for each resource. The item pricing premise is explicit; this observation is service units, not primary charges."
+    },
+    {
+      "name": "journal_queue_hours",
+      "value_schema": {
+        "const": 168
+      },
+      "operations": [
+        "weekly_completion"
+      ],
+      "unit": "grid hours",
+      "computation": "con-v42 Reading demand, 168-hour FIFO/resource queue: number of hourly grid intervals between queue_input.week.start and queue_input.week.end after validating the exact 168-hour week."
+    },
+    {
+      "name": "journal_queue_unread",
+      "value_schema": {
+        "type": "object",
+        "properties": {
+          "core": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "graphql": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "core",
+          "graphql"
+        ],
+        "additionalProperties": false
+      },
+      "operations": [
+        "weekly_completion"
+      ],
+      "unit": "core physical REST requests; GraphQL points",
+      "computation": "con-v42 Reading demand, 168-hour FIFO/resource queue: sum required queue units minus completed units at week.end per resource, computed only from the selected WeeklyQueue operation_input. Other journal documents supply no queue reason or item state. Keep known unread lower bounds when an unknown queue input coexists. journal-format-31 has one core request, zero core headroom in every hour and one core request unread."
+    },
+    {
+      "name": "journal_r7_completed_counts",
+      "value_schema": {
+        "type": "object",
+        "properties": {
+          "inventory": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "receipts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "inventory",
+          "receipts"
+        ],
+        "additionalProperties": false
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "completed job identities",
+      "computation": "con-v42 One own-token inventory and Combined day verdict; journal-proof-format.md Combined day predicate: select the single combined-day-input.schema.json operation_input. Derive the read-day population from its source-proved B0 and capture, never from the later journal census. After complete receipt/lane/stream and raw traversal predicates pass, count the completed job identities independently derived from source_jobs and retained completed observations in D. These data counts neither clear journal source_coverage nor create another acquisition. An empty canonical identity set hashes empty newline-joined bytes, not JSON []."
+    },
+    {
+      "name": "journal_target_selection_history",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "$ref": "common.schema.json#/$defs/RunAttempt"
+        }
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "ordered target identities",
+      "computation": "journal-proof-format.md J18-J22: in actual numeric verifier run/attempt order, emit the target of each actual target attempt. Independently check that it was the oldest live target then, that the invocation attempted it once, and that same-mode/source/call/report joins hold. A rejected reread retains the attempted target in this selection history but adds no verification credit. Do not include a no-work exit or a cause-only attempt."
+    },
+    {
+      "name": "journal_targets",
+      "value_schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "$ref": "common.schema.json#/$defs/RunAttempt"
+            },
+            "state": {
+              "enum": [
+                "pending",
+                "verified",
+                "terminal_unresolved"
+              ]
+            },
+            "failure_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failure_runs": {
+              "type": "array",
+              "items": {
+                "$ref": "common.schema.json#/$defs/RunAttempt"
+              }
+            }
+          },
+          "required": [
+            "target",
+            "state",
+            "failure_count",
+            "failure_runs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "operations": [
+        "journal_progress"
+      ],
+      "unit": "target-state rows; failures in distinct served (run_id, run_attempt) pairs",
+      "computation": "journal-proof-format.md J17-J22 and NC07: derive all still-possible item-caller targets from the fixed census and retained independent candidates, after proved exclusions. Sort by numeric run ID then attempt. For each target, verify historical TargetAttemptSummary against its earlier part and the current summary against the current attempt. Count each independently valid actual no-progress failure in a served same-mode pair once, excluding scheduled attempts above 1, no-attempt and budget-paused events. Verified means every relevant job and item-call join passed; otherwise two failures gives terminal_unresolved, else pending. Do not echo the supplied target state or failure count."
+    }
+  ]
+}

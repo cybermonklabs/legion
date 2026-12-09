@@ -1,0 +1,1 @@
+{"id":"9703","job_instance_id":"00000000-0000-4000-8000-000000009703","job_key":"reader","matrix":{},"name":"reader","repository_id":"9007199254740993","run_attempt":1,"run_id":"303","runner_id":"42","runner_name":"fixture-runner","started_at":"2026-12-04T03:03:00.000000Z","workflow_path":".github/workflows/reader.yml"}

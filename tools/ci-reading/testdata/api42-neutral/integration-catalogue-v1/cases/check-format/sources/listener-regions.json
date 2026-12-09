@@ -1,0 +1,1 @@
+{"credentialed_uses":["actions/github-script@1111111111111111111111111111111111111111"],"listener_checkout_and_steps":{"checks_out_recorder":false,"step":"inline gh api -i"},"listener_permissions":{"actions":"read","contents":"read"},"rule_9":"unchanged-derived-rule"}

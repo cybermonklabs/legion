@@ -1,0 +1,1 @@
+[{"canonical_value":"\"present\"","kind":"environment_auth_presence","name":"GITHUB_TOKEN","value_type":"string"},{"canonical_value":"\"workflow_dispatch\"","kind":"event","name":"event_name","value_type":"string"}]

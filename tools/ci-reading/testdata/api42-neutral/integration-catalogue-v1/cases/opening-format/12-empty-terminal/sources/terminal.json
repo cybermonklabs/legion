@@ -1,0 +1,1 @@
+{"endpoint_policy":{"page_size":2,"termination":"read-until-empty"},"pages":[{"has_next":true,"index":0,"rows":[{"id":"8001"},{"id":"8002"}]},{"has_next":false,"index":1,"rows":[]}],"provenance":"derived_synthetic"}

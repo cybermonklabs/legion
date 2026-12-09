@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.invalid/legion/api42/integration/v1/invocation-proof.schema.json",
+  "title": "API42 private source-to-invocation proof, revision 1",
+  "$comment": "An inner private evidence payload. API42 population, demand, report, part and index shapes do not change. Structural validity grants no source, execution, no-call, cost or service credit. invocation-proof-format.md defines the mandatory semantic predicates and the non-reference subject projection.",
+  "type": "object",
+  "properties": {
+    "schema_id": {"const": "https://schemas.example.invalid/legion/api42/integration/v1/invocation-proof.schema.json"},
+    "schema_revision": {"const": 1},
+    "evidence_kind": {"enum": ["derived_synthetic", "captured"]},
+    "producer_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+    "subject": {"$ref": "#/$defs/Subject"},
+    "population_projection_digest": {"$ref": "common.schema.json#/$defs/Digest"},
+    "source_manifest": {"$ref": "#/$defs/NullableSourceBytes"},
+    "workflow_source": {"$ref": "#/$defs/NullableSourceBytes"},
+    "roster_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "mapping_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "bound_groups": {"type": "array", "items": {"$ref": "#/$defs/BoundGroup"}},
+    "associations": {"type": "array", "items": {"$ref": "#/$defs/Association"}},
+    "observation_scope": {"$ref": "#/$defs/ObservationScope"},
+    "attempt_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "call_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}},
+    "observed_attempts": {"type": "array", "items": {"$ref": "#/$defs/ObservedAttempt"}},
+    "observed_calls": {"type": "array", "items": {"$ref": "#/$defs/ObservedCall"}},
+    "gaps": {"type": "array", "items": {"$ref": "#/$defs/Gap"}}
+  },
+  "required": ["schema_id", "schema_revision", "evidence_kind", "producer_revision", "subject", "population_projection_digest", "source_manifest", "workflow_source", "roster_sources", "mapping_sources", "bound_groups", "associations", "observation_scope", "attempt_sources", "call_sources", "observed_attempts", "observed_calls", "gaps"],
+  "additionalProperties": false,
+  "$defs": {
+    "Text": {"type": "string", "minLength": 1},
+    "WorkflowPath": {"type": "string", "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$"},
+    "NullableText": {"anyOf": [{"$ref": "#/$defs/Text"}, {"type": "null"}]},
+    "NullableTimestamp": {"anyOf": [{"$ref": "common.schema.json#/$defs/UtcTimestamp"}, {"type": "null"}]},
+    "Subject": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "repository_name": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
+        "default_branch": {"$ref": "#/$defs/Text"},
+        "workflow_path": {"$ref": "#/$defs/WorkflowPath"},
+        "source_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+        "week": {"$ref": "common.schema.json#/$defs/Interval"},
+        "simulation_from": {"$ref": "common.schema.json#/$defs/UtcTimestamp"},
+        "covered_through": {"$ref": "common.schema.json#/$defs/UtcTimestamp"}
+      },
+      "required": ["repository_id", "repository_name", "default_branch", "workflow_path", "source_revision", "week", "simulation_from", "covered_through"],
+      "additionalProperties": false
+    },
+    "WholeSelector": {
+      "type": "object",
+      "properties": {"kind": {"const": "whole"}},
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "PointerSelector": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "json_pointer"},
+        "pointer": {"type": "string", "pattern": "^(?:/(?:[^~/]|~[01])*)*$"}
+      },
+      "required": ["kind", "pointer"],
+      "additionalProperties": false
+    },
+    "LinesSelector": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "lines"},
+        "first": {"type": "integer", "minimum": 1},
+        "last": {"type": "integer", "minimum": 1}
+      },
+      "required": ["kind", "first", "last"],
+      "additionalProperties": false
+    },
+    "SourceSelector": {"oneOf": [{"$ref": "#/$defs/WholeSelector"}, {"$ref": "#/$defs/PointerSelector"}, {"$ref": "#/$defs/LinesSelector"}]},
+    "ArtifactOrigin": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "workflow_path": {"$ref": "#/$defs/WorkflowPath"},
+        "source_revision": {"$ref": "common.schema.json#/$defs/Commit"},
+        "artifact_name": {"$ref": "#/$defs/Text"},
+        "artifact_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "artifact_created_at": {"$ref": "common.schema.json#/$defs/UtcTimestamp"},
+        "artifact_expires_at": {"$ref": "#/$defs/NullableTimestamp"},
+        "bound_member": {"$ref": "common.schema.json#/$defs/BoundArtifactMember"}
+      },
+      "required": ["repository_id", "workflow_path", "source_revision", "artifact_name", "artifact_id", "artifact_created_at", "artifact_expires_at", "bound_member"],
+      "additionalProperties": false
+    },
+    "SourceBytes": {
+      "type": "object",
+      "properties": {
+        "evidence_ref": {"$ref": "common.schema.json#/$defs/EvidenceRef"},
+        "file_index": {"type": "integer", "minimum": 0},
+        "member": {"anyOf": [{"$ref": "common.schema.json#/$defs/MemberName"}, {"type": "null"}]},
+        "digest": {"$ref": "common.schema.json#/$defs/Digest"},
+        "selector": {"$ref": "#/$defs/SourceSelector"},
+        "origin": {"anyOf": [{"$ref": "#/$defs/ArtifactOrigin"}, {"type": "null"}]}
+      },
+      "required": ["evidence_ref", "file_index", "member", "digest", "selector", "origin"],
+      "additionalProperties": false
+    },
+    "NullableSourceBytes": {"anyOf": [{"$ref": "#/$defs/SourceBytes"}, {"type": "null"}]},
+    "AttemptKey": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "workflow_path": {"$ref": "#/$defs/WorkflowPath"},
+        "run_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "run_attempt": {"type": "integer", "minimum": 1}
+      },
+      "required": ["repository_id", "workflow_path", "run_id", "run_attempt"],
+      "additionalProperties": false
+    },
+    "NullableAttemptKey": {"anyOf": [{"$ref": "#/$defs/AttemptKey"}, {"type": "null"}]},
+    "BoundSlot": {
+      "type": "object",
+      "properties": {
+        "slot_id": {"$ref": "#/$defs/Text"},
+        "ordinal": {"type": "integer", "minimum": 0},
+        "release_at": {"$ref": "#/$defs/NullableTimestamp"},
+        "count_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "release_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "consumed_by": {"$ref": "#/$defs/NullableAttemptKey"}
+      },
+      "required": ["slot_id", "ordinal", "release_at", "count_evidence", "release_evidence", "consumed_by"],
+      "additionalProperties": false
+    },
+    "BoundGroup": {
+      "type": "object",
+      "properties": {
+        "bound_id": {"$ref": "#/$defs/Text"},
+        "extra_class": {"enum": ["rerun", "resend", "manual", "continuation", "other"]},
+        "maximum_slots": {"type": ["integer", "null"], "minimum": 0},
+        "count_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "slots": {"type": "array", "items": {"$ref": "#/$defs/BoundSlot"}}
+      },
+      "required": ["bound_id", "extra_class", "maximum_slots", "count_evidence", "slots"],
+      "additionalProperties": false
+    },
+    "CronSource": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "cron"},
+        "cron": {"type": "string", "pattern": "^[^ \\t\\r\\n]+(?: [^ \\t\\r\\n]+){4}$"},
+        "at": {"$ref": "common.schema.json#/$defs/UtcTimestamp"}
+      },
+      "required": ["kind", "cron", "at"],
+      "additionalProperties": false
+    },
+    "EventSource": {
+      "type": "object",
+      "properties": {
+        "kind": {"enum": ["seed", "manual"]},
+        "source_id": {"$ref": "#/$defs/Text"},
+        "source_event_id": {"$ref": "#/$defs/Text"}
+      },
+      "required": ["kind", "source_id", "source_event_id"],
+      "additionalProperties": false
+    },
+    "SlotSource": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "bound_slot"},
+        "bound_id": {"$ref": "#/$defs/Text"},
+        "slot_id": {"$ref": "#/$defs/Text"}
+      },
+      "required": ["kind", "bound_id", "slot_id"],
+      "additionalProperties": false
+    },
+    "InvocationSource": {"oneOf": [{"$ref": "#/$defs/CronSource"}, {"$ref": "#/$defs/EventSource"}, {"$ref": "#/$defs/SlotSource"}]},
+    "Association": {
+      "type": "object",
+      "properties": {
+        "invocation_key": {"$ref": "#/$defs/Text"},
+        "release_at": {"$ref": "common.schema.json#/$defs/UtcTimestamp"},
+        "control_item_id": {"$ref": "#/$defs/Text"},
+        "count_basis": {"enum": ["exact", "upper_bound"]},
+        "source": {"anyOf": [{"$ref": "#/$defs/InvocationSource"}, {"type": "null"}]},
+        "source_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "release_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "carry_in_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "actual_attempt": {"$ref": "#/$defs/NullableAttemptKey"}
+      },
+      "required": ["invocation_key", "release_at", "control_item_id", "count_basis", "source", "source_evidence", "release_evidence", "carry_in_evidence", "actual_attempt"],
+      "additionalProperties": false
+    },
+    "ObservationScope": {
+      "type": "object",
+      "properties": {
+        "interval": {"$ref": "common.schema.json#/$defs/Interval"},
+        "captured_at": {"$ref": "common.schema.json#/$defs/UtcTimestamp"},
+        "historical_boundary": {"$ref": "#/$defs/NullableSourceBytes"},
+        "closure_sources": {"type": "array", "items": {"$ref": "#/$defs/SourceBytes"}}
+      },
+      "required": ["interval", "captured_at", "historical_boundary", "closure_sources"],
+      "additionalProperties": false
+    },
+    "ObservedIdentity": {
+      "type": "object",
+      "properties": {
+        "repository_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "repository_name": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
+        "workflow_path": {"$ref": "#/$defs/WorkflowPath"},
+        "source_revision": {"anyOf": [{"$ref": "common.schema.json#/$defs/Commit"}, {"type": "null"}]},
+        "head_branch": {"$ref": "#/$defs/NullableText"},
+        "event_name": {"$ref": "#/$defs/NullableText"},
+        "run_id": {"$ref": "common.schema.json#/$defs/DecimalId"},
+        "run_attempt": {"type": "integer", "minimum": 1},
+        "run_started_at": {"$ref": "#/$defs/NullableTimestamp"}
+      },
+      "required": ["repository_id", "repository_name", "workflow_path", "source_revision", "head_branch", "event_name", "run_id", "run_attempt", "run_started_at"],
+      "additionalProperties": false
+    },
+    "BudgetIdentity": {
+      "type": "object",
+      "properties": {
+        "budget_owner_kind": {"enum": ["actions_repository", "app_installation", "anonymous_egress", "unknown"]},
+        "budget_owner_id": {"$ref": "#/$defs/NullableText"},
+        "rate_resource": {"$ref": "#/$defs/NullableText"}
+      },
+      "required": ["budget_owner_kind", "budget_owner_id", "rate_resource"],
+      "additionalProperties": false
+    },
+    "PaidLowerBound": {
+      "type": "object",
+      "properties": {
+        "budget": {"$ref": "#/$defs/BudgetIdentity"},
+        "raw_requests": {"type": "integer", "minimum": 0},
+        "rest_requests": {"type": "integer", "minimum": 0},
+        "primary_units": {"type": "integer", "minimum": 0},
+        "unknown_requests": {"type": "integer", "minimum": 0}
+      },
+      "required": ["budget", "raw_requests", "rest_requests", "primary_units", "unknown_requests"],
+      "additionalProperties": false
+    },
+    "ObservedAttempt": {
+      "type": "object",
+      "properties": {
+        "identity": {"$ref": "#/$defs/ObservedIdentity"},
+        "invocation_key": {"$ref": "#/$defs/NullableText"},
+        "path_kind": {"enum": ["seeded", "operational_inventory_day", "capture", "no_part", "unknown"]},
+        "continues": {"anyOf": [{"$ref": "common.schema.json#/$defs/RunAttempt"}, {"type": "null"}]},
+        "part_digest": {"anyOf": [{"$ref": "common.schema.json#/$defs/Digest"}, {"type": "null"}]},
+        "identity_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "attempt_close_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "call_fence": {"$ref": "#/$defs/NullableTimestamp"},
+        "control_tail_evidence": {"$ref": "#/$defs/NullableSourceBytes"},
+        "paid_lower_bounds": {"type": "array", "items": {"$ref": "#/$defs/PaidLowerBound"}},
+        "unknown_reasons": {"type": "array", "uniqueItems": true, "items": {"$ref": "common.schema.json#/$defs/Reason"}}
+      },
+      "required": ["identity", "invocation_key", "path_kind", "continues", "part_digest", "identity_evidence", "attempt_close_evidence", "call_fence", "control_tail_evidence", "paid_lower_bounds", "unknown_reasons"],
+      "additionalProperties": false
+    },
+    "ControlOwner": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "control"},
+        "invocation_key": {"$ref": "#/$defs/NullableText"},
+        "control_item_id": {"$ref": "#/$defs/NullableText"}
+      },
+      "required": ["kind", "invocation_key", "control_item_id"],
+      "additionalProperties": false
+    },
+    "InventoryOwner": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "inventory"},
+        "acquisition": {"$ref": "common.schema.json#/$defs/Acquisition"}
+      },
+      "required": ["kind", "acquisition"],
+      "additionalProperties": false
+    },
+    "UnownedCall": {
+      "type": "object",
+      "properties": {"kind": {"const": "unowned"}},
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "CallOwner": {"oneOf": [{"$ref": "#/$defs/ControlOwner"}, {"$ref": "#/$defs/InventoryOwner"}, {"$ref": "#/$defs/UnownedCall"}]},
+    "ObservedCall": {
+      "type": "object",
+      "properties": {
+        "request": {"$ref": "common.schema.json#/$defs/ObservedRequestId"},
+        "at": {"$ref": "#/$defs/NullableTimestamp"},
+        "budget": {"$ref": "#/$defs/BudgetIdentity"},
+        "transport": {"enum": ["rest", "graphql", "unknown"]},
+        "owner": {"$ref": "#/$defs/CallOwner"},
+        "source": {"$ref": "#/$defs/NullableSourceBytes"},
+        "primary_units": {"type": ["integer", "null"], "minimum": 0},
+        "primary_units_lower_bound": {"type": "integer", "minimum": 0}
+      },
+      "required": ["request", "at", "budget", "transport", "owner", "source", "primary_units", "primary_units_lower_bound"],
+      "additionalProperties": false
+    },
+    "Gap": {
+      "type": "object",
+      "properties": {
+        "code": {"enum": ["cost_unknown", "source_coverage"]},
+        "kind": {"enum": ["schedule_missing", "source_event_missing", "association_unproved", "bound_count_unproved", "bound_release_unproved", "attempt_census_unclosed", "attempt_binding_unproved", "attempt_unowned", "call_journal_unclosed", "call_unowned", "charge_unproved", "carry_in_unproved", "source_mapping_unproved", "attempt_start_unproved", "control_tail_unproved"]},
+        "invocation_key": {"$ref": "#/$defs/NullableText"},
+        "item_id": {"$ref": "#/$defs/NullableText"},
+        "attempt": {"$ref": "#/$defs/NullableAttemptKey"},
+        "request": {"anyOf": [{"$ref": "common.schema.json#/$defs/ObservedRequestId"}, {"type": "null"}]},
+        "evidence": {"$ref": "#/$defs/NullableSourceBytes"}
+      },
+      "required": ["code", "kind", "invocation_key", "item_id", "attempt", "request", "evidence"],
+      "additionalProperties": false
+    }
+  }
+}

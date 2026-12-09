@@ -1,0 +1,1 @@
+{"claimed_concurrent":true,"first_trace_id":"fixture-concurrent-a","fixture_kind":"concurrency_claim","provenance":"derived-synthetic-input","second_trace_id":"fixture-concurrent-b"}

@@ -1,0 +1,1 @@
+{"attempt_id":"routed-after-threshold","attempt_interval":{"end":"2026-01-01T00:00:40Z","start":"2026-01-01T00:00:08Z"},"attempted_at":"2026-01-01T00:00:12Z","evidence_kind":"derived_synthetic","new_routed_sends":[],"outcome":"refused","physical_trace_id":null,"step_key":"caught"}

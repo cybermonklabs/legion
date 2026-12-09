@@ -1,0 +1,1 @@
+{"fixture_kind":"allocation_facts","jobs":[{"job_key":"fixture-build","maximum_legs":2,"per_leg_requests":4},{"job_key":"fixture-audit","maximum_legs":1,"per_leg_requests":2}],"provenance":"derived-synthetic-input","run_ceiling":8}

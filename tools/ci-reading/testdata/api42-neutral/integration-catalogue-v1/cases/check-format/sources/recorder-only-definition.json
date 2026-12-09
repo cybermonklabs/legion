@@ -1,0 +1,1 @@
+{"check_id":"c-recorder-records","covered_clients":["gh_rest"],"evidence_kind":"derived_synthetic","required_integrated_event_paths_included":false,"scope":"recorder_only"}

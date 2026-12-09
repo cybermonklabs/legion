@@ -1,0 +1,1 @@
+{"action":{"name":"fixture-action","owner":"ACME","revision":"1111111111111111111111111111111111111111"},"attempt_number":1,"authentication_path":"service_supplied","completed_at":"2026-01-01T00:00:14Z","evidence_kind":"derived_synthetic","non_api_host":"codeload.github.com","started_at":"2026-01-01T00:00:12Z"}

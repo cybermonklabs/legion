@@ -1,0 +1,1 @@
+{"evidence_kind":"derived_synthetic","headers":{"x-ratelimit-limit":"15000","x-ratelimit-remaining":"14999","x-ratelimit-reset":"1767229200","x-ratelimit-resource":"core","x-ratelimit-used":"1"},"observed_at":"2026-01-01T00:00:09Z","status":200,"trace_id":"physical-redirect"}

@@ -1,0 +1,3389 @@
+{
+  "cases": [
+    {
+      "case_id": "c42-invocation-format-exact-cron-multiset",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:13684791221ca3d3d614c09d070727610af2be9bf729d68dc008e9c926c30a8e",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/exact-cron-multiset/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-structural-with-explicit-gaps",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:14a7a4529d4c264e3a943ba78a479fa2bd45567ed3c0084f6f9af0d0eeb57764",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/structural-with-explicit-gaps/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-invocation-format-missing-association",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:c06450402b707e99259437dd6ca88cc8d5a9fe9776acb68e17e06288d80895be",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-2"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/missing-association/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-contradictory-release",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:d68551110ca62669f3a941403a984b2ed206689691f8d3490ff0dba176868c07",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-2"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/contradictory-release/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-duplicate-exact-cron",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:c07d52fc866c8f8c3de7fba63bababcca833a9ee3af901212c87d87570230d6e",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/duplicate-exact-cron/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-duplicate-source-pair",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:5bb9fad0e90a7e52eac4df735f304c2a136aa5330ee3390887ff9f21036575ac",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/duplicate-source-pair/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-cross-list-source-pair",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b5fe0ad95f54f91419c977a1f882364484cbd437fa8dda3ff9a4418f23712748",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/cross-list-source-pair/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-duplicate-source-association",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:8c7c11a647364f9a2d7536dd8ce18d950b93247ba497c11a8da36b07029fb261",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/duplicate-source-association/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-opaque-keys",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:d698fadc11092c7c4e589fcc82b69c77c6f5c1b80ed1ce9d6738d04dfaf03204",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/opaque-keys/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-request-roster-missing",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:2b30ee978286a2865ffd88c8433ffebc10a893d2f8f7d57c53a42cdf9f3a0c85",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/request-roster-missing/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-finite-bound-count-and-release",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b706c585f01ee5e3886863a0e3d34b0cca0f8e79dc5167b294e7704c2d804b5c",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "bound_slots_used",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 6
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/finite-bound-count-and-release/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-slot-count-proof-missing",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:39d3db7d339d6586cd3a7e976530ace9069802a0f396b2a676f695ba7ddde085",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "bound_slots_used",
+            "value": 0
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-5"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/slot-count-proof-missing/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-slot-release-proof-missing",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:b003d39e0ba9d1b16d613cc08865e14ad623fb769c34ea174cb5043c0c85dd26",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-5"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/slot-release-proof-missing/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-slot-release-contradiction",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:bf241820cf2c3c92b79ae07751004779db907fb6642e59f9848b384c46f3cf5b",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": "item-5"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/slot-release-contradiction/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-distinct-slot-consumption",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:536f9dd5a8ceb4a795d7da2d62d4f05e2f08d8da8e7e2f02318dee5295acade2",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "bound_slots_used",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 4
+          },
+          {
+            "name": "primary_core",
+            "value": 4
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 6
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/distinct-slot-consumption/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-slot-double-consumption",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:8c269e6b12cdfa987bd0ad8019f17214d0e4ff4b073306389397a9d99194e5a4",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/slot-double-consumption/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-extra-unowned-attempt-paid",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:45b06b6937af763b0074869cb7ee032b94613e37778334c99a67c0e85be91b41",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 3
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 3
+          },
+          {
+            "name": "primary_core",
+            "value": 3
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-scheduled-seeded-continuation",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:c67136e2d7f70b9d57186d457a97949a6c62f33263cc90d942330fd1ea326d69",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "served_mode",
+            "value": "seeded"
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/scheduled-seeded-continuation/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-no-part-control-cost",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:111e52287301d4f8fa2b68345973ebd62ff1148e22060efdd177a852021718e7",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/no-part-control-cost/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-manual-control-cost",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:fd8b3a30743ffc1980e9f488bd9d9353ac802bd05808e8033e7153fa79662b9f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/manual-control-cost/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-capture-control-cost",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:d737b6dcd74685ecfb9bac5217acb9a4555bcb7e1ddd76b69b74fe214f2aed90",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/capture-control-cost/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-runtime-fixture-not-captured-proof",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:58c4167dcc2e128fe5805eba0f1ccb1c52c7d8fc107cf087ddf91bfcde2ebc98",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "unknown_requests",
+            "value": 2
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-1"
+          },
+          {
+            "code": "source_coverage",
+            "item_id": "item-1"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-semantic-gaps",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:49528af41e10adff42dc0b35deebc5759fb01806bf6b3550a7c56b7ea3713f4f",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/semantic-gaps/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-projection-contradiction",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:897538506c5599f1935e48d8b5298dac5338373198a2e885b771053a280fc964",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": [
+          {
+            "code": "demand_invalid",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/projection-contradiction/case.json",
+      "operation": "population_binding"
+    },
+    {
+      "case_id": "c42-invocation-format-unknown-proof-member",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:adb3cfa43a384ecd2f22d1b38d07b28f9072044013ced13a0bbba43f6188aecb",
+      "expected": {
+        "item_states": [],
+        "observations": [],
+        "outcome": "reject",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/unknown-proof-member/case.json",
+      "operation": "field_schema"
+    },
+    {
+      "case_id": "c42-invocation-format-carry-in-full-original-work",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:8b361785b837c0d2ddf25bd44f304c793b90ca64c343371ccbc71d0ef6bb343a",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_carry_in_core_requests",
+            "value": 8
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 40
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 5
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/carry-in-full-original-work/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-carry-in-proof-missing",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:6b9c3035446a2cc9d503d51a074528f5b81b2ac6992d4974cec49433ddfe3907",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_carry_in_core_requests",
+            "value": 8
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 40
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-5"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/carry-in-proof-missing/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-seed-resend-distinct-source-event",
+      "components": [
+        "producer",
+        "pod",
+        "replay"
+      ],
+      "digest": "sha256:e88be44f684c6588c1d5b8b34abe5aaea487100aeae74099b89475a27cfd8c62",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 5
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-seed-resend-without-new-source",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:96a0e692bf72f5303dcd3fc8c1df17b6cd99b719f3f847ba88e4919e286e1e9e",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/seed-resend-without-new-source/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-capture-marker-exclusion",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:14b848b191f997b8cf1c9d2c2fbd22b2203d23866c772a7104bc775eba68c726",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/capture-marker-exclusion/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-no-part-marker-exclusion",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:e5664cca83390d298fbfc5b936cc7d1d8c23db3dfeb15556114f7e2559a000d0",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "marker_written",
+            "value": false
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/no-part-marker-exclusion/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-attempt-binding-unproved",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:91ac4a463447be07610decc2e0b99df3728b22ea7bec5635c408a72f7fe25bfe",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 2
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-3"
+          },
+          {
+            "code": "source_coverage",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/attempt-binding-unproved/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-attempt-census-unclosed",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:6500c84163ef1e061b79e09c0969300b48e1463a9680f381832157da481218f2",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": null
+          }
+        ]
+      },
+      "member": "cases/invocation-format/attempt-census-unclosed/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-attempt-start-unproved",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:27fcb2cbfe9bef2a186635f600290c06f0b87da339f3447b059b60adedbb2cf4",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "source_coverage",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/attempt-start-unproved/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-call-journal-unclosed",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:79c52618828ba9c2737ed10e515be1aee965803b3603f009ca46fbeb46db0579",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/call-journal-unclosed/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-call-unowned",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:266a61aa27564e09d59965540c346c25e49616d314689ba2cf2a297d11a1ceab",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 1
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/call-unowned/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-charge-unproved",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:9e1b1a6860039ca1be5b9a56a0c3c6799472cffb5dc9e2a500fa4ce442c87308",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 1
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": null
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 1
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/charge-unproved/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-control-tail-unproved",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:20a524c4e559f9380aad28ed73cf380b88ca781cb394b86a8063994cbda0ec27",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": false
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "incomplete",
+        "reasons": [
+          {
+            "code": "cost_unknown",
+            "item_id": "item-3"
+          }
+        ]
+      },
+      "member": "cases/invocation-format/control-tail-unproved/case.json",
+      "operation": "invocation_multiset"
+    },
+    {
+      "case_id": "c42-invocation-format-observed-control-closed",
+      "components": [
+        "producer",
+        "pod"
+      ],
+      "digest": "sha256:a47a6242163dc76dae7a9ed31caf6ae37b16bdd792419826090bf945b73006cf",
+      "expected": {
+        "item_states": [],
+        "observations": [
+          {
+            "name": "invocation_control_complete",
+            "value": true
+          },
+          {
+            "name": "invocation_declared_control_core_requests",
+            "value": 32
+          },
+          {
+            "name": "invocation_paid_core_lower_bound",
+            "value": 2
+          },
+          {
+            "name": "observed_core_requests",
+            "value": 2
+          },
+          {
+            "name": "primary_core",
+            "value": 2
+          },
+          {
+            "name": "r5_credit",
+            "value": false
+          },
+          {
+            "name": "report_written",
+            "value": false
+          },
+          {
+            "name": "source_population_count",
+            "value": 4
+          },
+          {
+            "name": "unknown_requests",
+            "value": 0
+          }
+        ],
+        "outcome": "accept",
+        "reasons": []
+      },
+      "member": "cases/invocation-format/observed-control-closed/case.json",
+      "operation": "invocation_multiset"
+    }
+  ],
+  "source_files": [
+    {
+      "digest": "sha256:91ac4a463447be07610decc2e0b99df3728b22ea7bec5635c408a72f7fe25bfe",
+      "member": "cases/invocation-format/attempt-binding-unproved/case.json"
+    },
+    {
+      "digest": "sha256:9b77f5ce3764e254fde7d9f83e0de95e9be2b8d7023ff3701cf726bb90bfa651",
+      "member": "cases/invocation-format/attempt-binding-unproved/control-item-1.json"
+    },
+    {
+      "digest": "sha256:9021481a577f1cc71db75b6ef02781026923c3b005b5bb03f7f078ccec5c5fc0",
+      "member": "cases/invocation-format/attempt-binding-unproved/control-item-2.json"
+    },
+    {
+      "digest": "sha256:1ccef9091afc39c927fe95db6dce47c7521a30d625a76904c1a5549431717a43",
+      "member": "cases/invocation-format/attempt-binding-unproved/control-item-3.json"
+    },
+    {
+      "digest": "sha256:1365d724cfb8111655eeee8cbde7f2f1ed4b04696161455cc8b41fbe34a96253",
+      "member": "cases/invocation-format/attempt-binding-unproved/control-item-4.json"
+    },
+    {
+      "digest": "sha256:ed515b803987e9bf10ecb6d6af6f468339e3faef6eb2135e9142d848cb18c628",
+      "member": "cases/invocation-format/attempt-binding-unproved/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:4c315a164598a7c03b73768ce74d198546b04bc6b1c938f3403e4f0d1869f82c",
+      "member": "cases/invocation-format/attempt-binding-unproved/population.json"
+    },
+    {
+      "digest": "sha256:6500c84163ef1e061b79e09c0969300b48e1463a9680f381832157da481218f2",
+      "member": "cases/invocation-format/attempt-census-unclosed/case.json"
+    },
+    {
+      "digest": "sha256:5c53190a94207f9df28f06b0f8a59b7275e845fd9487986474ffd44891dcc0e0",
+      "member": "cases/invocation-format/attempt-census-unclosed/control-item-1.json"
+    },
+    {
+      "digest": "sha256:eb66aeb5c9a8da53bccffdfcea34eed84f94c2126d24f39c213a5aa0a78337c5",
+      "member": "cases/invocation-format/attempt-census-unclosed/control-item-2.json"
+    },
+    {
+      "digest": "sha256:0cb83244962a43f1566c237d3acb64a489fedba4f1385ff480f551a28d38d188",
+      "member": "cases/invocation-format/attempt-census-unclosed/control-item-3.json"
+    },
+    {
+      "digest": "sha256:215a880784406013a8b4941f558708d8668295ef3261fd566d624357459ba8e8",
+      "member": "cases/invocation-format/attempt-census-unclosed/control-item-4.json"
+    },
+    {
+      "digest": "sha256:503a773519f142cc3e1e730d175458f5a2375cebb4514a670cc6a14deb1e2902",
+      "member": "cases/invocation-format/attempt-census-unclosed/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:8cc347968ecc9920f4affa7eadafafe6164b6b63731cb98e2f6d44051b148d6e",
+      "member": "cases/invocation-format/attempt-census-unclosed/population.json"
+    },
+    {
+      "digest": "sha256:27fcb2cbfe9bef2a186635f600290c06f0b87da339f3447b059b60adedbb2cf4",
+      "member": "cases/invocation-format/attempt-start-unproved/case.json"
+    },
+    {
+      "digest": "sha256:6882cda67dc7f892a7aa512ee44cee29267a496b06fa0905646e1b4dcb622820",
+      "member": "cases/invocation-format/attempt-start-unproved/control-item-1.json"
+    },
+    {
+      "digest": "sha256:59ad35bc25d8046d9ef9783389eaeeadc2f38552b500e8fc04d0d1d2456bf5a2",
+      "member": "cases/invocation-format/attempt-start-unproved/control-item-2.json"
+    },
+    {
+      "digest": "sha256:db699352dcacc2f9ae4ad3fa7a1a6944b595d0696b792cf4d0517d58fef93d64",
+      "member": "cases/invocation-format/attempt-start-unproved/control-item-3.json"
+    },
+    {
+      "digest": "sha256:00ae44a4d1b79305d6518d3d3ea5a8c502dd5a7542e69ab30d80d673d23956bc",
+      "member": "cases/invocation-format/attempt-start-unproved/control-item-4.json"
+    },
+    {
+      "digest": "sha256:742094bf03789558f9752292798b6cc783fc3f2a45e7db692405d9ef44b7aeb5",
+      "member": "cases/invocation-format/attempt-start-unproved/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:11542c0f7c0ef43e2c406b4929a2d429e1f79d5096aae758c077bc68cc32a673",
+      "member": "cases/invocation-format/attempt-start-unproved/population.json"
+    },
+    {
+      "digest": "sha256:79c52618828ba9c2737ed10e515be1aee965803b3603f009ca46fbeb46db0579",
+      "member": "cases/invocation-format/call-journal-unclosed/case.json"
+    },
+    {
+      "digest": "sha256:73a587cd063ad2f6ab29b21c13a688a1e3a59361e7181d1e5746c39ac0141b65",
+      "member": "cases/invocation-format/call-journal-unclosed/control-item-1.json"
+    },
+    {
+      "digest": "sha256:6a85833e7b2c8fb2849fe161147b1f508f184cfdcb1166458617670556e4086f",
+      "member": "cases/invocation-format/call-journal-unclosed/control-item-2.json"
+    },
+    {
+      "digest": "sha256:a495f522f31a1b7e15c38341ac38e89dd7178c8001d82a835d3becbb4a54b12c",
+      "member": "cases/invocation-format/call-journal-unclosed/control-item-3.json"
+    },
+    {
+      "digest": "sha256:42a4c616b99b1def112bbacfc415ec9a7058d814d16602d1db12a35db91e4c4e",
+      "member": "cases/invocation-format/call-journal-unclosed/control-item-4.json"
+    },
+    {
+      "digest": "sha256:1649b7dfda7ec61761a8e4e9619b4f9a3f29fc39e436928a5ecec63eebd8238a",
+      "member": "cases/invocation-format/call-journal-unclosed/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:952925b59c8b14e9a17bd166ba7348138bc4f3cff346b8356c0f0523fa25e8bf",
+      "member": "cases/invocation-format/call-journal-unclosed/population.json"
+    },
+    {
+      "digest": "sha256:266a61aa27564e09d59965540c346c25e49616d314689ba2cf2a297d11a1ceab",
+      "member": "cases/invocation-format/call-unowned/case.json"
+    },
+    {
+      "digest": "sha256:d438ddfcc219df51ff8945632c1372373cbd9cb6872c5e2663714e2cd19ae9c5",
+      "member": "cases/invocation-format/call-unowned/control-item-1.json"
+    },
+    {
+      "digest": "sha256:3572b52fc5ba8b410752a55e0276dbe1aaf93ff372e247a61e7079feacd3ede3",
+      "member": "cases/invocation-format/call-unowned/control-item-2.json"
+    },
+    {
+      "digest": "sha256:71c152359d169b243b833f5ffe3d736eab5db796dbdc059eb61976fc3bcd7bf1",
+      "member": "cases/invocation-format/call-unowned/control-item-3.json"
+    },
+    {
+      "digest": "sha256:4d09c3757d5cb966e00f20680e8aaef9041295b7d7c0bda79d79ed59e4f0f443",
+      "member": "cases/invocation-format/call-unowned/control-item-4.json"
+    },
+    {
+      "digest": "sha256:ff061a58095f5344d39556ba8d6dc16180d198ebe199753c3ec60fce8b03ac16",
+      "member": "cases/invocation-format/call-unowned/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:be2df3d5b73cb7f0e00e4e21b3f61394b7c53c821b1aac774e4dc82333918f2b",
+      "member": "cases/invocation-format/call-unowned/population.json"
+    },
+    {
+      "digest": "sha256:d737b6dcd74685ecfb9bac5217acb9a4555bcb7e1ddd76b69b74fe214f2aed90",
+      "member": "cases/invocation-format/capture-control-cost/case.json"
+    },
+    {
+      "digest": "sha256:f0438cd77dddb1a0c47ab3a143962e9daa81b15f7c2fc7b0f31bb34d899dfea0",
+      "member": "cases/invocation-format/capture-control-cost/control-item-1.json"
+    },
+    {
+      "digest": "sha256:669e3afece44eab9f9ab82da6b1556d3c40a26bc2a4a54a282c628da27c15ce6",
+      "member": "cases/invocation-format/capture-control-cost/control-item-2.json"
+    },
+    {
+      "digest": "sha256:2b575507c933bc7030d02d6808e3b3b739e3524c1e4615944ba211f7ea74fd20",
+      "member": "cases/invocation-format/capture-control-cost/control-item-3.json"
+    },
+    {
+      "digest": "sha256:18adf22cb4f1688b812b721def090656b30e07dcf6fb8a4a63282c55acb80aff",
+      "member": "cases/invocation-format/capture-control-cost/control-item-4.json"
+    },
+    {
+      "digest": "sha256:aebb0b10c6da22ca2d4ffce7be9f5f9d61179f2144f5b9e41db4c9f5fa9a3687",
+      "member": "cases/invocation-format/capture-control-cost/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:6119d8e6154ef739d027b841a79bf20a9baef32110eb586cdf59f166aa27e187",
+      "member": "cases/invocation-format/capture-control-cost/population.json"
+    },
+    {
+      "digest": "sha256:14b848b191f997b8cf1c9d2c2fbd22b2203d23866c772a7104bc775eba68c726",
+      "member": "cases/invocation-format/capture-marker-exclusion/case.json"
+    },
+    {
+      "digest": "sha256:686ec81e216e931b94b0e2a97bdd933e4aedad99f25cbf4c8e243ae08eb75730",
+      "member": "cases/invocation-format/capture-marker-exclusion/control-item-1.json"
+    },
+    {
+      "digest": "sha256:7cdb405aa4cbe103345260010b03413735f433b116b3b7fdb64bc03e4832d044",
+      "member": "cases/invocation-format/capture-marker-exclusion/control-item-2.json"
+    },
+    {
+      "digest": "sha256:adea4ad033da9a39090e787bb85d72ff2646151964fcce4267b43a842c13adde",
+      "member": "cases/invocation-format/capture-marker-exclusion/control-item-3.json"
+    },
+    {
+      "digest": "sha256:9fb64a2e9629ce89e86ada05dbd1d0e21261f27163b70a9b77af7bf197fa342c",
+      "member": "cases/invocation-format/capture-marker-exclusion/control-item-4.json"
+    },
+    {
+      "digest": "sha256:c174318017f032c5badd233ceb4d60a9be48aa9e9b01d15186f699450561f1cc",
+      "member": "cases/invocation-format/capture-marker-exclusion/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:62fa356f235a25c5b2ee18776c18e15900c041121fcd83b0248ce510bce83414",
+      "member": "cases/invocation-format/capture-marker-exclusion/population.json"
+    },
+    {
+      "digest": "sha256:8b361785b837c0d2ddf25bd44f304c793b90ca64c343371ccbc71d0ef6bb343a",
+      "member": "cases/invocation-format/carry-in-full-original-work/case.json"
+    },
+    {
+      "digest": "sha256:91b312ba60fb7cfe9c522c3bc54f5ff9c1a5a0677ee65bc31a34111e35221d4f",
+      "member": "cases/invocation-format/carry-in-full-original-work/control-item-1.json"
+    },
+    {
+      "digest": "sha256:a14f3e90cb84d7e6dc7110a8b47bdad0693274ac609a7974621fa2b8f86b7b0b",
+      "member": "cases/invocation-format/carry-in-full-original-work/control-item-2.json"
+    },
+    {
+      "digest": "sha256:73d8c4cb1c9ea5e9c73cc36b9ef1bc02b67e06667122c419131ff90b111fa43d",
+      "member": "cases/invocation-format/carry-in-full-original-work/control-item-3.json"
+    },
+    {
+      "digest": "sha256:48b0bc9e24ce49c0b59da7e05460429cb6cf575edb5a632fdbaa31e8f0d61020",
+      "member": "cases/invocation-format/carry-in-full-original-work/control-item-4.json"
+    },
+    {
+      "digest": "sha256:cf480957a81d165d851266edf39797270b6fb2d0ec14ab2aa609539d30b90837",
+      "member": "cases/invocation-format/carry-in-full-original-work/control-item-5.json"
+    },
+    {
+      "digest": "sha256:acad0da7b9237a47fd6516d335bb63d0501f55d67fe56ab2f07d0b5cd5f43479",
+      "member": "cases/invocation-format/carry-in-full-original-work/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:aed785303e3edaea3f12a916ee3163f677b81cbf18bf3e479b781f8e7e7ab17a",
+      "member": "cases/invocation-format/carry-in-full-original-work/population.json"
+    },
+    {
+      "digest": "sha256:6b9c3035446a2cc9d503d51a074528f5b81b2ac6992d4974cec49433ddfe3907",
+      "member": "cases/invocation-format/carry-in-proof-missing/case.json"
+    },
+    {
+      "digest": "sha256:a3daf96093acc6bb487f95561216613ab353d6c83280c840d5f1cb06df546b76",
+      "member": "cases/invocation-format/carry-in-proof-missing/control-item-1.json"
+    },
+    {
+      "digest": "sha256:1e16debbaada24d10ca280c4f232713772d650f191e648f014c9dd71b6fe01be",
+      "member": "cases/invocation-format/carry-in-proof-missing/control-item-2.json"
+    },
+    {
+      "digest": "sha256:1edbd17ec41ce2f84997379f3e8a1e84dbfed28957e7728d0d959743edc715b3",
+      "member": "cases/invocation-format/carry-in-proof-missing/control-item-3.json"
+    },
+    {
+      "digest": "sha256:3eb2467dd1c7c2dd0033740bd80764f8987fed029374746153374fbb2de64bd5",
+      "member": "cases/invocation-format/carry-in-proof-missing/control-item-4.json"
+    },
+    {
+      "digest": "sha256:9a80c32e13a07127d72f80d6473c502b9f52dbe914ab7d8ce5ad0182e5e7e7c1",
+      "member": "cases/invocation-format/carry-in-proof-missing/control-item-5.json"
+    },
+    {
+      "digest": "sha256:44713326f4442bceea389808036a2097dd06abbb1ae4d1f3ec0ea2f88e78f95d",
+      "member": "cases/invocation-format/carry-in-proof-missing/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:74107ca01abd051604b1f8760a174d403075eb78441e2c5a87597ede52d3f5aa",
+      "member": "cases/invocation-format/carry-in-proof-missing/population.json"
+    },
+    {
+      "digest": "sha256:9e1b1a6860039ca1be5b9a56a0c3c6799472cffb5dc9e2a500fa4ce442c87308",
+      "member": "cases/invocation-format/charge-unproved/case.json"
+    },
+    {
+      "digest": "sha256:5b576a1f54757a0c99dc45ae754c4a1f9f8e7c2f12ff63a8faca0e92bf06f579",
+      "member": "cases/invocation-format/charge-unproved/control-item-1.json"
+    },
+    {
+      "digest": "sha256:b95d08ce069225c30f4259405cf107e7277e73b80d667b5c6f9baa8c0ccc5ca6",
+      "member": "cases/invocation-format/charge-unproved/control-item-2.json"
+    },
+    {
+      "digest": "sha256:b49f19b9ba630ab5ac0d7afe24ce2b5e499cf56b7c13532df6d06c097aa0c67d",
+      "member": "cases/invocation-format/charge-unproved/control-item-3.json"
+    },
+    {
+      "digest": "sha256:baad2f93a69fa27107e4e0946fa9b4e48a7ae8cd759c2c467758c1fe528bc66e",
+      "member": "cases/invocation-format/charge-unproved/control-item-4.json"
+    },
+    {
+      "digest": "sha256:2ba4d15045a3c1191a281d7e49bf67784ac9f06576db6f8ae630555e352c83a4",
+      "member": "cases/invocation-format/charge-unproved/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:2f7d4dd1fc9ea0b94691cc26766000fb39fbc49465e0c27e222183573bbc7abc",
+      "member": "cases/invocation-format/charge-unproved/population.json"
+    },
+    {
+      "digest": "sha256:d68551110ca62669f3a941403a984b2ed206689691f8d3490ff0dba176868c07",
+      "member": "cases/invocation-format/contradictory-release/case.json"
+    },
+    {
+      "digest": "sha256:95c8d76a52c48dd8a02d7c8ce432b1bb5ce2c2364f927b92769fb82272b69bfa",
+      "member": "cases/invocation-format/contradictory-release/control-item-1.json"
+    },
+    {
+      "digest": "sha256:a3ac7608810ae887459259f72fb6ed4b52a4e257b78d58c325ee122169e7c246",
+      "member": "cases/invocation-format/contradictory-release/control-item-2.json"
+    },
+    {
+      "digest": "sha256:78affe1d6a81acea562077aff22e30114b3c9fa15b7dd29a39f1106b682d61e6",
+      "member": "cases/invocation-format/contradictory-release/control-item-3.json"
+    },
+    {
+      "digest": "sha256:2cf57416fdb8499706fd0e444508c5865760958b1ea7d004fb45f2bde490daea",
+      "member": "cases/invocation-format/contradictory-release/control-item-4.json"
+    },
+    {
+      "digest": "sha256:265be3f135a83cda9998fdb6916e0ee97c65cbd1a02964ca3a26357ab6072c63",
+      "member": "cases/invocation-format/contradictory-release/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:fd362a21f421502890037436cd33f9229906aaa5e149c37039dd0dc58590bb7e",
+      "member": "cases/invocation-format/contradictory-release/population.json"
+    },
+    {
+      "digest": "sha256:20a524c4e559f9380aad28ed73cf380b88ca781cb394b86a8063994cbda0ec27",
+      "member": "cases/invocation-format/control-tail-unproved/case.json"
+    },
+    {
+      "digest": "sha256:4f71f207996eb18883e6d6ee69e2fd4540d75c3081c97062964eba54eea32629",
+      "member": "cases/invocation-format/control-tail-unproved/control-item-1.json"
+    },
+    {
+      "digest": "sha256:3f177814c43667140a3f48dee6a0cd593a69b830ba526f9e58a76cddd86779e5",
+      "member": "cases/invocation-format/control-tail-unproved/control-item-2.json"
+    },
+    {
+      "digest": "sha256:2ac1dabd0d712248fba52db27a903c6edb6a5ee6357be907604c7510115b2b67",
+      "member": "cases/invocation-format/control-tail-unproved/control-item-3.json"
+    },
+    {
+      "digest": "sha256:033564f15f949f79cf9c38e55b7bd79d4f0c3efe6855a4fdde4ff36c3c100541",
+      "member": "cases/invocation-format/control-tail-unproved/control-item-4.json"
+    },
+    {
+      "digest": "sha256:6815a51ef0e62ac8c2dee50dd598a84e7b940eaa51b19a8238997974c8794756",
+      "member": "cases/invocation-format/control-tail-unproved/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:375d91c712c4a98bb0b887de2e8bb04f9b42ddc6f6633876b63f50bf43fd1cdf",
+      "member": "cases/invocation-format/control-tail-unproved/population.json"
+    },
+    {
+      "digest": "sha256:b5fe0ad95f54f91419c977a1f882364484cbd437fa8dda3ff9a4418f23712748",
+      "member": "cases/invocation-format/cross-list-source-pair/case.json"
+    },
+    {
+      "digest": "sha256:382b8eaf28524ad9817ded21b44ea16a500bce16dd13dd36d29d817bb27f0c21",
+      "member": "cases/invocation-format/cross-list-source-pair/control-item-1.json"
+    },
+    {
+      "digest": "sha256:38e6db2c9bc2de935212f9394df690ceef8517c25a0e5514b1e16cc394379c6d",
+      "member": "cases/invocation-format/cross-list-source-pair/control-item-2.json"
+    },
+    {
+      "digest": "sha256:dc9f14c9d3074085906e1453474f7cd5ad94e816a16532d4b1be111baf9a0e6e",
+      "member": "cases/invocation-format/cross-list-source-pair/control-item-3.json"
+    },
+    {
+      "digest": "sha256:e18ad5a2dace8c8f91ea06e5afe6099b04b88e67089bfb849a3443ddca583758",
+      "member": "cases/invocation-format/cross-list-source-pair/control-item-4.json"
+    },
+    {
+      "digest": "sha256:6342bff603ce808895b61e0b6699294a5896c81d6abdb8f33c8f546f594ecc75",
+      "member": "cases/invocation-format/cross-list-source-pair/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:891323d0c71496c170fa434bca68d91bbd713d9303eadcf21b9d1532208761cf",
+      "member": "cases/invocation-format/cross-list-source-pair/population.json"
+    },
+    {
+      "digest": "sha256:536f9dd5a8ceb4a795d7da2d62d4f05e2f08d8da8e7e2f02318dee5295acade2",
+      "member": "cases/invocation-format/distinct-slot-consumption/case.json"
+    },
+    {
+      "digest": "sha256:f32b6d816682e27d874c97ae4cf97ca9559dad2c277b258a4c16c8f9f6b6c52a",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-1.json"
+    },
+    {
+      "digest": "sha256:5c6a80f01b529c382ac1c09f44717c0abc368f9f1d91d3acde76e038f0a39e14",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-2.json"
+    },
+    {
+      "digest": "sha256:6c123160d6a7319ec9e4562dcbf2a6d55e25fcaa487ac46991a25b522f062dfa",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-3.json"
+    },
+    {
+      "digest": "sha256:6164149dbf36a0569ebaf3c668d70d451dd4226600ff4158373e79155efdfd81",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-4.json"
+    },
+    {
+      "digest": "sha256:573ce860b4c022a743ff14bf01fb56a4d9f4278061ed167119e4eb39aa2cc363",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-5.json"
+    },
+    {
+      "digest": "sha256:92cc151b068268fa6335e9a1e2161b5ecc1d19b831bdf1d6e9a208eacd6856bd",
+      "member": "cases/invocation-format/distinct-slot-consumption/control-item-6.json"
+    },
+    {
+      "digest": "sha256:ef58e0498ab46daf9b4f0294abc0240a5d56087ab901115574554dd944e02254",
+      "member": "cases/invocation-format/distinct-slot-consumption/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:78afd1329cdb1e5c0a8d81f8dd90cbe92e8589c6a540be79d8c1ec1e27ba2636",
+      "member": "cases/invocation-format/distinct-slot-consumption/population.json"
+    },
+    {
+      "digest": "sha256:c07d52fc866c8f8c3de7fba63bababcca833a9ee3af901212c87d87570230d6e",
+      "member": "cases/invocation-format/duplicate-exact-cron/case.json"
+    },
+    {
+      "digest": "sha256:84b84127bd7ad6674079b789b45928f66241fa15fafd803c29eb3c43f14544eb",
+      "member": "cases/invocation-format/duplicate-exact-cron/control-item-1.json"
+    },
+    {
+      "digest": "sha256:1bf7c71f298bcbe72644c1e709c81e653a07327f4bf88a8c3eee27e42c5db080",
+      "member": "cases/invocation-format/duplicate-exact-cron/control-item-2.json"
+    },
+    {
+      "digest": "sha256:7eb60f28f908c5746656946ee92c891b48ef8d4d93f4f5a5af46a0d2c41a9ddc",
+      "member": "cases/invocation-format/duplicate-exact-cron/control-item-3.json"
+    },
+    {
+      "digest": "sha256:6ad52349cf6efa74b8d1240db02221633c115de1e1e8c2b0e2c717d71f9038f1",
+      "member": "cases/invocation-format/duplicate-exact-cron/control-item-4.json"
+    },
+    {
+      "digest": "sha256:e3c5b1afb40e9dad97b32f18229396a4b7c01e5fbe57cfeb4ff341cc4c4d204a",
+      "member": "cases/invocation-format/duplicate-exact-cron/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:d76dbeac223994b1ce43164fcb76eba18d183fce2f6cad8cf1464bd251592094",
+      "member": "cases/invocation-format/duplicate-exact-cron/population.json"
+    },
+    {
+      "digest": "sha256:8c7c11a647364f9a2d7536dd8ce18d950b93247ba497c11a8da36b07029fb261",
+      "member": "cases/invocation-format/duplicate-source-association/case.json"
+    },
+    {
+      "digest": "sha256:aaec9936c67f6d7e8f819a1aeb701217c87e3f89b3e7dc7938f77808b254620e",
+      "member": "cases/invocation-format/duplicate-source-association/control-item-1.json"
+    },
+    {
+      "digest": "sha256:e2229b0ad52dcf22b185b787018c5487f2b8f28a6c4ecd20c70db672e0a3fb0c",
+      "member": "cases/invocation-format/duplicate-source-association/control-item-2.json"
+    },
+    {
+      "digest": "sha256:d49aa2458c9acc0abd0c104f1e54d1410ec5fb5698b5b86f31871356736131cf",
+      "member": "cases/invocation-format/duplicate-source-association/control-item-3.json"
+    },
+    {
+      "digest": "sha256:482439c03689e77951f9e210c7bbf75744b9c96519d6d95225a8199cc9310b60",
+      "member": "cases/invocation-format/duplicate-source-association/control-item-4.json"
+    },
+    {
+      "digest": "sha256:7747534f7ec429cba6a6a65dedc01858b8316cdbeefc7e3a54d64a54aca3642b",
+      "member": "cases/invocation-format/duplicate-source-association/control-item-5.json"
+    },
+    {
+      "digest": "sha256:58183980dac442c22286d700ee13c8033cc8e640ac36e85b0181127748bdb172",
+      "member": "cases/invocation-format/duplicate-source-association/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:7471ef3738713bc6ef15338db453a49c2e53d8e33891ca142c264d16261858fd",
+      "member": "cases/invocation-format/duplicate-source-association/population.json"
+    },
+    {
+      "digest": "sha256:5bb9fad0e90a7e52eac4df735f304c2a136aa5330ee3390887ff9f21036575ac",
+      "member": "cases/invocation-format/duplicate-source-pair/case.json"
+    },
+    {
+      "digest": "sha256:542febb6cc487fe1b60a7d3f66bc4142c9aa034dbe56e4532818e977ad372c01",
+      "member": "cases/invocation-format/duplicate-source-pair/control-item-1.json"
+    },
+    {
+      "digest": "sha256:3b01f1d175865bf4440c1bbaf9bad192e48cb85c81d7c14dcd7fdca8f055ef5d",
+      "member": "cases/invocation-format/duplicate-source-pair/control-item-2.json"
+    },
+    {
+      "digest": "sha256:88cda5ff0cb249918c650aaa6bc3617f77a2f84356293f53bf6771948226f8c9",
+      "member": "cases/invocation-format/duplicate-source-pair/control-item-3.json"
+    },
+    {
+      "digest": "sha256:e29d8fa1f4df57c4368426ee1e52a9fea426846e9c75bd7b6f47a7fd7f862f25",
+      "member": "cases/invocation-format/duplicate-source-pair/control-item-4.json"
+    },
+    {
+      "digest": "sha256:b6101e872ea7cdb0cbd8d19f61dfd8d6ea6aa50bad0eaa29ff6e5d2ba19f749e",
+      "member": "cases/invocation-format/duplicate-source-pair/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:06b7a38bf2301af7be2969edfc0332cab8b5a1664c9505c1a8af624a1c328345",
+      "member": "cases/invocation-format/duplicate-source-pair/population.json"
+    },
+    {
+      "digest": "sha256:13684791221ca3d3d614c09d070727610af2be9bf729d68dc008e9c926c30a8e",
+      "member": "cases/invocation-format/exact-cron-multiset/case.json"
+    },
+    {
+      "digest": "sha256:420418878eb9c0ac737e7a656140189a4d7e077773121a66c416081a8cc50697",
+      "member": "cases/invocation-format/exact-cron-multiset/control-item-1.json"
+    },
+    {
+      "digest": "sha256:2fd22aba907d93d301bcced275a2d0daf96db7a64f40a41bb5a81588e8d34a83",
+      "member": "cases/invocation-format/exact-cron-multiset/control-item-2.json"
+    },
+    {
+      "digest": "sha256:55a6da5302ec15f03cbe836cf56d3fe20a8f3fb29ac0be12d34f57dfb0d2ec19",
+      "member": "cases/invocation-format/exact-cron-multiset/control-item-3.json"
+    },
+    {
+      "digest": "sha256:ef2d4dbe1e0fe5ff678b555aedb6a83eb768568e476fb04085f79c169a08c642",
+      "member": "cases/invocation-format/exact-cron-multiset/control-item-4.json"
+    },
+    {
+      "digest": "sha256:f8a33dc977569041e4005ad3ab2f1c28ac082dd93a3ed0324f5c6821d2984b0d",
+      "member": "cases/invocation-format/exact-cron-multiset/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:5453378ace792fd34146750522177150c765ba981ac2fc7599718fbe57227b22",
+      "member": "cases/invocation-format/exact-cron-multiset/population.json"
+    },
+    {
+      "digest": "sha256:45b06b6937af763b0074869cb7ee032b94613e37778334c99a67c0e85be91b41",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/case.json"
+    },
+    {
+      "digest": "sha256:c9273504d1b5bd7bf579fd54efbd0f3313ef3d4825b21ff8e2def6b115bed5f7",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/control-item-1.json"
+    },
+    {
+      "digest": "sha256:2e806188bb5ac68904f5d32e525e490f90d6cc12ef3ec3efa11a53b4a0267708",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/control-item-2.json"
+    },
+    {
+      "digest": "sha256:ec3cdad4bb89a7a4a7486afdd78023934da5bd27b43ad31e39e46b73ad1d309a",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/control-item-3.json"
+    },
+    {
+      "digest": "sha256:2a833bfb441dc5347f4aa7b9d11f5bc4634c01e9a0ac679104f95f21ae918273",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/control-item-4.json"
+    },
+    {
+      "digest": "sha256:dd9c53c1c59cfec7ca5e12d677c2bad8f09c12794f6421dd3d9ed4d0b867af89",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:73430406094fa2c06749a75f6e0ead99b37e7043a89a009cbab98b22e9009c8e",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/population.json"
+    },
+    {
+      "digest": "sha256:b706c585f01ee5e3886863a0e3d34b0cca0f8e79dc5167b294e7704c2d804b5c",
+      "member": "cases/invocation-format/finite-bound-count-and-release/case.json"
+    },
+    {
+      "digest": "sha256:3d6b2769e3dc19857174ce29d33fea123e537ca62e25653bdc95fe62370f678c",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-1.json"
+    },
+    {
+      "digest": "sha256:bbebb0c2321d01a08bb7df904528066141f63a838359cb64ff1f9af0fd50d6bd",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-2.json"
+    },
+    {
+      "digest": "sha256:b5024a3f79e155fbdce535a8cd62e6af47d0da81b82e4e9df9286279c97a3945",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-3.json"
+    },
+    {
+      "digest": "sha256:8dcf2e970a72b0fc6b4c63e1d6d5278050be70cf565f07bf995771f99f8fad6b",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-4.json"
+    },
+    {
+      "digest": "sha256:cda50282cd4314ef007ad2801146e3fd019f94e9bef74004e5439a1ef353eef5",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-5.json"
+    },
+    {
+      "digest": "sha256:43dc50bfd0d9651de6eb6dc63ac2096b852dc89b945f969ce2025f672f5c2f51",
+      "member": "cases/invocation-format/finite-bound-count-and-release/control-item-6.json"
+    },
+    {
+      "digest": "sha256:2e78a441dad09b6b92e92d303fb9fd7b769f55e7fcac1672e4b7d7b5cb86a0ae",
+      "member": "cases/invocation-format/finite-bound-count-and-release/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:4eabb226ae4c073eb6f0ed4f9499a2cb94b3e8992e9ddb777fb15aa4325bf8a9",
+      "member": "cases/invocation-format/finite-bound-count-and-release/population.json"
+    },
+    {
+      "digest": "sha256:fd8b3a30743ffc1980e9f488bd9d9353ac802bd05808e8033e7153fa79662b9f",
+      "member": "cases/invocation-format/manual-control-cost/case.json"
+    },
+    {
+      "digest": "sha256:d766d85fcd12a20ed28982c19eb42df7438ee9883428d49bf84aa1e30d55f331",
+      "member": "cases/invocation-format/manual-control-cost/control-item-1.json"
+    },
+    {
+      "digest": "sha256:8277b9350e57739dca90642c6e293c4f73cd942b3dd63368f43c9a7ae308801a",
+      "member": "cases/invocation-format/manual-control-cost/control-item-2.json"
+    },
+    {
+      "digest": "sha256:4f41cba8f5cde9f35163c7f0142f1465b3094f438e7d5a392767d156b469f1e7",
+      "member": "cases/invocation-format/manual-control-cost/control-item-3.json"
+    },
+    {
+      "digest": "sha256:21dd47b94692e20389a4eb92191c5d608754b30ebb90aebb2be1af05ccb557a1",
+      "member": "cases/invocation-format/manual-control-cost/control-item-4.json"
+    },
+    {
+      "digest": "sha256:a17f8bbd75a5e0b8028b9b980c44ac091094f21b6bc560104fdf8ff7e2df629d",
+      "member": "cases/invocation-format/manual-control-cost/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:d82dc4a7da70c23f5368f1c965fd8efc652b5397948031438e20e7287d84c1fb",
+      "member": "cases/invocation-format/manual-control-cost/population.json"
+    },
+    {
+      "digest": "sha256:c06450402b707e99259437dd6ca88cc8d5a9fe9776acb68e17e06288d80895be",
+      "member": "cases/invocation-format/missing-association/case.json"
+    },
+    {
+      "digest": "sha256:c16e617504ebb33786f0b40d40a4b3d3d6f75110b474cb6c9f884b4e32fd3796",
+      "member": "cases/invocation-format/missing-association/control-item-1.json"
+    },
+    {
+      "digest": "sha256:002aae5207c71de5da8813aa65662cf9ab495f86df1ffb31152e58d96d070ec8",
+      "member": "cases/invocation-format/missing-association/control-item-2.json"
+    },
+    {
+      "digest": "sha256:4ffd914e3fa900736e434bf81a2b45818a73fcaa5ccbe32d3a7501b5b9fe9a6d",
+      "member": "cases/invocation-format/missing-association/control-item-3.json"
+    },
+    {
+      "digest": "sha256:094014d2f5ea4b7c49d65159ccd0a66b258c3521ac795fda93c220b2afe8cf68",
+      "member": "cases/invocation-format/missing-association/control-item-4.json"
+    },
+    {
+      "digest": "sha256:efe2651d31da7cd22ddbeee0adc757ec49996fd8b187533c9475dea5cf72a4ef",
+      "member": "cases/invocation-format/missing-association/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:7cf4c2e050b868cf16fbbfe352eafb798bbb2dd481bc1b3cc5cd87fea0d81b88",
+      "member": "cases/invocation-format/missing-association/population.json"
+    },
+    {
+      "digest": "sha256:111e52287301d4f8fa2b68345973ebd62ff1148e22060efdd177a852021718e7",
+      "member": "cases/invocation-format/no-part-control-cost/case.json"
+    },
+    {
+      "digest": "sha256:b3e60e917fd942cd49cb462b994125ca2952d20490f7691f6250b51b8ac7a76d",
+      "member": "cases/invocation-format/no-part-control-cost/control-item-1.json"
+    },
+    {
+      "digest": "sha256:570306037d5fdd665cfc233045fabc3fecdf7791ebcd13670d2d3ee091d53d9a",
+      "member": "cases/invocation-format/no-part-control-cost/control-item-2.json"
+    },
+    {
+      "digest": "sha256:ff4fd202b9bd685186db6177b8ed25a86818174c21f848b6288035b3d62f9b90",
+      "member": "cases/invocation-format/no-part-control-cost/control-item-3.json"
+    },
+    {
+      "digest": "sha256:1c191baa9fc922ccd5a7cf9d4721b568358dfc61bf4846757d07646e63017046",
+      "member": "cases/invocation-format/no-part-control-cost/control-item-4.json"
+    },
+    {
+      "digest": "sha256:d776ca601b81ab2a9e4f25d7f83f6019e5db8bd43c99f61068de208e44a500c1",
+      "member": "cases/invocation-format/no-part-control-cost/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:7d5eb18fd04d1f958cb09098b4ce84f3f97c961fec68d11022132102de6a0e9f",
+      "member": "cases/invocation-format/no-part-control-cost/population.json"
+    },
+    {
+      "digest": "sha256:e5664cca83390d298fbfc5b936cc7d1d8c23db3dfeb15556114f7e2559a000d0",
+      "member": "cases/invocation-format/no-part-marker-exclusion/case.json"
+    },
+    {
+      "digest": "sha256:deecbb782f6124daebeaff1c59c1577aad2490ad135d8b7d3f2e34794a485319",
+      "member": "cases/invocation-format/no-part-marker-exclusion/control-item-1.json"
+    },
+    {
+      "digest": "sha256:eada3e2b74a62f5117e566c1e14ee03af401d280843f657cd260bddd00d5f7bb",
+      "member": "cases/invocation-format/no-part-marker-exclusion/control-item-2.json"
+    },
+    {
+      "digest": "sha256:c69fc5c6d20629c3acb09e8ee6ea6f53757fe33997f43cc8dd0b9aa9c203b9de",
+      "member": "cases/invocation-format/no-part-marker-exclusion/control-item-3.json"
+    },
+    {
+      "digest": "sha256:11db50bd7d2fa643dfa89648c262b4d5f607785cabee1059f2740892a9dd5a23",
+      "member": "cases/invocation-format/no-part-marker-exclusion/control-item-4.json"
+    },
+    {
+      "digest": "sha256:66c1963afdda647f67f1cd3de653f6ae3e27ad1a8f386a917d35c3372ed8b3bf",
+      "member": "cases/invocation-format/no-part-marker-exclusion/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:213b703d1aa3eb77bd844ede844845196b536dfd9ca8faf2e63f6998dbbe9def",
+      "member": "cases/invocation-format/no-part-marker-exclusion/population.json"
+    },
+    {
+      "digest": "sha256:a47a6242163dc76dae7a9ed31caf6ae37b16bdd792419826090bf945b73006cf",
+      "member": "cases/invocation-format/observed-control-closed/case.json"
+    },
+    {
+      "digest": "sha256:22125670708c5c6bfa1b4cce7cd19cdd26cba9d2b04fdd0ada461b014cc29193",
+      "member": "cases/invocation-format/observed-control-closed/control-item-1.json"
+    },
+    {
+      "digest": "sha256:ecd9c631acf3e21d29eff218f9c13ed3e470c5e009aff0a4a5f2f1f5f16de0de",
+      "member": "cases/invocation-format/observed-control-closed/control-item-2.json"
+    },
+    {
+      "digest": "sha256:cdaddb159ad0dce7535cfc117f6a561ab0fcd7dbde489eb486e7fc7fe691c40a",
+      "member": "cases/invocation-format/observed-control-closed/control-item-3.json"
+    },
+    {
+      "digest": "sha256:c01de5dc66ced7fde52973782a1af5d7d947256b40f144ea202f19b4e08a0522",
+      "member": "cases/invocation-format/observed-control-closed/control-item-4.json"
+    },
+    {
+      "digest": "sha256:60abbd1f9f7122ab525c2c22f6a85977e10997a4020357010e33c948dfa56aeb",
+      "member": "cases/invocation-format/observed-control-closed/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:8bc31d03d7e249f3871ee2e9bb18aa6e9a706a912e61677cd3d6820a6b1f9aff",
+      "member": "cases/invocation-format/observed-control-closed/population.json"
+    },
+    {
+      "digest": "sha256:d698fadc11092c7c4e589fcc82b69c77c6f5c1b80ed1ce9d6738d04dfaf03204",
+      "member": "cases/invocation-format/opaque-keys/case.json"
+    },
+    {
+      "digest": "sha256:fc0df64443873e2782bcf2e7be6e72bc7d0dc2dd1f60eafb2fb9d61dd7b91fbe",
+      "member": "cases/invocation-format/opaque-keys/control-item-1.json"
+    },
+    {
+      "digest": "sha256:9bad72630e1d2657c2cc3e231d3ae5039870f9392fbc75b7086b2272ac0cf38b",
+      "member": "cases/invocation-format/opaque-keys/control-item-2.json"
+    },
+    {
+      "digest": "sha256:08701662f14deb0c285ec50da4041da2e26c167407a3ec1c70aed73cc779d811",
+      "member": "cases/invocation-format/opaque-keys/control-item-3.json"
+    },
+    {
+      "digest": "sha256:0f4522c3292d103f3882c8efc084bee445b2b8d198f1fef01a9570e4ebbee814",
+      "member": "cases/invocation-format/opaque-keys/control-item-4.json"
+    },
+    {
+      "digest": "sha256:4e732e5930e66966ea3781beb65a73dbfdae867ba0176b2e69e6f32e325e3995",
+      "member": "cases/invocation-format/opaque-keys/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:8d8d65c085e481adb774fa77a6966efa38c3964b585ba76a153e65377f08e0ee",
+      "member": "cases/invocation-format/opaque-keys/population.json"
+    },
+    {
+      "digest": "sha256:897538506c5599f1935e48d8b5298dac5338373198a2e885b771053a280fc964",
+      "member": "cases/invocation-format/projection-contradiction/case.json"
+    },
+    {
+      "digest": "sha256:63ed01c4f46b508edaf30565d0f20daaa4a14856e6093cc8948ce3e379afe971",
+      "member": "cases/invocation-format/projection-contradiction/control-item-1.json"
+    },
+    {
+      "digest": "sha256:d596b693fb499ae77b373d6eedb48a721f7b8e7211a109cfc0a60c5f8aa5ac35",
+      "member": "cases/invocation-format/projection-contradiction/control-item-2.json"
+    },
+    {
+      "digest": "sha256:5a212d0f228ba7087eec0309351c7e7b8d35c7224746f6148b8f69e3c63f1f82",
+      "member": "cases/invocation-format/projection-contradiction/control-item-3.json"
+    },
+    {
+      "digest": "sha256:e05bda0d3b198622dbd4e6e487275925c502424e94a9791055453028a14d9c13",
+      "member": "cases/invocation-format/projection-contradiction/control-item-4.json"
+    },
+    {
+      "digest": "sha256:cae586e704a5acf170aa68fd3fc9b05ed838b6e41931722d5ff20ad5433d624a",
+      "member": "cases/invocation-format/projection-contradiction/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:619589702f31ebbe2c14a6cde6de83b966287517732c0ca21d25126474c0670a",
+      "member": "cases/invocation-format/projection-contradiction/population.json"
+    },
+    {
+      "digest": "sha256:2b30ee978286a2865ffd88c8433ffebc10a893d2f8f7d57c53a42cdf9f3a0c85",
+      "member": "cases/invocation-format/request-roster-missing/case.json"
+    },
+    {
+      "digest": "sha256:caf187f39b423e9941422774fa5f97cc9c290c182745f5b748030bde7c4cca70",
+      "member": "cases/invocation-format/request-roster-missing/control-item-1.json"
+    },
+    {
+      "digest": "sha256:b9e2ea95e8c004d6406736c057194c4fead6507c2afdde37114ad107221beb36",
+      "member": "cases/invocation-format/request-roster-missing/control-item-2.json"
+    },
+    {
+      "digest": "sha256:3c1864de084e052ff19ef73655be139400dbc46e0f6ac3b299b56bd20337e060",
+      "member": "cases/invocation-format/request-roster-missing/control-item-3.json"
+    },
+    {
+      "digest": "sha256:b392e6c02f0b59301e5dd93a26ec9db4fa043e0e31a4d0bd37347b552d978e0a",
+      "member": "cases/invocation-format/request-roster-missing/control-item-4.json"
+    },
+    {
+      "digest": "sha256:d2bbbc1201ae2a9d66eb46a5d71f5221cefcff07e780aea68534679313275222",
+      "member": "cases/invocation-format/request-roster-missing/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:dbdc9e258d7246eca3d3e89ec6a5f0606da7d072153a76356347c408f4fbd86c",
+      "member": "cases/invocation-format/request-roster-missing/population.json"
+    },
+    {
+      "digest": "sha256:58c4167dcc2e128fe5805eba0f1ccb1c52c7d8fc107cf087ddf91bfcde2ebc98",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/case.json"
+    },
+    {
+      "digest": "sha256:e221d1f19ef582755aa9f3e10876ba096576edc0c810a29e1ba68c9942f448da",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/control-item-1.json"
+    },
+    {
+      "digest": "sha256:8f02716668b04c589cad47d53e18e70d69f7b59fd31d255dfbfd0b9d7483eed7",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/control-item-2.json"
+    },
+    {
+      "digest": "sha256:d2f1446c0141892fa5859b539f5a5691a757629df5f1f05a57eda1069cb399b8",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/control-item-3.json"
+    },
+    {
+      "digest": "sha256:5ff7851b96a7b53b2ef7e8ea96200568ac37f1dd408904eac0bf1429b7839f86",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/control-item-4.json"
+    },
+    {
+      "digest": "sha256:899d9a839d2810b98ac466b3cb70722e0bf1d3485b25375931e594159ea82d0e",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:2049ee1c874d91e50c6b6d3445833d353a346e9299d03044298373ac1bf93d46",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/population.json"
+    },
+    {
+      "digest": "sha256:c67136e2d7f70b9d57186d457a97949a6c62f33263cc90d942330fd1ea326d69",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/case.json"
+    },
+    {
+      "digest": "sha256:a595a9c75b24d3ea659258d3c9e84030d73feb213a3f9ee1e9f570c31783d9af",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/control-item-1.json"
+    },
+    {
+      "digest": "sha256:795137cb0b237fb2f368741b9f3edc98ad7901bcea461c273a4b55399ea12b84",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/control-item-2.json"
+    },
+    {
+      "digest": "sha256:c8a52c88efe3173cea62b5856f563d38b58eac90b8cc8774ff81de47560e3b3c",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/control-item-3.json"
+    },
+    {
+      "digest": "sha256:d434607b6edd4576ac9f6d9dc66303da4777e538be10cf4157c32f03965aca38",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/control-item-4.json"
+    },
+    {
+      "digest": "sha256:db48791e1aa9cfdd1c535282ce747b8f514ad3d010676918f4386f0940271c0f",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:a70c5a5548f132d05876f7704ae002b0e40720b38c6c82a5ab689b60f43b2981",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/population.json"
+    },
+    {
+      "digest": "sha256:e88be44f684c6588c1d5b8b34abe5aaea487100aeae74099b89475a27cfd8c62",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/case.json"
+    },
+    {
+      "digest": "sha256:22c5265c1265f44c34895dca0595e75033706244b13470087ad712a321f7cc0e",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/control-item-1.json"
+    },
+    {
+      "digest": "sha256:5384f1f7317535bb6e25874dd5926af49b83a6f996d1696d11c1b153b8f82b9e",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/control-item-2.json"
+    },
+    {
+      "digest": "sha256:38da29eb8159524851648bdd00bac2e2b4de3098d11ef75aeaa33086dc5a1c8d",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/control-item-3.json"
+    },
+    {
+      "digest": "sha256:2197f0ac54fb9a1bfd2ef51cc6f5be5e902166bc449635e088b7db19bee80e29",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/control-item-4.json"
+    },
+    {
+      "digest": "sha256:5ce909a58bc22799fb08e03348bf19d06f2e191f03e0333bdf478f29876aa6c7",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/control-item-5.json"
+    },
+    {
+      "digest": "sha256:fc89d7f6b9289bd59e3a7e0a2c57f0344d6af2125ba6c8ce51dff31c2a26d235",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:de87278bd3ce21741618338eae5442d940b26837d40e9a27c20165cebcbaa194",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/population.json"
+    },
+    {
+      "digest": "sha256:96a0e692bf72f5303dcd3fc8c1df17b6cd99b719f3f847ba88e4919e286e1e9e",
+      "member": "cases/invocation-format/seed-resend-without-new-source/case.json"
+    },
+    {
+      "digest": "sha256:f1d98feab29ef9bf03a97ebfedc4ca2c2c8e4cd98c512e65dff616e44285a2ad",
+      "member": "cases/invocation-format/seed-resend-without-new-source/control-item-1.json"
+    },
+    {
+      "digest": "sha256:16563fa64797aa077e0a50c0fe424a2750436739ac8253c0827f4fb55c7c2602",
+      "member": "cases/invocation-format/seed-resend-without-new-source/control-item-2.json"
+    },
+    {
+      "digest": "sha256:265df5c857ac005cd774aec02602bb96e1b7b7602f080b29b3560009b5bbf62a",
+      "member": "cases/invocation-format/seed-resend-without-new-source/control-item-3.json"
+    },
+    {
+      "digest": "sha256:c8b9aded99b99083af717e76ad56041bb351430d4fbd499d578faab18398862b",
+      "member": "cases/invocation-format/seed-resend-without-new-source/control-item-4.json"
+    },
+    {
+      "digest": "sha256:14085e89b5b2813a89ac33dc0f9967a25e084f048706c7828623af4878053000",
+      "member": "cases/invocation-format/seed-resend-without-new-source/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:ecc8e80ab67cd92f42333321534c0df9ba3683d45e61c0bb97cf5dc70e23d308",
+      "member": "cases/invocation-format/seed-resend-without-new-source/population.json"
+    },
+    {
+      "digest": "sha256:49528af41e10adff42dc0b35deebc5759fb01806bf6b3550a7c56b7ea3713f4f",
+      "member": "cases/invocation-format/semantic-gaps/case.json"
+    },
+    {
+      "digest": "sha256:b2a0c70726fdcab08ffe4d78308b49e7225487a75f0e927043c42c229e571c1f",
+      "member": "cases/invocation-format/semantic-gaps/control-item-1.json"
+    },
+    {
+      "digest": "sha256:8ce0d68742ae559482631a562709c43c21fecfd8983aec828e3d70cf9e98c10f",
+      "member": "cases/invocation-format/semantic-gaps/control-item-2.json"
+    },
+    {
+      "digest": "sha256:8309d917bd84a270686c92ceb1bb916cb5f42bccd2036e33f401a470b5717e5d",
+      "member": "cases/invocation-format/semantic-gaps/control-item-3.json"
+    },
+    {
+      "digest": "sha256:e7fb385bfcc1de0e6eac7a8dedf7b9700d69a000a03324846d3c03ef5f264b67",
+      "member": "cases/invocation-format/semantic-gaps/control-item-4.json"
+    },
+    {
+      "digest": "sha256:280cf9f0c4415f4a0bf053934285d0a8766ef614360265b7591c7cc0f16ed832",
+      "member": "cases/invocation-format/semantic-gaps/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:42b20affd0df09560fe8ce934fb0eb3dc31c14d0b1d2a49c3ff164b05ade88a1",
+      "member": "cases/invocation-format/semantic-gaps/population.json"
+    },
+    {
+      "digest": "sha256:39d3db7d339d6586cd3a7e976530ace9069802a0f396b2a676f695ba7ddde085",
+      "member": "cases/invocation-format/slot-count-proof-missing/case.json"
+    },
+    {
+      "digest": "sha256:f314d2a79f1fdbbcb37cc5045f9092a4fe2d306d1a1b55f350e3b3edcc66cc70",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-1.json"
+    },
+    {
+      "digest": "sha256:d6d0e39f3391d3e93fd321af8f7491880f74dfcc600e652d378bd343cdde2a04",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-2.json"
+    },
+    {
+      "digest": "sha256:b1874d645da909f8d8f2d00ad08b1c35aad41e5d58a69dfe9706c6bdf285670f",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-3.json"
+    },
+    {
+      "digest": "sha256:67aaa3f8770e7b4753e9e21080ee69803143696d91ca678c8a1da557e087aabf",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-4.json"
+    },
+    {
+      "digest": "sha256:66ee462423c777fc9fb5d60c443520c59434dd104ff07175f15b673ab15ee730",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-5.json"
+    },
+    {
+      "digest": "sha256:8d2f23804d304f3cdef09576c8cae72213563abc724009103a53f902b38caf16",
+      "member": "cases/invocation-format/slot-count-proof-missing/control-item-6.json"
+    },
+    {
+      "digest": "sha256:719d45edcd580496ff0e73101aedad07b76aa1defbdeb3cbe329987d25ec8043",
+      "member": "cases/invocation-format/slot-count-proof-missing/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:62385c5301817f6946d2ff9a68a3e8c6cfe369a2c303d045bec4ec1f7c8ef1d5",
+      "member": "cases/invocation-format/slot-count-proof-missing/population.json"
+    },
+    {
+      "digest": "sha256:8c269e6b12cdfa987bd0ad8019f17214d0e4ff4b073306389397a9d99194e5a4",
+      "member": "cases/invocation-format/slot-double-consumption/case.json"
+    },
+    {
+      "digest": "sha256:b9b4e1e4230443603f0c9711a00edbc1cf4151b620cce177c4ba89dabf5c407c",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-1.json"
+    },
+    {
+      "digest": "sha256:332a6fb4d828c00c6076ac2ca49717e419f615d93cc22dce16e23103e60a0346",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-2.json"
+    },
+    {
+      "digest": "sha256:cf19cbfeefe94e00061eb4bedf0e5e3d8c51465f9f70aa39a10d311428ba637e",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-3.json"
+    },
+    {
+      "digest": "sha256:519eafcb4427c6db721a2dab33b6acf0cfada17a201955be7015ea9f4abbabe3",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-4.json"
+    },
+    {
+      "digest": "sha256:fd7a7fcae8a52044ae4fde69d1bb5a30c6ca55c51053fc028fddc6e6ce73fd6b",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-5.json"
+    },
+    {
+      "digest": "sha256:67f6f6813d06bcc28b47f7dae9ffebd9c7c94080ed19d62cde855280eb278ac5",
+      "member": "cases/invocation-format/slot-double-consumption/control-item-6.json"
+    },
+    {
+      "digest": "sha256:90f97ee27ce4d09af5b54983974fc2cc8f5daac4e8463ef0c01d9825a980114b",
+      "member": "cases/invocation-format/slot-double-consumption/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:345de5d2e3bd0bede22b95ea4f8b149f1f24e4bf0a2147e6d15fc42960332c0c",
+      "member": "cases/invocation-format/slot-double-consumption/population.json"
+    },
+    {
+      "digest": "sha256:bf241820cf2c3c92b79ae07751004779db907fb6642e59f9848b384c46f3cf5b",
+      "member": "cases/invocation-format/slot-release-contradiction/case.json"
+    },
+    {
+      "digest": "sha256:212411e63923d83f8895aef83e7aad12c27821e90697fabe5640bb142cf1a872",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-1.json"
+    },
+    {
+      "digest": "sha256:8c5f7bdf5b8d1e745fdda405098990d507ef671253e4f0d365c09f8ac320cbed",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-2.json"
+    },
+    {
+      "digest": "sha256:ad32f35f5b3fa087756f05e24eaeb78d79e766d073aeef887c6e056b3549fb55",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-3.json"
+    },
+    {
+      "digest": "sha256:55b00b63d57bd2aedced43e2f26016951c149f0f0f40cb435c9873306cdfc146",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-4.json"
+    },
+    {
+      "digest": "sha256:08810378b125f43dc80fd07e82703ca7a05d54103d7a825c18ef7e985115cf41",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-5.json"
+    },
+    {
+      "digest": "sha256:abdc5bb9267dedbc3b1d1a759fccf4db3f625c5df28a4b1f7b7c8808a2ba4a8e",
+      "member": "cases/invocation-format/slot-release-contradiction/control-item-6.json"
+    },
+    {
+      "digest": "sha256:aa12466a63b9c689ffd44ae8897d5771e86fd376f2e3790c72ff6efa46c01f00",
+      "member": "cases/invocation-format/slot-release-contradiction/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:d5acd26e0e903bb9143773e6231235287c287e55e6f590b6f29c06d1d7a57f20",
+      "member": "cases/invocation-format/slot-release-contradiction/population.json"
+    },
+    {
+      "digest": "sha256:b003d39e0ba9d1b16d613cc08865e14ad623fb769c34ea174cb5043c0c85dd26",
+      "member": "cases/invocation-format/slot-release-proof-missing/case.json"
+    },
+    {
+      "digest": "sha256:9ddfa0b16a07eda6558768d416d879faae4f3368589964f9439fdd51354e7932",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-1.json"
+    },
+    {
+      "digest": "sha256:d1684bf1ab7da531be6dd45e6cbbd631203cdb83a94c8e07f9bbbf2550358813",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-2.json"
+    },
+    {
+      "digest": "sha256:36e63d4ea5802d8f595c587462cd2ebc397dad562eb501073cc990d0b9c09e98",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-3.json"
+    },
+    {
+      "digest": "sha256:b59b05c73471670a252a6fa1e39794037ed40d2ff4b72a8d0d86ddd0f1419418",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-4.json"
+    },
+    {
+      "digest": "sha256:2d4a0729e5ca7bef2b6a1c0945f70ad98e6e388ad74779a706a18190ed3eed8a",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-5.json"
+    },
+    {
+      "digest": "sha256:22b009c7894c0c44faac2d752af9812c0bb087fd1c414edaf2f0d471e170b49b",
+      "member": "cases/invocation-format/slot-release-proof-missing/control-item-6.json"
+    },
+    {
+      "digest": "sha256:0ee1207b0667db8b1a963b00990994398214d9763d5a5df88517a74194645f44",
+      "member": "cases/invocation-format/slot-release-proof-missing/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:8293fee61ac1a91d883828a6efb6ddbb70c7ddad351a2460187c4dfba069dfc8",
+      "member": "cases/invocation-format/slot-release-proof-missing/population.json"
+    },
+    {
+      "digest": "sha256:8eb4b54c7a821007c8a7cb63096d4aacc1ced8a754156689acbda173ee76ee59",
+      "member": "cases/invocation-format/sources/attempt-binding-unproved-observations.json"
+    },
+    {
+      "digest": "sha256:5e2baeeb8329aba3d921d2253f7f0250eaa00bcbbfea96c8916b286d8f9fc969",
+      "member": "cases/invocation-format/sources/attempt-census-unclosed-observations.json"
+    },
+    {
+      "digest": "sha256:5a8e2f32552163fcc097ef30d058176f00d075f4127af935d40a2c342ab4cb46",
+      "member": "cases/invocation-format/sources/attempt-start-unproved-observations.json"
+    },
+    {
+      "digest": "sha256:1230815ed2d93d92ba44c3605e032e525ce789d75f8ff8a0f0d5b805eb97a3f2",
+      "member": "cases/invocation-format/sources/bound-consumption-observations.json"
+    },
+    {
+      "digest": "sha256:efaf9d86666fa1ff52423dcbcd2337f512cb546fae015fd2593874e2f6f96a17",
+      "member": "cases/invocation-format/sources/bound-event-source-manifest.json"
+    },
+    {
+      "digest": "sha256:420136feb0ed8c50c3fecb52513747a3801808c0db262b6c2be352ea353eeeab",
+      "member": "cases/invocation-format/sources/bound-ticket-authority.json"
+    },
+    {
+      "digest": "sha256:27d146e1ac13bc9b28b56b8523f9c97c0dbd0fcf7d30b3f390b2fa65fd7707ea",
+      "member": "cases/invocation-format/sources/call-journal-unclosed-observations.json"
+    },
+    {
+      "digest": "sha256:3e2ab9da3ebda0ea5a8f9536aa922679ce22c3b4f8909171e836c0264c8e7b98",
+      "member": "cases/invocation-format/sources/call-unowned-observations.json"
+    },
+    {
+      "digest": "sha256:1f0168674cf27b1fffb78d24e9329ca6f7f6d84bfd8cd4e06a59e74670e1e3dc",
+      "member": "cases/invocation-format/sources/capture-marker-exclusion-observations.json"
+    },
+    {
+      "digest": "sha256:6e044a1bc30b6af8080ed8bb7ddfb6b36f018e4415fe779fcf03bd7ccdfaa730",
+      "member": "cases/invocation-format/sources/capture-marker-exclusion.json"
+    },
+    {
+      "digest": "sha256:6dd4ddd494560dd656e3c773c9328d70c75ca5cc69dbf76a86f8ad30590614bb",
+      "member": "cases/invocation-format/sources/carry-in-authority.json"
+    },
+    {
+      "digest": "sha256:98d1777c6280d487bef517011e66f3df6c43f1c05b4ae5f7aa67af3f18925249",
+      "member": "cases/invocation-format/sources/carry-in-event-source-manifest.json"
+    },
+    {
+      "digest": "sha256:9b42a672864bfafd3bb2be75085d06f46f1144e274741a0855b0badad5a099b9",
+      "member": "cases/invocation-format/sources/charge-unproved-observations.json"
+    },
+    {
+      "digest": "sha256:c87710ae67179501468db9ecdc2f233157b335b5e2ed956c50e9081498312bc8",
+      "member": "cases/invocation-format/sources/continued-part.json"
+    },
+    {
+      "digest": "sha256:b935f39939f12322c9ff17bb3713aff0765a917977cfdee1c0f5e8d215383fde",
+      "member": "cases/invocation-format/sources/control-cost-contract.json"
+    },
+    {
+      "digest": "sha256:76ae72fff84c5ea81da12c5a609d4762549b0428581de664a67e1061d8350bfb",
+      "member": "cases/invocation-format/sources/control-tail-unproved-observations.json"
+    },
+    {
+      "digest": "sha256:3d6c0da30d9c13b88d8f662b36a9830e531cdad92f74428675e2c6cbfd932b01",
+      "member": "cases/invocation-format/sources/distinct-seed-resend-manifest.json"
+    },
+    {
+      "digest": "sha256:f685c56980143686fa0cc8bbc8ba85b70c4627e8598c364c6a218096633792a3",
+      "member": "cases/invocation-format/sources/distinct-seed-resend-roster.json"
+    },
+    {
+      "digest": "sha256:a099ba958314246a545841ed9487727dc107148edc25e0a3e263ffd1081340c5",
+      "member": "cases/invocation-format/sources/empty-observations.json"
+    },
+    {
+      "digest": "sha256:c707ce5f90c431ce19866ffb102de5d67c65ffc0ca3b1c8946382ef1ba9412cc",
+      "member": "cases/invocation-format/sources/event-source-manifest.json"
+    },
+    {
+      "digest": "sha256:1f0168674cf27b1fffb78d24e9329ca6f7f6d84bfd8cd4e06a59e74670e1e3dc",
+      "member": "cases/invocation-format/sources/manual-capture-observations.json"
+    },
+    {
+      "digest": "sha256:a1522a0b83402809d211fede3b2294a1c28a7827276eae5b0f1dc56b29e794ad",
+      "member": "cases/invocation-format/sources/manual-no-part-observations.json"
+    },
+    {
+      "digest": "sha256:f2edb17bde75fc247633bff484a3fda6c28605d028a5c6c75914137612362ee4",
+      "member": "cases/invocation-format/sources/no-part-marker-exclusion.json"
+    },
+    {
+      "digest": "sha256:dd53b5e1bc7070b6202cb2c39a522637d3ef8193603a1e726b87c4df3e2168e3",
+      "member": "cases/invocation-format/sources/observed-control-closed-observations.json"
+    },
+    {
+      "digest": "sha256:08895e49e32e4f3ccda9ed3c8827ae3685235900f840f34aa3d95caa9dac1e88",
+      "member": "cases/invocation-format/sources/original-execution-identity.json"
+    },
+    {
+      "digest": "sha256:88c787f17405e4881d5b85ea70a11df30bea9492e8d3328212c14420b3f4f024",
+      "member": "cases/invocation-format/sources/path-model-inputs.json"
+    },
+    {
+      "digest": "sha256:0b4eeb027102a34813c8c4273b51525076572a5de1d95bd49522066a0cd904ac",
+      "member": "cases/invocation-format/sources/query-plan.json"
+    },
+    {
+      "digest": "sha256:5af22773540e2fbd8c92eef9dbf6a6b86371fcbff75c394110d41797a3d64462",
+      "member": "cases/invocation-format/sources/repository-mapping.json"
+    },
+    {
+      "digest": "sha256:f2d630fb5cd8ea7e67203b06fecd2dab99adc683c4be3209f52de0805ce2c799",
+      "member": "cases/invocation-format/sources/request-roster.json"
+    },
+    {
+      "digest": "sha256:e8b2371287dea6a3be2adeef85f0265814774cbad5532411c3d01260c99f30b6",
+      "member": "cases/invocation-format/sources/runtime-missing-identity-observations.json"
+    },
+    {
+      "digest": "sha256:a1a40866792438d3e9f8c3c2dcdc340612d29f193c4bfbb39be150167a3f6e03",
+      "member": "cases/invocation-format/sources/scheduled-no-part-observations.json"
+    },
+    {
+      "digest": "sha256:6bb8d66423eb9582ff2a6e7ace474028060b20336839fb9d499600647242695b",
+      "member": "cases/invocation-format/sources/scheduled-seeded-continuation-observations.json"
+    },
+    {
+      "digest": "sha256:a5a5c372866655c6aeb19facf8b8ac48a71e01f02d0e03f326b76a5f0168a461",
+      "member": "cases/invocation-format/sources/seed-resend-unowned-observations.json"
+    },
+    {
+      "digest": "sha256:d8a30da51691c3e9b2bdac78217805d7f47ce90dba23e75506521369ea077a13",
+      "member": "cases/invocation-format/sources/unowned-extra-attempt-observations.json"
+    },
+    {
+      "digest": "sha256:ebdd6839216a60bd43359af27d1e0555168f3dda4448cd8d4bc54395fcd55fb0",
+      "member": "cases/invocation-format/sources/unowned-seed-resend-input.json"
+    },
+    {
+      "digest": "sha256:ae16d12632c4f6d0dd83ebef858ccca8ff1764dff41172bf314994abd6ab1001",
+      "member": "cases/invocation-format/sources/workflow.yml"
+    },
+    {
+      "digest": "sha256:14a7a4529d4c264e3a943ba78a479fa2bd45567ed3c0084f6f9af0d0eeb57764",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/case.json"
+    },
+    {
+      "digest": "sha256:6af3075700e4b38f16def516b273b46de30212ab7bbe0464a02ad7b6fe32aa7f",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/control-item-1.json"
+    },
+    {
+      "digest": "sha256:c43e1fda36952b94ce783eb033df01550ea7900fa0182efa5b2ebe6af3c56846",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/control-item-2.json"
+    },
+    {
+      "digest": "sha256:86c4c86a186b33db43e48afb747ed95f44e3b682c87ac2d23a169ce0c791ad84",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/control-item-3.json"
+    },
+    {
+      "digest": "sha256:92c401c245d80ce8303b08f2844a41a7a297b2a506b9009dfedeefe4aa67f8fd",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/control-item-4.json"
+    },
+    {
+      "digest": "sha256:776fdc95d60eae2e2f71dbd8f6f382dab181049eb6ea5f04d9852e6426de6c5e",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:9079f35ec2485ea408f711921454dc84d9c41da563e7fb8f4aa333c28aa243a5",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/population.json"
+    },
+    {
+      "digest": "sha256:adb3cfa43a384ecd2f22d1b38d07b28f9072044013ced13a0bbba43f6188aecb",
+      "member": "cases/invocation-format/unknown-proof-member/case.json"
+    },
+    {
+      "digest": "sha256:c93bd90e53557d4b287edcae3498a07c8bff90c26ac26c53f56cad0249376068",
+      "member": "cases/invocation-format/unknown-proof-member/control-item-1.json"
+    },
+    {
+      "digest": "sha256:024c032972d70df7524a038997fec7ae2104d02c59e60c9db9cd905c22af1901",
+      "member": "cases/invocation-format/unknown-proof-member/control-item-2.json"
+    },
+    {
+      "digest": "sha256:f73a6d28cef86761d10181256144dc3cca3a7744f838bf773b1b11151b60169e",
+      "member": "cases/invocation-format/unknown-proof-member/control-item-3.json"
+    },
+    {
+      "digest": "sha256:7e134ed6d54d46dae02d744d3db218401e509c0d8c6d18cde0fbd01f8a88f5df",
+      "member": "cases/invocation-format/unknown-proof-member/control-item-4.json"
+    },
+    {
+      "digest": "sha256:d774b128a9eea1d5436bfaa59e9ed95632881c8a88e60bc014b5fca196e40e52",
+      "member": "cases/invocation-format/unknown-proof-member/invocation-proof.json"
+    },
+    {
+      "digest": "sha256:50df294980cb7bdca89036dc825e57d978416aee44517a969a1b399382e5064a",
+      "member": "cases/invocation-format/unknown-proof-member/population.json"
+    },
+    {
+      "digest": "sha256:4528b876414c0c8523228acb494108d69413fa3f9d6e92df3cf322a07461bc03",
+      "member": "invocation-proof-format.md"
+    },
+    {
+      "digest": "sha256:af0490da23c74489be64fb1b70d4a65b7eaa4d05f4dde88453ffd0fcd9b9fdb6",
+      "member": "invocation-proof.schema.json"
+    },
+    {
+      "digest": "sha256:c2e73165627460698eb69a4b19286b1c0bcecde19b82eadfc063c011a3694170",
+      "member": "observations/invocation.json"
+    }
+  ],
+  "virtual_evidence": [
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-binding-unproved-invocation-proof-json",
+      "digest": "sha256:ed515b803987e9bf10ecb6d6af6f468339e3faef6eb2135e9142d848cb18c628",
+      "member": "cases/invocation-format/attempt-binding-unproved/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-binding-unproved-population-json",
+      "digest": "sha256:4c315a164598a7c03b73768ce74d198546b04bc6b1c938f3403e4f0d1869f82c",
+      "member": "cases/invocation-format/attempt-binding-unproved/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-census-unclosed-invocation-proof-json",
+      "digest": "sha256:503a773519f142cc3e1e730d175458f5a2375cebb4514a670cc6a14deb1e2902",
+      "member": "cases/invocation-format/attempt-census-unclosed/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-census-unclosed-population-json",
+      "digest": "sha256:8cc347968ecc9920f4affa7eadafafe6164b6b63731cb98e2f6d44051b148d6e",
+      "member": "cases/invocation-format/attempt-census-unclosed/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-start-unproved-invocation-proof-json",
+      "digest": "sha256:742094bf03789558f9752292798b6cc783fc3f2a45e7db692405d9ef44b7aeb5",
+      "member": "cases/invocation-format/attempt-start-unproved/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-attempt-start-unproved-population-json",
+      "digest": "sha256:11542c0f7c0ef43e2c406b4929a2d429e1f79d5096aae758c077bc68cc32a673",
+      "member": "cases/invocation-format/attempt-start-unproved/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-call-journal-unclosed-invocation-proof-json",
+      "digest": "sha256:1649b7dfda7ec61761a8e4e9619b4f9a3f29fc39e436928a5ecec63eebd8238a",
+      "member": "cases/invocation-format/call-journal-unclosed/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-call-journal-unclosed-population-json",
+      "digest": "sha256:952925b59c8b14e9a17bd166ba7348138bc4f3cff346b8356c0f0523fa25e8bf",
+      "member": "cases/invocation-format/call-journal-unclosed/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-call-unowned-invocation-proof-json",
+      "digest": "sha256:ff061a58095f5344d39556ba8d6dc16180d198ebe199753c3ec60fce8b03ac16",
+      "member": "cases/invocation-format/call-unowned/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-call-unowned-population-json",
+      "digest": "sha256:be2df3d5b73cb7f0e00e4e21b3f61394b7c53c821b1aac774e4dc82333918f2b",
+      "member": "cases/invocation-format/call-unowned/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-capture-control-cost-invocation-proof-json",
+      "digest": "sha256:aebb0b10c6da22ca2d4ffce7be9f5f9d61179f2144f5b9e41db4c9f5fa9a3687",
+      "member": "cases/invocation-format/capture-control-cost/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-capture-control-cost-population-json",
+      "digest": "sha256:6119d8e6154ef739d027b841a79bf20a9baef32110eb586cdf59f166aa27e187",
+      "member": "cases/invocation-format/capture-control-cost/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-capture-marker-exclusion-invocation-proof-json",
+      "digest": "sha256:c174318017f032c5badd233ceb4d60a9be48aa9e9b01d15186f699450561f1cc",
+      "member": "cases/invocation-format/capture-marker-exclusion/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-capture-marker-exclusion-population-json",
+      "digest": "sha256:62fa356f235a25c5b2ee18776c18e15900c041121fcd83b0248ce510bce83414",
+      "member": "cases/invocation-format/capture-marker-exclusion/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-carry-in-full-original-work-invocation-proof-json",
+      "digest": "sha256:acad0da7b9237a47fd6516d335bb63d0501f55d67fe56ab2f07d0b5cd5f43479",
+      "member": "cases/invocation-format/carry-in-full-original-work/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-carry-in-full-original-work-population-json",
+      "digest": "sha256:aed785303e3edaea3f12a916ee3163f677b81cbf18bf3e479b781f8e7e7ab17a",
+      "member": "cases/invocation-format/carry-in-full-original-work/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-carry-in-proof-missing-invocation-proof-json",
+      "digest": "sha256:44713326f4442bceea389808036a2097dd06abbb1ae4d1f3ec0ea2f88e78f95d",
+      "member": "cases/invocation-format/carry-in-proof-missing/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-carry-in-proof-missing-population-json",
+      "digest": "sha256:74107ca01abd051604b1f8760a174d403075eb78441e2c5a87597ede52d3f5aa",
+      "member": "cases/invocation-format/carry-in-proof-missing/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-charge-unproved-invocation-proof-json",
+      "digest": "sha256:2ba4d15045a3c1191a281d7e49bf67784ac9f06576db6f8ae630555e352c83a4",
+      "member": "cases/invocation-format/charge-unproved/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-charge-unproved-population-json",
+      "digest": "sha256:2f7d4dd1fc9ea0b94691cc26766000fb39fbc49465e0c27e222183573bbc7abc",
+      "member": "cases/invocation-format/charge-unproved/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-contradictory-release-invocation-proof-json",
+      "digest": "sha256:265be3f135a83cda9998fdb6916e0ee97c65cbd1a02964ca3a26357ab6072c63",
+      "member": "cases/invocation-format/contradictory-release/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-contradictory-release-population-json",
+      "digest": "sha256:fd362a21f421502890037436cd33f9229906aaa5e149c37039dd0dc58590bb7e",
+      "member": "cases/invocation-format/contradictory-release/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-control-tail-unproved-invocation-proof-json",
+      "digest": "sha256:6815a51ef0e62ac8c2dee50dd598a84e7b940eaa51b19a8238997974c8794756",
+      "member": "cases/invocation-format/control-tail-unproved/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-control-tail-unproved-population-json",
+      "digest": "sha256:375d91c712c4a98bb0b887de2e8bb04f9b42ddc6f6633876b63f50bf43fd1cdf",
+      "member": "cases/invocation-format/control-tail-unproved/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-cross-list-source-pair-invocation-proof-json",
+      "digest": "sha256:6342bff603ce808895b61e0b6699294a5896c81d6abdb8f33c8f546f594ecc75",
+      "member": "cases/invocation-format/cross-list-source-pair/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-cross-list-source-pair-population-json",
+      "digest": "sha256:891323d0c71496c170fa434bca68d91bbd713d9303eadcf21b9d1532208761cf",
+      "member": "cases/invocation-format/cross-list-source-pair/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-distinct-slot-consumption-invocation-proof-json",
+      "digest": "sha256:ef58e0498ab46daf9b4f0294abc0240a5d56087ab901115574554dd944e02254",
+      "member": "cases/invocation-format/distinct-slot-consumption/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-distinct-slot-consumption-population-json",
+      "digest": "sha256:78afd1329cdb1e5c0a8d81f8dd90cbe92e8589c6a540be79d8c1ec1e27ba2636",
+      "member": "cases/invocation-format/distinct-slot-consumption/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-exact-cron-invocation-proof-json",
+      "digest": "sha256:e3c5b1afb40e9dad97b32f18229396a4b7c01e5fbe57cfeb4ff341cc4c4d204a",
+      "member": "cases/invocation-format/duplicate-exact-cron/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-exact-cron-population-json",
+      "digest": "sha256:d76dbeac223994b1ce43164fcb76eba18d183fce2f6cad8cf1464bd251592094",
+      "member": "cases/invocation-format/duplicate-exact-cron/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-source-association-invocation-proof-json",
+      "digest": "sha256:58183980dac442c22286d700ee13c8033cc8e640ac36e85b0181127748bdb172",
+      "member": "cases/invocation-format/duplicate-source-association/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-source-association-population-json",
+      "digest": "sha256:7471ef3738713bc6ef15338db453a49c2e53d8e33891ca142c264d16261858fd",
+      "member": "cases/invocation-format/duplicate-source-association/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-source-pair-invocation-proof-json",
+      "digest": "sha256:b6101e872ea7cdb0cbd8d19f61dfd8d6ea6aa50bad0eaa29ff6e5d2ba19f749e",
+      "member": "cases/invocation-format/duplicate-source-pair/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-duplicate-source-pair-population-json",
+      "digest": "sha256:06b7a38bf2301af7be2969edfc0332cab8b5a1664c9505c1a8af624a1c328345",
+      "member": "cases/invocation-format/duplicate-source-pair/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-exact-cron-multiset-invocation-proof-json",
+      "digest": "sha256:f8a33dc977569041e4005ad3ab2f1c28ac082dd93a3ed0324f5c6821d2984b0d",
+      "member": "cases/invocation-format/exact-cron-multiset/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-exact-cron-multiset-population-json",
+      "digest": "sha256:5453378ace792fd34146750522177150c765ba981ac2fc7599718fbe57227b22",
+      "member": "cases/invocation-format/exact-cron-multiset/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-extra-unowned-attempt-paid-invocation-proof-json",
+      "digest": "sha256:dd9c53c1c59cfec7ca5e12d677c2bad8f09c12794f6421dd3d9ed4d0b867af89",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-extra-unowned-attempt-paid-population-json",
+      "digest": "sha256:73430406094fa2c06749a75f6e0ead99b37e7043a89a009cbab98b22e9009c8e",
+      "member": "cases/invocation-format/extra-unowned-attempt-paid/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-finite-bound-count-and-release-invocation-proof-json",
+      "digest": "sha256:2e78a441dad09b6b92e92d303fb9fd7b769f55e7fcac1672e4b7d7b5cb86a0ae",
+      "member": "cases/invocation-format/finite-bound-count-and-release/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-finite-bound-count-and-release-population-json",
+      "digest": "sha256:4eabb226ae4c073eb6f0ed4f9499a2cb94b3e8992e9ddb777fb15aa4325bf8a9",
+      "member": "cases/invocation-format/finite-bound-count-and-release/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-manual-control-cost-invocation-proof-json",
+      "digest": "sha256:a17f8bbd75a5e0b8028b9b980c44ac091094f21b6bc560104fdf8ff7e2df629d",
+      "member": "cases/invocation-format/manual-control-cost/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-manual-control-cost-population-json",
+      "digest": "sha256:d82dc4a7da70c23f5368f1c965fd8efc652b5397948031438e20e7287d84c1fb",
+      "member": "cases/invocation-format/manual-control-cost/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-missing-association-invocation-proof-json",
+      "digest": "sha256:efe2651d31da7cd22ddbeee0adc757ec49996fd8b187533c9475dea5cf72a4ef",
+      "member": "cases/invocation-format/missing-association/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-missing-association-population-json",
+      "digest": "sha256:7cf4c2e050b868cf16fbbfe352eafb798bbb2dd481bc1b3cc5cd87fea0d81b88",
+      "member": "cases/invocation-format/missing-association/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-no-part-control-cost-invocation-proof-json",
+      "digest": "sha256:d776ca601b81ab2a9e4f25d7f83f6019e5db8bd43c99f61068de208e44a500c1",
+      "member": "cases/invocation-format/no-part-control-cost/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-no-part-control-cost-population-json",
+      "digest": "sha256:7d5eb18fd04d1f958cb09098b4ce84f3f97c961fec68d11022132102de6a0e9f",
+      "member": "cases/invocation-format/no-part-control-cost/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-no-part-marker-exclusion-invocation-proof-json",
+      "digest": "sha256:66c1963afdda647f67f1cd3de653f6ae3e27ad1a8f386a917d35c3372ed8b3bf",
+      "member": "cases/invocation-format/no-part-marker-exclusion/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-no-part-marker-exclusion-population-json",
+      "digest": "sha256:213b703d1aa3eb77bd844ede844845196b536dfd9ca8faf2e63f6998dbbe9def",
+      "member": "cases/invocation-format/no-part-marker-exclusion/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-observed-control-closed-invocation-proof-json",
+      "digest": "sha256:60abbd1f9f7122ab525c2c22f6a85977e10997a4020357010e33c948dfa56aeb",
+      "member": "cases/invocation-format/observed-control-closed/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-observed-control-closed-population-json",
+      "digest": "sha256:8bc31d03d7e249f3871ee2e9bb18aa6e9a706a912e61677cd3d6820a6b1f9aff",
+      "member": "cases/invocation-format/observed-control-closed/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-opaque-keys-invocation-proof-json",
+      "digest": "sha256:4e732e5930e66966ea3781beb65a73dbfdae867ba0176b2e69e6f32e325e3995",
+      "member": "cases/invocation-format/opaque-keys/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-opaque-keys-population-json",
+      "digest": "sha256:8d8d65c085e481adb774fa77a6966efa38c3964b585ba76a153e65377f08e0ee",
+      "member": "cases/invocation-format/opaque-keys/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-projection-contradiction-invocation-proof-json",
+      "digest": "sha256:cae586e704a5acf170aa68fd3fc9b05ed838b6e41931722d5ff20ad5433d624a",
+      "member": "cases/invocation-format/projection-contradiction/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-projection-contradiction-population-json",
+      "digest": "sha256:619589702f31ebbe2c14a6cde6de83b966287517732c0ca21d25126474c0670a",
+      "member": "cases/invocation-format/projection-contradiction/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-request-roster-missing-invocation-proof-json",
+      "digest": "sha256:d2bbbc1201ae2a9d66eb46a5d71f5221cefcff07e780aea68534679313275222",
+      "member": "cases/invocation-format/request-roster-missing/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-request-roster-missing-population-json",
+      "digest": "sha256:dbdc9e258d7246eca3d3e89ec6a5f0606da7d072153a76356347c408f4fbd86c",
+      "member": "cases/invocation-format/request-roster-missing/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-runtime-fixture-not-captured-proof-invocation-proof-json",
+      "digest": "sha256:899d9a839d2810b98ac466b3cb70722e0bf1d3485b25375931e594159ea82d0e",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-runtime-fixture-not-captured-proof-population-json",
+      "digest": "sha256:2049ee1c874d91e50c6b6d3445833d353a346e9299d03044298373ac1bf93d46",
+      "member": "cases/invocation-format/runtime-fixture-not-captured-proof/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-scheduled-seeded-continuation-invocation-proof-json",
+      "digest": "sha256:db48791e1aa9cfdd1c535282ce747b8f514ad3d010676918f4386f0940271c0f",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-scheduled-seeded-continuation-population-json",
+      "digest": "sha256:a70c5a5548f132d05876f7704ae002b0e40720b38c6c82a5ab689b60f43b2981",
+      "member": "cases/invocation-format/scheduled-seeded-continuation/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-seed-resend-distinct-source-event-invocation-proof-json",
+      "digest": "sha256:fc89d7f6b9289bd59e3a7e0a2c57f0344d6af2125ba6c8ce51dff31c2a26d235",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-seed-resend-distinct-source-event-population-json",
+      "digest": "sha256:de87278bd3ce21741618338eae5442d940b26837d40e9a27c20165cebcbaa194",
+      "member": "cases/invocation-format/seed-resend-distinct-source-event/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-seed-resend-without-new-source-invocation-proof-json",
+      "digest": "sha256:14085e89b5b2813a89ac33dc0f9967a25e084f048706c7828623af4878053000",
+      "member": "cases/invocation-format/seed-resend-without-new-source/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-seed-resend-without-new-source-population-json",
+      "digest": "sha256:ecc8e80ab67cd92f42333321534c0df9ba3683d45e61c0bb97cf5dc70e23d308",
+      "member": "cases/invocation-format/seed-resend-without-new-source/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-semantic-gaps-invocation-proof-json",
+      "digest": "sha256:280cf9f0c4415f4a0bf053934285d0a8766ef614360265b7591c7cc0f16ed832",
+      "member": "cases/invocation-format/semantic-gaps/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-semantic-gaps-population-json",
+      "digest": "sha256:42b20affd0df09560fe8ce934fb0eb3dc31c14d0b1d2a49c3ff164b05ade88a1",
+      "member": "cases/invocation-format/semantic-gaps/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-count-proof-missing-invocation-proof-json",
+      "digest": "sha256:719d45edcd580496ff0e73101aedad07b76aa1defbdeb3cbe329987d25ec8043",
+      "member": "cases/invocation-format/slot-count-proof-missing/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-count-proof-missing-population-json",
+      "digest": "sha256:62385c5301817f6946d2ff9a68a3e8c6cfe369a2c303d045bec4ec1f7c8ef1d5",
+      "member": "cases/invocation-format/slot-count-proof-missing/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-double-consumption-invocation-proof-json",
+      "digest": "sha256:90f97ee27ce4d09af5b54983974fc2cc8f5daac4e8463ef0c01d9825a980114b",
+      "member": "cases/invocation-format/slot-double-consumption/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-double-consumption-population-json",
+      "digest": "sha256:345de5d2e3bd0bede22b95ea4f8b149f1f24e4bf0a2147e6d15fc42960332c0c",
+      "member": "cases/invocation-format/slot-double-consumption/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-release-contradiction-invocation-proof-json",
+      "digest": "sha256:aa12466a63b9c689ffd44ae8897d5771e86fd376f2e3790c72ff6efa46c01f00",
+      "member": "cases/invocation-format/slot-release-contradiction/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-release-contradiction-population-json",
+      "digest": "sha256:d5acd26e0e903bb9143773e6231235287c287e55e6f590b6f29c06d1d7a57f20",
+      "member": "cases/invocation-format/slot-release-contradiction/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-release-proof-missing-invocation-proof-json",
+      "digest": "sha256:0ee1207b0667db8b1a963b00990994398214d9763d5a5df88517a74194645f44",
+      "member": "cases/invocation-format/slot-release-proof-missing/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-slot-release-proof-missing-population-json",
+      "digest": "sha256:8293fee61ac1a91d883828a6efb6ddbb70c7ddad351a2460187c4dfba069dfc8",
+      "member": "cases/invocation-format/slot-release-proof-missing/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-attempt-binding-unproved-observations-json",
+      "digest": "sha256:8eb4b54c7a821007c8a7cb63096d4aacc1ced8a754156689acbda173ee76ee59",
+      "member": "cases/invocation-format/sources/attempt-binding-unproved-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-attempt-census-unclosed-observations-json",
+      "digest": "sha256:5e2baeeb8329aba3d921d2253f7f0250eaa00bcbbfea96c8916b286d8f9fc969",
+      "member": "cases/invocation-format/sources/attempt-census-unclosed-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-attempt-start-unproved-observations-json",
+      "digest": "sha256:5a8e2f32552163fcc097ef30d058176f00d075f4127af935d40a2c342ab4cb46",
+      "member": "cases/invocation-format/sources/attempt-start-unproved-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-bound-consumption-observations-json",
+      "digest": "sha256:1230815ed2d93d92ba44c3605e032e525ce789d75f8ff8a0f0d5b805eb97a3f2",
+      "member": "cases/invocation-format/sources/bound-consumption-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-bound-event-source-manifest-json",
+      "digest": "sha256:efaf9d86666fa1ff52423dcbcd2337f512cb546fae015fd2593874e2f6f96a17",
+      "member": "cases/invocation-format/sources/bound-event-source-manifest.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-bound-ticket-authority-json",
+      "digest": "sha256:420136feb0ed8c50c3fecb52513747a3801808c0db262b6c2be352ea353eeeab",
+      "member": "cases/invocation-format/sources/bound-ticket-authority.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-call-journal-unclosed-observations-json",
+      "digest": "sha256:27d146e1ac13bc9b28b56b8523f9c97c0dbd0fcf7d30b3f390b2fa65fd7707ea",
+      "member": "cases/invocation-format/sources/call-journal-unclosed-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-call-unowned-observations-json",
+      "digest": "sha256:3e2ab9da3ebda0ea5a8f9536aa922679ce22c3b4f8909171e836c0264c8e7b98",
+      "member": "cases/invocation-format/sources/call-unowned-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-capture-marker-exclusion-json",
+      "digest": "sha256:6e044a1bc30b6af8080ed8bb7ddfb6b36f018e4415fe779fcf03bd7ccdfaa730",
+      "member": "cases/invocation-format/sources/capture-marker-exclusion.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-capture-marker-exclusion-observations-json",
+      "digest": "sha256:1f0168674cf27b1fffb78d24e9329ca6f7f6d84bfd8cd4e06a59e74670e1e3dc",
+      "member": "cases/invocation-format/sources/capture-marker-exclusion-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-carry-in-authority-json",
+      "digest": "sha256:6dd4ddd494560dd656e3c773c9328d70c75ca5cc69dbf76a86f8ad30590614bb",
+      "member": "cases/invocation-format/sources/carry-in-authority.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-carry-in-event-source-manifest-json",
+      "digest": "sha256:98d1777c6280d487bef517011e66f3df6c43f1c05b4ae5f7aa67af3f18925249",
+      "member": "cases/invocation-format/sources/carry-in-event-source-manifest.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-charge-unproved-observations-json",
+      "digest": "sha256:9b42a672864bfafd3bb2be75085d06f46f1144e274741a0855b0badad5a099b9",
+      "member": "cases/invocation-format/sources/charge-unproved-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-control-cost-contract-json",
+      "digest": "sha256:b935f39939f12322c9ff17bb3713aff0765a917977cfdee1c0f5e8d215383fde",
+      "member": "cases/invocation-format/sources/control-cost-contract.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-control-tail-unproved-observations-json",
+      "digest": "sha256:76ae72fff84c5ea81da12c5a609d4762549b0428581de664a67e1061d8350bfb",
+      "member": "cases/invocation-format/sources/control-tail-unproved-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-distinct-seed-resend-manifest-json",
+      "digest": "sha256:3d6c0da30d9c13b88d8f662b36a9830e531cdad92f74428675e2c6cbfd932b01",
+      "member": "cases/invocation-format/sources/distinct-seed-resend-manifest.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-distinct-seed-resend-roster-json",
+      "digest": "sha256:f685c56980143686fa0cc8bbc8ba85b70c4627e8598c364c6a218096633792a3",
+      "member": "cases/invocation-format/sources/distinct-seed-resend-roster.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-empty-observations-json",
+      "digest": "sha256:a099ba958314246a545841ed9487727dc107148edc25e0a3e263ffd1081340c5",
+      "member": "cases/invocation-format/sources/empty-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-event-source-manifest-json",
+      "digest": "sha256:c707ce5f90c431ce19866ffb102de5d67c65ffc0ca3b1c8946382ef1ba9412cc",
+      "member": "cases/invocation-format/sources/event-source-manifest.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-manual-capture-observations-json",
+      "digest": "sha256:1f0168674cf27b1fffb78d24e9329ca6f7f6d84bfd8cd4e06a59e74670e1e3dc",
+      "member": "cases/invocation-format/sources/manual-capture-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-manual-no-part-observations-json",
+      "digest": "sha256:a1522a0b83402809d211fede3b2294a1c28a7827276eae5b0f1dc56b29e794ad",
+      "member": "cases/invocation-format/sources/manual-no-part-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-no-part-marker-exclusion-json",
+      "digest": "sha256:f2edb17bde75fc247633bff484a3fda6c28605d028a5c6c75914137612362ee4",
+      "member": "cases/invocation-format/sources/no-part-marker-exclusion.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-observed-control-closed-observations-json",
+      "digest": "sha256:dd53b5e1bc7070b6202cb2c39a522637d3ef8193603a1e726b87c4df3e2168e3",
+      "member": "cases/invocation-format/sources/observed-control-closed-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-path-model-inputs-json",
+      "digest": "sha256:88c787f17405e4881d5b85ea70a11df30bea9492e8d3328212c14420b3f4f024",
+      "member": "cases/invocation-format/sources/path-model-inputs.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-repository-mapping-json",
+      "digest": "sha256:5af22773540e2fbd8c92eef9dbf6a6b86371fcbff75c394110d41797a3d64462",
+      "member": "cases/invocation-format/sources/repository-mapping.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-request-roster-json",
+      "digest": "sha256:f2d630fb5cd8ea7e67203b06fecd2dab99adc683c4be3209f52de0805ce2c799",
+      "member": "cases/invocation-format/sources/request-roster.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-runtime-missing-identity-observations-json",
+      "digest": "sha256:e8b2371287dea6a3be2adeef85f0265814774cbad5532411c3d01260c99f30b6",
+      "member": "cases/invocation-format/sources/runtime-missing-identity-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-scheduled-no-part-observations-json",
+      "digest": "sha256:a1a40866792438d3e9f8c3c2dcdc340612d29f193c4bfbb39be150167a3f6e03",
+      "member": "cases/invocation-format/sources/scheduled-no-part-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-scheduled-seeded-continuation-observations-json",
+      "digest": "sha256:6bb8d66423eb9582ff2a6e7ace474028060b20336839fb9d499600647242695b",
+      "member": "cases/invocation-format/sources/scheduled-seeded-continuation-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-seed-resend-unowned-observations-json",
+      "digest": "sha256:a5a5c372866655c6aeb19facf8b8ac48a71e01f02d0e03f326b76a5f0168a461",
+      "member": "cases/invocation-format/sources/seed-resend-unowned-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-unowned-extra-attempt-observations-json",
+      "digest": "sha256:d8a30da51691c3e9b2bdac78217805d7f47ce90dba23e75506521369ea077a13",
+      "member": "cases/invocation-format/sources/unowned-extra-attempt-observations.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-unowned-seed-resend-input-json",
+      "digest": "sha256:ebdd6839216a60bd43359af27d1e0555168f3dda4448cd8d4bc54395fcd55fb0",
+      "member": "cases/invocation-format/sources/unowned-seed-resend-input.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-sources-workflow-yml",
+      "digest": "sha256:ae16d12632c4f6d0dd83ebef858ccca8ff1764dff41172bf314994abd6ab1001",
+      "member": "cases/invocation-format/sources/workflow.yml",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-structural-with-explicit-gaps-invocation-proof-json",
+      "digest": "sha256:776fdc95d60eae2e2f71dbd8f6f382dab181049eb6ea5f04d9852e6426de6c5e",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-structural-with-explicit-gaps-population-json",
+      "digest": "sha256:9079f35ec2485ea408f711921454dc84d9c41da563e7fb8f4aa333c28aa243a5",
+      "member": "cases/invocation-format/structural-with-explicit-gaps/population.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-unknown-proof-member-invocation-proof-json",
+      "digest": "sha256:d774b128a9eea1d5436bfaa59e9ed95632881c8a88e60bc014b5fca196e40e52",
+      "member": "cases/invocation-format/unknown-proof-member/invocation-proof.json",
+      "version": "1"
+    },
+    {
+      "artifact": "dispatch://ACME-9/artifact/fixture-invocation-unknown-proof-member-population-json",
+      "digest": "sha256:50df294980cb7bdca89036dc825e57d978416aee44517a969a1b399382e5064a",
+      "member": "cases/invocation-format/unknown-proof-member/population.json",
+      "version": "1"
+    }
+  ]
+}

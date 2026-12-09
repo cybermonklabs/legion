@@ -1,0 +1,291 @@
+{
+  "slice": "operational",
+  "observations": [
+    {
+      "name": "operational_assigned_selector",
+      "value_schema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "read_day": {
+                "$ref": "wire-forms.schema.json#/$defs/Day"
+              },
+              "repository_id": {
+                "$ref": "common.schema.json#/$defs/DecimalId"
+              },
+              "capture_at": {
+                "$ref": "common.schema.json#/$defs/UtcTimestamp"
+              },
+              "query_profile_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              }
+            },
+            "required": [
+              "read_day",
+              "repository_id",
+              "capture_at",
+              "query_profile_digest"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "invocation_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "not_before": {
+                "$ref": "common.schema.json#/$defs/UtcTimestamp"
+              },
+              "query_profile_digest": {
+                "$ref": "common.schema.json#/$defs/Digest"
+              }
+            },
+            "required": [
+              "invocation_key",
+              "not_before",
+              "query_profile_digest"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "operations": [
+        "private_selector_assignment"
+      ],
+      "unit": "production selector",
+      "computation": "con-v42 Private authority and component checks: exact inventory or control selector from the immutable dispatcher record designated by dispatch_record_ref, never from requesting text or another record. It stays visible even when the presented report fails the assignment comparison."
+    },
+    {
+      "name": "operational_assignment_matches",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "private_selector_assignment"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Private authority and component checks and Execution file step (3): recompute projection execution_digest and record part_digest; require item/profile/repository/owner and shared-field matches, a UTC production day and capture fence or bound control availability, plus the report selector/result scope matching the designated record. Replay computes only these supplied immutable assignment predicates, not source authorization."
+    },
+    {
+      "name": "operational_attempt_start",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "common.schema.json#/$defs/UtcTimestamp"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "not_released_evidence"
+      ],
+      "unit": "UTC timestamp",
+      "computation": "con-v42 Independent not_released validation: the actual attempt-scoped run_started_at when independently joined to the report run and attempt; null for null, masked, ambiguous, unjoined, created_at or unproved legacy-field substitutions. No replay observation of this source predicate exists."
+    },
+    {
+      "name": "operational_continues",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "common.schema.json#/$defs/RunAttempt"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "run identity",
+      "computation": "con-v42 Day selection (a)-(c): previous served operational run with attempt 1 only for same-profile nonterminal continuation; null for fresh roots, no-work exits and rejected reports. For admission it is the admitted report continues value."
+    },
+    {
+      "name": "operational_cursor_rule",
+      "value_schema": {
+        "enum": [
+          "a",
+          "b",
+          "c",
+          "none"
+        ]
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "day-selection rule",
+      "computation": "con-v42 Day selection: the first rule that holds after rejecting ineligible cursor candidates: a=no report, b=nonterminal, c=terminal; none for a scheduled rerun, a run-order refusal or report-admission predicates, which never execute selection."
+    },
+    {
+      "name": "operational_execution_digest",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "common.schema.json#/$defs/Digest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "digest",
+      "computation": "con-v42 Operational scheduled execution, Identity: sha256 over RFC 8785 JSON of exactly schema_version=1, kind=operational_inventory_day, repository_id, read_day, capture_at and query_profile_digest; null when no operational work or admissible report exists."
+    },
+    {
+      "name": "operational_failure_count",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "failed served attempts",
+      "computation": "con-v42 Run-order guard and Terminal day: number of independently attempted unsuccessful work units in this run. These cases make none; clean exits, no-work and marker-only crashes contribute zero."
+    },
+    {
+      "name": "operational_last_served_mode",
+      "value_schema": {
+        "enum": [
+          "seeded",
+          "operational",
+          "none"
+        ]
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "mode",
+      "computation": "con-v42 Bounded marker lookup: mode in the first valid marker in newest-first input run order within N=20; none when no marker survives artifact/run/workflow/branch/attempt validation."
+    },
+    {
+      "name": "operational_marker_candidates_inspected",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "workflow runs",
+      "computation": "con-v42 Bounded marker lookup: number of default-branch workflow runs inspected before the first valid marker, capped at N=20 and excluding the current run; no report is read by this lookup."
+    },
+    {
+      "name": "operational_no_call_evidence_complete",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "not_released_evidence"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Independent not_released validation: external own-token witness joins the report run/attempt, covers its required full interval and all before-part/part/after-report phases, closes its exact call count and digest with no missing intervals or unacknowledged IDs, and proves zero calls in scope. Inventory scope excludes separately owned run-control calls; control scope includes bootstrap, discovery and post-report control calls. A control entry having no requests field proves nothing."
+    },
+    {
+      "name": "operational_not_released_authorized",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "not_released_evidence"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Independent not_released validation: producer/pod require the shape/assignment predicate, an unambiguous actual-attempt run_started_at before capture_at/not_before, and complete independent no-call evidence for the item or all control phases. It is false on missing identity/time or call evidence, without turning otherwise valid demand into demand_invalid."
+    },
+    {
+      "name": "operational_not_released_shape_valid",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "not_released_evidence"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Inventory and invocation-control report branches: assigned new-branch entry is not_started with one null-bounds pending slice, zero unreadable jobs, no inventory item requests/pages, unread_reason=not_released, and exact immutable assignment. Replay runs this shape/assignment predicate only; it does not acquire or re-prove attempt start or call evidence."
+    },
+    {
+      "name": "operational_paid_core_lower_bound",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "not_released_evidence"
+      ],
+      "unit": "charged core units (requests)",
+      "computation": "con-v42 Independent not_released validation: sum charged_core over distinct retained physical request_id rows; missing independent no-call evidence never drops these known paid lower bounds. No total-cost upper bound is inferred."
+    },
+    {
+      "name": "operational_report_admitted",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Validation order and Trust boundary: true iff the supplied operational report passes the Identity derivation, recomputed execution/part/member digests, pinned profile/caps, and supplied run/artifact provenance and acquisition joins. This predicate does not execute mode or cursor selection and grants no data-completeness or R5 credit."
+    },
+    {
+      "name": "operational_reused_pages",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "retained complete pages",
+      "computation": "con-v42 Identity and Day selection (b): count of digest-valid complete prior pages retained in the selected same execution/item acquisition. Fresh roots and a changed query_profile_digest retain zero pages; marker service and matching calendar days alone retain none."
+    },
+    {
+      "name": "operational_selected_day",
+      "value_schema": {
+        "anyOf": [
+          {
+            "$ref": "wire-forms.schema.json#/$defs/Day"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "UTC calendar day",
+      "computation": "con-v42 Operational scheduled execution, Day selection (a)-(c): selected read_day after attempt/run-order admission and mode choice; null when no operational day is selected. Replay report admission returns the report scope, not a selection execution."
+    },
+    {
+      "name": "operational_source_selector_matches",
+      "value_schema": {
+        "type": "boolean"
+      },
+      "operations": [
+        "private_selector_assignment"
+      ],
+      "unit": "boolean",
+      "computation": "con-v42 Private authority and component checks: producer compares the dispatcher record production selector and owner with the requesting source scope retained in requesting_source. A quiet day substituted for the source requirement is false. No replay or runtime source-text interpretation is defined."
+    },
+    {
+      "name": "operational_work_units",
+      "value_schema": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "operations": [
+        "operational_derivation"
+      ],
+      "unit": "day or part work units",
+      "computation": "con-v42 Trigger, Mode selection and marker, and Run-order guard: one after a selected day or seeded part starts; zero for clean exits or a crash immediately after marker upload. Never more than one."
+    }
+  ]
+}
