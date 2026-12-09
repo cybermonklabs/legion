@@ -21,11 +21,7 @@ import (
 //
 // This half of that guarantee does not read the guide. It reads reclaim_doc_extract.txt, this
 // package's own copy of the paragraph's two lists, which internal/textcheck's
-// TestTheReclaimExtractIsTheGuidesReclaimParagraph holds equal to the paragraph itself. The split
-// is what takes docs/kubernetes.md out of this job's filter: a declared read applies to every
-// compiled source file of a run, so a test that reads the guide starts the whole daemon Go lane on
-// a documentation-only edit however the run selects it, and only a test that does not read it at
-// all stops doing that.
+// TestTheReclaimExtractIsTheGuidesReclaimParagraph holds equal to the paragraph itself.
 //
 // Reading the paragraph's shape — which bullet is a path the operator removes, which word inside
 // an exemption's reason is not a path on any list, where the paragraph ends — is that other test's
@@ -48,18 +44,16 @@ import (
 // does not care which of the two lists carries a path, so a path moved from the delete list to the
 // exemptions, or the reverse, still passes. Both are a reader's job.
 const (
-	// reclaimExtract is read from this package's own directory, where the file sits beside the
-	// code it is about and needs no declared read of its own.
+	// reclaimExtract is read from this package's own directory.
 	reclaimExtract = "reclaim_doc_extract.txt"
 	// The two lines of it that open a list. The same two open the extract's lists for
 	// internal/textcheck's TestTheReclaimExtractIsTheGuidesReclaimParagraph, which keeps a parse
 	// of its own over this same file. The copy stands rather than being shared: that package may
-	// not import this one - doing so would put the Kubernetes runtime, and every file this
-	// package's tests read, back in the text-check job's filter, which is what splitting the
-	// check took out - and internal/testdoc, which both import, leaves to each test a list whose
-	// shape is its own, as these two lists under their headings are. The two parses differ in one
-	// point, below: this one refuses a line outside TreeRoot, where that one takes it and lets the
-	// comparison with the guide refuse it.
+	// not import this one - doing so would make textcheck_test build the Kubernetes runtime and
+	// every package it imports - and internal/testdoc, which both import, leaves to each test a
+	// list whose shape is its own, as these two lists under their headings are. The two parses
+	// differ in one point, below: this one refuses a line outside TreeRoot, where that one takes it
+	// and lets the comparison with the guide refuse it.
 	reclaimDeleteList = "delete:"
 	reclaimExemptList = "exempt:"
 )
