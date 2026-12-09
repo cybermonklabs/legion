@@ -485,21 +485,6 @@ exports_files(
 # keep
 exports_files([".github/docker/browser-packages.lock.json"])
 
-# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
-# The cancel-act harness also runs the removal workflow's step.
-# keep
-exports_files(
-    [
-        ".github/merge-group-cancels.cases.json",
-        ".github/workflows/merge-group-removed.yaml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
-        "//packages/envoy/mergegroupcancel:__pkg__",
-    ],
-)
-
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
 # target), the image targets' context files (.dockerignore, which shapes the root context), and
 # actionlint's configuration (//.github/scripts:actionlint).
