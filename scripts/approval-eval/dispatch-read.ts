@@ -16,28 +16,11 @@ import { CannotRunError, pool } from "./corpus-io";
  * another try would not help.
  */
 
-/** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
+/** The growing waits between the tries of one read, in units of `RETRY_WAIT_UNIT_MS`: four retries
  * after the first try. */
 const RETRY_WAITS: readonly number[] = [1, 2, 4, 8];
-/** The production length of one unit of those waits: a second. */
+/** The length of one unit of those waits: a second. */
 const RETRY_WAIT_UNIT_MS = 1_000;
-/** The length of one unit now: a second, unless a test has shortened it. */
-let retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-
-/**
- * Runs the retry ladder with `unitMs` milliseconds in place of each second of its waits, so a test
- * reads the same tries, the same growth and the same refusal without waiting 15 seconds for them.
- * `resetRetryWaitUnitForTests` puts the second back.
- */
-export function setRetryWaitUnitForTests(unitMs: number): void {
-  retryWaitUnitMs = unitMs;
-}
-
-/** Puts back the second `setRetryWaitUnitForTests` replaced. */
-export function resetRetryWaitUnitForTests(): void {
-  retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-}
-
 /** How many reads `readMany` runs at once when its caller names no other bound. */
 const DEFAULT_CONCURRENCY = 8;
 /** The page the event log is asked for, which is that route's own maximum. */
@@ -219,7 +202,7 @@ async function read<T>(
     if (wait === undefined) {
       throw new DispatchUnreachableError(path, RETRY_WAITS.length + 1, lastFailure);
     }
-    await sleep(wait * retryWaitUnitMs);
+    await sleep(wait * RETRY_WAIT_UNIT_MS);
   }
 }
 

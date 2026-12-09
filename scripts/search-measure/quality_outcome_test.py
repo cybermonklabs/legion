@@ -17,8 +17,8 @@ from score_set import main
 CUT = "2026-11-23T21:57:00+01:00"
 
 
-def baseline_row(qid, mode, *keys, status=200):
-    return {"id": qid, "mode": mode, "ts": CUT, "status": status, "took_ms": 1, "degraded": None,
+def baseline_row(qid, mode, *keys):
+    return {"id": qid, "mode": mode, "ts": CUT, "status": 200, "took_ms": 1, "degraded": None,
             "results": [(key, key.split(":", 1)[1] if key.startswith("issue:") else None) for key in keys]}
 
 

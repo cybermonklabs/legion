@@ -481,9 +481,6 @@ type loopSessions struct {
 	listeners []*listenerclient.Client
 	placer    *unitPlacer
 	exit      string
-	// heartbeat is how often a live session re-registers, loopHeartbeat in a run; a test that
-	// watches a session's whole life sets its own.
-	heartbeat time.Duration
 
 	windows                               *collector[sessionWindow]
 	startMs, subscribeMs, unsubscribeMs   *collector[float64]
@@ -504,7 +501,6 @@ func newLoopSessions(cfg runConfig, lg *log.Logger, nonce int64, b sessionBus, r
 	lp := &loopSessions{cfg: cfg, lg: lg, nonce: nonce, bus: b, receipts: receipts,
 		placer: newUnitPlacer(cfg.loop, unitCapPerProposal), exit: unitExitTopic(nonce),
 		windows:     newCollector[sessionWindow](1 << 12),
-		heartbeat:   loopHeartbeat,
 		startMs:     newCollector[float64](1 << 12),
 		subscribeMs: newCollector[float64](1 << 12),
 		// Only the registration at a session's start is timed, not its heartbeats, so a session
@@ -693,7 +689,7 @@ func (lp *loopSessions) heartbeatUntil(ctx context.Context, s *loopSession, end 
 		defer timer.Stop()
 		stop = timer.C
 	}
-	beat := time.NewTicker(lp.heartbeat)
+	beat := time.NewTicker(loopHeartbeat)
 	defer beat.Stop()
 	for {
 		select {

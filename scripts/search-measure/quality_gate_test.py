@@ -84,9 +84,9 @@ class EarlyRefusalTest(unittest.TestCase):
         item = "doc:parcel-extra"
         saved_line = answer(qid, ITEM, item)
 
-        def saved(name, mode="full", version=2, lines=(saved_line,)):
+        def saved(name, mode="full"):
             path = root / f"{name}.gz"
-            write_saved_run(path, {"mode": mode, "set_version": version}, lines)
+            write_saved_run(path, {"mode": mode, "set_version": 2}, (saved_line,))
             return path
 
         full, keywords = saved("full"), saved("keywords", mode="keywords_only")
@@ -150,7 +150,7 @@ class EarlyRefusalTest(unittest.TestCase):
                     if value is not None:
                         argv.append(flag)
                         if value is not True:
-                            argv.extend(value if isinstance(value, tuple) else (str(value),))
+                            argv.append(str(value))
                 stdout, stderr = io.StringIO(), io.StringIO()
                 server.requests = []
                 server.answers = [(200, {"results": []})] * 2

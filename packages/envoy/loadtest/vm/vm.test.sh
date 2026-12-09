@@ -83,7 +83,7 @@ mkdir -p "$fake" "$bin" "$tmp/root"
 # Each fake names its interpreter by path, the bash that runs this test, rather than through
 # `/usr/bin/env bash`: env would be one program more on every call of a fake, and an up makes well
 # over a hundred of them. For the same reason the fakes read the files an up and a step have them
-# read most -- their answers, their counters, their tables -- with bash's own read and loops rather
+# read most -- their answers, their tables -- with bash's own read and loops rather
 # than a cat, an awk or a grep, and make a directory only when it is missing. A fake written from a
 # quoted heredoc has its interpreter line written first.
 
@@ -127,9 +127,6 @@ while [ $# -gt 0 ]; do
     *) target=$1; shift; break ;;
   esac
 done
-# How many words ssh was given after the target, one line per call: it joins them with spaces
-# whatever their number, so a caller that means one argument must hand it one word.
-printf '%s\n' "$#" >>"$FAKE_DIR/ssh.words"
 eval "set -- $*"
 printf 'ssh\t%s\t%s\n' "$target" "$*" >>"$FAKE_DIR/actions.log"
 export FAKE_SSH_TARGET=$target
@@ -287,17 +284,7 @@ case $url in
   *sqladmin*) print_file "$FAKE_DIR/cloudsql.json" ;;
   *compute*/instances/*)
     name=${url##*/}
-    n=0
-    [ ! -f "$FAKE_DIR/compute-reads" ] || read -r n <"$FAKE_DIR/compute-reads"
-    n=$((n + 1))
-    printf '%s\n' "$n" >"$FAKE_DIR/compute-reads"
-    stop_after=""
-    [ ! -f "$FAKE_DIR/compute-stop-after" ] || read -r stop_after <"$FAKE_DIR/compute-stop-after"
-    if [ -n "$stop_after" ] && [ "$n" -gt "$stop_after" ]; then
-      jq '.status = "TERMINATED"' "$FAKE_DIR/compute-$name.json"
-    else
-      print_file "$FAKE_DIR/compute-$name.json"
-    fi
+    print_file "$FAKE_DIR/compute-$name.json"
     ;;
   */healthz) print_file "$FAKE_DIR/healthz" ;;
   *debug/pprof/*)
@@ -317,13 +304,6 @@ case $url in
       kill -0 "$tunnel_pid" 2>/dev/null && [ "$tunnel_port" = "$port" ] ||
         { printf 'fake curl: connection refused on %s\n' "$url" >&2; exit 7; }
     fi
-    # A read of Dispatch's own profiling port is recorded here. vm.sh asks that port for
-    # nothing of its own (vm.sh PPROF_FILES): every profile of a step's window is `loadgen
-    # run`'s, taken from inside the run through the step's tunnel, so this file is how a case
-    # sees that the driver asked for nothing.
-    if [ "$port" = "$pprof_port" ]; then
-      printf '%s\n' "${url#*/debug/pprof/}" >>"$FAKE_DIR/pprof-reads"
-    fi
     printf 'fake profile of %s\n' "$url"
     ;;
   *) printf 'fake curl: no answer for %s\n' "$url" >&2; exit 22 ;;
@@ -333,9 +313,8 @@ EOF
 
 printf '#!%s\n' "$BASH" >"$bin/psql"
 cat >>"$bin/psql" <<'EOF'
-# The fake psql: records each statement and keeps a database list under FAKE_DIR/db, each
-# database a file holding one line per relation a write of the fake loadgen left in it
-# ("issues 1000"). The whole argv goes to psql.argv as well, which is where the credential case
+# The fake psql: records each statement and keeps a database list under FAKE_DIR/db, one file
+# per database. The whole argv goes to psql.argv as well, which is where the credential case
 # proves that the instance's password reached no command line: vm.sh gives psql a URL without
 # it and a passfile.
 set -u
@@ -349,36 +328,9 @@ printf '%s\n' "$*" >>"$FAKE_DIR/psql.argv"
 # The passfile of each call, its mode beside it: libpq takes the password from PGPASSFILE and
 # reads none that anyone but its owner can, so the credential case reads both back.
 printf '%s %s\n' "${PGPASSFILE:-none}" "$([ -f "${PGPASSFILE:-}" ] && stat -c %a "$PGPASSFILE" || echo none)" >>"$FAKE_DIR/psql.passfile"
-# A psql that does not answer at all, which FAKE_DIR/psql-refuses turns on: the file holds what
-# psql prints on its standard error -- a connection error, a refused login, a timeout -- and the
-# call exits 2, as psql exits when it never reached the server. The call is recorded above
-# before it is refused, so a case can still read back which statements reached this fake.
-if [ -f "$FAKE_DIR/psql-refuses" ]; then
-  cat "$FAKE_DIR/psql-refuses" >&2
-  exit 2
-fi
 db=$FAKE_DIR/db
 [ -d "$db" ] || mkdir -p "$db"
 
-# The database the call was made against, out of the URL vm.sh gives psql, and the count of one
-# relation in it. A count of a relation the database holds no line for is the error psql itself
-# gives for a table that is not there, and a count against a database that is not there is the
-# one it gives for that: a seeded deployment is told from a half-seeded one by these two.
-dbname=""
-for a in "$@"; do
-  case $a in postgres://*) dbname=${a%%\?*}; dbname=${dbname##*/} ;; esac
-done
-count_in() {
-  local relation=$1 marker=$2 file=$db/$dbname n="" key value
-  [ -e "$file" ] ||
-    { printf 'psql: error: connection to server failed: FATAL:  database "%s" does not exist\n' "$dbname" >&2; exit 2; }
-  # The count is the second word of the last line whose first word is the relation's marker.
-  while read -r key value _ || [ -n "$key" ]; do
-    [ "$key" != "$marker" ] || n=$value
-  done <"$file"
-  [ -n "$n" ] || { printf 'ERROR:  relation "public.%s" does not exist\n' "$relation" >&2; exit 1; }
-  printf '%s\n' "$n"
-}
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] && printf '1\n'
 elif [[ $sql =~ ^drop\ database\ if\ exists\ ([A-Za-z0-9_]+)(\ with\ \(force\))?$ ]]; then
@@ -395,25 +347,18 @@ elif [[ $sql =~ ^create\ database\ \"([A-Za-z0-9_]+)\"$ ]]; then
 elif [[ $sql =~ ^alter\ database\ ([A-Za-z0-9_]+)\ rename\ to\ ([A-Za-z0-9_]+)$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] || { echo "no database ${BASH_REMATCH[1]}" >&2; exit 1; }
   mv -- "$db/${BASH_REMATCH[1]}" "$db/${BASH_REMATCH[2]}"
-elif [[ $sql = 'select count(*) from public.loadtest_loop_ids' ]]; then
-  count_in loadtest_loop_ids loop_ids
-elif [[ $sql == 'select count(*) from public.issues where project_key in ('* ]]; then
-  count_in issues issues
 fi
 exit 0
 EOF
 
 printf '#!%s\n' "$BASH" >"$bin/nc"
 cat >>"$bin/nc" <<'EOF'
-# The fake nc: every address is refused (exit 1) unless FAKE_DIR/nc/<host>-<port> says otherwise.
+# The fake nc: records the call and refuses every address (exit 1).
 set -u
 port=${!#}
 host=${@: -2:1}
 printf 'nc\t%s\t%s:%s\n' "${FAKE_SSH_TARGET:-local}" "$host" "$port" >>"$FAKE_DIR/actions.log"
-f=$FAKE_DIR/nc/$host-$port
-[ -f "$f" ] || exit 1
-read -r code <"$f"
-exit "$code"
+exit 1
 EOF
 
 cat >"$bin/loadgen" <<EOF
@@ -437,17 +382,6 @@ flag() {
     fi
   done
   return 1
-}
-# tail_dirs: the trailing arguments that are not a flag or a flag's value.
-tail_dirs() {
-  local i out=()
-  for ((i = 0; i < ${#args[@]}; i++)); do
-    case ${args[i]} in
-      -*) i=$((i + 1)) ;;
-      *) out+=("${args[i]}") ;;
-    esac
-  done
-  printf '%s\n' "${out[@]:-}"
 }
 # nap: 0.2 s of the real sleep, napped in the background and waited for, its pid in nap_pid. Each
 # loop of these fakes naps so, and its trap kills that nap before anything else: bash runs a trap
@@ -476,37 +410,17 @@ for credflag in key-file pg-file token-file listener-token-file; do
     "$(stat -c %a "$credpath" 2>/dev/null || echo none)" \
     "$credtext" >>"$FAKE_DIR/credentials.log"
 done
-# mark_db RELATION COUNT: what a write of this loadgen leaves in the database it was given, as
-# one line of FAKE_DIR/db/<database>, read off its own -pg-file. The fake psql answers a count
-# of that relation out of this line, so the template a seeded database is renamed to holds what
-# the seed wrote, and a database made from that template holds it too. A database the instance
-# does not hold takes nothing, as a write to one would reach no server.
-mark_db() {
-  local path url name file
-  path=$(flag pg-file) || return 0
-  url=$(cat "$path" 2>/dev/null) || return 0
-  name=${url%%\?*}
-  name=${name##*/}
-  file=$FAKE_DIR/db/$name
-  [ -n "$name" ] && [ -e "$file" ] || return 0
-  printf '%s %s\n' "$1" "$2" >>"$file"
-}
 case $cmd in
   seed)
     # The baseline population's own seed, as `loadgen seed` writes it: the four projects and
     # 1,000 issues, each with a key and the route the seed gave it. That is the shape vm.sh
-    # holds a seed already on the load machine to, and the shape `loadgen run` reads. The
-    # issues it leaves in the database are the rows a later run's adoption counts there.
-    printf '%s\n' "$*" >>"$FAKE_DIR/seed.log"
+    # holds a seed already on the load machine to, and the shape `loadgen run` reads.
     jq -n '{projects: ["LGA", "LGB", "LGC", "LGD"],
       issues: [range(1000) | {key: "LGA-\(. + 1)", route: "session:ses-lg-\(.)"}]}' >"$(flag out)"
-    mark_db issues 1000
     ;;
   loop-seed-plan) printf '{"proposals": 891}\n' >"$(flag out)" ;;
   loop-seed-write)
-    printf '%s\n' "$*" >>"$FAKE_DIR/loop-seed-write.log"
     printf '{"wrote": 891}\n' >"$(flag out)"
-    mark_db loop_ids 891
     ;;
   loop-seed-check) : ;;
   loop-seed-export)
@@ -516,7 +430,6 @@ case $cmd in
       proposals: [range(3) | {index: ., key: "LOOP-\(. + 1)", ids: 4}]}' >"$(flag out)"
     ;;
   seed-finish)
-    printf '%s\n' "$*" >>"$FAKE_DIR/seed-finish.log"
     p=$(flag embed-progress) && printf '{"lacking": 0, "failed": 0}\n' >"$p"
     ;;
   stub-embed)
@@ -555,7 +468,6 @@ case $cmd in
     release
     ;;
   vm-sample)
-    printf '%s\n' "$*" >>"$FAKE_DIR/vm-sample.log"
     printf '{"role": "dispatch"}\n' >>"$(flag out)"
     trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM INT
     while :; do nap; done
@@ -566,25 +478,6 @@ case $cmd in
     mkdir -p "$out"
     printf '{"start": "2026-11-03T00:00:00Z", "name": "%s"}\n' "$(flag name)" >"$out/meta.json"
     printf '{"config": {"loop_factor": %s}}\n' "$(flag loop-factor)" >"$out/summary.json"
-    # The window's own profiles, which a real `loadgen run` fetches itself whenever it can
-    # reach the profiling port through the step's tunnel (run.go step.profile) and which the
-    # copy back then brings to this pod with the rest of the step. With
-    # FAKE_DIR/run-writes-profiles this run wrote them, and each says so in its bytes, so a
-    # case can tell the file loadgen wrote from anything else.
-    if [ -f "$FAKE_DIR/run-writes-profiles" ]; then
-      for profile in cpu.pprof goroutines.txt heap.pprof heap.txt; do
-        printf 'fake loadgen window %s of %s\n' "$profile" "$(flag name)" >"$out/$profile"
-      done
-    fi
-    # A load that lasts, for the cases that stop a step in the middle of one: with
-    # FAKE_DIR/run-hangs this run holds the load machine until something kills it there, as a
-    # real `loadgen run` holds it for the whole of its window. Its pid goes in
-    # FAKE_DIR/run-alive, which is that machine's process table for those cases.
-    if [ -f "$FAKE_DIR/run-hangs" ]; then
-      printf '%s\n' "$$" >>"$FAKE_DIR/run-alive"
-      trap 'kill "$nap_pid" 2>/dev/null; exit 0' TERM INT
-      while :; do nap; done
-    fi
     # When the load ended, which is the other end of every order a case reads out of the
     # action log: the line above says the load started. The subcommand is written again
     # because `$*` has lost it to the shift that read it.
@@ -624,30 +517,6 @@ case $cmd in
   cgroup-merge) printf '{"roles": []}\n' >"${args[0]}/cgroup.json" ;;
   cloudsql-cpu) printf '{"cores_mean": 1, "memory_bytes_mean": 4294967296}\n' >"$(flag step)/cloudsql-cpu.json" ;;
   tables) printf '# TABLES\n' >"${args[${#args[@]} - 1]}/TABLES.md" ;;
-  curves)
-    out=$(flag out)
-    mkdir -p "$out"
-    {
-      printf 'step,factor,passes\n'
-      while read -r d; do
-        [ -n "$d" ] || continue
-        name=${d##*/}
-        verdict=true
-        [ ! -f "$FAKE_DIR/pass/$name" ] || verdict=$(cat "$FAKE_DIR/pass/$name")
-        printf '%s,0,%s\n' "$name" "$verdict"
-      done < <(tail_dirs)
-    } >"$out/curves.csv"
-    n=0
-    [ ! -f "$FAKE_DIR/curves-calls" ] || n=$(cat "$FAKE_DIR/curves-calls")
-    n=$((n + 1))
-    printf '%s\n' "$n" >"$FAKE_DIR/curves-calls"
-    if [ -f "$FAKE_DIR/refine.$n" ]; then
-      cp -- "$FAKE_DIR/refine.$n" "$out/refine.txt"
-    else
-      : >"$out/refine.txt"
-    fi
-    printf '# KNEES\n' >"$out/KNEES.md"
-    ;;
   *) printf 'fake loadgen: no command %s\n' "$cmd" >&2; exit 2 ;;
 esac
 exit 0
@@ -671,9 +540,7 @@ cat >>"$bin/pprof-tunnel" <<'EOF'
 # The fake tunnel: what the deployment file's pprof_tunnel_command names, standing for
 # `ssh -N -i <the run's key> -L <port>:127.0.0.1:<pprof port> <Dispatch's machine>` run on the
 # load machine. It records its argv, says in FAKE_DIR/tunnel-up which port now answers and
-# under which pid, and ends on TERM as ssh does. FAKE_DIR/tunnel-refuses makes it exit at once,
-# as ssh does when the forward cannot be made (ExitOnForwardFailure) or that machine refuses
-# the connection.
+# under which pid, and ends on TERM as ssh does.
 #
 # It refuses the forward when the command names no -i, or names one that is not on this machine
 # yet, in the words and the status ssh answers with: that is the one thing this fake has to
@@ -703,7 +570,6 @@ if [ ! -r "$identity" ]; then
   printf '%s: Permission denied (publickey).\n' "${target:-the machine Dispatch runs on}" >&2
   exit 255
 fi
-[ ! -f "$FAKE_DIR/tunnel-refuses" ] || exit 255
 printf '%s %s\n' "$$" "${forward%%:*}" >"$FAKE_DIR/tunnel-up"
 # The nap is in the background, as the comment on the fake loadgen's nap explains, so the
 # TERM of tunnel_kill ends the tunnel at once, before the KILL that follows its checks.
@@ -738,16 +604,13 @@ cat >>"$bin/mount" <<'EOF'
 # argument it prints that target's table in the form mount itself prints it, `SRC on DIR type
 # TYPE (OPTS)`; `--bind SRC DIR` adds a line and `-o remount,... SRC DIR` rewrites DIR's. A line
 # carries the options the mount was given, less remount, bind and exec, as the kernel's own
-# table does: exec is the absence of noexec. FAKE_DIR/mount-refuses makes every mounting call
-# fail, as a VM whose stateful partition cannot be bound does, and FAKE_DIR/mount-noexec makes
-# every mount noexec whatever it was asked for, which is a VM where the remount does not take.
+# table does: exec is the absence of noexec.
 set -u
 printf 'mount\t%s\t%s\n' "${FAKE_SSH_TARGET:-local}" "$*" >>"$FAKE_DIR/actions.log"
 [ -d "$FAKE_DIR/mounts" ] || mkdir -p "$FAKE_DIR/mounts"
 table=$FAKE_DIR/mounts/${FAKE_SSH_TARGET:-local}
 [ -f "$table" ] || : >"$table"
 [ $# -gt 0 ] || { IFS= read -r -d '' answer <"$table"; printf '%s' "$answer"; exit 0; }
-[ ! -f "$FAKE_DIR/mount-refuses" ] || { echo 'fake mount: operation not permitted' >&2; exit 32; }
 opts="" args=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -765,7 +628,6 @@ for o in ${opts//,/ }; do
     *) kept="$kept,$o" ;;
   esac
 done
-[ ! -f "$FAKE_DIR/mount-noexec" ] || kept="$kept,noexec"
 # The table less DIR's line, every other line kept as `grep -vF` keeps it, and the new line after
 # them, written back in one go.
 left=""
@@ -867,7 +729,7 @@ write_fixtures() {
 
 reset_fake() {
   rm -rf -- "$fake" "$tmp/root" "$remote"
-  mkdir -p "$fake/db" "$fake/sessions" "$fake/nc" "$fake/pass" "$tmp/root" "$remote"
+  mkdir -p "$fake/db" "$tmp/root" "$remote"
   : >"$fake/actions.log"
   write_fixtures
 }

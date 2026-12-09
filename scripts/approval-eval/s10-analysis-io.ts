@@ -1,12 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import {
-  type ClaimStartOptions,
-  claimRunDigestOf,
-  claimStartOf,
-  walkThroughPin,
-} from "./claim-start";
+import { claimRunDigestOf, claimStartOf, walkThroughPin } from "./claim-start";
 import { CannotRunError, type Corpus, outDirectory } from "./corpus-io";
 import { BUILD_CHAIN_NAMES, chainRefusal, DRAW_CHAIN_NAMES } from "./draw-io";
 import { REPOSITORY_ROOT } from "./reserve";
@@ -181,14 +176,10 @@ function heldToDraw(
  * (`s10-analysis.ts`'s comment says how), with his answers placed over the log, as
  * `s10AnalysisOf` takes them.
  */
-async function chainedInput(
-  flags: ClaimS10Flags,
-  options: ClaimStartOptions
-): Promise<AnalysisInput> {
+async function chainedInput(flags: ClaimS10Flags): Promise<AnalysisInput> {
   const { corpus, reference, build, draw, runDigest } = await claimStartOf(
     flags.corpus,
-    flags.draw,
-    options
+    flags.draw
   );
   const judgedDirectory = resolve(flags.judged);
   const stage = await judgedStageOf(judgedDirectory);
@@ -245,7 +236,7 @@ async function chainedInput(
   const { placed, log } = await answersOf(corpus, lines, inventoryPath);
   // The digest the admission admitted is the one recorded: a file of the bundle, a file an
   // argument names or a server changed since then would make it another run's.
-  const now = await claimRunDigestOf(options.root ?? REPOSITORY_ROOT);
+  const now = await claimRunDigestOf(REPOSITORY_ROOT);
   if (now !== runDigest) {
     throw new S10AnalysisError(
       `this run's digest was ${runDigest} at its admission and is ${now} now: something it covers ` +
@@ -307,12 +298,9 @@ async function writtenTo(out: string, text: string): Promise<"written" | "kept">
 }
 
 /** The claim's analysis as a command: the stages, the record written or kept, the text printed. */
-export async function claimS10(
-  flags: ClaimS10Flags,
-  options: ClaimStartOptions = {}
-): Promise<number> {
+export async function claimS10(flags: ClaimS10Flags): Promise<number> {
   const out = await outDirectory(flags.out);
-  const analysis = await s10AnalysisOf(await chainedInput(flags, options));
+  const analysis = await s10AnalysisOf(await chainedInput(flags));
   const done = await writtenTo(out, `${JSON.stringify(analysis, null, 2)}\n`);
   console.log(
     flags.format === "json"

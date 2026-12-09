@@ -24,10 +24,8 @@ _PACK_DATA = _PACKAGE + [
 ]
 
 # What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it
-# resolves, and the two Legion guides whose sentences it holds.
+# resolves.
 _GUARD_DATA = [
-    "//docs/site:src/content/docs/legion/concepts.md",
-    "//docs/site:src/content/docs/legion/troubleshooting.md",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
 ]
@@ -87,7 +85,6 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//:.gitignore",
     "//:go_work",
     "//:reads_pi_legion",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/contracts:reads_pi_legion",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",

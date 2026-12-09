@@ -108,7 +108,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/pi-legion:__pkg__",
     ],
 )
 

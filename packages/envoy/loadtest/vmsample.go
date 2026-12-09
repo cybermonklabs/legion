@@ -183,26 +183,13 @@ func (ts *vmTargets) Set(value string) error {
 type vmSampler struct {
 	ssh      []string
 	interval time.Duration
-	// silence is how long a stream may print nothing before it is taken for dead: the run's is
-	// vmSampleSilence.
-	silence time.Duration
-	// afterSilence arms a stream's silence timer, and nil is time.AfterFunc. A real timer starts
-	// with the ssh, so a test that must see a reading before the silence arms one it fires itself:
-	// a loaded machine can start the ssh later than any short silence.
-	afterSilence func(time.Duration, func()) vmIdleTimer
-	now          func() time.Time
-	lg           *log.Logger
+	now      func() time.Time
+	lg       *log.Logger
 
 	mu      sync.Mutex
 	out     io.Writer
 	written int
 	failed  int
-}
-
-// vmIdleTimer is a stream's silence timer: a *time.Timer in a run.
-type vmIdleTimer interface {
-	Reset(time.Duration) bool
-	Stop() bool
 }
 
 // write appends one sample as a cgroup.jsonl line; a line that cannot be written is logged, not
@@ -380,17 +367,13 @@ func (s *vmSampler) stream(ctx context.Context, t *vmTarget) error {
 	// A VM whose script is wedged prints nothing and its ssh never ends, so the stream is killed
 	// once it has been silent for vmSampleSilence and started again, as any dead one is.
 	var silent atomic.Bool
-	arm := s.afterSilence
-	if arm == nil {
-		arm = func(d time.Duration, f func()) vmIdleTimer { return time.AfterFunc(d, f) }
-	}
-	idle := arm(s.silence, func() {
+	idle := time.AfterFunc(vmSampleSilence, func() {
 		silent.Store(true)
 		_ = cmd.Process.Kill()
 	})
 	defer idle.Stop()
 	parseErr := parseVMReadings(stdout, t, s.now, func(sample cgroupSample) {
-		idle.Reset(s.silence)
+		idle.Reset(vmSampleSilence)
 		s.write(sample)
 	})
 	waitErr := cmd.Wait()
@@ -398,7 +381,7 @@ func (s *vmSampler) stream(ctx context.Context, t *vmTarget) error {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case silent.Load():
-		return fmt.Errorf("the VM printed nothing for %s", seconds(s.silence))
+		return fmt.Errorf("the VM printed nothing for %s", seconds(vmSampleSilence))
 	case parseErr != nil:
 		return parseErr
 	case waitErr != nil:
@@ -491,7 +474,6 @@ func sampleVMs(ctx context.Context, args []string) error {
 	s := &vmSampler{
 		ssh:      sshFields,
 		interval: *interval,
-		silence:  vmSampleSilence,
 		now:      time.Now,
 		lg:       log.New(os.Stderr, "loadgen vm-sample: ", log.LstdFlags),
 		out:      f,

@@ -65,10 +65,8 @@ beforeAll(() => {
   mkdirSync(home);
   mkdirSync(store);
   mkdirSync(fakeBin);
-  // The implement App's profile and its read profile, each of App 101; the store names each
-  // profile as the broker serves it.
+  // The implement App's profile, of App 101, named as the broker serves it.
   writeFileSync(join(store, "IMPLEMENT_APP"), release({ sjawhar: tokenOf(101) }));
-  writeFileSync(join(store, "IMPLEMENT_APP_READ"), release({ sjawhar: tokenOf(101) }));
   writeFileSync(join(store, "OTHER_APP"), release({ sjawhar: tokenOf(404) }));
   writeFileSync(join(store, "OTHER_APP_READ"), release({ sjawhar: tokenOf(404) }));
   // The review App's key, behind the key command below: the file an operator's own command would

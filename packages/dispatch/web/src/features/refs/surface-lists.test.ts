@@ -2507,14 +2507,13 @@ interface TreePair {
 }
 
 /** One mount the tree check reads: where it is, the row its `surface` names for a construct's
- *  own mount, whether it hands a stored text and no tree of it, the row of `UNTREED_ROWS` that
- *  excuses that (`excusedBy`), and the complaint that makes where no row excuses it. */
+ *  own mount, the row of `UNTREED_ROWS` that excuses a stored text handed with no tree
+ *  (`excusedBy`), and the complaint that makes where no row excuses it. */
 interface TreeMount {
   readonly at: string;
   readonly complaint: string | undefined;
   readonly excusedBy: DispatchReadingSurface | undefined;
   readonly surface: string | undefined;
-  readonly untreed: boolean;
 }
 
 /** An element's attributes as a mount hands them: each with the expression it holds (a string
@@ -2751,7 +2750,6 @@ function treeMount(
         : undefined,
     excusedBy: excuse?.surface,
     surface,
-    untreed,
   };
 }
 
@@ -3170,7 +3168,7 @@ function modulesNamedIn(tree: ts.SourceFile): NamedModule[] {
 function deletedReaderUses(
   tree: ts.SourceFile,
   reader: DeletedReader,
-  lines: readonly string[] = stripComments(tree.text, tree.fileName).split("\n")
+  lines: readonly string[]
 ): string[] {
   const { module } = reader;
   const found = new Set(
@@ -3193,9 +3191,13 @@ describe("no file imports a reader this change deleted", () => {
   test.each(DELETED_READERS.map((reader) => [reader.what, reader] as const))(
     "%s is imported nowhere",
     (_what: string, reader: DeletedReader) => {
-      const offenders = [...TREE_BY_FILE].flatMap(([file, tree]) =>
-        deletedReaderUses(tree, reader, LINES_BY_FILE.get(file))
-      );
+      const offenders = [...TREE_BY_FILE].flatMap(([file, tree]) => {
+        const lines = LINES_BY_FILE.get(file);
+        if (lines === undefined) {
+          throw new Error(`missing source file: ${file}`);
+        }
+        return deletedReaderUses(tree, reader, lines);
+      });
       expect(offenders).toEqual([]);
     }
   );

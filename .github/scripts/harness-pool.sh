@@ -18,9 +18,7 @@
 #     input from /dev/null and its standard output and error into a log of its own.
 #     --minutes is the harness's own bound, what a step's timeout-minutes was for it: the command
 #     runs under `timeout` for that long from its own start (exit 124, or 137 when it ignored the
-#     TERM and took the KILL 30 s later; the wait names either as the bound), and sees
-#     HARNESS_POOL_DEADLINE_MS, its start plus the bound less 30 s in epoch milliseconds, for a
-#     harness whose waits give up at a deadline and name what they waited for.
+#     TERM and took the KILL 30 s later; the wait names either as the bound).
 #   harness-pool.sh wait [--allow-none] [--now]
 #     Waits until every harness queued has ended and its recorder has written its status.
 #     Prints each one's log in a group of its own, in the order they were queued, headed by its
@@ -307,7 +305,7 @@ start() {
 # shellcheck disable=SC2016 # the harness's first process, not this shell, expands these
 publish_then_run='printf "%s\n" "$$" > "$1.session"; if [[ -e $1.lost ]]; then exit 125; fi; shift; exec "$@"'
 run() {
-  local base=$1 minutes=$2 queued started frac start_ms ended status=0 inner=0 cpu bound stamper turn
+  local base=$1 minutes=$2 queued started ended status=0 inner=0 cpu bound stamper turn
   shift 2
   queued=$(date +%s.%N)
   # This entry's turn, which the entry queued after it waits on (next_in_line): held from here
@@ -353,8 +351,6 @@ run() {
     bound=$((minutes * 60))
     # The minutes as given, for the wait's message, and the bound in seconds, for its judgement.
     echo "$minutes $bound" > "$base.bound"
-    frac=${started#*.}
-    start_ms=$((${started%.*} * 1000 + 10#${frac:0:3}))
   fi
   # The harness runs in a subshell of its own, which reads `times` for it: a shell starts with no
   # children's seconds of its own, so the second line of that `times` is the harness and
@@ -366,8 +362,7 @@ run() {
     if [[ -n $minutes ]]; then
       # timeout runs in the harness's session, so its signal at the bound reaches the harness and
       # every process it started; the kill 30 s later reaches one that ignored it.
-      HARNESS_POOL_DEADLINE_MS=$((start_ms + (bound - 30) * 1000)) \
-        env --default-signal=INT,QUIT setsid --wait bash -c "$publish_then_run" harness-pool "$base" \
+      env --default-signal=INT,QUIT setsid --wait bash -c "$publish_then_run" harness-pool "$base" \
         timeout --kill-after=30 "$bound" "$@" > "$base.log" 2>&1 < /dev/null || inner=$?
     else
       env --default-signal=INT,QUIT setsid --wait bash -c "$publish_then_run" harness-pool "$base" \

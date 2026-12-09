@@ -22,17 +22,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr4183-Added-20261116-091606.yaml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [

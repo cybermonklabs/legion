@@ -22,7 +22,6 @@ import (
 type Run struct {
 	ID      int64
 	Event   string
-	Attempt int
 	HeadSHA string
 	// BaseSHA is the commit a merge-group build builds on, the last part of its head branch
 	// (gh-readonly-queue/<branch>/pr-<number>-<base>): main's head or the build ahead's head.
@@ -40,7 +39,7 @@ type Run struct {
 
 	// The rest comes from git (mapRuns), or from a test.
 
-	// Mapped says Base, Tree and Change are known.
+	// Mapped says Base and Tree are known.
 	Mapped bool
 	// Merged says a merge-group build's head is a commit of main.
 	Merged bool
@@ -50,16 +49,12 @@ type Run struct {
 	// Tree holds the run's own files over Base: each path whose content differs, with its blob
 	// ("" where the run's tree has no file there). A path in neither holds the window's base's.
 	Tree map[string]string
-	// Change is the run's own change: a pull request's files against its merge base, a
-	// merge-group build's files against its base.
-	Change []string
 }
 
 // Tree is a main commit's tree: each path whose content differs from the window's base, with
 // its blob ("" where the commit has no file there).
 type Tree struct {
-	Commit string
-	Files  map[string]string
+	Files map[string]string
 }
 
 const (
@@ -78,7 +73,6 @@ type runsPage struct {
 type githubRun struct {
 	ID           int64     `json:"id"`
 	Event        string    `json:"event"`
-	RunAttempt   int       `json:"run_attempt"`
 	HeadSHA      string    `json:"head_sha"`
 	HeadBranch   string    `json:"head_branch"`
 	Status       string    `json:"status"`
@@ -124,7 +118,7 @@ func ReadRunPages(r io.Reader) ([]Run, error) {
 }
 
 func (g githubRun) run() (Run, error) {
-	r := Run{ID: g.ID, Event: g.Event, Attempt: g.RunAttempt, HeadSHA: g.HeadSHA, Start: g.RunStartedAt, End: g.UpdatedAt, Status: g.Status}
+	r := Run{ID: g.ID, Event: g.Event, HeadSHA: g.HeadSHA, Start: g.RunStartedAt, End: g.UpdatedAt, Status: g.Status}
 	if r.Start.IsZero() {
 		r.Start = g.CreatedAt
 	}

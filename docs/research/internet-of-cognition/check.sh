@@ -97,9 +97,7 @@
 # git was given an option it does not know fails on that status; every other program's
 # status above 128 keeps the signal reading. The bounds, each at least three times the
 # slowest measured run of what it bounds, with where and when that was measured, are
-# written beside BOUND_PROGRAM below; IOC_CHILD_BOUND, a whole number of seconds, lowers
-# each bound of a child above it to it, and no bound of a
-# mode, so that a case of check.test.sh ends a run in seconds. A loop over every row reads
+# written beside BOUND_PROGRAM below. A loop over every row reads
 # the rows from a file, since a program feeding the loop through a pipe would run as long
 # as the loop does. A mode whose input is a terminal reads /dev/null in its place, since a
 # terminal stops a program of another group that reads it, and an interrupt, a TERM or a
@@ -369,12 +367,11 @@
 #   cleared   every other variable: IOC_HISTORY_REF, IOC_OUR_TREE, every variable env.sh
 #             exports and every cache of its table among them, so the fixture reads its
 #             own history and keeps its caches in its own IOC_CACHE
-# A case of check.test.sh plants a fault by setting one of FIXTURE_INPUTS on its own
-# command (IOC_HISTORY_REF, IOC_CACHE, IOC_OUR_TREE, IOC_EVID, IOC_TC_WORK, the five
-# program variables of PROGRAM_VARIABLES, IOC_FAKE_RATE_LIMIT, IOC_GITHUB_HEADER_AGE,
-# IOC_CHILD_BOUND, UV_OFFLINE, UV_NO_INDEX and UV_FIND_LINKS), which
-# fixture_run passes on; --self-test, and a shell that sources this script as check.test.sh
-# does, unset the caller's values of them first, so a fixture reads one only from a case.
+# A case of check.test.sh sets IOC_GITHUB_HEADER_AGE, the one entry of FIXTURE_INPUTS,
+# on its own command to shorten the time before header files are written again.
+# fixture_run passes it on; --self-test, and a shell that sources this script as check.test.sh
+# does, unset the caller's value first and clear the other environment inputs below,
+# so a fixture reads that override only from a case.
 # --published over the fixture reads the fixture's own Dispatch and not the caller's:
 # fixture_published sets DISPATCH_URL and DISPATCH_TOKEN_FILE on that one run to its address
 # and its token and puts its stub curl first on PATH, which answers the four reads the mode
@@ -680,13 +677,13 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The variables a fixture takes from its caller, and the gate's inputs a case of
+# The variables a fixture carries from its caller, and the header-age override a case of
 # check.test.sh sets on a fixture of its own (fixture_run; the header's "The fixture of
 # --self-test" says why each). A shell that runs fixtures, --self-test or one that sources
-# this script as check.test.sh does, first unsets its caller's FIXTURE_INPUTS, so that a
-# fixture reads one only from a case that sets it on its own command.
+# this script as check.test.sh does, first clears its caller's environment inputs, so that
+# a fixture reads the header-age override only from a case that sets it on its own command.
 FIXTURE_CARRIED="PATH HOME TMPDIR DISPATCH_URL DISPATCH_TOKEN_FILE DISPATCH_HOST DISPATCH_SESSION_ID DISPATCH_STATE_DIR IOC_CLONES http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY GOPROXY GONOPROXY GOSUMDB GONOSUMDB GOPRIVATE GOINSECURE GOTOOLCHAIN"
-FIXTURE_INPUTS="IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY IOC_FAKE_RATE_LIMIT IOC_GITHUB_HEADER_AGE IOC_CHILD_BOUND UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS"
+FIXTURE_INPUTS="IOC_GITHUB_HEADER_AGE"
 # The deployment repository a fixture's run is given as IOC_DEPLOYMENT_REPO, a placeholder
 # and never the caller's value: the fixture reads no deployment repository, and this tree
 # names the real one nowhere. A case of check.test.sh sets FIXTURE_DEPLOYMENT_REPO on its
@@ -694,6 +691,9 @@ FIXTURE_INPUTS="IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_
 # (fixture_run), and gives it to a run of its own over this tree, as case 115's.
 FIXTURE_DEPLOYMENT_REPO=example-owner/deployment
 if [ "${BASH_SOURCE[0]}" != "$0" ] || [ "${1:-}" = --self-test ]; then
+    unset IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY \
+        IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY \
+        UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS
     # shellcheck disable=SC2086
     unset $FIXTURE_INPUTS
 fi
@@ -704,9 +704,8 @@ EVIDENCE="${IOC_EVIDENCE:-$HERE}"
 # in place of the caller's: FIXTURE_OMP_STUB is put first on the fixture's PATH, and
 # FIXTURE_OMP_MODELS is its IOC_OMP_MODELS, so that a fixture's --replay meets the
 # prerequisites of the row i-skills-run (prerequisite_table) and no run over a fixture reaches
-# a model or reads the caller's models file. A case of check.test.sh sets either on its own
-# command, to a copy of the stub in another mode or to a file of its own, or empty to run a
-# fixture with none (fixture_run).
+# a model or reads the caller's models file. A case of check.test.sh sets either empty to run
+# a fixture with none, or names a models file of its own (fixture_run).
 FIXTURE_OMP_STUB="$EVIDENCE/tests/omp-stub"
 FIXTURE_OMP_MODELS="$FIXTURE_OMP_STUB/models.yml"
 # The bounds of the rule every child the gate waits on ends by (the header's "Every child
@@ -779,15 +778,10 @@ mode_bound() {
     *) printf 600 ;;
     esac
 }
-# IOC_CHILD_BOUND, a whole number of seconds above zero, lowers each bound of a child above
-# it to it, read once here, after a shell that runs fixtures unset its caller's
-# (FIXTURE_INPUTS), so a case sets it on the one run it makes. BOUND_TIMEOUT is GNU
-# timeout's path, found once here, so a caller that sets PATH on one run of the gate
-# still finds it. MODE_INNER marks the run of a mode that run_mode makes
+# BOUND_TIMEOUT is GNU timeout's path, found once here, so a caller that sets PATH on one
+# run of the gate still finds it. MODE_INNER marks the run of a mode that run_mode makes
 # under the mode's bound, which runs the mode itself; it is read once and unset, so no run
 # this one makes reads it.
-CHILD_BOUND_CAP=""
-[[ "${IOC_CHILD_BOUND:-}" =~ ^[1-9][0-9]*$ ]] && CHILD_BOUND_CAP="$IOC_CHILD_BOUND"
 BOUND_TIMEOUT="$(type -P timeout 2>/dev/null)"
 MODE_INNER="${IOC_MODE_INNER:-}"
 unset IOC_MODE_INNER
@@ -1317,7 +1311,7 @@ evidence_stops() {
 # bounded_run <seconds> <program> [<argument>...]; the one rule every child the gate waits
 # on runs by (the header's "Every child the gate waits on ends"). It runs the program under
 # GNU timeout, which puts it in a process group of its own and sends that group TERM at the
-# bound, lowered to IOC_CHILD_BOUND when that is less, and KILL BOUND_KILL seconds later; it
+# bound, and KILL BOUND_KILL seconds later; it
 # runs it in the background and waits for it, so that an interrupt, a TERM or a HUP this
 # shell gets reaches the group at once (bound_forward), and its input is this shell's own.
 # When the program has ended, whatever is left of its group is killed, so that nothing it
@@ -1330,7 +1324,6 @@ evidence_stops() {
 bounded_run() {
     local bound="$1" start="$EPOCHSECONDS" status name
     shift
-    [ -z "$CHILD_BOUND_CAP" ] || [ "$CHILD_BOUND_CAP" -ge "$bound" ] || bound="$CHILD_BOUND_CAP"
     BOUND_ENDED="" BOUND_TOOK=0
     "$BOUND_TIMEOUT" --kill-after="$BOUND_KILL" "$bound" "$@" <&0 &
     BOUND_GROUP=$!
@@ -1466,7 +1459,7 @@ bound_record() {
 
 # run_mode <mode>; runs the mode whole under its bound (mode_bound): this script runs
 # itself again for the mode, with IOC_MODE_INNER set and the record this run writes named,
-# by bounded_run, with no IOC_CHILD_BOUND lowering it, and ends with that run's status; when
+# by bounded_run, and ends with that run's status; when
 # a signal or the bound ended it, that end is the stop of this run's ending (ending_stop),
 # and run_ending writes the record, every assertion the mode declares unrun, of the kind
 # environment, and prints the line. bounded_run runs the mode under GNU timeout, so the
@@ -1492,7 +1485,7 @@ run_mode() {
             run_ending assertions
             return
         fi
-        CHILD_BOUND_CAP="" IOC_MODE_INNER=1 IOC_ENDING="$ENDING" bounded_run "$(mode_bound "$1")" bash "${BASH_SOURCE[0]}" "--$1"
+        IOC_MODE_INNER=1 IOC_ENDING="$ENDING" bounded_run "$(mode_bound "$1")" bash "${BASH_SOURCE[0]}" "--$1"
         status=$?
         [ -n "$BOUND_ENDED" ] || return "$status"
         ending_mode
@@ -8425,8 +8418,8 @@ fixture_run() {
     # FIXTURE_CARRIED and FIXTURE_INPUTS, each where it is set, the fixture's own tree,
     # judgement and head, FIXTURE_DEPLOYMENT_REPO as IOC_DEPLOYMENT_REPO and
     # FIXTURE_OMP_MODELS as IOC_OMP_MODELS, each unless it is empty, FIXTURE_OMP_STUB first
-    # on PATH unless it is empty, the run's own record, and an IOC_CACHE of its own unless a
-    # case names one; no other variable of the caller's. The run is a child the caller waits
+    # on PATH unless it is empty, the run's own record, and the fixture's own cache/ as
+    # IOC_CACHE; no other variable of the caller's. The run is a child the caller waits
     # on, under BOUND_RUN (the header's "Every child the gate waits on ends"): one that a
     # signal or its bound ended holds the record bound_record writes for it.
     local dir="$1" mode="$2" name carried=() run status
@@ -8443,7 +8436,7 @@ fixture_run() {
         IOC_JUDGEMENT="$dir/judgement.md" \
         IOC_NO_ENV=1 \
         IOC_PUBLISHED_COMMIT="$(git -C "$dir/repo" rev-parse HEAD 2>/dev/null)" \
-        IOC_CACHE="${IOC_CACHE:-$dir/cache}" \
+        IOC_CACHE="$dir/cache" \
         IOC_ENDING="$run/ending" \
         bash "$dir/repo/docs/research/internet-of-cognition/check.sh" "$mode" >"$run/text" 2>&1
     status=$?
@@ -8474,14 +8467,10 @@ fixture_mode() {
 }
 
 fixture_delivery() {
-    local dir="$1" part="${2:-}" first second ranking differ defaults published at
+    local dir="$1" part="${2:-}" first second ranking differ defaults
     first='1. Structured metadata on an Envoy message — port — 2 engineer-days.'
     second='2. One definitions record — reject — 4 engineer-days.'
-    case "$part" in
-    ranking) ranking="$first" ;;
-    order) ranking="$second"$'\n'"$first" ;;
-    *) ranking="$first"$'\n'"$second" ;;
-    esac
+    ranking="$first"$'\n'"$second"
     differ="The account describes the problem and the reading describes the artifacts.
 
 The fixture's count reads 12,617 rows [f-figure-1]."
@@ -8489,10 +8478,6 @@ The fixture's count reads 12,617 rows [f-figure-1]."
     defaults="- **Structured metadata on an Envoy message:** the envelope keeps no field of the record a fact came from.
 - **One definitions record:** terms stay prose in each issue.
 - **An execution record under the gen_ai. names:** a run's cost is read from the spend store alone."
-    [ "$part" != default ] || defaults="${defaults/ terms stay prose in each issue./ it waits for an owner.}"
-    published="$first"$'\n'"$second" at=' at 2026-11-25T10:05:00Z'
-    [ "$part" != publication ] || published="$first"
-    [ "$part" != time ] || at=' this morning'
     jq -n --arg body "The reading of this issue is done, and this is what it gives us.
 
 ## The ranking
@@ -8507,9 +8492,9 @@ $differ
 
 $defaults" '[{message: {id: "f1f1f1f1-0000-4000-8000-000000000001", issue_key: "INFRA-3134", author: {kind: "session", id: "fixture-session"}, target: null, created_at: "2026-11-25T10:00:00.5Z", body: $body}, replies: []}]' \
         >"$dir/dispatch/messages.json" &&
-        jq -n --arg body "The ranked list is published to \`$CONTROLLER_TOPIC\`$at, as:
+        jq -n --arg body "The ranked list is published to \`$CONTROLLER_TOPIC\` at 2026-11-25T10:05:00Z, as:
 
-$published" '[{id: "f1f1f1f1-0000-4000-8000-000000000002", issue_key: "INFRA-3134", author: {kind: "session", id: "fixture-session"}, created_at: "2026-11-25T10:05:00Z", body: $body}]' \
+$ranking" '[{id: "f1f1f1f1-0000-4000-8000-000000000002", issue_key: "INFRA-3134", author: {kind: "session", id: "fixture-session"}, created_at: "2026-11-25T10:05:00Z", body: $body}]' \
             >"$dir/dispatch/comments.json"
 }
 

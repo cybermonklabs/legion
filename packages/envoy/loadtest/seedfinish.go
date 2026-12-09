@@ -104,7 +104,7 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 }
 
 // seedFinisher runs the steps after `loadgen seed`, while Dispatch still runs: each wait polls its
-// count every poll and fails once it has waited timeout; now and sleep are the clock it waits on.
+// count every poll and fails once it has waited timeout.
 // The embedding gate (waitEmbedded) keeps a bound of its own, embedTimeout, since it waits on
 // hours of the embed queue's work rather than on a count Postgres settles in minutes; it reads
 // coverage every embedPoll and writes one entry per poll to embedProgress. A nil coverage leaves
@@ -114,8 +114,6 @@ type seedFinisher struct {
 	embedTimeout, embedPoll time.Duration
 	coverage                coverageReader
 	embedProgress           string
-	now                     func() time.Time
-	sleep                   func(context.Context, time.Duration) bool
 	lg                      *log.Logger
 }
 
@@ -208,9 +206,7 @@ func runSeedFinish(args []string) error {
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
-		now:   time.Now,
-		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
-		lg:    log.New(os.Stderr, "loadgen seed-finish: ", 0),
+		lg: log.New(os.Stderr, "loadgen seed-finish: ", 0),
 	}
 	if f.url != "" {
 		fin.coverage = dispatchCoverage{a: newAPI(f.url, f.token, 2)}
@@ -280,7 +276,7 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 // waitZero reads the count query until it is 0. Once it has waited f.timeout and the count is
 // still above 0, it fails with pending (a format of that count) and how long it waited.
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	deadline := f.now().Add(f.timeout)
+	deadline := time.Now().Add(f.timeout)
 	for {
 		var n int64
 		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
@@ -289,10 +285,10 @@ func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending
 		if n == 0 {
 			return nil
 		}
-		if !f.now().Before(deadline) {
+		if !time.Now().Before(deadline) {
 			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
 		}
-		if !f.sleep(ctx, f.poll) {
+		if !sleepUntil(ctx, time.Now().Add(f.poll)) {
 			return ctx.Err()
 		}
 	}
@@ -357,13 +353,13 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 		return nil
 	}
 	f.lg.Printf("waiting up to %s for meaning search to embed the seed", seconds(f.embedTimeout))
-	start := f.now()
+	start := time.Now()
 	record := &coverageRecord{TimeoutSeconds: int64(f.embedTimeout.Seconds()), PollSeconds: int64(f.embedPoll.Seconds())}
 	defer func() {
 		if err != nil {
 			record.Error = err.Error()
 		}
-		record.WaitedSeconds = int64(f.now().Sub(start).Seconds())
+		record.WaitedSeconds = int64(time.Since(start).Seconds())
 		if f.embedProgress != "" {
 			writeJSONFile(f.embedProgress, record, 0o644, f.lg)
 		}
@@ -373,7 +369,7 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 	for {
 		lacking := ""
 		coverage, readErr := f.coverage.readCoverage(ctx)
-		at := f.now()
+		at := time.Now()
 		// The first poll is always logged, and one more every seedEmbedLogEvery after it.
 		loud := lastLog.IsZero() || !at.Before(lastLog.Add(seedEmbedLogEvery))
 		if loud {
@@ -412,7 +408,7 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 			}
 			return fmt.Errorf("meaning search still lacks vectors after %s: %s", seconds(f.embedTimeout), lacking)
 		}
-		if !f.sleep(ctx, f.embedPoll) {
+		if !sleepUntil(ctx, time.Now().Add(f.embedPoll)) {
 			return ctx.Err()
 		}
 	}

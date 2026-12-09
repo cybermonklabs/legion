@@ -99,7 +99,6 @@ go_test(
         "state_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],

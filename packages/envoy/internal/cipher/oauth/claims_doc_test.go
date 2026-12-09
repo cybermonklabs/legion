@@ -191,9 +191,8 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	}}
 }
 
-// decideOn runs provider's decide for subject on session, as an exchange of that kind would, and
-// answers the request it decided, whose granted scopes are what the decision granted.
-func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *oauthstore.ExchangeSession) *oauth2.Request {
+// decideOn runs provider's decide for subject on session, as an exchange of that kind would.
+func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *oauthstore.ExchangeSession) {
 	t.Helper()
 	name := subject.session
 	if name == "" {
@@ -222,5 +221,4 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 	if _, err := provider.decide(context.Background(), request, subject.token); err != nil {
 		t.Fatalf("the exchange refused the %s subject token: %v", subject.tokenType, err)
 	}
-	return request
 }

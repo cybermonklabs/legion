@@ -10,7 +10,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
@@ -39,12 +39,9 @@ class FakeClock:
 class StandInDispatch(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
-        self.server.requests.append((url.path, parse_qs(url.query, keep_blank_values=True),
-                                     self.headers.get("User-Agent")))
+        self.server.requests.append(url.path)
         if self.headers.get("Authorization") != "Bearer stand-in-token":
             status, answer = 401, {"error": "missing bearer"}
-        elif url.path == SEARCH_PATH and self.server.search_answers:
-            status, answer = self.server.search_answers.pop(0)
         else:
             status, answer = self.server.routes.get(url.path, (404, {"error": "not found"}))
         body = json.dumps(answer).encode()
@@ -60,15 +57,14 @@ class StandInDispatch(BaseHTTPRequestHandler):
         pass
 
 
-def case(case_id, *, query=None, **source_changes):
-    text, expected = MARKDOWN, DOCUMENT_QUERY
+def case(case_id):
+    text = MARKDOWN
     source = {"kind": "document", "artifact_id": ARTIFACT, "version": 1}
     kind, answer_kind, answer_id = 1, "issue", "ACME-1"
     source.update(offset=0, length=len(text))
-    source.update(source_changes)
     return {"case_id": case_id, "source": source, "kind": kind, "issue": "ACME-1",
             "answer_kind": answer_kind, "answer_id": answer_id,
-            "sha256": hashlib.sha256((expected if query is None else query).encode()).hexdigest()}
+            "sha256": hashlib.sha256(DOCUMENT_QUERY.encode()).hexdigest()}
 
 
 class MeasureTest(unittest.TestCase):
@@ -84,7 +80,7 @@ class MeasureTest(unittest.TestCase):
     def start_server(self, routes):
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
         self.addCleanup(server.server_close)
-        server.requests, server.search_answers, server.routes = [], [], routes
+        server.requests, server.routes = [], routes
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         self.addCleanup(thread.join)
@@ -126,7 +122,7 @@ class MeasureTest(unittest.TestCase):
                 self.assertNotIn("rank", row)
                 # The error's message names the request, which quotes the query.
                 self.assertNotIn(DOCUMENT_QUERY.split()[0], json.dumps(row))
-                self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), searches)
+                self.assertEqual(self.server.requests.count(SEARCH_PATH), searches)
 
     def test_authenticated_reads_follow_only_same_origin_redirects(self):
         other = self.start_server({})

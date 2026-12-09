@@ -285,10 +285,10 @@ call_uses="    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
 run_check "$root"
 check "passes with both reporting jobs, called on a push and run on the schedule" "$(is "$status" 0)"
 
-# results_step <id> [job]: the lines of one step of the passing file, of job go-checks unless
-# another is named, as the file spells them, with no newline after the last.
+# results_step <id>: the lines of one step of job go-checks in the passing file, as the file
+# spells them, with no newline after the last.
 results_step() {
-  awk -v job="  ${2:-go-checks}:" -v id="      - id: $1" '
+  awk -v job="  go-checks:" -v id="      - id: $1" '
     $0 == job { in_job = 1; next }
     in_job && /^  [^ ]/ { in_job = 0 }
     in_job && $0 == id { on = 1; print; next }

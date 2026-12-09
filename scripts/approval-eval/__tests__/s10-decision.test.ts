@@ -34,7 +34,7 @@ const ENDED = "dispatch://ACME-1/comment/claim-result";
 const HERE = join(import.meta.dir, "..");
 
 /** The digest of the pinned closure at this head, as `sha256sum` over its six files prints it. */
-const PINNED_DIGEST = "55931c3f6c327a25abdfb70453e7692e9c61ed10cd9ff4ca1443ebceb15eadab";
+const PINNED_DIGEST = "88c62248a152d52ba84483e8152df77a863367ca80a04858e3e6ecfc1275dd9d";
 
 let scratch: string | undefined;
 

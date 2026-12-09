@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { CaseKind, CaseRow } from "./build-corpus";
-import type { ClaimStartOptions } from "./claim-start";
 import {
   artifactsOf,
   CannotRunError,
@@ -3316,14 +3315,8 @@ async function analyze(flags: Flags): Promise<number> {
   return underFloor(analysis);
 }
 
-/**
- * The command: the flags, the report or the claim's analysis, and the exit status it takes.
- * `options` is a test's own registration and bundle root for the claim's analysis.
- */
-export async function main(
-  argv: readonly string[],
-  options: ClaimStartOptions = {}
-): Promise<number> {
+/** The command: the flags, the report or the claim's analysis, and the exit status it takes. */
+export async function main(argv: readonly string[]): Promise<number> {
   let flags: Flags | ClaimS10Flags;
   try {
     flags = readFlags(argv);
@@ -3333,7 +3326,7 @@ export async function main(
     return 2;
   }
   try {
-    return flags.kind === "claim-s10" ? await claimS10(flags, options) : await analyze(flags);
+    return flags.kind === "claim-s10" ? await claimS10(flags) : await analyze(flags);
   } catch (error) {
     if (error instanceof CannotRunError) {
       console.error(`${error.name}: ${error.message}`);

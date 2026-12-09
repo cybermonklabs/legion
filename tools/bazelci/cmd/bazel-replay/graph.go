@@ -46,8 +46,8 @@ type node struct {
 type Graph struct {
 	nodes   []node
 	byLabel map[string]int32
-	// Rules, SourceFiles, GeneratedFiles and Others count the dump's targets by type.
-	Rules, SourceFiles, GeneratedFiles, Others int
+	// Rules and SourceFiles count the dump's rules and source files.
+	Rules, SourceFiles int
 }
 
 type queryTarget struct {
@@ -126,16 +126,13 @@ func ReadGraph(r io.Reader) (*Graph, error) {
 				nd.file = path.Join(pkg, name)
 			}
 		case t.GeneratedFile != nil:
-			g.GeneratedFiles++
 			nd = node{label: mainLabel(t.GeneratedFile.Name), kind: kindGenerated}
 			if t.GeneratedFile.GeneratingRule != "" {
 				nd.inputs = []string{t.GeneratedFile.GeneratingRule}
 			}
 		case t.PackageGroup != nil:
-			g.Others++
 			nd = node{label: mainLabel(t.PackageGroup.Name), kind: kindOther}
 		case t.EnvironmentGroup != nil:
-			g.Others++
 			nd = node{label: mainLabel(t.EnvironmentGroup.Name), kind: kindOther}
 		default:
 			return nil, fmt.Errorf("target %d: type %q with no payload this reader knows", n, t.Type)

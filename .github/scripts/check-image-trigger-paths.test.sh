@@ -159,7 +159,7 @@ YAML
 }
 
 gate_probe() {
-  local root=$1 header=$2 extra=${3:-}
+  local root=$1 header=$2 extra=$3
   python3 - "$root" "$header" "$extra" <<'PY'
 import sys
 root, header, extra = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -177,7 +177,7 @@ changes = (
     "        run: bazel/bazel-select.sh\n"
 )
 tail = tail.replace("  docker:\n    runs-on: ubuntu-24.04\n", header)
-open(path, "w").write(head + marker + changes + (extra + "\n" if extra else "") + tail)
+open(path, "w").write(head + marker + changes + extra + "\n" + tail)
 PY
 }
 gatekeeper="  gatekeeper:

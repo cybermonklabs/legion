@@ -162,11 +162,7 @@ missing_tool() {
     local dir out
     path_without "$2"
     dir="$(fresh "missing-$2-$1")"
-    if [ "$1" = admitted ]; then
-        out="$(PATH="$WORK/path-without-$2" gate_run "$HERE/check.sh" --admitted)"
-    else
-        out="$(PATH="$WORK/path-without-$2" fixture_run "$dir" "--$1")"
-    fi
+    out="$(PATH="$WORK/path-without-$2" fixture_run "$dir" "--$1")"
     missing_result "--$1 with no $2 on PATH cannot run, naming $2 and what provides it" "$1" "the tool $2 is not on PATH" "$3" "$out"
 }
 

@@ -237,7 +237,6 @@ case $verb in
       # The drive's pod while its Job lasts (the fake create below writes it, its delete removes it).
       *"-o name"*) [[ $sel != *dispatch-loadtest/role=drive ]] || [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p ;;
       *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
-      *"-o wide"*) printf 'NAME     READY   STATUS\nrunner   1/1     Running\n' ;;
       *) echo "No resources found in $FAKE_NS namespace." >&2 ;;
     esac
     ;;
@@ -252,8 +251,7 @@ case $verb in
     elif grep -q '^kind: Job$' <<<"$input"; then
       # The drive's Job (manifests/drive.yaml): kept in created.yaml, and its one pod, drive-x7k2p,
       # running until the Job is deleted. AlreadyExists when a previous drive Job was left behind.
-      # drive-job.log holds "create LINE SECONDS": the call's line in kubectl.log and its epoch
-      # second, with its fraction.
+      # drive-job.log holds "create LINE": the call's line in kubectl.log.
       if [ -f "$FAKE_DIR/pods.role.drive.json" ]; then
         echo 'Error from server (AlreadyExists): jobs.batch "drive" already exists' >&2
         exit 1
@@ -262,7 +260,7 @@ case $verb in
       jq -n '{items: [{metadata: {name: "drive-x7k2p", labels: {"dispatch-loadtest/role": "drive"}},
         spec: {nodeName: "node-2", containers: [{name: "drive", image: "example.io/x@sha256:00", resources: {}}]},
         status: {phase: "Running", containerStatuses: [{name: "drive", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.drive.json"
-      printf 'create %s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$EPOCHREALTIME" >>"$FAKE_DIR/drive-job.log"
+      printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
     else
       # Every other create is the runner pod's (apply_manifest runner.yaml create -f -), kept as
       # an apply's render is kept in applied.yaml.
@@ -270,23 +268,16 @@ case $verb in
     fi
     ;;
   apply)
-    # FAKE_APPLY_FAIL=NAME: an apply of manifests/NAME (its first line is `# NAME: ...`) fails with
-    # the first line left in FAKE_DIR/apply-errors, which it uses up.
     input=$(cat)
-    if [ -n "${FAKE_APPLY_FAIL:-}" ] && [[ $input == "# $FAKE_APPLY_FAIL:"* ]] && [ -s "$FAKE_DIR/apply-errors" ]; then
-      head -n1 "$FAKE_DIR/apply-errors" >&2
-      sed -i 1d "$FAKE_DIR/apply-errors"
-      exit 1
-    fi
     printf '%s\n' "$input" >>"$FAKE_DIR/applied.yaml"
     printf -- '---\n' >>"$FAKE_DIR/applied.yaml"
     ;;
   delete)
     # The drive's Job, by the run's and the role's labels: its pod goes with it, and drive-job.log
-    # holds "delete LINE SECONDS" as it holds the create.
+    # holds "delete LINE" as it holds the create.
     if [[ $sel == *,dispatch-loadtest/role=drive ]]; then
       rm -f "$FAKE_DIR/pods.role.drive.json"
-      printf 'delete %s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$EPOCHREALTIME" >>"$FAKE_DIR/drive-job.log"
+      printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
     if [[ $sel == *,dispatch-loadtest/role=dispatch ]]; then
@@ -299,12 +290,6 @@ case $verb in
     fi
     ;;
   exec)
-    # FAKE_EXEC_ERRORS=FILE: an exec fails with FILE's first line, which it uses up.
-    if [ -n "${FAKE_EXEC_ERRORS:-}" ] && [ -s "$FAKE_EXEC_ERRORS" ]; then
-      head -n1 "$FAKE_EXEC_ERRORS" >&2
-      sed -i 1d "$FAKE_EXEC_ERRORS"
-      exit 1
-    fi
     # FAKE_RUNNER_EXEC_FAIL=FILE: once FILE exists, every exec into the runner pod fails the way
     # kubectl answers an exec into a pod that has gone -- the reads of a job's .rc and .log and
     # the kill by its recorded pid alike, so nothing of that pod can be read or killed any more.
@@ -331,9 +316,6 @@ case $verb in
             read -r -t 1 || :
           done <>"$FAKE_DIR/sample-hold"
           exit 0
-          ;;
-        *"kill -TERM"*)
-          [ ! -f "$FAKE_DIR/clock" ] || cat -- "$FAKE_DIR/clock" >"$FAKE_DIR/drive-term-at"
           ;;
       esac
       mkdir -p "$FAKE_DIR/drive/work"
@@ -409,12 +391,8 @@ case $verb in
         f=$FAKE_DIR/runner${cmd[5]}
         test "${cmd[4]}" "$f" && sha256sum "$f" || exit 1
         ;;
-      # A step's directory and copy-meta file, removed from the runner once copied back, and the
-      # same with heap.txt left behind when that file alone did not come back.
+      # A step's directory and copy-meta file, removed from the runner once copied back.
       "rm -rf /work/steps/"*) ;;
-      'sh -c rm -f "/work/meta/'*)
-        printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-heap-kept"
-        ;;
       # Browser typing: the step's document list removed from the runner when typing stops. No
       # call writes a credential of the copy there, so a token write would reach the catch-all
       # below and fail the call.
@@ -423,27 +401,11 @@ case $verb in
       "sh -c rm -rf /work/bundle"*) ;;
       "tar -C /work -xf -") cat >/dev/null ;;
       "/work/loadgen replay-verify-bundle "*) echo '{"files": 28}' ;;
-      # The listener's answer to Dispatch's send marked with a role no claim can name:
-      # the default 400 naming the role, or a line from identity-answers. Status EXIT means
-      # the send did not run; its body goes to standard error and the call exits 7. The
-      # container the call names goes into identity-probes, and the fake clock's second, where a
-      # test made FAKE_DIR/clock, into identity-probe-times.
+      # The listener's 400 answer names the role no claim can name; identity-probes records the
+      # container the call names.
       'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |'*)
         printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
-        [ ! -f "$FAKE_DIR/clock" ] || cat -- "$FAKE_DIR/clock" >>"$FAKE_DIR/identity-probe-times"
-        # FAKE_DIR/identity-answers: answers used up first, one a line, "STATUS BODY".
-        if [ -s "$FAKE_DIR/identity-answers" ]; then
-          first=$(head -n1 "$FAKE_DIR/identity-answers")
-          sed -i 1d "$FAKE_DIR/identity-answers"
-          answer_status=${first%% *} answer_body=${first#* }
-        else
-          answer_status=400 answer_body='{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}'
-        fi
-        if [ "$answer_status" = EXIT ]; then
-          printf '%s\n' "$answer_body" >&2
-          exit 7
-        fi
-        printf '%s\n%s' "$answer_body" "$answer_status"
+        printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
         ;;
       *"/healthz")
         echo '{"ok":true,"nats":true,"schema_version":121}'
@@ -462,8 +424,6 @@ case $verb in
       # A restored seed with no older id map to move.
       *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*) echo f
         ;;
-      *"alter table loadtest.replay_ids set schema public"*) printf '%s\n' "${cmd[-1]}" >>"$FAKE_DIR/replay-ids-move.sql" ;;
-      *"to_regnamespace('loadtest') is null"*) if [ -f "$FAKE_DIR/replay-ids-move.sql" ]; then echo t; else echo f; fi ;;
       *"public.loadtest_replay_ids"*) cat "$FAKE_DIR/replay-ids" ;;
       *"datname = 'dispatch_seed'"*) if [ -f "$FAKE_DIR/seeded" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_seed"*) : >"$FAKE_DIR/seeded" ;;
@@ -486,23 +446,6 @@ case $verb in
           echo '{"projects": 4, "issues": 1000}'
         fi
         ;;
-      # The stored-order evidence export: each table's CSV (a quoted field holding a line break and
-      # quotes, so a record is not a line), doc_checkpoints with no row and failing for
-      # 22222222-..., the issue's events, version 7's markdown as base64, and from a template
-      # database (dispatch_seed or dispatch_replay) one doc_updates row and no row of the others.
-      *"-d dispatch_"*"\\copy (select * from doc_updates "*) printf 'artifact_id,version,update\nfake,1,\\x01\n' ;;
-      *"-d dispatch_"*"\\copy (select * from "*) printf 'artifact_id\n' ;;
-      *"\\copy (select * from doc_checkpoints where artifact_id = '22222222-"*)
-        echo 'ERROR:  canceling statement due to statement timeout' >&2
-        exit 1
-        ;;
-      *"\\copy (select * from doc_checkpoints "*) printf 'artifact_id,ceiling,state\n' ;;
-      *"\\copy (select * from artifacts "*) printf 'id,name\nfake,"a ""quoted""\nname"\n' ;;
-      *"\\copy (select * from artifact_versions "*) printf 'number,markdown\n1,"# One\n\nbody"\n7,"# Seven ""x"""\n' ;;
-      *"\\copy (select * from doc_updates "*) printf 'version,update\n1,\\x01\n2,\\x02\n3,\\x03\n' ;;
-      *"\\copy (select * from doc_snapshots "*) printf 'artifact_id,name,version,state\nfake,main,3,\\x03\n' ;;
-      *"\\copy (select e.* from events e "*) printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' ;;
-      *"encode(convert_to(markdown, 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -613,15 +556,11 @@ EOF
 
 cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# The fake gh: the production repository's two files and each commit's first parent.
+# The fake gh: the production repository's two files.
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
   *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
   *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
-  "api repos/cybermonklabs/legion/commits/"*)
-    c=${2##*/}
-    awk -v c="$c" '$1 == c { print $2 }' "$FAKE_DIR/parents"
-    ;;
   *)
     echo "fake gh: unexpected call: $*" >&2
     exit 1
@@ -631,11 +570,10 @@ EOF
 
 cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
-# The fake curl: a registry manifest read answers 200 with a digest, or 404 for a ref listed in
-# FAKE_DIR/missing-refs; a token read answers a token; a Dispatch artifact version download (-o
-# OUT) writes FAKE_DIR/parts/<slug>, after it reads the bearer header from its standard input; the
-# metadata server's project id answers example-project to a read that sends Metadata-Flavor: Google.
-printf '%s\n' "$*" >>"$FAKE_DIR/curl.log"
+# The fake curl: a registry manifest read answers 200 with a digest; a token read answers a token;
+# a Dispatch artifact version download (-o OUT) writes FAKE_DIR/parts/<slug>, after it reads the
+# bearer header from its standard input; the metadata server's project id answers example-project
+# to a read that sends Metadata-Flavor: Google.
 url=${*: -1}
 case $url in
   */token\?*) echo '{"token": "anonymous"}' ;;
@@ -651,9 +589,7 @@ case $url in
     ;;
   */manifests/*)
     ref=${url##*/manifests/}
-    if grep -qxF -- "$ref" "$FAKE_DIR/missing-refs" 2>/dev/null; then
-      printf 'HTTP/2 404 \r\n\r\n'
-    elif [[ $ref == sha256:* ]]; then
+    if [[ $ref == sha256:* ]]; then
       printf 'HTTP/2 200 \r\ndocker-content-digest: %s\r\n\r\n' "$ref"
     else
       printf 'HTTP/2 200 \r\ndocker-content-digest: sha256:%s\r\n\r\n' "$(printf '%s' "$url" | sha256sum | cut -c1-64)"
@@ -677,12 +613,9 @@ cat >"$bin/go" <<'EOF'
 #!/usr/bin/env bash
 # The fake go: `go build -o PATH ./loadtest` writes a fake loadgen to PATH, `go build ... -o PATH
 # ./cmd/dispatch`, in a directory that holds cmd/dispatch/storedorder.go, a fake envoy-dispatch,
-# with GOWORK and CGO_ENABLED recorded in FAKE_DIR/go-dispatch.log, the tree's storedorder.go files
-# in FAKE_DIR/go-dispatch-tree.log and its cmd/dispatch/subcommands.go copied to
-# FAKE_DIR/go-subcommands.go, and
+# with GOWORK and CGO_ENABLED recorded in FAKE_DIR/go-dispatch.log, and
 # `go build ... -o PATH ./loadtest/browsertype`, in a directory that holds loadtest/browsertype, a
 # fake browsertype, recorded so in FAKE_DIR/go-browsertype.log.
-printf '%s\n' "$*" >>"$FAKE_DIR/go.log"
 out=""
 prev=""
 for a in "$@"; do
@@ -699,12 +632,8 @@ if [ "${*: -1}" = ./loadtest/browsertype ]; then
     exit 1
   }
   printf 'GOWORK=%s CGO_ENABLED=%s go %s\n' "${GOWORK:-}" "${CGO_ENABLED:-}" "$*" >>"$FAKE_DIR/go-browsertype.log"
-  # Its -help lists -protect and -person, as INFRA-707's driver of commit 67ac05a4 does;
-  # FAKE_BT_NO_PROTECT=1 builds one without -protect, as the driver before that fix, and
-  # FAKE_BT_NO_PERSON=1 one without -person, as the driver before it connected as people.
-  if [ -n "${FAKE_BT_NO_PROTECT:-}" ]; then
-    printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -peers int"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
-  elif [ -n "${FAKE_BT_NO_PERSON:-}" ]; then
+  # Its -help lists -protect and -person; FAKE_BT_NO_PERSON=1 builds one without -person.
+  if [ -n "${FAKE_BT_NO_PERSON:-}" ]; then
     printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -protect value"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
   else
     printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -protect value"; echo "  -person string"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
@@ -718,28 +647,16 @@ if [ "${*: -1}" = ./cmd/dispatch ]; then
     exit 1
   }
   printf 'GOWORK=%s CGO_ENABLED=%s go %s\n' "${GOWORK:-}" "${CGO_ENABLED:-}" "$*" >>"$FAKE_DIR/go-dispatch.log"
-  find . -name storedorder.go | sort >"$FAKE_DIR/go-dispatch-tree.log"
-  rm -f -- "$FAKE_DIR/go-subcommands.go"
-  [ ! -f cmd/dispatch/subcommands.go ] || cp cmd/dispatch/subcommands.go "$FAKE_DIR/go-subcommands.go"
   cat >"$out" <<'DISPATCH'
 #!/usr/bin/env bash
 # The fake envoy-dispatch: stored-order records its arguments and DATABASE_URL, then answers as
-# FAKE_STORED_ORDER says: clean (the default), mismatch or nosummary.
+# FAKE_STORED_ORDER says: clean (the default) or nosummary.
 printf 'args %s\nDATABASE_URL %s\n' "$*" "${DATABASE_URL:-}" >>"$FAKE_DIR/stored-order.log"
 case ${FAKE_STORED_ORDER:-clean} in
   clean)
     echo 'stored-order: 11111111-1111-4111-8111-111111111111 base=4 updates_checked=9 updates_skipped=3 versions_checked=2 versions_skipped=1 mismatches=0'
     echo 'stored-order: 22222222-2222-4222-8222-222222222222 base=0 updates_checked=5 updates_skipped=0 versions_checked=1 versions_skipped=0 mismatches=0'
     echo 'stored-order: documents=2 clean=2 mismatched=0 refused=0 failed=0'
-    ;;
-  mismatch)
-    echo 'stored-order: 11111111-1111-4111-8111-111111111111 base=4 updates_checked=9 updates_skipped=3 versions_checked=2 versions_skipped=1 mismatches=2'
-    echo 'stored-order: 11111111-1111-4111-8111-111111111111 class update=9 stored=false expected=true'
-    echo 'stored-order: 11111111-1111-4111-8111-111111111111 version number=7 doc_update_version=9 stored_md5=0cc175b9c0f1b6a831c399e269772661 stored_length=12 fold_md5=92eb5ffee6ae2fec3ad71c777531578f fold_length=13'
-    echo 'stored-order: 22222222-2222-4222-8222-222222222222 base=0 updates_checked=0 updates_skipped=0 versions_checked=0 versions_skipped=0 mismatches=0 refused="no stored class"'
-    echo 'stored-order: 33333333-3333-4333-8333-333333333333 base=1 updates_checked=2 updates_skipped=0 versions_checked=1 versions_skipped=0 mismatches=0'
-    echo 'stored-order: documents=3 clean=1 mismatched=1 refused=1 failed=0'
-    exit 1
     ;;
   nosummary)
     echo 'stored-order: open database: failed to connect: connection refused' >&2
@@ -752,10 +669,9 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints its usage into mint-help.log
-# alone, so loadgen.log keeps one line per subcommand run.
+# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints its usage without adding a
+# subcommand to loadgen.log.
 if [ "$*" = "oidc-mint -h" ]; then
-  printf '%s\n' "$*" >>"$FAKE_DIR/mint-help.log"
   echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
   exit 0
 fi
@@ -801,16 +717,10 @@ case $1 in
   replay-verify-bundle) echo '{"bundle_meta_sha256": "feed", "files": 1}' ;;
   tables) [ -z "$out" ] || echo '# Load test tables' >"$out" ;;
   curves)
-    # refine.txt is the first fixture FAKE_DIR/refine.<n> left, which this call uses up; else empty.
     mkdir -p "$out"
     echo '# Scaling curves' >"$out/CURVES.md"
     echo '# Knees' >"$out/KNEES.md"
     : >"$out/refine.txt"
-    for f in "$FAKE_DIR"/refine.[0-9]*; do
-      [ -f "$f" ] || break
-      mv "$f" "$out/refine.txt"
-      break
-    done
     ;;
   codepaths) echo '# Code paths' >"$out/CODEPATHS.md" ;;
   # The fake oidc-mint: for each -sub <subject>=<file>, a token of the shape loadgen's own writes
@@ -848,8 +758,8 @@ case $1 in
       | {id: "doc-\($c)-\(.key)", row: .key, target_bytes: .value.bytes, stored_bytes: .value.bytes, sockets: .value.sockets}]' "$mix")
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
     printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
-    termed=""
-    trap 'termed=1' TERM
+    # Keep the drive alive on TERM until it writes open-docs.json.
+    trap ':' TERM
     for ((naps = 0; naps < 1200; naps++)); do
       if [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
         ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
@@ -858,7 +768,6 @@ case $1 in
       fi
       sleep 0.05
     done
-    [ -z "$termed" ] || : >"$FAKE_DIR/drive-term"
     now=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
     jq -n --argjson docs "$docs" --argjson m "$multiple" --arg mix "$mix" --arg now "$now" '{multiple: $m, mix_file: $mix,
       warmup_s: 300, duration_s: 3600, person_prefix: "opendocs", started: $now, holding_at: $now, ended: $now, documents: $docs,
@@ -889,10 +798,9 @@ case $1 in
       "$drive" >"$out/series.json"
     ;;
   # The fake open-docs-judge: its lines on stdout and in -out's judge.txt, and its verdict in
-  # open-docs-judge.json; with FAKE_JUDGE_RC=1 a miss, which exits 1 naming it, as the judge does.
+  # open-docs-judge.json.
   open-docs-judge)
     verdict=pass
-    [ "${FAKE_JUDGE_RC:-0}" != 1 ] || verdict=fail
     lines=$(printf '%s\n' "documents: the drive's documents: lowest 69 of the target 70 — $verdict" \
       'dispatch-5d9c: peak 2147483648 of 34359738368 (6.25%) at 2026-12-02T11:05:00Z' "verdict: ${verdict^^}")
     printf '%s\n' "$lines"
@@ -900,15 +808,6 @@ case $1 in
       printf '%s\n' "$lines" >"$out/judge.txt"
       jq -n --arg v "$verdict" '{verdict: $v, clauses: []}' >"$out/open-docs-judge.json"
     fi
-    if [ "$verdict" = fail ]; then
-      echo 'loadgen: open-docs-judge: 1 clause failed' >&2
-      exit 1
-    fi
-    ;;
-  # The fake cgroup-merge: the roles of the samples file it is given, which are the roles the real
-  # one judges, a line "STEP ROLE ..." in FAKE_DIR/cgroup-merge-roles.log.
-  cgroup-merge)
-    printf '%s %s\n' "${2##*/}" "$(jq -r '.role // empty' "$3" 2>/dev/null | sort -u | tr '\n' ' ')" >>"$FAKE_DIR/cgroup-merge-roles.log"
     ;;
 esac
 exit 0
@@ -975,7 +874,7 @@ EOF
 
 cat >"$bin/dispatch" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$FAKE_DIR/dispatch.log"
+exit 0
 EOF
 
 cat >"$bin/hostname" <<'EOF'
@@ -1088,12 +987,12 @@ export FAKE_DIR=$fake FAKE_NS=$ns
 export LOADTEST_CLUSTER_ROOT=$tmp/root
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$bin:$PATH"
-unset FAKE_LOADGEN_FAIL FAKE_APPLY_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_EXEC_ERRORS FAKE_FAST_SLEEP FAKE_TYPING_RC \
+unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
+  FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED FAKE_JUDGE_RC
+  FAKE_DRIVE_SAMPLED
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1146,35 +1045,33 @@ part_entry() {
     '{file: $f, slug: $s, version: 1, bytes: $b, sha256: $sha}'
 }
 
-# write_manifest OUT [CHECK]: a schema 1 replay manifest of the fixture's parts whose seed (at
-# migration 121, the fake Postgres's) has the seed check CHECK (default: passed, both counts 0).
+# write_manifest OUT: a schema 1 replay manifest of the fixture's parts whose seed (at migration
+# 121, the fake Postgres's) passes its seed check, with both counts 0.
 write_manifest() {
-  local check=${2:-'{"passed": true, "version_size_mismatches": 0, "anchors_outside_logged_block": 0}'}
   jq -n --argjson b0 "$(part_entry fake-replay.tar.zst.part00 fake-replay-tar-zst-part00)" \
     --argjson b1 "$(part_entry fake-replay.tar.zst.part01 fake-replay-tar-zst-part01)" \
     --argjson s0 "$(part_entry fake-seed.dump.part00 fake-seed-dump-part00)" \
     --arg tar "$(cat "$fake/parts/fake-replay-tar-zst-part00" "$fake/parts/fake-replay-tar-zst-part01" | sha256sum | cut -d' ' -f1)" \
-    --arg dump "$(sha256sum <"$fake/parts/fake-seed-dump-part00" | cut -d' ' -f1)" --argjson check "$check" \
+    --arg dump "$(sha256sum <"$fake/parts/fake-seed-dump-part00" | cut -d' ' -f1)" \
     '{schema: 1, project: "FAKE", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
       bundle: {tar_zst_sha256: $tar, parts: [$b0, $b1]},
-      seed: {dump_sha256: $dump, migration: 121, check: $check, parts: [$s0]}}' >"$1"
+      seed: {dump_sha256: $dump, migration: 121,
+        check: {passed: true, version_size_mismatches: 0, anchors_outside_logged_block: 0}, parts: [$s0]}}' >"$1"
 }
 readonly seeded=$fake/replay-seeded.json
 write_manifest "$seeded"
-jq '.seed = null' "$seeded" >"$fake/replay-null.json"
 
-# write_pods [DISPATCH_RESTARTS [DISPATCH_REASON]]: the full list and its role-filtered replies.
+# write_pods: the full list and its role-filtered replies, with no container restarts.
 write_pods() {
   local role roles
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
-  jq -n --argjson r "${1:-0}" --arg reason "${2:-}" '
+  jq -n '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
     def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
     {items: [
-      pod("dispatch-5d9c"; "dispatch"; [{name: "envoy-dispatch", restartCount: $r,
-        lastState: (if $reason == "" then {} else {terminated: {reason: $reason}} end)}, c("pprof")]),
+      pod("dispatch-5d9c"; "dispatch"; [c("envoy-dispatch"), c("pprof")]),
       pod("postgres-0"; "postgres"; [c("postgres")]),
       pod("nats-0"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-1"; "nats"; [c("nats"), c("reloader")]),
@@ -1191,15 +1088,15 @@ write_pods() {
 }
 
 reset_fake() {
-  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/dispatch.log" "$fake/loadgen.log" "$fake"/refine.[0-9]* \
-    "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" "$fake/runner-heap-kept" \
-    "$fake/sleep.log" "$fake/apply-errors" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
+  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/loadgen.log" \
+    "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" \
+    "$fake/sleep.log" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
-    "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
-    "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
+    "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
+    "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
-    "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" \
-    "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql"
+    "$fake/drive-job.log" "$fake/drive-credentials" \
+    "$fake/pods.role.drive.json" "$fake/dispatch-delete.log"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   echo '1600000 100000' >"$fake/cpu.max"
@@ -1857,14 +1754,12 @@ mix=$here/../open-docs-2026-11-30.json
 export FAKE_FAST_SLEEP="1 10"
 # job_doc: the last Job (manifests/drive.yaml) the fake kubectl created.
 job_doc() { awk '/^# drive\.yaml:/ { doc = ""; on = 1 } on { doc = doc $0 "\n" } /^---$/ { on = 0 } END { printf "%s", doc }' "$fake/created.yaml"; }
-# job_at WHAT FIELD: the kubectl.log line (FIELD 2) or the epoch second (FIELD 3) of the drive's
-# Job's last create or delete (drive-job.log).
-job_at() { awk -v w="$1" -v f="$2" '$1 == w { v = $f } END { print v }' "$fake/drive-job.log" 2>/dev/null; }
-# od_line MARK PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last)
-# match after line MARK.
+# job_at WHAT: the kubectl.log line of the drive Job's last create or delete (drive-job.log).
+job_at() { awk -v w="$1" '$1 == w { v = $2 } END { print v }' "$fake/drive-job.log" 2>/dev/null; }
+# od_line MARK PATTERN: the line number in kubectl.log of PATTERN's last match after line MARK.
 od_line() {
   local n
-  n=$(awk -v m="$1" -v p="$2" -v w="${3:-first}" 'NR > m && index($0, p) { n = NR; if (w == "first") exit } END { if (n) print n }' "$fake/kubectl.log")
+  n=$(awk -v m="$1" -v p="$2" 'NR > m && index($0, p) { n = NR } END { if (n) print n }' "$fake/kubectl.log")
   [ -n "$n" ] || fail "kubectl.log has no '$2' after line $1"
   printf '%s\n' "$n"
 }
@@ -1930,7 +1825,7 @@ for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/ru
   "theorem.dev/omp-session: \"$session_id\""; do
   [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "the drive's Job and its pod do not both carry '$want': $job"
 done
-create_line=$(job_at create 2) delete_line=$(job_at delete 2)
+create_line=$(job_at create) delete_line=$(job_at delete)
 ((mark < create_line && create_line < delete_line)) || fail "open-docs did not create the drive's Job and then delete it (kubectl.log lines $create_line, $delete_line)"
 grep -qxF -- "-n $ns cp $run_dir/loadgen drive-x7k2p:/work/loadgen -c drive" "$fake/kubectl.log" ||
   fail "open-docs did not copy the run's loadgen into the drive's pod"
@@ -1947,7 +1842,7 @@ grep -qxF -- "600 700 $dispatch_token" "$fake/drive-credentials" ||
 wait_for "the drive's token directory to be removed once the drive ended" no_drive_secrets
 cmp -s -- "$fake/drive/work/out/open-docs.json" "$odir/open-docs.json" || fail "open-docs did not copy the drive's report back"
 grep -qx 'open-docs: holding 70 documents, 98 sockets' "$odir/open-docs.log" || fail "open-docs did not copy the drive's log back: $(cat "$odir/open-docs.log" 2>/dev/null)"
-copy_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- cat /work/out/open-docs.json" last)
+copy_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- cat /work/out/open-docs.json")
 ((copy_at < delete_line)) || fail "the drive's report was read (kubectl.log line $copy_at) after its Job was deleted (line $delete_line)"
 pass "open-docs creates the drive's Job with the run's labels and the session, copies loadgen and the reading file into its pod, gives it the token on an exec's standard input (a file of mode 600 in a directory of mode 700, removed once the drive ends) and never as an argument, starts loadgen open-docs with the drive's flags, and copies the report and log back before it deletes the Job"
 

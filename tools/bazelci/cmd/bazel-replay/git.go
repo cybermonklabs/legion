@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
-// Each run's tree and own change come from one blobless clone of the repository, with these
+// Each run's tree comes from one blobless clone of the repository, with these
 // git commands and no GitHub API call:
 //
 //   - git clone --bare --filter=blob:none (once; later runs fetch main into it);
@@ -32,8 +32,8 @@ import (
 //     which gives each head's merge base with main without one git merge-base per run;
 //   - one git diff-tree --stdin, which reads every pair of trees the runs need: the window's
 //     base against each main commit a run's tree starts from (a merge-group head's merge base
-//     with main, or main's head when a pull-request run started), each run's head against its
-//     merge base with main, and each merge-group head against its base.
+//     with main, or main's head when a pull-request run started), and each run's head against its
+//     merge base with main.
 //
 // A pull-request run tests GitHub's merge of its head into main's head at its start
 // (actions/checkout's default ref for pull_request), so its tree is main's tree then with the
@@ -348,7 +348,7 @@ type mapping struct {
 	Unfetched int
 }
 
-// mapRuns fills each run's Tree, Change, Mapped and Merged from the clone, against main's head
+// mapRuns fills each run's Base, Tree, Mapped and Merged from the clone, against main's head
 // at since (the window's base).
 func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mapping, error) {
 	var m mapping
@@ -419,11 +419,11 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 		pairs = append(pairs, p)
 		return len(pairs) - 1
 	}
-	type plan struct{ main, own, change int }
+	type plan struct{ main, own int }
 	plans := make([]plan, len(runs))
 	for i := range runs {
 		r := &runs[i]
-		plans[i] = plan{-1, -1, -1}
+		plans[i] = plan{-1, -1}
 		if r.Event == eventMergeGroup {
 			_, landed := onMain[r.HeadSHA]
 			r.Merged = r.Conclusion == "success" && landed
@@ -435,7 +435,7 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 		switch r.Event {
 		case eventMergeGroup:
 			if !gone[r.BaseSHA] {
-				plans[i] = plan{pair(base, mb), pair(mb, r.HeadSHA), pair(r.BaseSHA, r.HeadSHA)}
+				plans[i] = plan{pair(base, mb), pair(mb, r.HeadSHA)}
 			}
 		case eventPullRequest:
 			if c, ok := at(hist, r.Start); ok {
@@ -443,7 +443,7 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 					c = mb
 				}
 				own := pair(mb, r.HeadSHA)
-				plans[i] = plan{pair(base, c), own, own}
+				plans[i] = plan{pair(base, c), own}
 			}
 		}
 	}
@@ -460,7 +460,7 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 		}
 		t, ok := trees[p.main]
 		if !ok {
-			t = &Tree{Commit: pairs[p.main][1], Files: make(map[string]string, len(diffs[p.main]))}
+			t = &Tree{Files: make(map[string]string, len(diffs[p.main]))}
 			for _, c := range diffs[p.main] {
 				t.Files[c.path] = c.blob
 			}
@@ -470,9 +470,6 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 		r.Tree = make(map[string]string, len(diffs[p.own]))
 		for _, c := range diffs[p.own] {
 			r.Tree[c.path] = c.blob
-		}
-		for _, c := range diffs[p.change] {
-			r.Change = append(r.Change, c.path)
 		}
 		r.Mapped = true
 	}

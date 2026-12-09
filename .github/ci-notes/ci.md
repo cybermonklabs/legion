@@ -2270,8 +2270,8 @@ that trapped that TERM would report and exit 1, and the shutdown of a job whose 
 runs would read as a failure of the change. A job cancelled before the wait began runs "Name the
 script harnesses a cancelled job left" (`wait --now`, which exits 1) instead. A recorder killed
 before its command ended is a failure, and the pool ends that command's session before its slot
-goes to another. `start --minutes <n>` bounds one command as a step's timeout-minutes did and
-hands it HARNESS_POOL_DEADLINE_MS. The runner ends a step's leftover processes only at the job's
+goes to another. `start --minutes <n>` bounds one command as a step's timeout-minutes did.
+The runner ends a step's leftover processes only at the job's
 end, so a command outlives the step that queued it and the job's timeout-minutes still bounds it.
 
 A pooled step whose command is a script of more than one line holds that script as the body of a shell function, `pooled_<name>` with each `-` of the entry's name a `_`, which the step exports and queues as `bash -e -c pooled_<name>`.

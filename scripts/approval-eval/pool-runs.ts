@@ -537,7 +537,7 @@ function atThisCount(resamples: number, size: number, seed: number): string {
 }
 
 /**
- * The paired bootstrap intervals of the mean of `differences`, one per level of `levels`:
+ * The paired bootstrap intervals of the mean of `differences`, one per level of `LEVELS`:
  * `resamples` resamples of the cases themselves, with replacement, each giving one mean, with
  * each tail of each level taking half of what that level leaves. The resamples are drawn once
  * and every level is a pair of quantiles of those same means, so the two levels differ by the
@@ -555,13 +555,12 @@ function atThisCount(resamples: number, size: number, seed: number): string {
 function bootstrapIntervals(
   differences: readonly number[],
   resamples: number,
-  seed: number,
-  levels: readonly number[] = LEVELS
+  seed: number
 ): BootstrapReading[] {
   const size = differences.length;
   if (size === 0 || resamples === 0) {
     const noInterval = `${atThisCount(resamples, size, seed)}: no mean was drawn to take a tail of`;
-    return levels.map((confidence) => ({ ...NO_BOUNDS, confidence, noInterval }));
+    return LEVELS.map((confidence) => ({ ...NO_BOUNDS, confidence, noInterval }));
   }
   const mean = meanOf(differences);
   const next = randomStream(seed);
@@ -574,7 +573,7 @@ function bootstrapIntervals(
     means[resample] = total / size;
   }
   means.sort();
-  return levels.map((confidence): BootstrapReading => {
+  return LEVELS.map((confidence): BootstrapReading => {
     const tail = (1 - confidence) / 2;
     const lower = quantileOf(means, tail);
     const upper = quantileOf(means, 1 - tail);
@@ -685,13 +684,13 @@ function spreadOf(runs: readonly RunReading[]): Spread {
 }
 
 interface PoolOptions {
-  resamples?: number;
-  seed?: number;
-  shape?: Shape;
+  resamples: number;
+  seed: number;
+  shape: Shape;
 }
 
-function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions = {}): Pooling {
-  const { resamples = DEFAULT_RESAMPLES, seed = DEFAULT_SEED, shape = DEFAULT_SHAPE } = options;
+function pooledOf(runs: readonly RunOutcomes[], options: PoolOptions): Pooling {
+  const { resamples, seed, shape } = options;
   const caseIds = caseListOf(runs);
   const cases: PooledCase[] = caseIds.map((caseId) => {
     const outcomes = runs.map((run) => run.cases.get(caseId) as ArmOutcome);
@@ -745,7 +744,7 @@ interface CheckoutBuild {
 function recordOf(
   runs: readonly RunOutcomes[],
   checkout: CheckoutBuild,
-  options: PoolOptions = {}
+  options: PoolOptions
 ): PooledRecord {
   const whole = pooledOf(runs, options);
   // One place per run given, in the order they were given, which every line that names a run

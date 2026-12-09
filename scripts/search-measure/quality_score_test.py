@@ -21,8 +21,8 @@ def result(key, owner, rank):
             "rank": rank, "score": None, "block_id": None}
 
 
-def request(status=200, degraded=None):
-    return {"at": STAMP, "status": status, "took_ms": None, "wall_ms": 1.0, "degraded": degraded, "error": None}
+def request(status=200):
+    return {"at": STAMP, "status": status, "took_ms": None, "wall_ms": 1.0, "degraded": None, "error": None}
 
 
 def answer(qid, *keys, requests=None):
@@ -36,10 +36,8 @@ class FixtureReads:
 
     def __init__(self, routes):
         self.routes = routes
-        self.paths = []
 
     def get(self, path):
-        self.paths.append(path)
         if path not in self.routes:
             raise DispatchRefused(404, "not found")
         return self.routes[path]

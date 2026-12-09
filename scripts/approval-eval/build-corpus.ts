@@ -367,10 +367,9 @@ function withConfounds(seeds: readonly CaseSeed[]): CaseRow[] {
 /**
  * The counts a build prints and writes, over the cases a command may read. A case the reserve
  * holds (`reserve.ts`) is counted only as reserved: a verdict count that took it in would tell its
- * answer to whoever compares two builds, which the reserve allows no reader. `ended` is the record
- * that ended the reserve (`claim.ts`), which only a test replaces.
+ * answer to whoever compares two builds, which the reserve allows no reader.
  */
-function countsOf(rows: readonly CaseSeed[], ended: string | null = REGISTRATION.ended): Counts {
+function countsOf(rows: readonly CaseSeed[]): Counts {
   const counts: Counts = {
     total: 0,
     byKind: { approval: 0, question: 0 },
@@ -379,7 +378,7 @@ function countsOf(rows: readonly CaseSeed[], ended: string | null = REGISTRATION
     reserved: 0,
   };
   for (const row of rows) {
-    if (reserveOf(row, ended) === "held") {
+    if (reserveOf(row, REGISTRATION.ended) === "held") {
       counts.reserved += 1;
       continue;
     }
@@ -488,20 +487,16 @@ interface TakenList {
  * none after it (`TreeLog.reserveListOf`), and refuses a list whose sha256 is not the registered
  * one: the reserve would then hold other trees than the scorers skip, so no build goes on.
  */
-function takeReserveList(
-  trees: TreeLog,
-  askRoots: ReadonlyMap<string, string | null>,
-  registered: string = RESERVE_LIST_SHA256
-): TakenList {
+function takeReserveList(trees: TreeLog, askRoots: ReadonlyMap<string, string | null>): TakenList {
   const keys = trees.reserveListOf(askRoots);
   const sha256 = createHash("sha256")
     .update(keys.map((key) => `${key}\n`).join(""), "utf8")
     .digest("hex");
-  if (sha256 !== registered) {
+  if (sha256 !== RESERVE_LIST_SHA256) {
     throw new CannotRunError(
       `the log through event ${RESERVE_LIST_THROUGH} gives version 3's list as ${keys.length} ` +
-        `issues with sha256 ${sha256}, not the registered ${registered}: the reserve would hold ` +
-        "other trees than the scorers skip"
+        `issues with sha256 ${sha256}, not the registered ${RESERVE_LIST_SHA256}: the reserve ` +
+        "would hold other trees than the scorers skip"
     );
   }
   return {
@@ -645,5 +640,4 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-// Only when run: a test that imports `countsOf` must not run a build.
 if (import.meta.main) process.exit(await main(Bun.argv.slice(2)));
