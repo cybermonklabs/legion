@@ -247,6 +247,11 @@ func TestRankAcrossProjects(t *testing.T) {
 						}
 						return compareRankListRows(a, b)
 					}}}
+					// after reads the page after ranked[9], its position in the rank order written
+					// from the row's own fields, rank,created_at,key (checkRankListAfterPage).
+					position := strings.Join([]string{ranked[9].Rank, ranked[9].CreatedAt.Format(time.RFC3339Nano), ranked[9].Key}, ",")
+					rows["after"] = []rankListFilterRow{{query: url.Values{"after": {position}}}}
+					requireRankListRefusal(t, handler, "/api/v2/issues?"+url.Values{"sort": {"rank"}, "after": {position}, "offset": {"7"}}.Encode(), "INVALID_QUERY")
 				}
 				rows[orderKey] = []rankListFilterRow{{}}
 				keys := rankListQueryKeys(shape)
@@ -276,6 +281,11 @@ func TestRankAcrossProjects(t *testing.T) {
 								if slices.Equal(summaryKeys(want), summaryKeys(ranked)) {
 									t.Fatalf("group fixture %s does not change rank order", query.Encode())
 								}
+							}
+							if key == "after" {
+								query.Set("limit", "250")
+								checkRankListAfterPage(t, handler, query, ranked, 10)
+								return
 							}
 							limit, offset := 250, 0
 							if key == "offset" {
@@ -662,6 +672,25 @@ func checkRankListPage(t *testing.T, handler http.Handler, version string, query
 			got, total, gotLimit, gotOffset, want, len(all), limit, offset)
 	}
 	return got
+}
+
+// checkRankListAfterPage reads the /api/v2 page query names, which reads after the row of all at
+// from-1, and holds it to the rows of all from from on, within the page's limit: the page starts
+// after the position, at offset 0, and total still counts all, the rows before it among them.
+func checkRankListAfterPage(t *testing.T, handler http.Handler, query url.Values, all []model.IssueSummary, from int) {
+	t.Helper()
+	target := "/api/v2/issues?" + query.Encode()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Errorf("GET %s: status=%d body=%s, want 200 serving the page after the position", target, response.Code, response.Body.String())
+		return
+	}
+	answer := decodeBody[page[model.IssueSummary]](t, response)
+	want := summaryKeys(all[from:min(from+answer.Limit, len(all))])
+	if got := summaryKeys(answer.Items); !slices.Equal(got, want) || answer.Total != len(all) || answer.Offset != 0 || answer.Limit != 250 {
+		t.Errorf("GET %s: keys=%v total=%d limit=%d offset=%d, want keys=%v total=%d limit=250 offset=0", target,
+			got, answer.Total, answer.Limit, answer.Offset, want, len(all))
+	}
 }
 
 func requireRankListRefusal(t *testing.T, handler http.Handler, target, code string) {

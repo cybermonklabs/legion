@@ -193,6 +193,19 @@ type positionField struct {
 	Type  positionType
 }
 
+// orderPosition is the position one order of a collection is read after: a collection whose row
+// declares these (routeRow.Positions) takes after, a row of its own order, so a deep page seeks to
+// the last row of the page before rather than walking every row above it. Sort and Group are the
+// sort field and the group that name the order, Group empty for a collection that takes no
+// group, and Field the fields after names, comma-joined: the order's values in its own order, a
+// field again where the order sorts by it twice, then the item's key, as a log ordered by a time
+// and an id takes `<time>,<id>`. A descending sort reads the fields of its ascending one.
+type orderPosition struct {
+	Sort  string
+	Group string
+	Field string
+}
+
 // listBounds is a list's limit: the one a request that names none is answered with, and the
 // largest it may name, either of which a request outside is refused (R1.4). A route keeps the
 // bound it has today; one with none takes 50 and 200 (limits).
@@ -413,6 +426,10 @@ type routeRow struct {
 	// Position is the field a log's after and before read (R5); zero for every route that is no
 	// log.
 	Position positionField
+	// Positions are the positions a collection's after reads, one for each order its sort and
+	// group name (orderPosition), which its index entry, its OpenAPI operation and its description
+	// name; empty for every route that takes no position of its own order, a log among them.
+	Positions []orderPosition
 	// CrossProject is a read across projects: a top-level collection that takes a repeatable
 	// `project` filter and has no default project (R1.3).
 	CrossProject bool

@@ -843,15 +843,18 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 // openAPIV2Members are the members a /api/v2 row's operation carries beside those of every
 // operation, each a declaration of the row's that a client reads to call it: the refusal codes it
 // can answer, each with its status (x-refusal-codes), and where the row declares them, its log's
-// position field, its list's limit bounds, the fields it windows on in time, and the authority
-// each value of a request needs (R1 and R6 of dispatch://INFRA-4071). The position and the bounds
-// are written as GET /api/v2 writes them (routeIndexV2Entries), so the index and the document
-// cannot disagree.
+// position field (x-position), its collection's position of each order (x-positions), its list's
+// limit bounds, the fields it windows on in time, and the authority each value of a request needs
+// (R1 and R6 of dispatch://INFRA-4071). The positions and the bounds are written as GET /api/v2
+// writes them (routeIndexV2Entries), so the index and the document cannot disagree.
 func openAPIV2Members(route apiRoute) map[string]any {
 	members := map[string]any{"x-refusal-codes": openAPIOperationCodes(route)}
 	entry := routeIndexV2Entries([]apiRoute{route})[0]
 	if entry.Position != nil {
 		members["x-position"] = *entry.Position
+	}
+	if len(entry.Positions) > 0 {
+		members["x-positions"] = entry.Positions
 	}
 	if entry.List != nil {
 		members["x-list"] = *entry.List

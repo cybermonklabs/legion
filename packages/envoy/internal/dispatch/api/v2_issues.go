@@ -210,6 +210,34 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"offset; total counting every issue the filters match.",
 	parentDepthCap, issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
+// issueListPositionText is what GET /api/v2/issues's description says of after: the position of
+// each order, as the route's row declares them (issueListPositions), how each field is written
+// (issuePositionValues), the page it reads and its refusals. GET /api/v2/projects/{key}/issues
+// takes no after, so issueListText, which both lists' descriptions say, says none of it.
+var issueListPositionText = func() string {
+	var orders strings.Builder
+	for index, position := range issueListPositions {
+		if position.Group != "none" {
+			fmt.Fprintf(&orders, ", with group=%s %s", position.Group, position.Field)
+			continue
+		}
+		if index > 0 {
+			orders.WriteString("; ")
+		}
+		fmt.Fprintf(&orders, "sort=%s %s", position.Sort, position.Field)
+	}
+	return "Position: after=<position> reads the page after a row, the row's value of each field of its order's " +
+		"position, comma-joined in that order with no escaping: " + orders.String() + ". A - before a sort reads " +
+		"the same fields. project is the issue's project key, status its lifecycle status, priority its " +
+		"resolved_priority, 0 to 3 or none, rank its rank, created_at and updated_at its times in RFC3339 as the " +
+		"answer writes them, to the microsecond, and key its key. That page holds the rows after the row in the " +
+		"order, offset 0, and total still counts every issue the filters match, so the page after the last row is " +
+		"empty beside that total; a page of an order an index serves reads the index from the position, and " +
+		"another sorts the filtered rows after it. after beside an offset other than 0, or beside route_status, is " +
+		"400 INVALID_QUERY naming both, and a position that is not the order's, a field more or fewer or a value " +
+		"of another type, is 400 POSITION_INVALID naming after and the order's fields."
+}()
+
 // issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
@@ -278,6 +306,11 @@ type issueListV2Query struct {
 	// Ref keeps the issues an issue reference names (issueRefKeys), which GET
 	// /api/v1/issues/resolve answered the one key of.
 	Ref *string `query:"ref"`
+	// After reads the page after a row of the list's own order: the row's value of each field of
+	// its order's position (issueListPositions), comma-joined, read by readIssuePosition rather
+	// than by the decoder, so one that is no position is the list's own refusal,
+	// POSITION_INVALID, naming the fields. GET /api/v2/projects/{key}/issues takes none.
+	After *string `query:"after"`
 }
 
 // projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
@@ -640,7 +673,7 @@ type retractResultStateInput struct {
 
 // listIssuesV2 answers GET /api/v2/issues: the listing GET /api/v1/issues reads (readIssueListing),
 // across the projects named, or every project, and the issues an issue reference names where ref=
-// gives one.
+// gives one, from the row after= names where it names one (readIssuePosition).
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -648,6 +681,11 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueListV2Query](r)
+	position, err := readIssuePosition(query.After, query.issueFiltersV2)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
@@ -666,8 +704,70 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, projects, keys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, keys, query.issueFiltersV2, position)
 }
+
+// readIssuePosition reads after, raw, a row's position in the order of GET /api/v2/issues that
+// filters name: the row's value of each field of that order's position (issueListPositions),
+// comma-joined, each read as its field is written (issuePositionValues), into the arguments the
+// text that reads the page after it binds in that order; nil where the request names none. One
+// that is no such position, a field more or fewer or a value of another type, is 400
+// POSITION_INVALID naming after and the order's fields (R5). A page read after a position starts
+// there, so an after beside an offset other than 0 is 400 INVALID_QUERY naming both, and so is one
+// beside route_status, whose page is cut by offset after the route roster's read
+// (readIssueListing), where no position reaches.
+func readIssuePosition(raw *string, filters issueFiltersV2) ([]any, error) {
+	switch {
+	case raw == nil:
+		return nil, nil
+	case filters.Offset != 0:
+		return nil, errorf(apicode.InvalidQuery, "after and offset are alternatives: a page read after a position starts at it, so offset is 0 beside after, not %d", filters.Offset)
+	case filters.RouteStatus != "":
+		return nil, errorf(apicode.InvalidQuery, "after and route_status are alternatives: a route_status page is cut by offset after the route roster's read, so it reads no position")
+	}
+	sort, group := filters.Sort.Field, filters.Group
+	if sort == "" {
+		sort = "status"
+	}
+	if group == "" {
+		group = "none"
+	}
+	names, held := issueListPositionFields[[2]string{sort, group}]
+	if !held {
+		return nil, fmt.Errorf("read a position of sort=%s group=%s: issueListPositions holds no position of the order", sort, group)
+	}
+	refusal := func() error {
+		words := make([]string, len(names))
+		for index, name := range names {
+			words[index] = issuePositionValues[name].words
+		}
+		return errorf(apicode.PositionInvalid, "after reads this order's position, %s: %s and %s, joined by commas; %q is none",
+			strings.Join(names, ","), strings.Join(words[:len(words)-1], ", "), words[len(words)-1], *raw)
+	}
+	parts := strings.Split(*raw, ",")
+	if len(parts) != len(names) {
+		return nil, refusal()
+	}
+	values := make([]any, len(parts))
+	for index, part := range parts {
+		value, ok := issuePositionValues[names[index]].parse(part)
+		if !ok {
+			return nil, refusal()
+		}
+		values[index] = value
+	}
+	return values, nil
+}
+
+// issueListPositionFields are the field names of each order's position (issueListPositions), by
+// the order's sort and group, split once as the table is built rather than at each read.
+var issueListPositionFields = func() map[[2]string][]string {
+	fields := make(map[[2]string][]string, len(issueListPositions))
+	for _, position := range issueListPositions {
+		fields[[2]string{position.Sort, position.Group}] = strings.Split(position.Field, ",")
+	}
+	return fields
+}()
 
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
 // /api/v2/issues?project={key} answers for the same filters, with an unknown or unreadable project
@@ -688,13 +788,15 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2, nil)
 }
 
 // answerIssueListV2 answers one page of the readable issues of projects (every readable project
-// where projects names none) that filters keep, and of keys alone where keys is not nil (ref=).
-// The caller has already been authenticated and resolved to viewer once for this request.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, keys []string, filters issueFiltersV2) {
+// where projects names none) that filters keep, and of keys alone where keys is not nil (ref=),
+// the page after the row position names where it is not nil (readIssuePosition), its values bound
+// after the page's limit and offset. The caller has already been authenticated and resolved to
+// viewer once for this request.
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, keys []string, filters issueFiltersV2, position []any) {
 	parent, ancestor := strings.TrimSpace(filters.Parent), strings.TrimSpace(filters.Ancestor)
 	if named := hierarchyFiltersNamed(filters.Roots, parent, ancestor); len(named) > 1 {
 		writeError(w, r, apicode.InvalidQuery, strings.Join(named, " and ")+" are alternatives (Roots only, Direct "+
@@ -774,16 +876,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-	var listQuery string
+	order := issueListOrdering{sort: filters.Sort, group: filters.Group}
+	if order.needsPriority() {
+		order.storedPriority = s.issueResolvedFilled(r.Context())
+	}
+	var texts listingTexts
 	switch {
 	case ancestor != "":
 		// A Whole-subtree page reads the walk below the anchor by key in every order, rank's
 		// included (subtreeListingTextsV2).
-		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
-		if order.needsPriority() {
-			order.storedPriority = s.issueResolvedFilled(r.Context())
-		}
-		listQuery = subtreeListingTextsV2(order).selectText(filters.Pinned, inSQL, source)
+		texts = subtreeListingTextsV2(order)
 	case filters.Sort.Field == "rank" && (filters.Group == "" || filters.Group == "none"):
 		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
 		if filters.Sort.Descending {
@@ -795,22 +897,24 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		case rankScopeOneProject:
 			arguments[0] = projects[0]
 		}
-		listQuery = rankIssueListsV2[direction][scope].query(filters.Pinned, inSQL, source)
+		texts = rankIssueListsV2[direction][scope].present
 	default:
-		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
-		if order.needsPriority() {
-			order.storedPriority = s.issueResolvedFilled(r.Context())
-		}
 		if indexed, held := groupedIssueListsV2[order]; held && len(projects) == 0 {
 			// The texts of every project name no project predicate, as rankScopeAll's do.
 			arguments = arguments[1:]
-			listQuery = indexed.selectText(filters.Pinned, inSQL, source)
+			texts = indexed
 			break
 		}
-		listQuery = listingOrdersV2[order].selectText(filters.Pinned, inSQL, source)
+		texts = listingOrdersV2[order]
+	}
+	listQuery := texts.selectText(filters.Pinned, inSQL, source)
+	if position != nil {
+		// A position is refused beside route_status (readIssuePosition), so SQL cuts its page.
+		listQuery = texts.selectAfterText(filters.Pinned, source)
 	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
+		arguments = append(arguments, position...)
 	}
 	// Every /api/v2 text answers each row's cut ancestors in its trailing column, whatever its
 	// page (listingRows.ancestors).

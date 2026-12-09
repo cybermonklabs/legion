@@ -31,6 +31,9 @@ type routeIndexV2Entry struct {
 	TimeFields []string `json:"time_fields"`
 	// Position is the field a log's after and before read; null for a route that is no log.
 	Position *routeIndexPosition `json:"position"`
+	// Positions are the positions a collection's after reads, one for each order
+	// (routeRow.Positions); [] for a route that reads none.
+	Positions []routeIndexOrderPosition `json:"positions"`
 	// List is a list's limit bounds (listBounds.limits); null for a route whose query takes no
 	// limit, which is no list.
 	List *routeIndexList `json:"list"`
@@ -42,6 +45,15 @@ type routeIndexV2Entry struct {
 type routeIndexPosition struct {
 	Field string `json:"field"`
 	Type  string `json:"type"`
+}
+
+// routeIndexOrderPosition is one order's position in the index (orderPosition): the sort and the
+// group that name the order, the group absent for a collection that takes none, and the fields
+// after names, comma-joined, the item's key last.
+type routeIndexOrderPosition struct {
+	Sort  string `json:"sort"`
+	Group string `json:"group,omitempty"`
+	Field string `json:"field"`
 }
 
 // routeIndexList is a list's limit bounds in the index (listBounds): the limit a request that
@@ -77,10 +89,14 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 			Kind:         string(route.Kind),
 			Key:          route.Key,
 			TimeFields:   append([]string{}, route.TimeFields...),
+			Positions:    make([]routeIndexOrderPosition, 0, len(route.Positions)),
 			CrossProject: route.CrossProject,
 		}
 		if route.Position != (positionField{}) {
 			entry.Position = &routeIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+		}
+		for _, position := range route.Positions {
+			entry.Positions = append(entry.Positions, routeIndexOrderPosition{Sort: position.Sort, Group: position.Group, Field: position.Field})
 		}
 		if query, err := compileV2Query(route.Query); err == nil {
 			if _, pages := query.field("limit"); pages {

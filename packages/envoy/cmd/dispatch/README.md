@@ -7419,6 +7419,7 @@ Each item below names a rule, then what a caller meets.
   Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
   A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  A collection whose row declares a position of each of its orders (`routeRow.Positions`, which only `GET /api/v2/issues` declares) reads `after` alone, the page after a row of its own order: the row's order values in the list's own order, then its key, comma-joined; it answers `offset` 0 and its exact `total`, and its index entry names each order's position in `positions` (`sort`, `group`, `field`), as its OpenAPI operation does in `x-positions`.
 
 - Refusals
 
@@ -8311,6 +8312,12 @@ Each item below names a path with its method and identity, then its purpose.
   Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`.
   On `/api/v2/issues` with no `project`, `sort=rank` and `sort=-created` pages grouped by project or status read `issues_group_project_rank_order`, `issues_group_project_created_order`, `issues_group_status_rank_order` or `issues_group_status_created_order` into the page limit (`groupedIssueListsV2`); a request naming projects, and the project route, sort the filtered rows for those orders.
   Priority and last update sort the filtered rows, with no index on `issues.updated_at`.
+  `/api/v2/issues` alone also takes `after=<position>`, the page after a row of its own order, which a deep page reads in place of `offset`: the row's value of each field of the order's position, comma-joined with no escaping, the group's field first, then the sort's, a field again where the order sorts by it twice, then the key (`issueListPositions`, which the route's row declares).
+  The sorts' positions are `status,rank,created_at,key` (`sort=status`, the default), `rank,created_at,key`, `priority,rank,created_at,key`, `updated_at,key` and `created_at,key`; `group=project`, `group=status` or `group=priority` puts `project`, `status` or `priority` before them, so `group=status&sort=status` is `status,status,rank,created_at,key`, and a descending sort reads its ascending one's fields.
+  `project` is the issue's project key, `status` its lifecycle status, `priority` its `resolved_priority`, 0 to 3 or `none`, `rank` its rank, `created_at` and `updated_at` its times in RFC 3339 as the answer writes them, to the microsecond, and `key` its key.
+  The page answers `offset` 0 and the exact `total` of the whole filtered list, the rows before the position among them, and a position past the last row answers an empty page beside that total.
+  The position reaches the page term alone (`positionSeeks`), never the count: a page of an order an index serves reads that index from the position, by one row comparison where the order sorts every field one way and by two seeks merged in order where the group ascends under a descending sort (`sort=-created` grouped by project or status), and a page no index serves, priority and last update among them, sorts the filtered rows after it.
+  `after` beside an `offset` other than 0, or beside `route_status` (whose page is cut in Go after the roster's read), is `400 INVALID_QUERY` naming both, and a position that is not the order's, a field more or fewer or a value of another type, is `400 POSITION_INVALID` naming `after` and the order's fields; `/api/v2/projects/{key}/issues` takes no `after` (`400 QUERY_KEY_UNKNOWN`).
   A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
   With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
   The header is absent with test hooks off.
@@ -10489,7 +10496,7 @@ Each item below names a status and code, then its meaning.
 
 - `400 POSITION_INVALID`
 
-  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field.
+  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field; and an `after` of `GET /api/v2/issues` that is no position of the order the request names (a field more or fewer, or a value of another type), naming `after` and the order's fields.
 
 - `400 STATE_INVALID`, `400 INVALID_KIND`
 

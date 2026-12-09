@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -418,7 +420,10 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 	}
 	// joinsOverPages reads each route's pages of sort and group from handler, seven issues a page,
 	// and holds them joined to the fixture's issues of that route in the order compareViewRows
-	// computes, and each page's total to their count.
+	// computes, and each page's total to their count. GET /api/v2/issues's pages are read a second
+	// time by position, each page after the last row of the page before (issueRowPosition), until a
+	// page holds fewer than seven (the empty page after the last row, where the list fills its last
+	// page), and held to the same order, each at offset 0 with the whole list's total.
 	joinsOverPages := func(t *testing.T, handler http.Handler, sort, group string) {
 		t.Helper()
 		ordered := slices.Clone(fixture)
@@ -454,6 +459,35 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 			}
 			if !slices.Equal(joined, want) {
 				t.Errorf("%s joined %v, want %v", route.path, joined, want)
+			}
+			if route.project != "" {
+				continue
+			}
+			joined, seen = []string{}, map[string]bool{}
+			after := ""
+			for range len(want)/7 + 2 {
+				target := fmt.Sprintf("%sadvances=none&sort=%s&group=%s&limit=7", route.path, sort, group)
+				if after != "" {
+					target += "&after=" + url.QueryEscape(after)
+				}
+				answer := readIssueView(t, handler, target, "alice")
+				if answer.Total != len(want) || answer.Offset != 0 {
+					t.Fatalf("GET %s: total %d at offset %d, want %d at 0", target, answer.Total, answer.Offset, len(want))
+				}
+				for _, issue := range answer.Items {
+					if seen[issue.Key] {
+						t.Errorf("GET %s: duplicate issue %s", target, issue.Key)
+					}
+					seen[issue.Key] = true
+					joined = append(joined, issue.Key)
+				}
+				if len(answer.Items) < 7 {
+					break
+				}
+				after = issueRowPosition(t, answer.Items[len(answer.Items)-1], sort, group)
+			}
+			if !slices.Equal(joined, want) {
+				t.Errorf("%s read by position joined %v, want %v", route.path, joined, want)
 			}
 		}
 	}
@@ -557,26 +591,8 @@ func TestIssueListV2WalksAnIndexForGroupedOrders(t *testing.T) {
 	t.Parallel()
 	trace := &speedTrace{}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: trace})
-	projects := []string{"WALKA", "WALKB", "WALKC", "WALKD"}
-	createTestProject(t, handler, projects...)
 	const issues = 30000
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into issues (key, project_key, number, title, created_by, rank, status, created_at, closed_at)
-		select project || '-' || number, project, number, 'Grouped issue ' || n,
-		       '{"kind":"user","id":"alice"}', rank, status, created,
-		       case when status = 'done' then created end
-		from (
-			select n, ($1::text[])[n % 4 + 1] as project, n / 4 + 1 as number,
-			       ($2::text[])[(n / 4) % cardinality($2::text[]) + 1] as status,
-			       (array['U', 'V', 'a'])[(n / 12) % 3 + 1] as rank,
-			       '2026-01-01'::timestamptz + (n / 8) * interval '1 second' as created
-			from generate_series(1, $3::int) n
-		) fixture`, projects, model.IssueStatuses, issues); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `analyze issues; analyze issue_resolved`); err != nil {
-		t.Fatal(err)
-	}
+	seedIndexWalkCorpus(t, handler, database, issues)
 	for _, order := range issueViewIndexedOrders {
 		t.Run(order.sort+"/"+order.group, func(t *testing.T) {
 			trace.take()
@@ -623,6 +639,240 @@ func TestIssueListV2WalksAnIndexForGroupedOrders(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// seedIndexWalkCorpus seeds the corpus the pages that read an index held in their order are
+// explained over (TestIssueListV2WalksAnIndexForGroupedOrders,
+// TestIssueListV2SeeksItsIndexFromAPosition): issues issues over the projects WALKA to WALKD and
+// every status of the lifecycle, with ties on rank and on creation time, analyzed.
+func seedIndexWalkCorpus(t *testing.T, handler http.Handler, database *store.Store, issues int) {
+	t.Helper()
+	projects := []string{"WALKA", "WALKB", "WALKC", "WALKD"}
+	createTestProject(t, handler, projects...)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank, status, created_at, closed_at)
+		select project || '-' || number, project, number, 'Grouped issue ' || n,
+		       '{"kind":"user","id":"alice"}', rank, status, created,
+		       case when status = 'done' then created end
+		from (
+			select n, ($1::text[])[n % 4 + 1] as project, n / 4 + 1 as number,
+			       ($2::text[])[(n / 4) % cardinality($2::text[]) + 1] as status,
+			       (array['U', 'V', 'a'])[(n / 12) % 3 + 1] as rank,
+			       '2026-01-01'::timestamptz + (n / 8) * interval '1 second' as created
+			from generate_series(1, $3::int) n
+		) fixture`, projects, model.IssueStatuses, issues); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `analyze issues; analyze issue_resolved`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A page read after a position deep in an order an index holds reads that index from the
+// position, under the plan made for its arguments and under the generic plan: each scan of the
+// index in the page term reads about the page's own rows (requireSeekFromPosition), where a page
+// that filtered the index by the position would read every row before it, and page selection holds
+// no Sort it runs (requirePageWalk). Each order is one an index serves: rank either way across
+// every project (issues_rank_order) and in one (issues_project_rank_order), creation either way
+// (issues_created_order), and the four grouped orders of issueViewIndexedOrders, whose newest
+// first creation reads two seeks of its index, the groups past the position's and the position's
+// group past it (positionSeeks). The position is the row two thirds into the order, written from
+// that row's own answer (issueRowPosition), and the page is held to the rows after it that the
+// same order answers by offset, at offset 0 beside the whole list's total. The corpus is
+// TestIssueListV2WalksAnIndexForGroupedOrders'.
+func TestIssueListV2SeeksItsIndexFromAPosition(t *testing.T) {
+	t.Parallel()
+	trace := &speedTrace{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: trace})
+	seedIndexWalkCorpus(t, handler, database, 30000)
+	orders := []struct{ sort, group, project, index string }{
+		{"rank", "none", "", "issues_rank_order"},
+		{"-rank", "none", "", "issues_rank_order"},
+		{"rank", "none", "WALKB", "issues_project_rank_order"},
+		{"-rank", "none", "WALKB", "issues_project_rank_order"},
+		{"created", "none", "", "issues_created_order"},
+		{"-created", "none", "", "issues_created_order"},
+	}
+	for _, order := range issueViewIndexedOrders {
+		orders = append(orders, struct{ sort, group, project, index string }{order.sort, order.group, "", order.index})
+	}
+	const limit = 7
+	for _, order := range orders {
+		t.Run(order.sort+"/"+order.group+"/"+order.project, func(t *testing.T) {
+			list := "/api/v2/issues?sort=" + order.sort + "&group=" + order.group
+			if order.project != "" {
+				list += "&project=" + order.project
+			}
+			total := readIssueView(t, handler, list+"&limit=1", "alice").Total
+			deep := total * 2 / 3
+			byOffset := readIssueView(t, handler, fmt.Sprintf("%s&limit=%d&offset=%d", list, limit+1, deep), "alice")
+			if len(byOffset.Items) != limit+1 {
+				t.Fatalf("GET %s at offset %d answered %d issues of %d, want %d", list, deep, len(byOffset.Items), total, limit+1)
+			}
+			want := make([]string, 0, limit)
+			for _, issue := range byOffset.Items[1:] {
+				want = append(want, issue.Key)
+			}
+			trace.take()
+			target := fmt.Sprintf("%s&limit=%d&after=%s", list, limit, url.QueryEscape(issueRowPosition(t, byOffset.Items[0], order.sort, order.group)))
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+			}
+			answer := decodeBody[issueViewPage](t, response)
+			got := make([]string, 0, len(answer.Items))
+			for _, issue := range answer.Items {
+				got = append(got, issue.Key)
+			}
+			if !slices.Equal(got, want) || answer.Total != total || answer.Offset != 0 {
+				t.Fatalf("GET %s answered %v, total %d at offset %d, want %v, the rows after offset %d, total %d at offset 0",
+					target, got, answer.Total, answer.Offset, want, deep, total)
+			}
+			sent, _ := trace.take()
+			listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
+			if len(listings) != 1 {
+				t.Fatalf("GET %s sent %d listing statements, want one", target, len(listings))
+			}
+			listing := storetest.TracedStatement{SQL: listings[0].sql, Args: listings[0].arguments}
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				t.Run(mode, func(t *testing.T) {
+					plan, raw := explainCrossRankPage(t, database, listing, mode)
+					requireSeekFromPosition(t, plan, order.index, 2*limit)
+					var plans []struct {
+						Plan pagePlanNode `json:"Plan"`
+					}
+					if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+						t.Fatalf("decode the plan of %s (%v):\n%s", target, err, raw)
+					}
+					requirePageWalk(t, plans[0].Plan, order.index)
+					if t.Failed() {
+						t.Logf("the plan of %s under %s:\n%s", target, mode, raw)
+					}
+				})
+			}
+		})
+	}
+}
+
+// requireSeekFromPosition holds the plan of a page read after a position deep in its order to a
+// seek of index: the `page` term reads index, and each scan of index there runs once and reads at
+// most bound rows, the rows its filter threw away among them, so the page read the index from the
+// position rather than walking the rows before it and filtering them by the position.
+func requireSeekFromPosition(t *testing.T, plan analyzedNode, index string, bound float64) {
+	t.Helper()
+	var page *analyzedNode
+	for _, node := range plan.everyNode() {
+		if node.SubplanName == "CTE page" {
+			found := node
+			page = &found
+		}
+	}
+	if page == nil {
+		t.Fatal("the plan computes no page term")
+	}
+	read := false
+	for _, node := range page.everyNode() {
+		if node.RelationName != "issues" || node.IndexName != index || node.Loops == 0 {
+			continue
+		}
+		read = true
+		if node.Loops > 1 || node.Rows+node.RemovedByFilter > bound {
+			t.Errorf("%s in the page term ran %.0f times, reading %.0f rows and throwing %.0f away, want one run of at most %.0f rows: it reads the rows before the position",
+				node.name(), node.Loops, node.Rows, node.RemovedByFilter, bound)
+		}
+	}
+	if !read {
+		t.Errorf("the page term reads no scan of %s", index)
+	}
+}
+
+// issueRowPosition is issue's position in the order of sort and group of GET /api/v2/issues, as a
+// client writes it from the answer's own row: the row's value of each field the route declares
+// for that order (issueListPositions), comma-joined, the project the key's own prefix, the
+// priority the resolved one or none, and each time as the answer writes it.
+func issueRowPosition(t *testing.T, issue model.IssueSummary, sort, group string) string {
+	t.Helper()
+	field := strings.TrimPrefix(sort, "-")
+	at := slices.IndexFunc(issueListPositions, func(position orderPosition) bool {
+		return position.Sort == field && position.Group == group
+	})
+	if at < 0 {
+		t.Fatalf("GET /api/v2/issues declares no position of sort=%s group=%s", sort, group)
+	}
+	var values []string
+	for _, name := range strings.Split(issueListPositions[at].Field, ",") {
+		switch name {
+		case "project":
+			project, _, _ := strings.Cut(issue.Key, "-")
+			values = append(values, project)
+		case "status":
+			values = append(values, issue.Status)
+		case "priority":
+			priority := "none"
+			if issue.ResolvedPriority != nil {
+				priority = strconv.Itoa(*issue.ResolvedPriority)
+			}
+			values = append(values, priority)
+		case "rank":
+			values = append(values, issue.Rank)
+		case "created_at":
+			values = append(values, issue.CreatedAt.Format(time.RFC3339Nano))
+		case "updated_at":
+			values = append(values, issue.UpdatedAt.Format(time.RFC3339Nano))
+		case "key":
+			values = append(values, issue.Key)
+		default:
+			t.Fatalf("the position of sort=%s group=%s names %s, a field no row answers", sort, group, name)
+		}
+	}
+	return strings.Join(values, ",")
+}
+
+// GET /api/v2/issues refuses a position that is not one of the order the request names, naming
+// after and the order's own fields, a field again where the order sorts by it twice, and one beside
+// an offset other than 0 or beside route_status, naming both. Each is refused before a read.
+func TestIssueListV2RefusesAPositionItCannotRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedPeople(t, database, "alice")
+	createTestProject(t, handler, "AA")
+	const at = "2026-01-02T03:04:05.123456Z"
+	for _, row := range []struct {
+		name, query, code string
+		names             []string
+	}{
+		{"a time that is no time", "sort=created&after=yesterday,AA-1", "POSITION_INVALID", []string{"after", "created_at,key"}},
+		{"a field fewer than the order's", "after=backlog,U,AA-1", "POSITION_INVALID", []string{"after", "status,rank,created_at,key"}},
+		{"a field more than the order's", "sort=updated&after=" + at + ",AA-1,AA-2", "POSITION_INVALID", []string{"after", "updated_at,key"}},
+		{"a status the lifecycle does not hold", "group=status&sort=status&after=shipped,shipped,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "status,status,rank,created_at,key"}},
+		{"a priority of no level", "sort=-priority&group=project&after=AA,4,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "project,priority,rank,created_at,key"}},
+		{"a project that is no project key", "group=project&sort=rank&after=lower,U," + at + ",AA-1", "POSITION_INVALID", []string{"after", "project,rank,created_at,key"}},
+		{"an empty key", "sort=created&after=" + at + ",", "POSITION_INVALID", []string{"after", "created_at,key"}},
+		{"an offset beside it", "sort=created&offset=7&after=" + at + ",AA-1", "INVALID_QUERY", []string{"after", "offset"}},
+		{"route_status beside it", "sort=created&route_status=live&after=" + at + ",AA-1", "INVALID_QUERY", []string{"after", "route_status"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target := "/api/v2/issues?" + row.query
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			code, text := refusalOf(t, response)
+			if response.Code != http.StatusBadRequest || code != row.code {
+				t.Fatalf("GET %s: %d %s, want 400 %s", target, response.Code, response.Body.String(), row.code)
+			}
+			for _, name := range row.names {
+				if !strings.Contains(text, name) {
+					t.Errorf("GET %s refused %q, which does not name %s", target, text, name)
+				}
+			}
+		})
+	}
+	// The project's list shares the filters and takes no position.
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/AA/issues?sort=created&after="+at+",AA-1", nil, "alice")
+	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "QUERY_KEY_UNKNOWN" {
+		t.Errorf("GET /api/v2/projects/AA/issues with after: %d %s, want 400 QUERY_KEY_UNKNOWN", response.Code, response.Body.String())
 	}
 }
 

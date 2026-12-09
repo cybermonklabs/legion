@@ -362,4 +362,51 @@ func TestV2LogPositions(t *testing.T) {
 			t.Errorf("GET /api/v2/events: the index entry does not say its total is null: %s", global)
 		}
 	})
+
+	// GET /api/v2/issues is the one collection read after a position of its own order: its entry
+	// names the position of each order, the group's field first, then the sort's, a field again
+	// where the order sorts by it twice, then the key, and its description each of them, while the
+	// project's list, which shares its filters, names none.
+	t.Run("the issue list's index entry names each order's position", func(t *testing.T) {
+		response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2", nil, "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2: %d %s", response.Code, response.Body.String())
+		}
+		entries := map[string]routeIndexV2Entry{}
+		for _, entry := range decodeBody[routeIndexV2](t, response).Items {
+			entries[entry.Method+" "+entry.Path] = entry
+		}
+		want := map[routeIndexOrderPosition]bool{}
+		for _, sort := range []struct{ sort, field string }{
+			{"status", "status,rank,created_at,key"}, {"rank", "rank,created_at,key"},
+			{"priority", "priority,rank,created_at,key"}, {"updated", "updated_at,key"}, {"created", "created_at,key"},
+		} {
+			want[routeIndexOrderPosition{Sort: sort.sort, Group: "none", Field: sort.field}] = true
+			for _, group := range []string{"project", "status", "priority"} {
+				want[routeIndexOrderPosition{Sort: sort.sort, Group: group, Field: group + "," + sort.field}] = true
+			}
+		}
+		list := entries["GET /api/v2/issues"]
+		got := map[routeIndexOrderPosition]bool{}
+		for _, position := range list.Positions {
+			got[position] = true
+			if !strings.Contains(list.Description, position.Field) {
+				t.Errorf("GET /api/v2/issues: the description does not name %s's position %s", position.Sort+"/"+position.Group, position.Field)
+			}
+		}
+		if len(list.Positions) != len(want) || len(got) != len(want) {
+			t.Errorf("GET /api/v2/issues names %d positions, %d of them distinct, want the %d orders' one each: %+v", len(list.Positions), len(got), len(want), list.Positions)
+		}
+		for position := range want {
+			if !got[position] {
+				t.Errorf("GET /api/v2/issues names no position %+v among %+v", position, list.Positions)
+			}
+		}
+		if list.Position != nil || list.Kind != string(kindCollection) {
+			t.Errorf("GET /api/v2/issues: kind %q, log position %+v, want a collection with no log position", list.Kind, list.Position)
+		}
+		if project := entries["GET /api/v2/projects/{key}/issues"]; len(project.Positions) != 0 {
+			t.Errorf("GET /api/v2/projects/{key}/issues names positions %+v, want none", project.Positions)
+		}
+	})
 }
