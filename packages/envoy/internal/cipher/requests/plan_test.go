@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -25,7 +26,14 @@ const pendingPageIndex = "credential_requests_approver_page"
 // enrollments. Never run these cases on a developer pod's small PostgreSQL.
 func hotReadFixture(t *testing.T) (*Machine, string, string) {
 	t.Helper()
-	m, holder, key, login := newFixture(t)
+	return hotReadFixtureOn(t, storetest.Open(t))
+}
+
+// hotReadFixtureOn is hotReadFixture on st, a store on a fresh schema the test opened itself, such
+// as one on a server of the test's own (storetest.OpenOn).
+func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) {
+	t.Helper()
+	m, holder, key, login := newAppFixtureOn(t, st)
 	ctx := t.Context()
 	request, err := m.Create(ctx, holder, signRequest(t, m, key, "read the deployment key", "DEEL_API_KEY"), "")
 	if err != nil || request.RecordID == nil {
@@ -80,6 +88,34 @@ func hotReadFixture(t *testing.T) (*Machine, string, string) {
 		t.Fatal(err)
 	}
 	return m, holder, login
+}
+
+// ownServerSettings are the settings logServerSettings logs whatever their source: those that
+// decide how a plan runs and how much of what it reads the server keeps cached.
+var ownServerSettings = []string{
+	"server_version", "shared_buffers", "work_mem", "jit", "fsync", "autovacuum",
+	"plan_cache_mode", "max_parallel_workers_per_gather",
+}
+
+// logServerSettings logs the settings a session on st's database starts with, read from
+// pg_settings: each of ownServerSettings and every other one whose source is not the server's
+// default, so a measurement's log shows the server it ran on.
+func logServerSettings(t *testing.T, st *store.Store) {
+	t.Helper()
+	rows, err := st.Pool.Query(t.Context(), `select name, setting, coalesce(unit, ''), source from pg_settings
+		where name = any($1) or source <> 'default' order by name`, ownServerSettings)
+	if err != nil {
+		t.Fatalf("read the server's settings: %v", err)
+	}
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var name, setting, unit, source string
+		err := row.Scan(&name, &setting, &unit, &source)
+		return fmt.Sprintf("%s setting=%q unit=%q source=%q", name, setting, unit, source), err
+	})
+	if err != nil {
+		t.Fatalf("read the server's settings: %v", err)
+	}
+	t.Logf("server settings (pg_settings):\n\t%s", strings.Join(settings, "\n\t"))
 }
 
 // applyHotReadIndex runs the supplied source build's actual migration entry.
@@ -272,8 +308,10 @@ type warmed struct {
 // once each and are not judged, and then base (b1), head (h2), head (h3) and base (b4) are
 // measured. Each run is logged with its slot, whether it is judged, its blocks, the backend's
 // process ID and the statement's fingerprint and bindings. Where b1 and b4 or h2 and h3 differ it
-// fails t with the measurement's own failure, never a statement's or a control's, and answers
-// false.
+// logs each plan node of each of the four judged runs, by its position, its parent's, its type
+// with the relation it reads where it reads one (explaintest.Node.String) and its shared hit and
+// read blocks, so the log shows which node gained the blocks; then it fails t with the
+// measurement's own failure, never a statement's or a control's, and answers false.
 func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warmedStatement) (warmed, bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -326,6 +364,17 @@ func measureWarmed(t *testing.T, m *Machine, label, mode string, base, head warm
 	}
 	b1, h2, h3, b4 := runs[2], runs[3], runs[4], runs[5]
 	if b1.blocks != b4.blocks || h2.blocks != h3.blocks {
+		// A node's blocks include its subtree's (explaintest.Node), so the node that gained them
+		// is the deepest one whose counts differ between the two runs of one statement.
+		for _, run := range runs {
+			if !run.judged {
+				continue
+			}
+			for at, node := range explaintest.Nodes(t, run.plan) {
+				t.Logf("case=%s mode=%s slot=%s node=%d parent=%d plan_node=%q shared_hit=%.0f shared_read=%.0f",
+					label, mode, run.slot, at, node.Parent, node, node.SharedHitBlocks, node.SharedReadBlocks)
+			}
+		}
 		t.Errorf("unstable measurement of %s in %s mode on backend %d: base read %.0f blocks as b1 and %.0f as b4, head %.0f as h2 and %.0f as h3",
 			label, mode, pid, b1.blocks, b4.blocks, h2.blocks, h3.blocks)
 		return warmed{}, false
@@ -348,10 +397,17 @@ func requireNoMoreBlocksThanBase(t testing.TB, label string, head, base float64)
 // (measureWarmed). Two copies of the head reuse statement that read more must fail the same
 // comparison under the same measurement: one without its lateral barrier, and one whose names
 // join no index serves.
+//
+// The fixture is built on a Postgres server of the test's own (storetest.OwnServer), which no
+// other test or test binary uses: on a server the package's other tests share, their work beside
+// the measurement can make repeated runs of one statement on one connection read different
+// blocks. The server's settings are logged before the fixture is built.
 func TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase(t *testing.T) {
 	t.Parallel()
 	baseline := baselineReadQueries(t)
-	m, holder, login := hotReadFixture(t)
+	st := storetest.OpenOn(t, storetest.OwnServer(t))
+	logServerSettings(t, st)
+	m, holder, login := hotReadFixtureOn(t, st)
 	if _, err := m.Store.Pool.Exec(t.Context(), `drop index if exists `+pendingPageIndex); err != nil {
 		t.Fatal(err)
 	}

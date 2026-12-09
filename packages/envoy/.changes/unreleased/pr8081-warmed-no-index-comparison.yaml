@@ -12,3 +12,10 @@ body: |-
   The removed lateral barrier and a reuse copy whose names join no index serves, checked first
   to give the same answer, must both fail under this measurement in every plan mode. The
   fewer-than-50-block tests keep their single measurement, which counts the first run.
+  The comparison builds its fixture on a PostgreSQL server of its own, which the test starts and
+  no other test or test binary uses, and logs that server's settings: concurrent tests on a
+  shared server can make repeated runs of one statement on one connection differ. An unstable
+  measurement logs each plan node's shared hit and read blocks in the four judged runs before
+  the test fails. The storetest package now offers its own-server start to other packages'
+  tests (OwnServer, under a TestMain of RunWithOwnServers) and opens a store on such a server
+  (OpenOn).
