@@ -240,7 +240,7 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 		t.Fatalf("Job must not enforce the model limit: %s", script)
 	}
 	for _, want := range []string{
-		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
+		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq util-linux\n",
 		".github/scripts/go-install-archive.sh tools/go.mod",
 		"set -a; . /scratch/go.env; set +a\n",
 		`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,

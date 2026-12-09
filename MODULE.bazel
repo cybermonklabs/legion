@@ -483,6 +483,12 @@ deb_package(
 )
 
 deb_package(
+    name = "util_linux",
+    executables = {"flock": "usr/bin/flock"},
+    package = "util-linux",
+)
+
+deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     package = "zsh",

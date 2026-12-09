@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,11 +210,20 @@ func armPublicationPrepare(t *testing.T) *armPublicationFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The second writer is stopped immediately after its cold fast-path check, at the
-	// standard parent mkdir both installers execute. This changes scheduling, not the
-	// installer. A final-move barrier lets the reader see removal before replacement.
-	armWrite(t, filepath.Join(f.bin, "mkdir"), []byte("#!/bin/sh\nif [ \"${ARM_SECOND:-}\" = yes ] && [ \"$#\" = 3 ] && [ \"$1\" = -p ] && [ \"$2\" = -- ] && [ \"$3\" = \"$ARM_PARENT\" ] && [ ! -e \"$ARM_ONCE\" ]; then\n  : > \"$ARM_ONCE\"\n  printf 'checked\\n' >&3\n  IFS= read -r release <&4 || exit 90\nfi\nexec '"+mkdir+"' \"$@\"\n"), 0o755)
-	armWrite(t, filepath.Join(f.bin, "mv"), []byte("#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=$arg; done\nif [ \"${ARM_SECOND:-}\" = yes ] && [ \"$last\" = \"$ARM_DEST\" ]; then\n  printf 'publishing\\n' >&3\n  IFS= read -r release <&4 || exit 91\nfi\nexec '"+mv+"' \"$@\"\n"), 0o755)
+	flock, err := exec.LookPath("flock")
+	if err != nil {
+		t.Fatalf("util-linux flock, which the installer requires, is not on PATH: %v", err)
+	}
+	// A writer with ARM_PARENT is stopped immediately after its cold fast-path check, at the
+	// standard parent mkdir every installer executes. This changes scheduling, not the
+	// installer. A final-move barrier (ARM_DEST) lets the reader see removal before replacement,
+	// and holds a child that is about to publish while its parent is killed.
+	armWrite(t, filepath.Join(f.bin, "mkdir"), []byte("#!/bin/sh\nif [ -n \"${ARM_PARENT:-}\" ] && [ \"$#\" = 3 ] && [ \"$1\" = -p ] && [ \"$2\" = -- ] && [ \"$3\" = \"$ARM_PARENT\" ] && [ ! -e \"$ARM_ONCE\" ]; then\n  : > \"$ARM_ONCE\"\n  printf 'checked\\n' >&3\n  IFS= read -r release <&4 || exit 90\nfi\nexec '"+mkdir+"' \"$@\"\n"), 0o755)
+	armWrite(t, filepath.Join(f.bin, "mv"), []byte("#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=$arg; done\nif [ -n \"${ARM_DEST:-}\" ] && [ \"$last\" = \"$ARM_DEST\" ]; then\n  printf 'publishing\\n' >&3\n  IFS= read -r release <&4 || exit 91\nfi\nexec '"+mv+"' \"$@\"\n"), 0o755)
+	// Every flock call reaches the real util-linux flock. A writer with ARM_FLOCK_LOG records the
+	// installer's arguments and the file its descriptor names; ARM_FLOCK_WAIT then replaces only
+	// the wait, so the real flock reaches its timeout inside this case's bound.
+	armWrite(t, filepath.Join(f.bin, "flock"), []byte("#!/bin/sh\nif [ -n \"${ARM_FLOCK_LOG:-}\" ]; then\n  fd=''\n  for arg in \"$@\"; do fd=$arg; done\n  { printf '%s\\n' \"$@\"; readlink \"/proc/$$/fd/$fd\"; } >> \"$ARM_FLOCK_LOG\"\nfi\nif [ -n \"${ARM_FLOCK_WAIT:-}\" ] && [ \"$1\" = -w ]; then\n  shift 2\n  exec '"+flock+"' -w \"$ARM_FLOCK_WAIT\" \"$@\"\nfi\nexec '"+flock+"' \"$@\"\n"), 0o755)
 	armWrite(t, filepath.Join(f.bin, "curl"), []byte("#!/bin/sh\nif [ \"${ARM_HOLD_FETCH:-}\" = yes ]; then\n  for arg in \"$@\"; do\n    if [ \"$arg\" = \"$ARM_QUINT_URL\" ]; then\n      printf 'fetch\\n' >&3\n      IFS= read -r release <&4 || exit 92\n    fi\n  done\nfi\nexec '"+f.realCurl+"' \"$@\"\n"), 0o755)
 	f.env = []string{"PATH=" + f.bin + ":" + os.Getenv("PATH"), "HOME=" + filepath.Join(f.root, "home"), "TMPDIR=" + filepath.Join(f.root, "tmp"), "RUNNER_TEMP=" + filepath.Join(f.root, "tmp"), "LC_ALL=C", "CI_TOOLS_CONFTEST=", "CI_TOOLS_MANIFEST=" + filepath.Join(f.root, ".github/ci-tools.yaml"), "CI_TOOLS_GITHUB_BASE=" + server.URL + "/github", "CI_TOOLS_GHCR_BASE=" + server.URL + "/ghcr", "CI_TOOLS_URL_BASE=" + server.URL + "/url", "CI_TOOLS_NPM_BASE=" + server.URL + "/npm", "http_proxy=http://127.0.0.1:1", "https_proxy=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "ARM_QUINT_URL=" + server.URL + "/github" + strings.TrimPrefix(rows[qrow]["primary"].(string), "https://github.com")}
 	return f
@@ -278,6 +288,12 @@ func armTreeStable(objects []armTreeObject, checkDigest bool) error {
 // and its returned tree is read before the second is released, throughout that consumer's
 // execution, and after it exits. A remove/move writer is caught before its final move, while
 // the first reader is active, even if the eventual replacement has byte-identical files.
+// The lifetime cases hold a writer inside the installer's flock lock and read, from /proc,
+// which processes of its session hold the lock's descriptor: a second writer waits in the real
+// flock, a cancelled command ends its installer's process group before it reports, a killed
+// holder's surviving child and a killed command's surviving installer keep the waiter blocked,
+// the next writer proceeds once every descriptor has closed, a writer refuses at its
+// acquisition bound, and a lock path that is not a regular file is refused and left in place.
 func TestModelConcurrentPublication(t *testing.T) {
 	if err := wfCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -374,7 +390,7 @@ func TestModelConcurrentPublication(t *testing.T) {
 			}
 			cmd := exec.CommandContext(ctx, f.models, args...)
 			cmd.Dir = f.root
-			cmd.Env = append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir, "ARM_SECOND=yes", "ARM_PARENT="+dir, "ARM_DEST="+filepath.Dir(first.Quint), "ARM_ONCE="+filepath.Join(filepath.Dir(dir), "barrier-once"))
+			cmd.Env = append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir, "ARM_PARENT="+dir, "ARM_DEST="+filepath.Dir(first.Quint), "ARM_ONCE="+filepath.Join(filepath.Dir(dir), "barrier-once"))
 			cmd.ExtraFiles = []*os.File{eventsW, releaseR}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			var stdout, stderr bytes.Buffer
@@ -543,126 +559,630 @@ func TestModelConcurrentPublication(t *testing.T) {
 			}
 		})
 	}
-	t.Run("failed-owner-cleanup", func(t *testing.T) { armFailedOwner(t, f) })
-	t.Run("dead-owner-refused", func(t *testing.T) { armDeadOwner(t, f) })
+	t.Run("contended-acquisition", func(t *testing.T) { armContended(t, f) })
+	t.Run("killed-holder-surviving-child", func(t *testing.T) { armKilledHolder(t, f) })
+	t.Run("cancelled-cli", func(t *testing.T) { armCancelledConsumer(t, f) })
+	t.Run("killed-cli-surviving-installer", func(t *testing.T) { armKilledConsumer(t, f) })
+	t.Run("acquisition-bound", func(t *testing.T) { armAcquisitionBound(t, f) })
+	t.Run("signal-cleanup", func(t *testing.T) { armSignalCleanup(t, f) })
+	t.Run("conflicting-lock-object", func(t *testing.T) { armConflictingLock(t, f) })
 }
 
-func armFailedOwner(t *testing.T, f *armPublicationFixture) {
-	dir := filepath.Join(t.TempDir(), "tools")
-	layout := wfModelFootprint(t, f.tree, wfMachine(t), dir, false)
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-	defer cancel()
+// armWindow is how long a case watches a waiting writer stay blocked after it changes what
+// holds the lock.
+const armWindow = 300 * time.Millisecond
+
+// armBarrier is the event and release pipes of one consumer's fixture barriers, its fd 3 and 4.
+type armBarrier struct {
+	eventsW, releaseR, releaseW *os.File
+	events                      <-chan string
+}
+
+func armNewBarrier(t *testing.T) *armBarrier {
+	t.Helper()
 	eventsR, eventsW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer eventsR.Close()
-	defer eventsW.Close()
 	releaseR, releaseW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer releaseR.Close()
-	defer releaseW.Close()
-	cmd := exec.CommandContext(ctx, f.models, "tools")
-	cmd.Dir = f.root
-	cmd.Env = append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir, "ARM_HOLD_FETCH=yes")
-	cmd.ExtraFiles = []*os.File{eventsW, releaseR}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	eventsW.Close()
-	releaseR.Close()
-	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	ready := make(chan string, 1)
+	t.Cleanup(func() {
+		for _, file := range []*os.File{eventsR, eventsW, releaseR, releaseW} {
+			file.Close()
+		}
+	})
+	events := make(chan string, 4)
 	go func() {
+		defer close(events)
 		scanner := bufio.NewScanner(eventsR)
-		if scanner.Scan() {
-			ready <- scanner.Text()
+		for scanner.Scan() {
+			events <- scanner.Text()
 		}
 	}()
-	select {
-	case event := <-ready:
-		if event != "fetch" {
-			t.Fatalf("owner barrier: %q", event)
-		}
-	case err := <-done:
-		t.Fatalf("owner exited before fetch: %v %s", err, stderr.Bytes())
-	case <-ctx.Done():
-		t.Fatal("owner did not start its real fetch")
-	}
-	lock := filepath.Dir(layout.Quint) + ".lock"
-	data, err := os.ReadFile(filepath.Join(lock, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		t.Fatalf("invalid owner PID %q", data)
-	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := releaseW.Write([]byte("release\n")); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err == nil || stdout.Len() != 0 {
-			t.Errorf("signalled owner succeeded: %s", stdout.Bytes())
-		}
-	case <-ctx.Done():
-		t.Fatal("signalled owner did not exit")
-	}
-	if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("owner %d left publication lock %s: %v", pid, lock, err)
-	}
-	if _, err := os.Stat(layout.Quint); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("signalled owner published Quint: %v", err)
-	}
-	result := procRun(t, procSpec{Args: []string{f.models, "tools"}, Dir: f.root, Env: append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir), Timeout: 30 * time.Second})
-	if result.Status != 0 || string(result.Stdout) != layout.Assignments {
-		t.Fatalf("next owner could not install after signal cleanup: exit=%d stdout=%q stderr=%s", result.Status, result.Stdout, result.Stderr)
-	}
-	t.Logf("TERM ended owner %d; its trap removed %s, and the next public consumer installed successfully", pid, lock)
+	return &armBarrier{eventsW: eventsW, releaseR: releaseR, releaseW: releaseW, events: events}
 }
 
-func armDeadOwner(t *testing.T, f *armPublicationFixture) {
-	dir := filepath.Join(t.TempDir(), "tools")
-	layout := wfModelFootprint(t, f.tree, wfMachine(t), dir, false)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	owner := exec.CommandContext(ctx, "true")
-	owner.Dir = f.root
-	if err := owner.Start(); err != nil {
+func (b *armBarrier) await(t *testing.T, ctx context.Context, c *armConsumer, want string) {
+	t.Helper()
+	select {
+	case event := <-b.events:
+		if event != want {
+			t.Fatalf("barrier event %q, want %q", event, want)
+		}
+	case <-c.done:
+		t.Fatalf("models tools exited before its %s barrier: %v; %s", want, c.err, c.output(t).stderr)
+	case <-ctx.Done():
+		t.Fatalf("models tools never reached its %s barrier", want)
+	}
+}
+
+func (b *armBarrier) release(t *testing.T) {
+	t.Helper()
+	if _, err := b.releaseW.Write([]byte("release\n")); err != nil {
 		t.Fatal(err)
 	}
-	pid := owner.Process.Pid
-	if err := owner.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	lock := filepath.Dir(layout.Quint) + ".lock"
-	armWrite(t, filepath.Join(lock, "pid"), []byte(strconv.Itoa(pid)+"\n"), 0o644)
-	info, err := os.Stat(lock)
+}
+
+// armConsumer is one public models tools process a case reads while it runs, in a session of
+// its own, which holds the process group the command runs each script in. Its streams go to
+// files: a child that outlives the command can hold them open after the command exits.
+type armConsumer struct {
+	cmd            *exec.Cmd
+	session        int
+	stdout, stderr string
+	done           chan struct{}
+	err            error
+}
+
+type armOutput struct{ stdout, stderr []byte }
+
+func armStart(t *testing.T, f *armPublicationFixture, dir string, env []string, barrier *armBarrier) *armConsumer {
+	t.Helper()
+	streams := t.TempDir()
+	c := &armConsumer{stdout: filepath.Join(streams, "stdout"), stderr: filepath.Join(streams, "stderr"), done: make(chan struct{})}
+	stdout, err := os.Create(c.stdout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := procRun(t, procSpec{Args: []string{f.models, "tools"}, Dir: f.root, Env: append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir), Timeout: 20 * time.Second})
-	if result.Status != 1 || len(result.Stdout) != 0 || !bytes.Contains(result.Stderr, []byte("stale publication lock "+lock+" belongs to dead PID "+strconv.Itoa(pid))) {
-		t.Fatalf("dead lock not clearly refused: exit=%d stdout=%q stderr=%s", result.Status, result.Stdout, result.Stderr)
+	defer stdout.Close()
+	stderr, err := os.Create(c.stderr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	after, err := os.Stat(lock)
-	data, readErr := os.ReadFile(filepath.Join(lock, "pid"))
-	if err != nil || !os.SameFile(info, after) || readErr != nil || string(data) != strconv.Itoa(pid)+"\n" {
-		t.Fatalf("dead-owner lock was stolen or changed: %v %v %q", err, readErr, data)
+	defer stderr.Close()
+	c.cmd = exec.Command(f.models, "tools")
+	c.cmd.Dir = f.root
+	c.cmd.Env = append(append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+dir), env...)
+	c.cmd.Stdout, c.cmd.Stderr = stdout, stderr
+	if barrier != nil {
+		c.cmd.ExtraFiles = []*os.File{barrier.eventsW, barrier.releaseR}
 	}
-	if _, err := os.Lstat(filepath.Dir(layout.Quint)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("dead-owner refusal installed a tree: %v", err)
+	c.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := c.cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("refused dead owner %d with lock path %s; retained its exact lock and PID", pid, lock)
+	if barrier != nil {
+		barrier.eventsW.Close()
+		barrier.releaseR.Close()
+	}
+	c.session = c.cmd.Process.Pid
+	t.Cleanup(func() { armKillSession(t, c.session) })
+	go func() {
+		c.err = c.cmd.Wait()
+		close(c.done)
+	}()
+	return c
+}
+
+func (c *armConsumer) running() bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *armConsumer) output(t *testing.T) armOutput {
+	t.Helper()
+	stdout, err := os.ReadFile(c.stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := os.ReadFile(c.stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return armOutput{stdout: stdout, stderr: stderr}
+}
+
+func (c *armConsumer) wait(t *testing.T, ctx context.Context) armOutput {
+	t.Helper()
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+		t.Fatalf("models tools %d did not exit inside its bound; stderr: %s", c.session, c.output(t).stderr)
+	}
+	return c.output(t)
+}
+
+func (c *armConsumer) succeeds(t *testing.T, ctx context.Context, assignments string) {
+	t.Helper()
+	if out := c.wait(t, ctx); c.err != nil || string(out.stdout) != assignments {
+		t.Fatalf("models tools %d: %v, stdout %q, want %q; stderr: %s", c.session, c.err, out.stdout, assignments, out.stderr)
+	}
+}
+
+// fails requires the command to exit 1 with nothing on standard output and diagnostic on
+// standard error, and returns its standard error.
+func (c *armConsumer) fails(t *testing.T, ctx context.Context, diagnostic string) []byte {
+	t.Helper()
+	out := c.wait(t, ctx)
+	var exit *exec.ExitError
+	if !errors.As(c.err, &exit) || exit.ExitCode() != 1 || len(out.stdout) != 0 || !bytes.Contains(out.stderr, []byte(diagnostic)) {
+		t.Fatalf("models tools %d: %v, stdout %q, want exit 1 with %q on stderr: %s", c.session, c.err, out.stdout, diagnostic, out.stderr)
+	}
+	return out.stderr
+}
+
+// armProcess is one live process as /proc shows it.
+type armProcess struct {
+	pid, ppid int
+	comm      string
+}
+
+// armLockHolders lists the live processes of a session that hold an open descriptor of the lock
+// file, or with a nil lock every live process of the session. A flock lock belongs to the open
+// file description, so the kernel keeps it while any holder lives, whichever ran flock.
+func armLockHolders(t *testing.T, session int, lock os.FileInfo) []armProcess {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holders []armProcess
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		proc := filepath.Join("/proc", entry.Name())
+		stat, err := os.ReadFile(filepath.Join(proc, "stat"))
+		left, right := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
+		if err != nil || left < 0 || right < left {
+			continue
+		}
+		// After the command name come the state, the parent, the process group and the session.
+		fields := strings.Fields(string(stat[right+1:]))
+		if len(fields) < 4 || fields[0] == "Z" || fields[3] != strconv.Itoa(session) {
+			continue
+		}
+		ppid, _ := strconv.Atoi(fields[1])
+		process := armProcess{pid: pid, ppid: ppid, comm: string(stat[left+1 : right])}
+		if lock == nil {
+			holders = append(holders, process)
+			continue
+		}
+		descriptors, err := os.ReadDir(filepath.Join(proc, "fd"))
+		if err != nil {
+			continue
+		}
+		for _, descriptor := range descriptors {
+			if info, err := os.Stat(filepath.Join(proc, "fd", descriptor.Name())); err == nil && os.SameFile(info, lock) {
+				holders = append(holders, process)
+				break
+			}
+		}
+	}
+	return holders
+}
+
+// armKillSession sends SIGKILL to every live process of the session until none is left.
+func armKillSession(t *testing.T, session int) {
+	t.Helper()
+	for range 100 {
+		processes := armLockHolders(t, session, nil)
+		if len(processes) == 0 {
+			return
+		}
+		for _, process := range processes {
+			_ = syscall.Kill(process.pid, syscall.SIGKILL)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("processes of session %d survived SIGKILL", session)
+}
+
+func armHolds(holders []armProcess, pid int) bool {
+	return slices.ContainsFunc(holders, func(p armProcess) bool { return p.pid == pid })
+}
+
+// armTopHolder is the holder whose parent holds no descriptor of the lock: the installer
+// subshell that opened the lock and ran flock. The other holders are its children.
+func armTopHolder(t *testing.T, holders []armProcess) armProcess {
+	t.Helper()
+	var tops []armProcess
+	for _, holder := range holders {
+		if !armHolds(holders, holder.ppid) {
+			tops = append(tops, holder)
+		}
+	}
+	if len(tops) != 1 {
+		t.Fatalf("lock holders %v have %d roots, want the one installer that took the lock", holders, len(tops))
+	}
+	return tops[0]
+}
+
+// armAwaitWaiter returns the flock process of c once it has waited armWindow on the lock another
+// writer holds.
+func armAwaitWaiter(t *testing.T, ctx context.Context, c *armConsumer, lock os.FileInfo, dest string) armProcess {
+	t.Helper()
+	for {
+		for _, holder := range armLockHolders(t, c.session, lock) {
+			if holder.comm == "flock" {
+				time.Sleep(armWindow)
+				armStillWaiting(t, c, holder, lock, dest)
+				return holder
+			}
+		}
+		select {
+		case <-c.done:
+			t.Fatalf("the second writer exited before it waited on the lock: %v; %s", c.err, c.output(t).stderr)
+		case <-ctx.Done():
+			t.Fatal("the second writer never waited on the lock")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// armStillWaiting requires the waiter to still block in flock, its writer to still run and
+// nothing to be published at dest.
+func armStillWaiting(t *testing.T, c *armConsumer, waiter armProcess, lock os.FileInfo, dest string) {
+	t.Helper()
+	if !c.running() {
+		t.Fatalf("the waiting writer exited while the lock was held: %v; %s", c.err, c.output(t).stderr)
+	}
+	if !slices.Contains(armLockHolders(t, c.session, lock), waiter) {
+		t.Fatalf("flock %d stopped waiting while the lock was held", waiter.pid)
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s was published while another process held its lock: %v", dest, err)
+	}
+}
+
+// armLockFile is the regular lock file at path.
+func armLockFile(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("no regular publication lock file at %s: %v", path, err)
+	}
+	return info
+}
+
+// armSameLock requires the lock file at path to be the inode the case saw held: no writer
+// removed or replaced it, and the case removed nothing by hand.
+func armSameLock(t *testing.T, path string, lock os.FileInfo) {
+	t.Helper()
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || !os.SameFile(info, lock) {
+		t.Fatalf("the publication lock %s was removed or replaced: %v", path, err)
+	}
+}
+
+func (f *armPublicationFixture) fetched() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.requests)
+}
+
+// armFetched requires each row's origin requests since before to number want's count.
+func armFetched(t *testing.T, f *armPublicationFixture, before, want map[string]int) {
+	t.Helper()
+	now := f.fetched()
+	for row, count := range want {
+		if got := now[row] - before[row]; got != count {
+			t.Errorf("%s was fetched %d times, want %d", row, got, count)
+		}
+	}
+}
+
+// armLockCase is one lifetime case: a cold tools directory, its footprint and Quint's lock.
+type armLockCase struct {
+	ctx              context.Context
+	dir, quint, lock string
+	layout           wfModelLayout
+	before           map[string]int
+	qrow, erow       string
+}
+
+func armNewCase(t *testing.T, f *armPublicationFixture) *armLockCase {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	t.Cleanup(cancel)
+	c := &armLockCase{ctx: ctx, dir: filepath.Join(t.TempDir(), "tools"), before: f.fetched()}
+	c.layout = wfModelFootprint(t, f.tree, wfMachine(t), c.dir, false)
+	c.quint = filepath.Dir(c.layout.Quint)
+	c.lock = c.quint + ".lock"
+	c.qrow, c.erow, _, _ = wfModelRows(wfMachine(t))
+	return c
+}
+
+// installed requires the complete footprint, Quint fetched quintFetches times and the evaluator
+// once, the same lock file and no process of session still holding it.
+func (c *armLockCase) installed(t *testing.T, f *armPublicationFixture, lock os.FileInfo, session, quintFetches int) {
+	t.Helper()
+	if err := c.layout.check(t, f.tree, f.root); err != nil {
+		t.Error(err)
+	}
+	armFetched(t, f, c.before, map[string]int{c.qrow: quintFetches, c.erow: 1})
+	armSameLock(t, c.lock, lock)
+	if holders := armLockHolders(t, session, lock); len(holders) != 0 {
+		t.Errorf("processes %v of the first writer still hold %s", holders, c.lock)
+	}
+}
+
+// armContended: the second writer passes its cold check and waits in the real flock while the
+// first holds the lock inside its fetch. Once the first publishes and its descriptors close, the
+// second acquires, rechecks under the lock and reuses the first writer's tree.
+func armContended(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_HOLD_FETCH=yes"}, hold)
+	hold.await(t, c.ctx, first, "fetch")
+	lock := armLockFile(t, c.lock)
+	holder := armTopHolder(t, armLockHolders(t, first.session, lock))
+	second := armStart(t, f, c.dir, nil, nil)
+	waiter := armAwaitWaiter(t, c.ctx, second, lock, c.quint)
+	hold.release(t)
+	first.succeeds(t, c.ctx, c.layout.Assignments)
+	objects := armTreeSnapshot(t, c.layout)
+	second.succeeds(t, c.ctx, c.layout.Assignments)
+	if err := armTreeStable(objects, true); err != nil {
+		t.Error(err)
+	}
+	c.installed(t, f, lock, first.session, 1)
+	if !t.Failed() {
+		t.Logf("flock %d of the second writer waited on %s while installer %d held it inside its fetch; the second then reused all %d objects of the first writer's tree", waiter.pid, c.lock, holder.pid, len(objects))
+	}
+}
+
+// armKilledHolder: SIGKILL ends the installer that holds the lock while its child, the final
+// move, is held before it publishes. The public command exits, but the child keeps the lock's
+// descriptor, so the waiting writer stays blocked and publishes nothing. Once the child has
+// published and exited, the kernel releases the lock and the waiter reuses the child's tree.
+func armKilledHolder(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_DEST=" + c.quint}, hold)
+	hold.await(t, c.ctx, first, "publishing")
+	lock := armLockFile(t, c.lock)
+	holder := armTopHolder(t, armLockHolders(t, first.session, lock))
+	var child armProcess
+	for _, process := range armLockHolders(t, first.session, nil) {
+		if process.ppid == holder.pid && process.comm == "mv" {
+			child = process
+		}
+	}
+	if child.pid == 0 {
+		t.Fatalf("installer %d holds %s with no final move held under it", holder.pid, c.lock)
+	}
+	second := armStart(t, f, c.dir, nil, nil)
+	waiter := armAwaitWaiter(t, c.ctx, second, lock, c.quint)
+	if err := syscall.Kill(holder.pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	first.fails(t, c.ctx, "models: model tools installer exited 137")
+	time.Sleep(armWindow)
+	armStillWaiting(t, second, waiter, lock, c.quint)
+	if left := armLockHolders(t, first.session, lock); armHolds(left, holder.pid) || !armHolds(left, child.pid) {
+		t.Fatalf("after its installer's death %s is held by %v, want child %d", c.lock, left, child.pid)
+	}
+	hold.release(t)
+	second.succeeds(t, c.ctx, c.layout.Assignments)
+	c.installed(t, f, lock, first.session, 1)
+	if !t.Failed() {
+		t.Logf("SIGKILL ended installer %d holding %s; its public command exited 1 while child %d (%s) still held the descriptor, and flock %d published nothing; after that child's final move ended, the waiter reused the tree it published", holder.pid, c.lock, child.pid, child.comm, waiter.pid)
+	}
+}
+
+// armCancelledConsumer: SIGTERM cancels the public command whose installer holds the lock
+// inside its fetch while a second writer waits. The command sends the installer's process
+// group SIGTERM and reports the interruption only once that group has ended: when it exits, no
+// process it started is left, the installer's trap has removed its staging directory, and the
+// lock is free, so the waiting writer installs every row under the same lock file.
+func armCancelledConsumer(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_HOLD_FETCH=yes"}, hold)
+	hold.await(t, c.ctx, first, "fetch")
+	lock := armLockFile(t, c.lock)
+	holders := armLockHolders(t, first.session, lock)
+	stages, err := filepath.Glob(filepath.Join(c.dir, "."+c.qrow+".*"))
+	if err != nil || len(stages) != 1 {
+		t.Fatalf("the holder's staging directories: %v %v", stages, err)
+	}
+	second := armStart(t, f, c.dir, nil, nil)
+	waiter := armAwaitWaiter(t, c.ctx, second, lock, c.quint)
+	if err := syscall.Kill(first.cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	first.fails(t, c.ctx, "models: interrupted")
+	if left := armLockHolders(t, first.session, nil); len(left) != 0 {
+		t.Fatalf("processes %v of the cancelled command outlived its report", left)
+	}
+	if _, err := os.Lstat(stages[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cancelled installer's trap left staging directory %s: %v", stages[0], err)
+	}
+	second.succeeds(t, c.ctx, c.layout.Assignments)
+	c.installed(t, f, lock, first.session, 1)
+	if !t.Failed() {
+		t.Logf("SIGTERM cancelled the public command; when it reported the interruption none of %v, which held %s, was left and its trap had removed %s; the writer of flock %d then installed every row under the same lock file", holders, c.lock, stages[0], waiter.pid)
+	}
+}
+
+// armKilledConsumer: SIGKILL ends the public command alone while its installer holds the lock
+// inside its fetch. A dead command signals nothing, so the installer and its fetch outlive it
+// and keep the lock's descriptor, and the waiting writer stays blocked. When every holder has
+// died, the kernel releases the lock with their descriptors, and the waiter installs every row
+// under the same lock file, nothing removed by hand.
+func armKilledConsumer(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_HOLD_FETCH=yes"}, hold)
+	hold.await(t, c.ctx, first, "fetch")
+	lock := armLockFile(t, c.lock)
+	second := armStart(t, f, c.dir, nil, nil)
+	waiter := armAwaitWaiter(t, c.ctx, second, lock, c.quint)
+	if err := syscall.Kill(first.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	first.wait(t, c.ctx)
+	var exit *exec.ExitError
+	if !errors.As(first.err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("the public command did not end by SIGKILL: %v", first.err)
+	}
+	left := armLockHolders(t, first.session, lock)
+	if len(left) == 0 {
+		t.Fatalf("%s was released when the killed command died, while its installer could still publish", c.lock)
+	}
+	time.Sleep(armWindow)
+	armStillWaiting(t, second, waiter, lock, c.quint)
+	armKillSession(t, first.session)
+	second.succeeds(t, c.ctx, c.layout.Assignments)
+	c.installed(t, f, lock, first.session, 1)
+	if !t.Failed() {
+		t.Logf("SIGKILL ended the public command alone while %v still held %s and flock %d waited; once they died the waiter installed every row under the same lock file", left, c.lock, waiter.pid)
+	}
+}
+
+// armAcquisitionBound: a writer that cannot take the lock within its bound refuses with the
+// lock's path and publishes nothing, and the holder still completes. The installer asks flock
+// for 300 seconds, as the stand-in's record shows; the stand-in shortens only that wait, so the
+// real flock times out after one second.
+func armAcquisitionBound(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_HOLD_FETCH=yes"}, hold)
+	hold.await(t, c.ctx, first, "fetch")
+	lock := armLockFile(t, c.lock)
+	record := filepath.Join(t.TempDir(), "flock.args")
+	started := time.Now()
+	second := armStart(t, f, c.dir, []string{"ARM_FLOCK_WAIT=1", "ARM_FLOCK_LOG=" + record}, nil)
+	stderr := second.fails(t, c.ctx, "timed out after 300 seconds waiting for publication lock "+c.lock)
+	waited := time.Since(started)
+	if !bytes.Contains(stderr, []byte("models: model tools installer exited 1\n")) {
+		t.Errorf("the timed-out installer's status is not the command's diagnostic: %s", stderr)
+	}
+	data, err := os.ReadFile(record)
+	args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if err != nil || len(args) < 3 || args[0] != "-w" || args[1] != "300" || args[len(args)-1] != c.lock {
+		t.Fatalf("the installer's flock call was %q (%v), want a 300-second wait on a descriptor of %s", args, err, c.lock)
+	}
+	if waited < time.Second {
+		t.Fatalf("the second writer refused after %s, before flock's wait ended", waited)
+	}
+	if _, err := os.Lstat(c.quint); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the timed-out writer published %s: %v", c.quint, err)
+	}
+	if len(armLockHolders(t, first.session, lock)) == 0 {
+		t.Fatal("the first writer lost the lock while the second timed out")
+	}
+	hold.release(t)
+	first.succeeds(t, c.ctx, c.layout.Assignments)
+	c.installed(t, f, lock, first.session, 1)
+	if !t.Failed() {
+		t.Logf("flock %q timed out after %s; the writer refused with exit 1 and published nothing, and the holder then installed", args, waited.Round(time.Millisecond))
+	}
+}
+
+// armSignalCleanup: TERM ends the installer that holds the lock inside its fetch. Its trap
+// removes the staging directory and leaves the lock file in place; the kernel releases the lock
+// with its descriptors, and the next public consumer installs under the same lock file.
+func armSignalCleanup(t *testing.T, f *armPublicationFixture) {
+	c := armNewCase(t, f)
+	hold := armNewBarrier(t)
+	first := armStart(t, f, c.dir, []string{"ARM_HOLD_FETCH=yes"}, hold)
+	hold.await(t, c.ctx, first, "fetch")
+	lock := armLockFile(t, c.lock)
+	holder := armTopHolder(t, armLockHolders(t, first.session, lock))
+	stages, err := filepath.Glob(filepath.Join(c.dir, "."+c.qrow+".*"))
+	if err != nil || len(stages) != 1 {
+		t.Fatalf("the holder's staging directories: %v %v", stages, err)
+	}
+	if err := syscall.Kill(holder.pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	hold.release(t)
+	first.fails(t, c.ctx, "models: model tools installer exited 143")
+	if holders := armLockHolders(t, first.session, lock); len(holders) != 0 {
+		t.Fatalf("processes %v still hold %s after the signalled installer exited", holders, c.lock)
+	}
+	armSameLock(t, c.lock, lock)
+	if _, err := os.Lstat(stages[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the TERM trap left staging directory %s: %v", stages[0], err)
+	}
+	if _, err := os.Lstat(c.quint); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the signalled installer published %s: %v", c.quint, err)
+	}
+	result := procRun(t, procSpec{Args: []string{f.models, "tools"}, Dir: f.root, Env: append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+c.dir), Timeout: 30 * time.Second})
+	if result.Status != 0 || string(result.Stdout) != c.layout.Assignments {
+		t.Fatalf("the next consumer could not install after the signal: exit=%d stdout=%q stderr=%s", result.Status, result.Stdout, result.Stderr)
+	}
+	// The signalled writer's fetch was released and completed before its trap ran, so the next
+	// consumer fetched Quint a second time.
+	c.installed(t, f, lock, first.session, 2)
+	if !t.Failed() {
+		t.Logf("TERM ended installer %d; its trap removed %s, the lock file %s stayed in place, and the next public consumer installed under it", holder.pid, stages[0], c.lock)
+	}
+}
+
+// armConflictingLock: a lock path that is not a regular file, the old protocol's lock directory
+// with its owner record among them, is refused before it is opened and left as it was, and
+// nothing is installed.
+func armConflictingLock(t *testing.T, f *armPublicationFixture) {
+	for _, kind := range []string{"directory", "symlink", "fifo"} {
+		t.Run(kind, func(t *testing.T) {
+			c := armNewCase(t, f)
+			if err := os.MkdirAll(c.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "elsewhere")
+			switch kind {
+			case "directory":
+				armWrite(t, filepath.Join(c.lock, "pid"), []byte("1\n"), 0o644)
+			case "symlink":
+				if err := os.Symlink(target, c.lock); err != nil {
+					t.Fatal(err)
+				}
+			case "fifo":
+				if err := syscall.Mkfifo(c.lock, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.Lstat(c.lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := procRun(t, procSpec{Args: []string{f.models, "tools"}, Dir: f.root, Env: append(append([]string{}, f.env...), "MODELS_TOOLS_DIR="+c.dir), Timeout: 30 * time.Second})
+			if result.TimedOut || result.Status != 1 || len(result.Stdout) != 0 || !bytes.Contains(result.Stderr, []byte("publication lock "+c.lock+" is not a regular file; it is left in place")) {
+				t.Fatalf("the %s lock was not refused: exit=%d timed out=%v stdout=%q stderr=%s", kind, result.Status, result.TimedOut, result.Stdout, result.Stderr)
+			}
+			if after, err := os.Lstat(c.lock); err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+				t.Fatalf("the refused %s at %s was changed: %v", kind, c.lock, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(c.lock, "pid")); kind == "directory" && (err != nil || string(data) != "1\n") {
+				t.Fatalf("the old lock directory's owner record changed: %q %v", data, err)
+			}
+			if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the symlink's target was created: %v", err)
+			}
+			if _, err := os.Lstat(c.quint); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a tree was installed past the refused lock: %v", err)
+			}
+			armFetched(t, f, c.before, map[string]int{c.qrow: 0, c.erow: 0})
+			t.Logf("refused the %s at %s before opening it and left it in place", kind, c.lock)
+		})
+	}
 }

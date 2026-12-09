@@ -35,7 +35,9 @@
 #                                is writable and the declared files stay as they are. The command's
 #                                line `Go fuzz corpus: <path> (N entries, B bytes)` says what the
 #                                run read, 0 entries on a restore miss.
-# The Go SDK and Lean's lake are the target's tools (bazel/tools/defs.bzl), first on PATH.
+# The Go SDK, util-linux's flock (which the installer requires for every Quint run, a run that
+# finds each row installed among them) and Lean's lake are the target's tools
+# (bazel/tools/defs.bzl), first on PATH.
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: tests/models/models.sh <models command arguments>" >&2; exit 2; }

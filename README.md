@@ -150,7 +150,8 @@ so each resolves the same version of every module it shares with another. Its `r
 documentation site are Bun workspaces of the root `package.json`.
 
 The Linux model-tool installer needs Bash 4.2 or later, GNU coreutils, curl, tar, jq,
-and Python 3 with PyYAML.
+`flock` from util-linux, which locks each install destination, and Python 3 with PyYAML.
+Its native Bazel targets take `flock` from a pinned Ubuntu package instead.
 Shared ZIP-member fetches also need `unzip`.
 The manifest gate uses GNU `find`, GNU `base64`, jq, jv and Conftest.
 Its native Bazel target supplies jv and Conftest from the canonical `.github/ci-tools.yaml` rows.

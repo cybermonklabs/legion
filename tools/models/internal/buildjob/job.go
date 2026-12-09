@@ -25,7 +25,7 @@ type Options struct {
 }
 
 const script = `apt-get update
-apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq
+apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq util-linux
 git init -q repo
 cd repo
 git fetch -q --depth 1 https://github.com/cybermonklabs/legion "$1"

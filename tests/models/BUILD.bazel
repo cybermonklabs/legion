@@ -29,7 +29,8 @@ exports_files(
 # - for a run, the installer and its pins, which it runs for a Quint model and copies into each Go
 #   tree, the shared Quint/evaluator pairing policy it reads, and the tools the run takes from the
 #   target and not the runner: Quint and its evaluator, the original Conftest archive, the Java
-#   runtime and Apalache for TLC, laid out as install-model-tools installs them, and Lean's lake;
+#   runtime and Apalache for TLC, laid out as install-model-tools installs them, util-linux's
+#   flock, which the installer requires before it reuses an installed row, and Lean's lake;
 # - for a leg, the Go comparison's package and every package of this repository it imports. The
 #   command copies the other files of the workspace's members into each Go tree too, which no
 #   check reads. The airlock's leg fuzzes from the corpus @airlock_fuzz_corpus copies in.
@@ -124,7 +125,10 @@ step_test(
         "manual",
         "no-sandbox",
     ],
-    tools = ["go"],
+    tools = [
+        "flock",
+        "go",
+    ],
 )
 
 # The fixture's Go comparison: fixturelock and modelreplay, which its test imports, with their
@@ -167,7 +171,10 @@ step_test(
         "MODELS_JRE_ROOT": "$(rlocationpath @temurin_jre//:root)",
     },
     tags = _LEG_TAGS,
-    tools = ["go"],
+    tools = [
+        "flock",
+        "go",
+    ],
 )
 
 # The airlock's leg at the depth ci. Its Go comparison is proxyrules and fold, which it imports;

@@ -1922,7 +1922,8 @@ was measured on, and the configurations' `--test_timeout=1500` is the leg's 25 m
 The tools come from Bazel, so the run downloads none: Quint, its evaluator, the Temurin Java runtime
 and Apalache from ci_tool repositories, which models.sh lays out as install-model-tools installs
 them, markers and all, so the installer finds each installed; Lean's lake from the lean_toolchain
-repository; Go from the Go SDK.
+repository; util-linux's flock, which the installer requires before it reuses a row, from the
+util_linux deb_package (bazel/deb); Go from the Go SDK.
 For native Quint targets, `@conftest_archive` supplies the original Conftest release archive and
 its row metadata from the canonical manifest.
 Before starting the CLI, models.sh copies those archive bytes into its private prerequisite cache.

@@ -1,14 +1,15 @@
 """The tools a test runs, and how a target holds one.
 
-TOOLS names each tool a test of this repository runs that the runner image does not carry, and
-what a target that runs it holds: a ci_tool, deb_package or playwright_chromium repository of
-MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb, bazel/playwright), the Go SDK Bazel
-fetched for go.work (go_sdk_tool below), or a binary this repository builds (bazel-cache,
-go-licenses, the Envoy stack's natsd and listener). The macros of bazel/go, bazel/sh and bazel/bun take a
-`tools` list and add tool_attributes' data and env to the target, so the tool's bytes are inputs of
-the target and a raise of its pin reaches every test that runs it. The env holds runfiles paths,
-which //bazel/tools:with_tools, the run-under command of every test (.bazelrc), makes absolute
-before the test starts:
+TOOLS names each tool a test of this repository runs that the runner image does not carry, or that
+a test takes from a pinned input rather than the image's PATH (util-linux's flock, which the model
+installer locks with), and what a target that runs it holds: a ci_tool, deb_package or
+playwright_chromium repository of MODULE.bazel (bazel/tools/repositories.bzl, bazel/deb,
+bazel/playwright), the Go SDK Bazel fetched for go.work (go_sdk_tool below), or a binary this
+repository builds (bazel-cache, go-licenses, the Envoy stack's natsd and listener). The macros of
+bazel/go, bazel/sh and bazel/bun take a `tools` list and add tool_attributes' data and env to the
+target, so the tool's bytes are inputs of the target and a raise of its pin reaches every test
+that runs it. The env holds runfiles paths, which //bazel/tools:with_tools, the run-under command
+of every test (.bazelrc), makes absolute before the test starts:
 - LEGION_TOOL_PATH: the executables whose directories go first on PATH, in this order, so the test
   and every program it starts that looks a tool up by name runs the pinned one (the targets that
   call skipWithout of packages/test-fixtures among them);
@@ -50,6 +51,7 @@ TOOLS = {
     # (tools/citoolsproof/BUILD.bazel's distribution_binary, from its http_archive in MODULE.bazel).
     "distribution": struct(files = {"CI_TOOLS_PROOF_REGISTRY_BINARY": "//tools/citoolsproof:distribution_binary"}),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
+    "flock": struct(path = ["@util_linux//:flock"]),
     "gh": struct(path = ["@gh//:gh"]),
     "go": struct(path = ["//bazel/tools:go"], native_kind = "go_sdk"),
     "gofmt": struct(path = ["//bazel/tools:gofmt"], native_kind = "go_sdk"),

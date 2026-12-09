@@ -20,6 +20,69 @@ import (
 
 const installer = ".github/actions/install-model-tools/install.sh"
 
+// groupGrace bounds how long the process group of a cancelled script takes to end after the
+// cancellation's SIGTERM, which runs the traps that remove what the scripts staged, before each
+// member left gets SIGKILL, and then how long those members take to go.
+const groupGrace = 10 * time.Second
+
+// script is bash running args from root in a process group of its own. Cancellation, the
+// caller's or the 30-minute bound's, sends the whole group SIGTERM: a signal to bash alone
+// would leave the processes it started running after the command, an installer subshell that
+// holds a publication lock and its fetch among them. bash itself gets SIGKILL groupGrace later,
+// which also bounds the wait for a pipe a surviving child still holds after bash exits.
+func script(ctx context.Context, root string, stderr io.Writer, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "bash", args...)
+	cmd.Dir = root
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = groupGrace
+	return cmd
+}
+
+// runScript returns the standard output of cmd. After a cancellation it returns only once the
+// script's whole process group has ended, with the cancellation's error.
+func runScript(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
+	out, err := cmd.Output()
+	if ctx.Err() == nil {
+		return out, err
+	}
+	if cmd.Process != nil {
+		if err := endGroup(cmd.Process.Pid); err != nil {
+			return nil, err
+		}
+	}
+	return nil, ctx.Err()
+}
+
+// endGroup returns once no process of the group pgid is left; a member still there groupGrace
+// after the cancellation's SIGTERM gets SIGKILL. It reaps the members this process inherited,
+// as a PID 1 inherits the orphans of the script it ran, since an unreaped member stays in the
+// group.
+func endGroup(pgid int) error {
+	deadline := time.Now().Add(groupGrace)
+	killed := false
+	for {
+		for {
+			if pid, err := syscall.Wait4(-pgid, nil, syscall.WNOHANG, nil); pid <= 0 || err != nil {
+				break
+			}
+		}
+		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if killed {
+				return fmt.Errorf("the model tools process group %d still had members %s after SIGKILL", pgid, groupGrace)
+			}
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			killed = true
+			deadline = time.Now().Add(groupGrace)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func ToolsDir(root string) (string, error) {
 	dir := os.Getenv("MODELS_TOOLS_DIR")
 	if dir == "" {
@@ -96,13 +159,10 @@ func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	args = append(args, dir)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	preparation := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh"), filepath.Join(dir, ".prerequisites"))
-	preparation.Dir = root
-	preparation.Stderr = stderr
-	preparation.WaitDelay = time.Second
-	prepared, err := preparation.Output()
+	preparation := script(ctx, root, stderr, filepath.Join(root, ".github/actions/install-model-tools/prepare-conftest.sh"), filepath.Join(dir, ".prerequisites"))
+	prepared, err := runScript(ctx, preparation)
 	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
+		return nil, nil, err
 	}
 	var preparationExit *exec.ExitError
 	if errors.As(err, &preparationExit) {
@@ -116,14 +176,11 @@ func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	if !filepath.IsAbs(conftest) || strings.ContainsAny(conftest, "\r\n") || statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return nil, nil, fmt.Errorf("unexpected model tools prerequisite output: %s", strconv.Quote(string(prepared)))
 	}
-	cmd := exec.CommandContext(ctx, "bash", args...)
+	cmd := script(ctx, root, stderr, args...)
 	cmd.Env = append(os.Environ(), "CI_TOOLS_CONFTEST="+conftest)
-	cmd.Dir = root
-	cmd.Stderr = stderr
-	cmd.WaitDelay = time.Second
-	output, err := cmd.Output()
+	output, err := runScript(ctx, cmd)
 	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
+		return nil, nil, err
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

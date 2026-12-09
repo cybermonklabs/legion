@@ -4,7 +4,8 @@
 # The action and public models tools/run commands prepare Conftest before running this script.
 # Direct use: conftest=$(bash .github/actions/install-model-tools/prepare-conftest.sh <private cache>)
 # then CI_TOOLS_CONFTEST="$conftest" bash .github/actions/install-model-tools/install.sh <tools dir>.
-# Use Linux (x86_64 or aarch64), GNU coreutils, bash 4.2+, curl, tar, jq and Python 3 with PyYAML.
+# Use Linux (x86_64 or aarch64), GNU coreutils, bash 4.2+, curl, tar, jq, util-linux flock and
+# Python 3 with PyYAML; a missing one is refused before any cached install is reused.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -14,10 +15,14 @@
 # Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
 # QUINT_EVALUATOR_VERSION, and with --java JAVA_HOME and APALACHE_VERSION), so a caller can append
 # it to $GITHUB_ENV; every other line goes to standard error. A row already installed from the
-# same digest is not fetched again. Writers share a mkdir lock at the canonical destination;
-# a waiting writer reuses a complete tree without replacing it. The publication_lock_timeout
-# bound is 300 seconds; incomplete owner records get a two-second grace. A dead owner is refused
-# without stealing its lock. This script never runs Java.
+# same digest is not fetched again. Writers of one canonical destination take an exclusive
+# flock(1) lock on the regular file <destination>.lock, waiting at most publication_lock_timeout
+# (300 seconds), and recheck the marker and the complete footprint under it, so a waiting writer
+# reuses a complete tree without replacing it. The lock belongs to the open descriptor, which
+# every child of the writer inherits: the kernel releases it only when the last process holding
+# it ends, so a killed writer's surviving child still excludes the next writer, and a writer that
+# died leaves nothing to remove. No writer removes or replaces a lock file; one that is not a
+# regular file is refused and left in place. This script never runs Java.
 set -euo pipefail
 
 with_java=false
@@ -40,7 +45,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) ))
 fi
 
 missing=()
-for command_name in curl sha256sum tar jq python3; do
+for command_name in curl sha256sum tar jq python3 flock; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     missing+=("$command_name")
   fi
@@ -125,12 +130,13 @@ mkdir -p -m 0755 -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
 quint_home="$tools_dir/quint-home"
 
-# Install one row under a canonical-destination lock. The staging directory and destination
-# share a parent so the final move publishes the complete payload and marker in one rename.
+# Install one row while holding its canonical destination's publication lock. The staging
+# directory and destination share a parent so the final move publishes the complete payload and
+# marker in one rename.
 install_row() (
   local row=$1 version=$2 dest=$3 executable=$4 required_file=${5:-}
-  local digest marker stage='' payload lock owner=$BASHPID owns_lock=false deadline owner_pid current_owner pid_polls=0
-  local -r publication_lock_timeout=300
+  local digest marker stage='' payload lock lock_fd lock_status=0
+  local -r publication_lock_timeout=300 lock_timed_out=124
   digest=$(ci_tools_digest "$row")
   marker=".ci-tools-$row"
   complete_install() {
@@ -149,52 +155,36 @@ install_row() (
   lock="$dest.lock"
   cleanup_install() {
     [[ -z $stage ]] || rm -rf -- "$stage"
-    if [[ $owns_lock == true ]]; then
-      rm -f -- "$lock/pid" "$lock/.pid-$owner"
-      rmdir -- "$lock"
-    fi
   }
   trap cleanup_install EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  # Stay inside the Go launcher's 30-minute context and the fallback action's 11-minute step.
-  deadline=$((SECONDS + publication_lock_timeout))
-  until mkdir -- "$lock" 2>/dev/null; do
-    if (( SECONDS >= deadline )); then
-      log_install "timed out after $publication_lock_timeout seconds waiting for publication lock $lock (owner PID ${owner_pid:-unavailable})"
-      return 1
-    fi
-    # The owner may release the directory between mkdir's failure and this inspection.
-    if [[ -L $lock || ( ! -d $lock && -e $lock ) ]]; then
-      log_install "cannot create publication lock $lock"
-      return 1
-    fi
-    owner_pid=''
-    { IFS= read -r owner_pid < "$lock/pid"; } 2>/dev/null || owner_pid=''
-    if [[ ! $owner_pid =~ ^[1-9][0-9]*$ ]]; then
-      # Creation, publication and release can each leave no readable owner briefly.
-      pid_polls=$((pid_polls + 1))
-      if (( pid_polls > 20 )); then
-        log_install "publication lock $lock has invalid owner PID ${owner_pid:-unavailable}"
-        return 1
-      fi
-    else
-      pid_polls=0
-      if ! kill -0 "$owner_pid" 2>/dev/null; then
-        # A PID read before release can have exited after removing its owner record.
-        current_owner=''
-        { IFS= read -r current_owner < "$lock/pid"; } 2>/dev/null || current_owner=''
-        [[ $current_owner == "$owner_pid" ]] || continue
-        log_install "stale publication lock $lock belongs to dead PID $owner_pid; remove it only after checking the owner"
-        return 1
-      fi
-    fi
-    sleep 0.1
-  done
-  owns_lock=true
-  printf '%s\n' "$owner" > "$lock/.pid-$owner"
-  mv -T -- "$lock/.pid-$owner" "$lock/pid"
+  # A lock file is never removed or replaced: a writer that locked a new inode at the same path
+  # would not exclude a writer still holding, or waiting on, the old one. Anything but a regular
+  # file is refused before it is opened, since opening a FIFO blocks and opening a symlink
+  # follows it; the opened descriptor must then still be the regular file at the path.
+  if [[ -L $lock || ( -e $lock && ! -f $lock ) ]]; then
+    log_install "publication lock $lock is not a regular file; it is left in place"
+    return 1
+  fi
+  # Append mode creates a missing lock file and never truncates one.
+  if ! exec {lock_fd}>>"$lock" || [[ ! -f /dev/fd/$lock_fd || -L $lock || ! /dev/fd/$lock_fd -ef $lock ]]; then
+    log_install "cannot open publication lock $lock as a regular file"
+    return 1
+  fi
+  # flock(1) locks the open file description this subshell holds, so the lock outlives the flock
+  # process and is held while any process holding the descriptor lives, the fetch and the final
+  # move among them. Stay inside the Go launcher's 30-minute context and the fallback action's
+  # 11-minute step.
+  flock -w "$publication_lock_timeout" -E "$lock_timed_out" "$lock_fd" || lock_status=$?
+  if (( lock_status == lock_timed_out )); then
+    log_install "timed out after $publication_lock_timeout seconds waiting for publication lock $lock"
+    return 1
+  elif (( lock_status != 0 )); then
+    log_install "flock exited $lock_status on publication lock $lock"
+    return 1
+  fi
   if [[ -f "$dest/$marker" && $(<"$dest/$marker") == "$digest" ]] && complete_install "$dest"; then
     log_install 'existing-install, already installed; nothing to install'
     return 0

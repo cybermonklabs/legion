@@ -377,7 +377,9 @@ The runner removes its scratch trees after the checks.
 
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
 `run` installs these tools only if it selects a Quint model.
-The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, jq and Python 3 with PyYAML.
+The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, jq, `flock` from util-linux and Python 3 with PyYAML.
+It checks each of them before it reuses an installed row, so a warm tools directory does not hide a missing one.
+The GitHub action, the public `tools` and `run` commands and a direct script run find them on `PATH`; the generated build Job installs them as distribution packages, util-linux among them, and the native Quint targets take `flock` from a pinned Ubuntu package (`bazel/deb/packages.lock.json`) as a tool of `bazel/tools/defs.bzl`.
 The public `tools` and `run` commands first prepare the architecture's checksum-verified Conftest in a private prerequisite cache, without mise or an OCI client.
 They pass the returned absolute executable path to the installer as `CI_TOOLS_CONFTEST`.
 The installer then evaluates the native manifest with the same `ci_tools.pairing` policy as the CI tool gate, before downloading any model payload.
@@ -401,9 +403,13 @@ Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
 `tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
-Each destination has a publication lock.
-Concurrent installers reuse a complete matching tree without replacing files that another consumer reads.
-A dead lock owner causes a refusal, not automatic lock removal.
+Each destination has a publication lock: an exclusive `flock` lock on the regular file `<destination>.lock`, which an installer waits at most 300 seconds for and then refuses with the lock's path.
+Under the lock an installer rechecks the marker and every file of the destination, so concurrent installers reuse a complete matching tree without replacing files that another consumer reads.
+The lock belongs to the installer's open descriptor, which the processes it starts inherit, so the kernel releases it only when the last of them ends.
+`tools` and `run` start the preparation and the installer each in a process group of its own.
+On cancellation they send that group SIGTERM, which runs the traps that remove what the scripts staged, send SIGKILL to any member still there after 10 seconds, and report the interruption only once the group has ended.
+A command killed outright cannot do that, so an installer whose fetch or final move outlives a killed command or a killed installer process keeps the next installer waiting until that process ends.
+A dead installer leaves nothing to remove, and no installer removes or replaces a lock file; a lock path that is not a regular file, such as a directory, symlink or FIFO, is refused and left in place.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
 After preparation and installer validation succeed, `tools` prints the installer's assignments in their original order, preserving spaces in values; preparation output and diagnostics do not join those assignments.
 Export those settings and add the directory that contains `QUINT` to `PATH`:
@@ -455,7 +461,7 @@ go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive 
 ```
 
 Replace `<the build namespace>` with your build namespace before submitting the Job.
-The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
+The Job installs `python3 python3-yaml git curl ca-certificates patch jq util-linux` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
 The command then prepares the pinned, checksum-verified Conftest without mise, evaluates the shared native pairing policy and installs the model tools.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.

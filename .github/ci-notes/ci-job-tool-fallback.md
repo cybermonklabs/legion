@@ -88,7 +88,8 @@ The installed readings remain `TestInstalledTool/installed`, `TestSingleSourceIn
 Both architectures run healthy and alternate Conftest/ORAS/jv subject installs, model actions with and without Java, public model consumers, concurrent-publication cases and cold ORAS with no visible OCI client.
 The cold case removes ORAS's install and download cache before hiding every client on PATH.
 It must meet the primary refusal and produce a verified alternate installation.
-The real model consumers use the declared models program, including cold sharing, Java/non-Java overlap, stale/incomplete replacement, failed-owner cleanup and dead-owner refusal.
+The real model consumers use the declared models program, including cold sharing, Java/non-Java overlap, stale/incomplete replacement, contended `flock` acquisition, a cancelled command that ends its installer's process group before it reports, a killed lock holder whose surviving child keeps the waiter blocked, a killed command whose surviving installer does the same, recovery once every lock descriptor has closed, the 300-second acquisition bound, signal cleanup and refusal of a lock path that is not a regular file.
+The workflow test reads which processes of a command's session hold the lock's descriptor from `/proc`, and takes `flock` from the runner's `PATH` as the model action does.
 
 The retained baseline is separate from the three added installer subjects.
 The x86 carrier keeps crane, changie, mise/jj, Bun/Bunx, elan, uv, the direct pulumi-docker fetch, Pulumi CLI, Helm, setup-bazel and Oh My Pi.

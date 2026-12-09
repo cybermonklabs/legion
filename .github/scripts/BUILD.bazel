@@ -296,7 +296,10 @@ harness_test(
         "//.github/actions/install-model-tools:all_files",
         "//rules/conftest/quint-pairing:policy",
     ],
-    tools = ["conftest"],
+    tools = [
+        "conftest",
+        "flock",
+    ],
 )
 
 # Job test: the action pin check, and its rule that every buildx step skips the builder's teardown.
