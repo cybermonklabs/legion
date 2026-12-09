@@ -90,10 +90,11 @@
 #     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
-#     exact scope script pinned by DISPATCH_SCOPE_RUN below: the policy may negate only its
-#     two_builds_alone and formal_models_deep outputs, which that script sets to true only on
-#     workflow_dispatch and leaves empty on every path event. Widening disjuncts may also read
-#     its every_job output, and must end in 'true'. Unknown terms and unverified steps are
+#     exact scope policy pinned by DISPATCH_SCOPE_RUN below, inline or in the literal helper
+#     whose complete body is checked: the policy may negate only its two_builds_alone and
+#     formal_models_deep outputs, set to true only on workflow_dispatch and empty on path events.
+#     Widening disjuncts may also read its every_job output, and must end in 'true'.
+#     Unknown terms and unverified steps are
 #     refused. Such a policy cannot skip a path event, so every build input is checked against
 #     the workflow's triggers directly, with no Bazel filter.
 #     One more term is
@@ -1313,9 +1314,9 @@ def widening(disjunct: str) -> bool:
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
-# The scope step's whole run, not a search for its workflow_dispatch tests: another assignment
-# or output write could make a policy flag truthy on a path event. Pinning this small script
-# avoids interpreting shell control flow or importing a router helper absent from test fixtures.
+# Pin the complete executable policy, whether inline or in the literal scope helper: another
+# assignment or output write could make a policy flag truthy on a path event. Only the helper's
+# standard shebang, comments, strict mode and blank preamble are outside the pinned body.
 DISPATCH_SCOPE_RUN = """
 [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
 if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
@@ -1329,11 +1330,32 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
 fi
 [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
 [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-echo "every_job=$v" >> "$GITHUB_OUTPUT"
-echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+{
+  echo "every_job=$v"
+  echo "two_builds_alone=$t"
+  echo "formal_models_deep=$d"
+} >> "$GITHUB_OUTPUT"
 [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
 """.strip()
+
+
+def dispatch_scope_run(step: dict) -> bool:
+    """Read the literal helper's whole policy, never trust its path alone."""
+    run = str(step.get("run", "")).strip()
+    if run == DISPATCH_SCOPE_RUN:
+        return True
+    if run != ".github/scripts/ci-run-scope.sh":
+        return False
+    try:
+        with Path(run).open(newline="") as source:
+            script = source.read()
+    except (OSError, UnicodeError):
+        return False
+    preamble = re.match(
+        r"\A#!/usr/bin/env bash\n(?:[ \t]*(?:#[^\n]*)?\n)*set -euo pipefail\n(?:[ \t]*\n)*",
+        script,
+    )
+    return bool(preamble) and script[preamble.end():].removesuffix("\n") == DISPATCH_SCOPE_RUN
 
 
 def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
@@ -1378,16 +1400,21 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
             step for step in upstream.get("steps") or []
             if isinstance(step, dict) and str(step.get("id")) == step_id
         ]
-        if len(steps) != 1 or str(steps[0].get("run", "")).strip() != DISPATCH_SCOPE_RUN:
+        if len(steps) != 1 or not dispatch_scope_run(steps[0]):
             return False
         step = steps[0]
         if "uses" in step or step.get("shell", "bash") != "bash":
             return False
+        helper = str(step.get("run", "")).strip() == ".github/scripts/ci-run-scope.sh"
+        if helper and "working-directory" in step:
+            return False
         for owner in (document, upstream, step):
-            if any(name in (owner.get("env") or {}) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT", "BASH_ENV", "ENV")):
+            if any(name in (owner.get("env") or {}) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT", "BASH_ENV", "ENV")) or helper and "PATH" in (owner.get("env") or {}):
                 return False
             defaults = (owner.get("defaults") or {}).get("run") or {}
             if defaults.get("shell", "bash") != "bash":
+                return False
+            if helper and "working-directory" in defaults:
                 return False
     return True
 

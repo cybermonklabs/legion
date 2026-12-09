@@ -753,6 +753,93 @@ publishing_build() {
     "$1/.github/workflows/image.yaml"
 }
 
+# Copy the real helper so its preamble and complete policy, not a duplicate, reach the checker.
+dispatch_policy() {
+  local root=$1
+  gate_build_job "$root"
+  publishing_build "$root"
+  cp "$script_dir/ci-run-scope.sh" "$root/.github/scripts/ci-run-scope.sh"
+  : > "$root/.standin/targets"
+  python3 - "$root/.github/workflows/image.yaml" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text().replace(
+    "gated: ${{ steps.filter.outputs.gated }}",
+    "gated: ${{ steps.scope.outputs.every_job && 'true' || "
+    "!steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}",
+).replace(
+    "      - id: filter\n        run: bazel/bazel-select.sh",
+    "      - id: scope\n        run: .github/scripts/ci-run-scope.sh",
+)
+path.write_text(text)
+PY
+}
+
+echo "case: the extracted dispatch-only policy needs no image target"
+root=$(fixture dispatch-policy-helper)
+dispatch_policy "$root"
+run_check "$root"
+check "the current helper passes with no image target" "$(is "$status" 0)"
+check "the path trigger still covers the publishing build" \
+  "$(contains "$out" 'against .github/workflows/image.yaml on.push.paths$')"
+
+echo "case: an unverified helper policy or invocation stays refused"
+for mutation in changed-policy extra-command dynamic-invocation missing-file invalid-file \
+  changed-shebang changed-strict-mode environment-override path-override shell-override \
+  defaults-shell-override working-directory-override defaults-working-directory-override; do
+  root=$(fixture "dispatch-policy-$mutation")
+  dispatch_policy "$root"
+  python3 - "$root" "$mutation" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+
+root, mutation = Path(sys.argv[1]), sys.argv[2]
+script = root / ".github/scripts/ci-run-scope.sh"
+workflow = root / ".github/workflows/image.yaml"
+document = yaml.safe_load(workflow.read_text())
+upstream = document["jobs"]["changes"]
+step = upstream["steps"][0]
+if mutation == "changed-policy":
+    script.write_text(script.read_text().replace(" = workflow_dispatch ", " != workflow_dispatch "))
+elif mutation == "extra-command":
+    with script.open("a") as source:
+        source.write('echo "two_builds_alone=true" >> "$GITHUB_OUTPUT"\n')
+elif mutation == "dynamic-invocation":
+    step["run"] = "${SCOPE_SCRIPT}"
+elif mutation == "missing-file":
+    script.unlink()
+elif mutation == "invalid-file":
+    script.write_bytes(b"\xff")
+elif mutation == "changed-shebang":
+    script.write_text(script.read_text().replace("#!/usr/bin/env bash", "#!/usr/bin/env python3"))
+elif mutation == "changed-strict-mode":
+    script.write_text(script.read_text().replace("set -euo pipefail", "set +e"))
+elif mutation == "environment-override":
+    document["env"] = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
+elif mutation == "path-override":
+    upstream["env"] = {"PATH": "/other/bin"}
+elif mutation == "shell-override":
+    step["shell"] = "python"
+elif mutation == "defaults-shell-override":
+    document["defaults"] = {"run": {"shell": "python"}}
+elif mutation == "working-directory-override":
+    step["working-directory"] = "other"
+elif mutation == "defaults-working-directory-override":
+    upstream["defaults"] = {"run": {"working-directory": "other"}}
+else:
+    raise AssertionError(mutation)
+workflow.write_text(yaml.safe_dump(document))
+PY
+  run_check "$root"
+  check "$mutation fails" "$(is "$status" 1)"
+  check "  the dispatch-only gate is not credited" \
+    "$(contains "$out" 'gated on needs.changes.outputs.gated, which is not the changes job.s Bazel answer')"
+done
+
 lane_term="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:gated'))"
 
 root=$(fixture narrowed-gate-loads)

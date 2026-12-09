@@ -221,6 +221,7 @@ harness_test(
     src = "check-image-trigger-paths.test.sh",
     data = [
         "check-image-trigger-paths.sh",
+        "ci-run-scope.sh",
         "test-lib.sh",
         "workflow_paths.py",
         "//bazel:bazel_patterns.py",
