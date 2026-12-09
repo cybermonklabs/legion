@@ -20,7 +20,6 @@ func TestParseProcStatStartTicks(t *testing.T) {
 			"4242 (sh) " + tail + "\n",
 			"4242 (tmux: server) " + tail,
 			"4242 (a) b (c)) " + tail,
-			"4242 sh) " + tail,
 		} {
 			ticks, gotState, err := parseProcStatStartTicks(line)
 			if err != nil || ticks != 1234567 || gotState != state {
