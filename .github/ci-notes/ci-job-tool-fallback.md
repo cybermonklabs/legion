@@ -320,9 +320,9 @@ step without mutating the job's environment.
 
 elan's one source at the merge base is the release asset this fault holds. The removal
 before it is what every elan step of this job carries: .github/actions/install-elan
-exits 0 when $RUNNER_TEMP/elan/bin/elan is executable, and $RUNNER_TEMP is one path for
-the whole job, so an elan step without it reads the elan the step before it installed
-and installs nothing at all.
+exits 0 when $RUNNER_TEMP/elan/bin/elan is executable and its marker names the runner's row.
+Because $RUNNER_TEMP is one path for the whole job, an elan step without the removal
+would reuse the matching install from the preceding step and fetch nothing.
 
 ## Which seam sends uv's control to a dead port
 

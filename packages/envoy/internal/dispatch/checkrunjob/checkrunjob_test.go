@@ -1,6 +1,6 @@
 package checkrunjob
 
-//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile and TestAStripOfEveryNameFailsTheAloneRow
+//ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile, TestAStripOfEveryNameFailsTheAloneRow and TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/large-pr-lanes.yaml repositoryFile reads it under ../../../../.., the caller file of TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
 //ci:builds packages/envoy/internal/dispatch/checkrunjob . TestCheckrunjobReachesNoStore go list -deps .
@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // row is one check run's name and the job JobOf must map it to, "" for no job.
@@ -55,16 +57,17 @@ func repositoryFile(t *testing.T, path string) []byte {
 }
 
 // envoyGoJobs is the jobs of the repository's own .github/workflows/ci-job-envoy-go.yaml, read
-// from the repository root: its matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and
-// `envoy-go (alone)` is one of its jobs with no matrix. It fails the test, naming the file, where
-// the file no longer holds what the rows lean on.
+// from the repository root: its one matrix job is named `envoy-go (leg ${{ matrix.leg }})`, and
+// `envoy-go (alone share)` is one of its jobs with no matrix. No matrix job named plainly or job
+// with no matrix named `envoy-go` may be present. It fails the test, naming the file, where the
+// file no longer holds what the rows lean on.
 func envoyGoJobs(t *testing.T) Jobs {
 	t.Helper()
 	const path = ".github/workflows/ci-job-envoy-go.yaml"
 	jobs := ReadJobs(repositoryFile(t, path))
 	if jobs.Problem != "" || !slices.Equal(jobs.MatrixExpressions, []string{"envoy-go (leg ${{ matrix.leg }})"}) || len(jobs.Matrix) != 0 ||
-		!slices.Contains(jobs.Plain, "envoy-go (alone)") || slices.Contains(jobs.Plain, "envoy-go") {
-		t.Fatalf("%s reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), and envoy-go (alone) and no envoy-go among its jobs with no matrix", path, jobs)
+		!slices.Contains(jobs.Plain, "envoy-go (alone share)") || slices.Contains(jobs.Plain, "envoy-go") {
+		t.Fatalf("%s reads as %+v: want its one matrix job named envoy-go (leg ${{ matrix.leg }}), no matrix jobs named plainly, and envoy-go (alone share) and no envoy-go among its jobs with no matrix", path, jobs)
 	}
 	return jobs
 }
@@ -74,8 +77,8 @@ func envoyGoJobs(t *testing.T) Jobs {
 // `envoy-go` calls the file, and names in parentheses that no matrix job of the file makes.
 var envoyGoRows = []row{
 	{"envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
-	{"envoy-go / envoy-go (alone)", "envoy-go / envoy-go (alone)"},
-	{"envoy-go / envoy-go (natslive)", "envoy-go / envoy-go (natslive)"},
+	{"envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
+	{"envoy-go / envoy-go (natslive share)", "envoy-go / envoy-go (natslive share)"},
 	{"approval / envoy-go / envoy-go (leg 3)", "approval / envoy-go / envoy-go"},
 	{"envoy-go / envoy-go-race (leg 3)", ""},
 	{"envoy-go / lint (leg 3)", ""},
@@ -85,7 +88,7 @@ var envoyGoRows = []row{
 
 // R5's three steps over the repository's own ci-job-envoy-go.yaml: a leg of the matrix job named
 // by an expression maps to the job without its leg, a job with no matrix whose name ends in
-// parentheses maps to itself, a calling chain of two jobs is kept whole before the last " / ",
+// parentheses maps to itself, a calling chain of two jobs is kept whole before the job's own name,
 // and a name in parentheses that no matrix job of the file makes maps to no job.
 func TestJobOfReadsTheEnvoyGoFile(t *testing.T) {
 	t.Parallel()
@@ -108,15 +111,15 @@ func stripEveryName(checkRun string, _ Jobs) (string, error) {
 }
 
 // The rows of TestJobOfReadsTheEnvoyGoFile tell R5's rule from a strip of every name's
-// parentheses: stripEveryName maps envoy-go / envoy-go (alone), a job with no matrix, to
+// parentheses: stripEveryName maps envoy-go / envoy-go (alone share), a job with no matrix, to
 // envoy-go / envoy-go, and the rows fail it there. Rows that it passed would not show that a job
 // with no matrix whose name ends in parentheses is its own job, which no leg of the matrix job
 // envoy-go (leg ${{ matrix.leg }}) can make.
 func TestAStripOfEveryNameFailsTheAloneRow(t *testing.T) {
 	t.Parallel()
 	wrong := mismatches(envoyGoRows, envoyGoJobs(t), stripEveryName)
-	if !slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, `"envoy-go / envoy-go (alone)" `) }) {
-		t.Errorf("the rows pass a strip of every name at envoy-go / envoy-go (alone); it fails only %q", wrong)
+	if !slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, `"envoy-go / envoy-go (alone share)" `) }) {
+		t.Errorf("the rows pass a strip of every name at envoy-go / envoy-go (alone share); it fails only %q", wrong)
 	}
 }
 
@@ -346,6 +349,159 @@ func TestJobOfRefusesANameOfAJobNameOfTwoJobs(t *testing.T) {
 	}
 }
 
+// slashedLegFile is a workflow file whose matrix job build has legs whose matrix value holds
+// " / ", beside a job with no matrix, lint.
+const slashedLegFile = `
+jobs:
+  build:
+    strategy:
+      matrix:
+        target: [linux / arm64, linux / amd64]
+  lint:
+    runs-on: ubuntu-24.04
+`
+
+// slashedLegRows are names of the legs of slashedLegFile's build, of a run of the file and of runs
+// that call it, of its lint, and names that no job of the file makes.
+var slashedLegRows = []row{
+	{"push / build (linux / arm64)", "push / build"},
+	{"build (linux / arm64)", "build"},
+	{"approval / push / build (linux / amd64)", "approval / push / build"},
+	{"push / lint", "push / lint"},
+	{"push / build", ""},
+	{"push / lint (linux / arm64)", ""},
+}
+
+// A matrix value can hold " / ", and GitHub writes it in its leg's name: of the candidates JobOf
+// reads, one at each " / " and the whole name, only the one that starts at the leg's job is a
+// name a job of the file makes, so the leg maps to its job, each calling job kept whole before it.
+func TestJobOfReadsALegWhoseMatrixValueHoldsTheSeparator(t *testing.T) {
+	t.Parallel()
+	expectRows(t, slashedLegFile, slashedLegRows)
+}
+
+// twoCutsFiles are two shapes of a name two of whose candidates each count: a job with no matrix
+// named a / b beside a job with no matrix named b, and a job with no matrix named p / q, whose job
+// name the matrix job p / q has too, beside a job with no matrix named q.
+var twoCutsFiles = []ruleFile{
+	{
+		shape: "a job with no matrix named a / b beside a job with no matrix named b",
+		yaml: `
+jobs:
+  ab:
+    name: a / b
+  b:
+    runs-on: ubuntu-24.04
+  cd:
+    name: c / d
+`,
+		refused: []refusal{{"ci / a / b", twoJobs}, {"a / b", twoJobs}},
+		mapped:  []row{{"ci / b", "ci / b"}, {"b", "b"}, {"c / d", "c / d"}, {"ci / c / d", "ci / c / d"}},
+	},
+	{
+		// Alone, the candidate p / q is refused as a *SharedJobNameError, as p / q (linux) is, and
+		// the candidate q maps to the job q, as ci / q does. In p / q the two give two outcomes, so
+		// the name is refused as two jobs and does not map to q.
+		shape: "a job with no matrix named p / q, whose job name the matrix job p / q has too, beside a job with no matrix named q",
+		yaml: `
+jobs:
+  pq-legs:
+    name: p / q
+    strategy:
+      matrix:
+        os: [linux, darwin]
+  pq:
+    name: p / q
+  q:
+    runs-on: ubuntu-24.04
+`,
+		refused: []refusal{{"p / q", twoJobs}, {"ci / p / q", twoJobs}, {"p / q (linux)", sharedJobName}},
+		mapped:  []row{{"ci / q", "ci / q"}},
+	},
+}
+
+// A name two of whose candidates give two outcomes is refused as a *TwoJobsError that names each
+// reading, even where one candidate alone would map or be refused another way: the name does not
+// say which job ran. A name of which one candidate counts still maps, the name of a job whose own
+// name holds " / " among them.
+func TestJobOfRefusesANameTwoCandidatesGiveToTwoJobs(t *testing.T) {
+	t.Parallel()
+	expectRuleFiles(t, twoCutsFiles)
+	_, err := JobOf("ci / a / b", ReadJobs([]byte(twoCutsFiles[0].yaml)))
+	if want := `"ci / a / b" reads 2 ways, "a / b" as the job "ci / a / b" (the job with no matrix "a / b") and "b" as the job "ci / a / b" (the job with no matrix "b"), so it does not say which job ran`; err == nil || err.Error() != want {
+		t.Errorf("JobOf(ci / a / b) refuses with %v; want %q", err, want)
+	}
+}
+
+// oneJobTwoWaysFile is a workflow file whose one matrix job, build, can make
+// `build (a) / build (b)` under two of its candidates: the whole name, a leg whose matrix value
+// is `a) / build (b`, which maps to build, and `build (b)`, a leg of a run that `build (a)` calls,
+// which maps to `build (a) / build`.
+const oneJobTwoWaysFile = `
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [linux, darwin]
+`
+
+// A name that one job makes under two candidates, each mapping to another job name, reads two
+// ways, so it does not say which job a check names: it is refused as two jobs, and the refusal
+// gives both readings and names the one job once. A leg of a run that calls the file still maps.
+func TestJobOfRefusesANameOneJobMapsTwoWays(t *testing.T) {
+	t.Parallel()
+	expectRuleFiles(t, []ruleFile{{
+		shape:   "the matrix job build, whose legs' matrix values can hold \" / \" and parentheses",
+		yaml:    oneJobTwoWaysFile,
+		refused: []refusal{{"build (a) / build (b)", twoJobs}},
+		mapped:  []row{{"push / build (linux)", "push / build"}},
+	}})
+	_, err := JobOf("build (a) / build (b)", ReadJobs([]byte(oneJobTwoWaysFile)))
+	var two *TwoJobsError
+	if !errors.As(err, &two) {
+		t.Fatalf("JobOf(build (a) / build (b)) refuses with %v; want a *TwoJobsError", err)
+	}
+	if len(two.Readings) != 2 || !slices.Equal(two.Jobs, []string{`the matrix job "build"`}) {
+		t.Errorf("JobOf(build (a) / build (b)) refuses with the readings %q and the jobs %q; want 2 readings and the matrix job build once", two.Readings, two.Jobs)
+	}
+}
+
+// lastCut is a reading of R5 that the rows must refuse: it cuts the name at its last " / " alone,
+// and maps the text after it as JobOf maps a name that holds no " / ".
+func lastCut(checkRun string, jobs Jobs) (string, error) {
+	at := strings.LastIndex(checkRun, CalledJobSeparator)
+	if at < 0 {
+		return JobOf(checkRun, jobs)
+	}
+	job, err := JobOf(checkRun[at+len(CalledJobSeparator):], jobs)
+	if err != nil {
+		return "", err
+	}
+	return checkRun[:at+len(CalledJobSeparator)] + job, nil
+}
+
+// The rows of TestJobOfReadsALegWhoseMatrixValueHoldsTheSeparator and
+// TestJobOfRefusesANameTwoCandidatesGiveToTwoJobs tell R5's candidates from a cut at the last
+// " / " alone: lastCut reads push / build (linux / arm64) as arm64), which no job makes, and maps
+// ci / a / b and p / q to a job by b and q alone, and the rows fail it there. Rows that it passed
+// would not show that a leg whose matrix value holds " / " maps to its job, nor that a name two
+// candidates give to two jobs is refused.
+func TestALastCutFailsTheRowsOfEveryCandidate(t *testing.T) {
+	t.Parallel()
+	fails := func(wrong []string, start string) bool {
+		return slices.ContainsFunc(wrong, func(line string) bool { return strings.HasPrefix(line, start) })
+	}
+	if wrong := mismatches(slashedLegRows, ReadJobs([]byte(slashedLegFile)), lastCut); !fails(wrong, `"push / build (linux / arm64)" `) {
+		t.Errorf("the rows pass a last cut at push / build (linux / arm64); it fails only %q", wrong)
+	}
+	for i, start := range []string{`"ci / a / b" maps to "ci / a / b", error <nil>`, `"p / q" maps to "p / q", error <nil>`} {
+		file := twoCutsFiles[i]
+		if wrong := refusalMismatches(file.refused, ReadJobs([]byte(file.yaml)), lastCut); !fails(wrong, start) {
+			t.Errorf("%s: the rows pass a last cut where it maps a name to a job (%s); it fails only %q", file.shape, start, wrong)
+		}
+	}
+}
+
 // A matrix job named plainly <P>, with no expression in its name: GitHub names each leg
 // `<P> (<matrix values>)`, which maps to <P>, any text in the parentheses, the empty text among
 // it, and the matrix job makes no check run of its bare name. A name with no " / " is a job of
@@ -515,7 +671,7 @@ func TestJobOfCalledReadsLargePRLanes(t *testing.T) {
 	jobs := envoyGoJobs(t)
 	for _, r := range []row{
 		{"approval / envoy-go / envoy-go (leg 3)", "envoy-go / envoy-go"},
-		{"approval / envoy-go / envoy-go (alone)", "envoy-go / envoy-go (alone)"},
+		{"approval / envoy-go / envoy-go (alone share)", "envoy-go / envoy-go (alone share)"},
 		{"approval / envoy-go / lint (leg 3)", ""},
 		{"envoy-go / envoy-go (leg 3)", ""},
 		{"lead / envoy-go / envoy-go (leg 3)", ""},
@@ -647,12 +803,42 @@ func TestMatchesExpressions(t *testing.T) {
 	}
 }
 
+// TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn holds that a name only one job of the
+// file can make, though under two of its candidates, gets that job's own refusal: its candidates
+// are refused by the same one job, so they give one outcome, and the name is not refused as 409
+// CHECK_RUN_TWO_JOBS, which JobOf gives where two candidates give two outcomes. The job here has
+// no matrix and a name that starts with an expression, so it has no job name (R5), as a called
+// workflow's job named ${{ inputs.os }} build has; the expression can read the calling job's name
+// and its " / " too.
+func TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn(t *testing.T) {
+	t.Parallel()
+	jobs := ReadJobs([]byte("jobs:\n  b:\n    name: ${{ inputs.os }} build\n    runs-on: x\n    steps: []\n"))
+	for _, checkRun := range []string{"push / linux build", "linux / arm64 build", "a / b / linux build"} {
+		job, err := JobOf(checkRun, jobs)
+		var two *TwoJobsError
+		var shared *SharedJobNameError
+		switch {
+		case err == nil:
+			t.Errorf("JobOf(%q) maps to %q; want no job, as its one job has no job name", checkRun, job)
+		case errors.As(err, &two):
+			t.Errorf("JobOf(%q) refuses as reading two ways, with the readings %q; want the one job's own refusal, as its candidates are refused by that one job and so give one outcome", checkRun, two.Readings)
+		case errors.As(err, &shared):
+			t.Errorf("JobOf(%q) refuses as a shared job name (%v); want the refusal of the one job, whose name holds an expression", checkRun, err)
+		}
+	}
+}
+
 // checkrunjob reaches no database, no GitHub client and no model of Dispatch's, so spec-check and
 // the reporter, which pick a check run's checks by it, build with no more than the spec rules
 // they read. go list lists the package's whole import graph, its tests' imports aside.
+// Under Bazel it reads the checkout's sources, not the runfiles links, with no workspace or
+// inherited Go flags changing the graph.
 func TestCheckrunjobReachesNoStore(t *testing.T) {
 	t.Parallel()
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").CombinedOutput()
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	out, err := list.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list -deps: %v\n%s", err, out)
 	}

@@ -20,6 +20,27 @@ To measure this setup on a non-draft pull request whose change Bazel's answer sa
 add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
 pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
 
+## Why the PostgreSQL installer avoids the LLVM dependency chain
+
+The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
+That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
+The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
+
+PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
+That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
+The installer downloads the development package at the installed server's exact version with `apt-get download`, which checks the package against the same signed PGDG index as an install.
+It extracts the package into its temporary source directory and passes that tree's `includedir_server` to both make calls.
+No development package is registered with unsatisfied dependencies, and the temporary tree is removed on exit.
+
+`postgresql-client-18`, already required by the server, supplies the versioned `pg_config` and PGXS makefiles.
+`build-essential` supplies the GCC toolchain those makefiles select.
+`libpq-dev` supplies their internal client headers and is installed normally; the server and its dependencies supply the development package's remaining runtime requirements.
+Only the development package's unused Clang/LLVM dependency chain is left out.
+
+`legion-testpg check` reports the server version and the two extension control files; it does not prove that a cluster can load them.
+Runtime proof is the real `newPGDiskRig` setup in `testpg_disk_test.go`, which runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations, before the named tests run.
+Missing programs or extensions fail those tests on GitHub Actions rather than skipping them.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and

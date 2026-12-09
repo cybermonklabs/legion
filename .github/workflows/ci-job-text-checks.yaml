@@ -89,6 +89,7 @@ env:
 
 jobs:
   text-checks:
+    name: text-checks-share
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
@@ -177,6 +178,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
+
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - name: Report the results of this job's spec checks
         if: ${{ !cancelled() }}
@@ -185,6 +187,7 @@ jobs:
         with:
           config: ${{ secrets.dispatch_results }}
           report: ${{ runner.temp }}/go-test-events/*.jsonl
+
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

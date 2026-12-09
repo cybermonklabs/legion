@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -70,14 +71,21 @@ func TestEachReportIsReadOnItsOwnAndJoined(t *testing.T) {
 		if got.code != 0 {
 			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
 		}
-		for _, l := range parseLines(t, got.stdout) {
-			if !slices.Contains(recordedChecks, l.Check) {
-				continue
-			}
-			if want := "the report holds 2 runs of the test, and a result is the result of one test"; l.Outcome != "two_tests" || l.Exit != nil || l.Why != want {
-				t.Errorf("%s: outcome %s, exit %v, why %q; want two_tests, no call and why %q", l.Check, l.Outcome, l.Exit, l.Why, want)
+		want := p.lines(nil, nil, nil)
+		runs := map[string]int{
+			"a-read-of-many-claims-ends-in-time": 2,
+			"the-claim-has-one-name":             4,
+			"the-claim-stays-after-a-restart":    2,
+			"the-daemon-waits-for-the-database":  2,
+			"the-owner-stays-after-a-restart":    2,
+		}
+		for i := range want {
+			if count, matched := runs[want[i].Check]; matched {
+				want[i].Outcome = "two_tests"
+				want[i].Why = fmt.Sprintf("the report holds %d runs of the test, and a result is the result of one test", count)
 			}
 		}
+		expectLines(t, got.stdout, want)
 		expectCalls(t, stub, nil)
 	})
 }

@@ -75,6 +75,7 @@ env:
 
 jobs:
   envoy-go-build:
+    name: envoy-go-build-share
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
     # on. The pack step below builds those archives as the release does, with no CGO_ENABLED, and
     # Go turns cgo on for a native build where gcc is present and off for a cross build: on this
@@ -277,6 +278,8 @@ jobs:
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
       # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
       # scripts.
+      # The steps of .github/actions/dispatch-results run in internal/dispatch/api's
+      # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob, in envoy-go-race-api, not here.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test

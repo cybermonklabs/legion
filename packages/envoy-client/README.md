@@ -1136,7 +1136,12 @@ the body the same way, and a retry may succeed, since a proxy or a captive porta
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
 portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
 `DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
-(`write-outcome.ts`), which says the write may have landed.
+(`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
+`Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
+each version a document keeps from the file it was before a Markdown upload made it one, whatever
+their type: it is refused with a plain `Error` before its body is read, never parsed and never
+asked again, since a file saved as JSON can spell any answer, a document version holding `""` among
+them. `docRead` of such a version fails so; `fileVersion` reads its bytes.
 `readRoute` and `sendRoute`, which send the route `dispatch api`'s caller wrote, give every 2xx
 but Dispatch's JSON back as the bytes that came, with its Content-Type (`RouteAnswer`): a file
 version's bytes and a document version's Markdown download are such answers, and an answer that
@@ -1522,7 +1527,7 @@ on the machine, as above. A deployment sets the variable on a session whose Disp
 must be traded at the broker. The controller that `legion controller start` launches under
 `dispatch_token_broker` is such a session. It runs in the operator's own HOME, where that
 person's envoy.json holds their `dispatch.token`. Any other value of the variable is refused,
-naming it: `DISPATCH_TOKEN_BROKER is "<value>" and takes 1 …`. The start also sets
+naming the setting and the accepted value without quoting the supplied value. The start also sets
 `PERSON_SIGNIN_TRADE=off` for the controller, so its broker route trades the machine and never
 the operator's sign-in (above).
 
@@ -1988,7 +1993,7 @@ cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request, and a corrupted `state.json`.
 Under Claude Code the whole output stays under 25,000 characters: the result text is cut to fit,
 the full text written to a file the output names, and the picture lines and follow notice kept.
-The one exception is a call whose whole output is one JSON object (`dispatch issues --json`,
+The one exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
 prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
@@ -2029,7 +2034,10 @@ one call that is no session's. It writes with the job's own GitHub Actions OIDC 
 `.github/actions/dispatch-results` gives it, or under `agent-secrets result-grant`, which gives it
 the airlock's placeholder of its run, and with no other Dispatch credential. A session reads those
 results, and the results Dispatch's own read of a CI-results run writes, with
-`dispatch results --project`: [`docs/ci-results.md`](docs/ci-results.md) says how each works.
+`dispatch results --project`, and an issue's checks with `dispatch results --issue`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
+A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
+`dispatch results` prints, which `dispatch result --retract` takes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a
@@ -2062,16 +2070,37 @@ requests. A block read (`--ref …#b-…`) reads its block from the document, th
 the message at the cut. `search` sends a search at a cut to `GET /api/v1/search/results`, because
 `everyBuildReadsSearch` sends there each member beyond the ones every build reads.
 
-At a cut the first line of the output is always `Left out at <cut>: …`. It names each part that
-the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in words
-(`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each member that
-`asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of
-`dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words for no
-member. A member that a newer Dispatch names and this table does not is named by its JSON
-Pointer. Every age and window counts from the cut. `answers` lists what people wrote in the 72
+At a cut the first line of the output is always `Left out at <cut>: …`, except with `--json`,
+where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
+that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
+words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
+member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
+test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
+for no member.
+It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
+leaves out, so that the readers already deployed can read its answers.
+The test lists those four keys and fails once `AbsentFields` names one of them, until that key
+leaves the list.
+The matcher also supports a pointer that names an array element by its index, such as
+`/open_asks/0/options/1/id`.
+It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
+Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
+Version-token pointers mean version tokens, not block tokens.
+An unknown field keeps its original JSON Pointer.
+Every age and window counts from the cut. `answers` lists what people wrote in the 72
 hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
 bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
 `read` prints no present-tense route or claim line for a field that the answer left out.
+
+Without an explicit version, `doc-read` checks the version with the highest number, regardless of list order.
+If kind is omitted and that version carries `sha256`, it reads the version's bytes instead of the text route.
+It does not infer file versus image, select an earlier version, or invent a missing token.
+If the newest version stores neither Markdown nor bytes, the command preserves Dispatch's refusal.
+An issue read's document list describes an omitted kind as `left out at <cut>`.
+A project read lists only the project's documents that no issue holds.
+The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
+The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
+Known-kind document and picture rendering stays unchanged.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2098,6 +2127,85 @@ from GitHub. Dispatch's refusals of a read at a cut print in words before Dispat
 and keep their code and status: `AS_OF_NOT_SERVED`, `INVALID_AS_OF`, `AS_OF_TOKEN_NOT_SERVED`, and
 `AS_OF_SEARCH_NOT_FILLED`, which names the time that the keyword table reaches where Dispatch
 sends it (`Dispatch-As-Of-Filled-Through`), and otherwise says that the table reaches no time yet.
+
+#### Real producer fixtures for omitted kinds
+
+`test/kind-at-cut/capture.sh --server <stamped-build-dir> --out <dir>` starts that directory's server and web build.
+It builds nothing and checks the running `/healthz` commit against the build's full `COMMIT`.
+It creates its own database on `DISPATCH_TEST_DATABASE_URL`, following `test/dispatch-stack.ts`.
+Never give it a live database or a session-store DSN.
+Run the builds and captures in one build Job, not in the development pod.
+The caller sets `LEGION_PROOF_DEADLINE_MS` to the Job's proof deadline in epoch milliseconds.
+Both output directories must be empty.
+
+Build each commit from a separate checkout whose history contains that commit and the build script's release-floor tag.
+The producer fixture uses `0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3`.
+The base server and base CLI use `ad514705991b18e8d0997ff5c80fca92e62a7c39`.
+From the reader checkout, with dependencies installed:
+
+```sh
+# PRODUCER_SOURCE and BASE_SOURCE name the two prepared source checkouts.
+bash "$PRODUCER_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit 0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3 --out "$TMPDIR/kind-at-cut-builds/producer"
+bash "$BASE_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit ad514705991b18e8d0997ff5c80fca92e62a7c39 --out "$TMPDIR/kind-at-cut-builds/base"
+export KIND_AT_CUT_BASE_BUILD="$TMPDIR/kind-at-cut-builds/base"
+# Set DISPATCH_TEST_DATABASE_URL and LEGION_PROOF_DEADLINE_MS for this Job.
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/producer" --out "$TMPDIR/kind-at-cut-output/producer"
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/base" --out "$TMPDIR/kind-at-cut-output/base"
+mkdir -p packages/envoy-client/test/kind-at-cut/captured
+cp "$TMPDIR/kind-at-cut-output/producer/capture.json" packages/envoy-client/test/kind-at-cut/captured/producer.json
+cp "$TMPDIR/kind-at-cut-output/base/capture.json" packages/envoy-client/test/kind-at-cut/captured/base.json
+```
+
+Each output directory holds `capture.json` and `server.log`.
+Install only the two `capture.json` files, without rewriting their data.
+`recordings.ts` fails with the regeneration command when an input is missing.
+It never skips a regression or substitutes a hand-authored response.
+
+The three scenarios follow `packages/envoy/internal/dispatch/api/as_of_converted_document_test.go` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`: bytes-backed plan, picture-backed plan, and typeless-newest Verification document.
+The only application-state SQL writes are the legacy seeds, before conversion.
+Their SQL comes from `apitest.SeedRoleDocumentAsFile` and `seedEmptyVersion` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`.
+Each seeded artifact and version is named with its helper, statement and parameters under `seeds`.
+The seed keeps bytes inline, with no creation event, and the typeless seed adds version 2 without content or a hash.
+Project and issue creation, ordinary-file uploads, the bytes project's own document, asks, gates and Markdown conversion all use real HTTP routes.
+That document, `handbook.md`, belongs to no issue, so the `project-list` command lists it at the cut.
+Its upload answer is under `reads` as `create-bytes-project-document`.
+The remaining SQL only reads the capture database's clock.
+Cleanup stops the exact owned processes, closes SQL and drops only the owned database.
+On SIGINT or SIGTERM, `capture.sh` sends its capture SIGTERM, waits for it, and exits 130 or 143.
+`capture.ts` and `replay.ts` exit 130 or 143 after one stop (`test/kind-at-cut/lifetime.ts`).
+A repeated signal of either kind waits for that same stop and keeps the first signal's status.
+That stop first waits for each acquisition under way, such as the database being made, to settle, with no deadline of its own, and then releases it with everything else.
+Once the stop has begun, no server or reader starts, and a reader that the stop ended is recorded as no run.
+Child environments carry fixture credentials and no inherited Dispatch, Envoy or NATS settings.
+
+`capture.json` records each answer's serving commit, method, route, status, status text, HTTP version and raw header pairs.
+`body_base64` preserves the whole body, including binary bytes.
+The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
+`reads` indexes the named before-conversion, present and historical route answers.
+`runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
+Its `picture_lines` are extracted from actual CLI stdout.
+The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
+The test compares every current-server command's whole stdout, stderr and exit status against these base runs.
+The raw inbox gate capture uses header identity, because the shared machine credential cannot read a person's inbox.
+The CLI's own inbox invocation retains its real refusal.
+
+To replay the retained installed bundle without downloading a release, use the immutable `dispatch.js` already supplied to the Job:
+
+```sh
+LEGION_PROOF_DEADLINE_MS=<epoch-ms> bun packages/envoy-client/test/kind-at-cut/replay.ts \
+  --capture packages/envoy-client/test/kind-at-cut/captured/producer.json \
+  --bundle <retained-pi-envoy-21.89.1-dispatch.js> --out "$TMPDIR/kind-at-cut-retained-replay"
+```
+
+`replay.json` retains the bundle hash, every invocation, stdout, stderr, exit status, picture-result lines and requested route.
+An uncaptured request receives no invented HTTP answer, is recorded in `failures`, and fails the replay.
+For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
+That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
+Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
 
 ### `dispatch proxy`
 

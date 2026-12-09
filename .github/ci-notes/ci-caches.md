@@ -91,7 +91,7 @@ build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which runs no host go and restores no Go family) and
+(not its dispatch-memory-cistore, which restores no Go family) and
 dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
@@ -295,15 +295,16 @@ connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
 ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
 filled; every leg of the three jobs restores it.
 
-The lane's tests are Bazel runs under `--config=race`, whose objects Bazel's own caches hold,
-so the host go of the lane reads two parts of this entry. Every leg's sizing step reads the
-sizing program's objects and the modules. The `forced-order` unit of `envoy-go-race`
+`envoy-go-race-docs` keeps its native `go test -race` run and reads this entry's race objects and modules.
+The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
+Every leg's native sizing step also reads the sizing program's objects and modules.
+The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
-`forced_order_v2_10_29_test`) reads the race standard library, the packages it shares with the
+`forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`)
-and `./cmd/listener/`, against a hooked copy of nats-server in a new temporary directory. That
-`go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
+`./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
+That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -331,13 +332,11 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server
-under `-tags odatrace -race`; this entry gives them the race standard library, the modules
-below nats-server, the 638 packages outside the standard library that they share with the fill
-(with the standard library, 899 packages of the `go list -race -tags odatrace -deps -test` of
-hooktest and cmd/listener that are no test variant and neither belong to nor import nats-server,
-all of them in the fill's race build) and those packages' vet facts, and they compile the hooked
-copy and what imports it in each run (22 build actions for the linked-server run).
+The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server under `-tags odatrace -race`.
+This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
+The linked target also compiles `./internal/dispatch/legion/`; its full closure is not covered by the hooktest and cmd/listener measurement below.
+For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
+Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 
 Why the fill stays this broad. A fill of only those 899 packages, `go build -race -tags odatrace
 -o /dev/null`, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill
@@ -441,13 +440,9 @@ Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiproc
 dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host
 go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that
 cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the
-`go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
-`go test` of a package of the checkout that no overlay changes, and read that package's test
-binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
-database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
-`./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
-job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
-check names (none is named today). Three Bazel tests build a counted test binary with the host
+`go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
+One job runs a host `go test` of a package of the checkout that no overlay changes, and reads that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`.
+Three Bazel tests build a counted test binary with the host
 go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of
 internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of
 internal/dispatch/pmdoc. The packages they cover have cache keys of their
@@ -605,7 +600,10 @@ workflow_dispatch run: a run of any other event (pull_request, pull_request_targ
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
 run reads. Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
-reads composite-action restores too, and the "Caches" paragraph of
+reads each restore of a composite action once for every call, with that call's inputs or the
+action's defaults, and holds its key and paths to a fill workflow's save of its family.
+Each action's own save writes its family, so for these two families the rule checks only that
+a save writes each. The "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 
@@ -625,12 +623,13 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the model-airlock job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
-earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's entry is
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
+The entries ci-caches.yaml fills outside the Go families include the elan home the model-airlock
+job restores, keyed on the model's Lean toolchain pin and on the digest of the runner's elan row,
+and the two earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit
+and the build script's hash.
+The Bazel repository and per-job disk caches are described in #the-bazel-caches.
+The changes job's entry is ci-caches-changes.yaml's, which runs once per commit rather than one run
+at a time (.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores).
 
 ## No entry holds the browsers or the browser suite's apt packages
 
@@ -676,8 +675,8 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries that the fills replaced, deleted once each fill has
-saved its new one. Each fill saves a new entry, over a
+go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
 entries, which can be another family's live one. For each family and architecture this keeps one
@@ -803,8 +802,16 @@ formal-models-deep calls. The airlock's `lean-toolchain` names the only Lean too
 restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
 toolchain, add its key to its jobs' restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
-The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
-`lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
+The key ends with the digest of the runner's elan row, which on these arm64 runners is the elan-aarch64 row of .github/ci-tools.yaml.
+A step before each of the two restores and before the elan job's lookup reads that digest with `.github/actions/install-elan/install.sh --row-digest`, so the three keys are one text, as rule 14 of check-workflow-files.sh requires.
+A new row is a new key: the elan job fills that entry once, and each reader then hits it.
+The elan job runs no setup-go and fills no Go family.
+install-elan puts elan under $RUNNER_TEMP/elan with the marker install-elan-row, which names the row it installed, and `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
+The elan job saves the home after install-elan has written the marker of the row the key names, so a reader that restores that entry finds the marker of its own row, and the elan's version is the row's, so install-elan prints that row and fetches nothing.
+When install.sh is given a home with no marker, with the marker of another row or with an elan of another version, such as an elan home a person made or updated, it runs the row's elan-init over the home, which keeps its toolchains, and writes the marker.
+An entry is never changed once it is saved, and the restores ask for their exact key alone, with no restore-keys.
+So under a key without the digest, an entry saved before the marker existed would hold no marker on every restore, and every run that restored it would run elan-init over it again.
+The digest makes the key one that no such entry was saved under.
 The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
 ## The fuzz corpus family

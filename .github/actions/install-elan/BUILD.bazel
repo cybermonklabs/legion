@@ -1,3 +1,19 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test (unit test/test): install.sh in a copy of the checkout's layout, over a fixture
+# manifest whose tarballs hold a stand-in elan-init: --row-digest, and an install over a home with
+# no elan, a home whose marker names the row, a marker of another digest or row, and a home with
+# no marker. It reads no network: the tarballs come from a directory through ci-tools.sh's seams.
+harness_test(
+    name = "install_test",
+    src = "install.test.sh",
+    data = [
+        "install.sh",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

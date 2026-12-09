@@ -227,13 +227,19 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
+      # The digest of the runner's elan row, which the elan home's key below ends with.
+      - id: elan-row
+        name: Read the digest of the runner's elan row
+        run: |
+          digest=$(bash .github/actions/install-elan/install.sh --row-digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}-${{ steps.elan-row.outputs.digest }}
       - uses: ./.github/actions/install-elan
       - id: check-airlock-model-builds-and-proves-its-theorems
         name: Build the airlock model
@@ -1058,6 +1064,13 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
+      # The digest of the runner's elan row, which the elan home's key below ends with.
+      - id: elan-row
+        if: matrix.part == 'airlock-fuzz'
+        name: Read the digest of the runner's elan row
+        run: |
+          digest=$(bash .github/actions/install-elan/install.sh --row-digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
@@ -1065,7 +1078,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}-${{ steps.elan-row.outputs.digest }}
       - if: matrix.part == 'airlock-fuzz'
         uses: ./.github/actions/install-elan
       - id: build

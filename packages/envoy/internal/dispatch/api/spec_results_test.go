@@ -207,10 +207,10 @@ jobs:
 
 // specCheckDigest is the procedure digest the files give check id, read with the graph logic's
 // one reading of spec files, as the route must, which finds no problem in them.
-func specCheckDigest(t *testing.T, id string) string {
+func specCheckDigest(t *testing.T, fixture map[string]string, id string) string {
 	t.Helper()
 	files := map[string][]byte{}
-	for name, content := range specResultsFiles {
+	for name, content := range fixture {
 		files[name] = []byte(content)
 	}
 	tree, problems := specgraph.Judge(files, specgraph.Options{})
@@ -566,7 +566,7 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 	}
 	predicate := statement.Predicate
 	want := model.SpecCheckPredicate{
-		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck),
 		Test:    model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
 		Verdict: "pass", Observed: "ok  \texample.com/m/p\t0.01s", Job: "go-checks", Leg: "",
 		Run: model.SpecCheckRun{
@@ -681,7 +681,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 		Project: specResultsProject, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: specResultsCommit,
 	}
 	row := specresults.Row{
-		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck), Job: "go-checks",
 		Run: oauthwire.Run{
 			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
@@ -1532,7 +1532,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 	for range 2 {
 		row := specresults.Row{
-			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
+			Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck),
 			Job: "go-checks", Run: run, Verdict: "pass",
 			Recorder: model.SpecCheckRecorder{
 				Session:   "ci-results:" + specResultsRepository + "/" + workflow,
@@ -1645,7 +1645,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	workflow := ".github/workflows/ci-results.yaml"
 	recorded := readOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
 	row := specresults.Row{
-		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
+		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, specResultsFiles, probeCheck), Job: "go-checks",
 		Run: oauthwire.Run{
 			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push",

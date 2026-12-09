@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -192,6 +193,23 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
 		return New(ctx, issuer, audience)
 	}, options...)}
+}
+
+// NewLazyVerifierFor is NewLazyVerifier for one or more audiences, over one discovery and key
+// cache. It copies audiences at construction and reads no issuer until discovery is needed.
+// Each token gets the one signature check NewWithKeysFor performs.
+func NewLazyVerifierFor(issuer string, audiences []string, options ...LazyOption) (*LazyVerifier, error) {
+	if len(audiences) == 0 {
+		return nil, errors.New("oidc: a verifier needs one or more audiences")
+	}
+	audiences = slices.Clone(audiences)
+	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
+		keys, err := NewKeys(ctx, issuer)
+		if err != nil {
+			return nil, err
+		}
+		return NewWithKeysFor(issuer, audiences, keys)
+	}, options...)}, nil
 }
 
 // LazyOption is one change to when a discovery reads its issuer's discovery document again after

@@ -84,6 +84,9 @@ Run the install from the repository root, and each model's commands from the dir
    export ELAN_HOME="$TMPDIR/elan" PATH="$TMPDIR/elan/bin:$PATH"
    ```
 
+   The script writes the row it installed to `install-elan-row` in that directory, and a later run that finds the same row there, and the elan's version is the row's, installs nothing.
+   Over a directory with no such marker, the marker of another row or an elan of another version, an elan home of your own among them, it installs the row's elan and keeps the toolchains already there.
+
 2. Set `RUNNER_TEMP` to a scratch directory and `GITHUB_OUTPUT` to a file in it, as CI does: `export RUNNER_TEMP=$(mktemp -d) && export GITHUB_OUTPUT=$RUNNER_TEMP/output`.
    [`quint-check.sh`](../../.github/scripts/quint-check.sh) writes there `seed=<seed>` from its `test`, `hold` and `violate` kinds, and `itf=<path>`, the path at which it keeps a violation's trace, from `hold` and `violate`; CI's upload of a deep part's trace reads both.
 3. Run the commands the model's README gives, one block per step of its CI job.
