@@ -707,7 +707,7 @@ func requireTheAgentsMemoryBound(t *testing.T) {
 // charged each death, and fails with that reason at the third.
 func requireARunThatKillsTheAgentThreeTimesFails(t *testing.T) {
 	t.Run("a run the agent held alone at each of 3 deaths fails with that reason", func(t *testing.T) {
-		server := startAgentServer(t, nil)
+		server := startModelServer(t, nil)
 		run := server.recordRun(t, "alice", "queued", unreadShape)
 		for death := 1; death <= 3; death++ {
 			pid := server.agentStarted(t, death, 30*time.Second)
@@ -767,15 +767,17 @@ func requireUnexplainedKillsHalveTheSlots(t *testing.T) {
 // requireAStoppedOwnerLosesItsRun: an agent that renews nothing holds its run no longer: it is
 // killed once it has missed 3 renewals, and the next agent claims the run.
 func requireAStoppedOwnerLosesItsRun(t *testing.T) {
-	server := startAgentServer(t, nil)
+	server := startModelServer(t, nil)
+	const words = "the words of a test run"
+	server.script.set(words, func(int) agenttest.Reply { return answer("The next agent answered.") })
 	pid := server.agentStarted(t, 1, 30*time.Second)
 	server.waitForAgentRenewal(t)
 	run := server.recordRun(t, "alice", "queued", unreadShape)
 	owner := server.stopHolding(t, pid, run)
 	server.agentStarted(t, 2, 40*time.Second)
-	server.eventually(t, 30*time.Second, "the next agent to claim the run", func() bool { return server.run(t, run).state == "failed" })
-	if row := server.run(t, run); row.reason != agent.ReasonNoModel {
-		t.Errorf("the run the stopped agent %s held stopped with %q, want the next agent's end of it, %q", owner, row.reason, agent.ReasonNoModel)
+	server.eventually(t, 30*time.Second, "the next agent to claim the run", func() bool { return server.run(t, run).state == "done" })
+	if row := server.run(t, run); row.reason != "" {
+		t.Errorf("the run the stopped agent %s held ended with %q, want the next agent's answer", owner, row.reason)
 	}
 	if !server.logged(`msg="dispatch: agent killed: it renewed nothing for 30s" pid=` + strconv.Itoa(pid) + " ") {
 		t.Errorf("the stopped agent %d was not killed for its renewals:\n%s", pid, server.Output.String())
