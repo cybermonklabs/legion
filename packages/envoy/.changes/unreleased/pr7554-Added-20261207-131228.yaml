@@ -12,7 +12,14 @@ body: |-
     `cipher_audit_export_enabled` and `cipher_audit_export_lag_seconds` report it on the metrics
     port. `envoy-broker audit-export verify` checks one batch index by its content with no
     database. Unset, the broker exports nothing and makes no storage request.
+    Each archive create and GET has a 60-second deadline, including streamed response bodies.
+    A timeout fails the export round for retry or makes the verifier report UNKNOWN.
     Per-row audit projection fills reuse one bounded, cleared payload buffer.
+    Projection v1 redacts detail and facts.raw by the grant-log's per-kind rules. A grant.used
+    command keeps its first 32 arguments, each clipped to 256 bytes on a UTF-8 boundary,
+    redacted with the command's credential-prefix rule at the cut, NUL replaced by U+FFFD, and
+    clipped again. Null list items become empty arguments; other command shapes keep the
+    legacy string-leaf fallback. Transport cuts do not activate the command's suffix rule.
 time: 2026-12-07T13:12:28Z
 custom:
   Issue: pr7554

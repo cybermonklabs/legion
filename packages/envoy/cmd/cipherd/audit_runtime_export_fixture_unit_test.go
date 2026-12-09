@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"google.golang.org/api/option"
 )
@@ -20,22 +21,43 @@ func TestAuditExportFixtureReferenceKeepsNumbersAndRedactsValues(t *testing.T) {
 	input := `{"calls":[{"key":"` + exportAWSShape + `","verdict":"deny","raw_answer":"` + exportAWSShape + `","error":"bad"}],"applied":false,"number":9007199254740993123456789}`
 	want := `{"calls":[{"key":"` + exportAWSShape + `","verdict":"deny","raw_answer":"[redacted]","error":"bad"}],"applied":false,"number":9007199254740993123456789}`
 	var got bytes.Buffer
-	if err := exportReferenceJSON(&got, []byte(input), "judged"); err != nil {
+	if err := exportReferenceJSON(&got, []byte(input), "judged", audit.KindRequestJudged); err != nil {
 		t.Fatal(err)
 	}
 	if got.String() != want {
 		t.Fatal("independent fixture reference changed key order, number lexeme, kept key, or redacted model value")
 	}
 	got.Reset()
-	if err := exportReferenceJSON(&got, []byte(`{"reason":"`+exportAWSShape+`","state":"pending"}`), "facts"); err != nil {
+	if err := exportReferenceJSON(&got, []byte(`{"reason":"`+exportAWSShape+`","state":"pending"}`), "facts", audit.KindRequestJudged); err != nil {
 		t.Fatal(err)
 	}
 	if got.String() != `{"reason":"[redacted]","state":"pending"}` {
 		t.Fatal("fixture facts reference did not preserve its caller/broker field distinction")
 	}
+	cut := strings.Repeat("a", 246) + strings.Join([]string{"gh", "p_", "AAAAAA"}, "")
+	for _, command := range []struct{ input, want string }{
+		{`[` + exportJSON(cut) + `,null,"\u0000雪"]`, `[` + exportJSON(strings.Repeat("a", 246)+"[redacted]") + `,"",` + exportJSON("\ufffd雪") + `]`},
+		{`[` + exportJSON(strings.Repeat("a", 254)+"雪tail") + `]`, `[` + exportJSON(strings.Repeat("a", 254)) + `]`},
+		{`[` + strings.Repeat(`"arg",`, 34) + `null]`, `[` + strings.TrimSuffix(strings.Repeat(`"arg",`, 32), ",") + `]`},
+		{`[]`, `[]`},
+		{`null`, `null`},
+		{`[` + exportJSON(cut) + `,null,900719925474099312345,{"key":"xoxb-a!"}]`, `[` + exportJSON(cut) + `,null,900719925474099312345,{"key":"[redacted]!"}]`},
+	} {
+		detail, want := `{"command":`+command.input+`}`, `{"command":`+command.want+`}`
+		for _, policy := range []string{"grant-used", "facts"} {
+			raw, expected := detail, want
+			if policy == "facts" {
+				raw, expected = `{"raw":`+detail+`}`, `{"raw":`+want+`}`
+			}
+			got.Reset()
+			if err := exportReferenceJSON(&got, []byte(raw), policy, audit.KindGrantUsed); err != nil || got.String() != expected {
+				t.Fatalf("reference %s command differs from its semantic expectation: %v", policy, err)
+			}
+		}
+	}
 	for _, bad := range []string{`{"x":`, `{"x":1} {}`, `[1,]`} {
 		got.Reset()
-		if err := exportReferenceJSON(&got, []byte(bad), "text"); err == nil {
+		if err := exportReferenceJSON(&got, []byte(bad), "text", audit.KindRequestJudged); err == nil {
 			t.Fatal("fixture reference accepted malformed or trailing input")
 		}
 	}

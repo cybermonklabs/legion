@@ -127,12 +127,22 @@ that bucket once, at start and then every 60 seconds, on its work pool, and repo
 oldest committed row not yet exported, on its metrics port; unset, it reports
 `cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
 
-The exporter and `audit-export verify` give each Cloud Storage request its own 60-second
-deadline: each create, metadata GET and media download, including reading the downloaded
-object's body until it is closed.
+The exporter and `audit-export verify` give each Cloud Storage request its own 60-second deadline.
+This includes each create, metadata GET and media download, through reading the downloaded object's body until it is closed.
 An earlier caller deadline still applies.
-A stalled request fails the export round so the next round can retry; the verifier reports
-UNKNOWN and exits 1.
+A stalled request fails the export round so the next round can retry.
+The verifier reports UNKNOWN and exits 1.
+
+Projection v1 applies `audit.ProjectDetail`'s per-kind rules to `detail` and `facts.raw`.
+It changes neither the stored row nor signed authority data.
+A `grant.used` command that decodes as a list of strings keeps its first 32 arguments.
+A null list item decodes as an empty string.
+Each argument is clipped to 256 bytes at a UTF-8 boundary.
+`Redactor.Command` redacts it, including known credential prefixes at the argument cut, and replaces NUL with U+FFFD.
+The argument is then clipped again.
+Other command values retain the legacy fallback: redact each string leaf without command clipping or an argument limit.
+Native payload pieces and output windows are transport boundaries, not command cuts.
+They never activate the suffix rule by themselves.
 
 Ordinary rows are read in runs: one work-pool connection, one READ COMMITTED READ ONLY
 transaction and one forward-only NO SCROLL cursor over the span helper

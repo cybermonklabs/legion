@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp/syntax"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // shaped is redact_command_test.go's fixture builder for this internal test
@@ -433,5 +437,179 @@ func TestProjectionV1CredentialBytesStayFrozen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectionCommandsMatchProjectDetail(t *testing.T) {
+	t.Parallel()
+	cut := strings.Repeat("a", 246) + shaped("gh", "p_") + strings.Repeat("A", 6)
+	many, first := make([]any, 35), make([]string, record.MaxCommandArguments)
+	for i := range many {
+		many[i] = fmt.Sprint(i)
+		if i < len(first) {
+			first[i] = fmt.Sprint(i)
+		}
+	}
+	many[0], first[0] = nil, ""
+	lateMixed := append(append([]any(nil), many...), false)
+	for _, fixture := range []struct {
+		name        string
+		input, want any
+	}{
+		{"recorded-token-cut", []string{cut}, []string{strings.Repeat("a", 246) + "[redacted]"}},
+		{"clip-through-token", []string{cut + strings.Repeat("A", 100)}, []string{strings.Repeat("a", 246) + "[redacted]"}},
+		{"cut-threshold", []string{strings.Repeat("a", 242) + "AKIAZZZZZZ", strings.Repeat("a", 243) + "AKIAZZZZZZ"}, []string{strings.Repeat("a", 242) + "AKIAZZZZZZ", strings.Repeat("a", 243) + "[redacted]"}},
+		{"utf8-clip", []string{strings.Repeat("a", 254) + "雪tail", strings.Repeat("a", 253) + "🙂tail"}, []string{strings.Repeat("a", 254), strings.Repeat("a", 253)}},
+		{"expanded-utf8-clip", []string{"xoxb-a " + strings.Repeat("b", 244) + "雪"}, []string{"[redacted] " + strings.Repeat("b", 244)}},
+		{"nul", []string{"a\x00b", strings.Repeat("\x00", 100)}, []string{"a\ufffdb", strings.Repeat("\ufffd", 85)}},
+		{"escapes", []string{"\"\\\x01\n<&>\u2028\u2029雪🙂ghp_short"}, []string{"\"\\\x01\n<&>\u2028\u2029雪🙂ghp_short"}},
+		{"argument-limit", many, first},
+		{"empty", []string{}, []string{}},
+		{"empty-argument", []string{""}, []string{""}},
+		{"null-items", []any{nil, "arg", nil}, []string{"", "arg", ""}},
+		{"null-command", nil, nil},
+		{"legacy-string", cut + "!", cut + "!"},
+		{"legacy-object", map[string]any{"args": []any{nil, cut}, "text": "xoxb-a!"}, map[string]any{"args": []any{nil, cut}, "text": "[redacted]!"}},
+		{"legacy-mixed", []any{nil, cut, map[string]any{"key": "xoxb-a!"}, 7, false, []any{"xoxb-b!"}}, []any{nil, cut, map[string]any{"key": "[redacted]!"}, 7, false, []any{"[redacted]!"}}},
+		{"legacy-mixed-nul", []any{"a\x00b", false}, []any{"a\x00b", false}},
+		// Even an incompatible item beyond the argument limit selects projectLeaves
+		// for the entire array: no argument is clipped or dropped and null stays null.
+		{"late-mixed", lateMixed, lateMixed},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			command, err := json.Marshal(fixture.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCommand, err := json.Marshal(fixture.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail := json.RawMessage(`{"command":` + string(command) + `}`)
+			want := canonicalFixture(t, []byte(`{"command":`+string(wantCommand)+`}`))
+			whole, err := ProjectDetail(KindGrantUsed, detail)
+			if err != nil || !bytes.Equal(canonicalFixture(t, whole), want) {
+				t.Fatalf("ProjectDetail differs from the semantic command expectation: %v", err)
+			}
+			// In particular, encoding/json accepts null elements into []string.
+			// Check that boundary against Command instead of guessing span kinds.
+			var args []string
+			if json.Unmarshal(command, &args) == nil && args != nil {
+				recorded, err := json.Marshal(Redactor{}.Command(args).Args())
+				if err != nil || !bytes.Equal(recorded, wantCommand) {
+					t.Fatalf("Command differs from the semantic expectation: %v", err)
+				}
+			}
+			fields := projectionFixture(detail, json.RawMessage(`{"raw":`+string(detail)+`}`))
+			fields[SegmentKind] = json.RawMessage(`"grant.used"`)
+			check := func(got []byte) {
+				t.Helper()
+				if !bytes.Equal(projectedField(t, got, "detail"), want) ||
+					!bytes.Equal(projectedField(t, projectedField(t, got, "facts"), "raw"), want) {
+					t.Fatal("detail or facts.raw differs from ProjectDetail and the semantic expectation")
+				}
+			}
+			for _, piece := range []int{1, 3, 7} {
+				source := &borrowingSpanSource{ProjectionSpanSource: memoryFixture(t, fields, piece, 1)}
+				for _, window := range []int{1, 7, 19} {
+					check(streamFixture(t, source, window, 0))
+				}
+			}
+			if fixture.name == "recorded-token-cut" || fixture.name == "expanded-utf8-clip" || fixture.name == "escapes" {
+				source := &borrowingSpanSource{ProjectionSpanSource: memoryFixture(t, fields, 3, 1)}
+				row := streamFixture(t, source, 4096, 0)
+				start := bytes.Index(row, []byte(`,"detail":`)) + len(`,"detail":`)
+				// Resume at every byte, including inside JSON escapes, runes and
+				// the marker, in both detail and facts.raw.
+				for cut := start; cut < len(row); cut++ {
+					check(streamFixture(t, source, 4096, cut))
+				}
+			}
+		})
+	}
+}
+
+type commandFailureSource struct {
+	ProjectionSpanSource
+	segment ProjectionSegment
+	ordinal int64
+	visit   int
+	failAt  int
+	failure error
+}
+
+func (s *commandFailureSource) ReadSpans(ctx context.Context, at SpanPosition, dst []ProjectionSpan) (int, error) {
+	if at.Segment == s.segment && at.Ordinal == s.ordinal {
+		s.visit++
+		if s.visit == s.failAt {
+			return 0, s.failure
+		}
+	}
+	return s.ProjectionSpanSource.ReadSpans(ctx, at, dst)
+}
+
+func TestProjectionCommandSourceErrorsFailTheWindow(t *testing.T) {
+	t.Parallel()
+	arg := strings.Repeat("a", 246) + shaped("gh", "p_") + strings.Repeat("A", 6)
+	detail, _ := json.Marshal(map[string]any{"command": []any{arg, nil, "tail"}})
+	fields := projectionFixture(detail, json.RawMessage(`{"raw":`+string(detail)+`}`))
+	fields[SegmentKind] = json.RawMessage(`"grant.used"`)
+	for _, segment := range []ProjectionSegment{SegmentDetail, SegmentFacts} {
+		for _, mode := range []string{"prepass", "argument", "replay"} {
+			for _, failure := range []error{errors.New("unsafe command source text"), io.EOF} {
+				for _, window := range []int{1, 7} {
+					memory := memoryFixture(t, fields, 3, 1)
+					var ordinal int64
+					for _, node := range memory.segments[segment] {
+						if mode == "prepass" && node.span.Kind == SpanArrayClose {
+							ordinal = node.ordinal
+							break
+						}
+						if mode != "prepass" && node.span.Kind == SpanString && string(node.data) == arg {
+							ordinal = node.ordinal + 1
+							break
+						}
+					}
+					if ordinal == 0 {
+						t.Fatal("fixture has no command fault position")
+					}
+					failAt := 1
+					if mode == "replay" {
+						failAt = 2
+					}
+					source := &commandFailureSource{ProjectionSpanSource: &borrowingSpanSource{ProjectionSpanSource: memory}, segment: segment, ordinal: ordinal, failAt: failAt, failure: failure}
+					p, err := NewProjection(ProjectionVersion1, fixtureIdentity(), source)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for calls := 0; ; calls++ {
+						buf := bytes.Repeat([]byte{0xcc}, window)
+						n, done, err := p.Window(t.Context(), buf)
+						if p.lookahead != (scalarLookahead{}) || p.matchReader.data != nil || p.matchReader.batch.source != nil || p.outputReader.data != nil || p.structure.source != nil {
+							t.Fatal("a command Window retained caller-byte workspace")
+						}
+						if err != nil {
+							var safe *ProjectionError
+							if !errors.As(err, &safe) || safe.Code != "source" || n != 0 || done || !bytes.Equal(buf, make([]byte, len(buf))) {
+								t.Fatalf("segment=%d mode=%s: failed Window published bytes or changed its error: %v", segment, mode, err)
+							}
+							n, done, again := p.Window(t.Context(), buf)
+							if n != 0 || done || again != err || !bytes.Equal(buf, make([]byte, len(buf))) || source.visit != failAt {
+								t.Fatal("a failed command projection resumed or retained tentative output")
+							}
+							break
+						}
+						if done || n == 0 || calls > 4096 {
+							t.Fatal("a command source error became EOF or made no progress")
+						}
+					}
+					check := streamFixture(t, &borrowingSpanSource{ProjectionSpanSource: memory}, 7, 0)
+					whole, err := ProjectDetail(KindGrantUsed, detail)
+					if err != nil || !bytes.Equal(projectedField(t, check, "detail"), canonicalFixture(t, whole)) {
+						t.Fatal("a fresh projection after a source error changed the command")
+					}
+				}
+			}
+		}
 	}
 }
