@@ -460,15 +460,7 @@ job_steps_test(
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:go-tagged-tests.sh",
         "//:go_work",
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
-        # audit-check.sh copies the module into native control trees. The writer invariant
-        # reads every Cipher Go file, including sibling tests, outside the compiled closures.
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipher:go_files",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/internal/cipher/store:all_files",
-        "//packages/envoy/scripts:all_files",
     ],
 )
 

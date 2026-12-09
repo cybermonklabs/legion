@@ -113,6 +113,8 @@ It includes the independent optional-field combinations and placeholder-only ses
 It checks decision atomicity with a deferred COMMIT failure.
 Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
+Each writer control, patch or seed, declares `# scenario: head` and so runs the head's whole writer scenario: every head property, and a seed's `seed-fault-observed` too.
+Its declared properties judge the result, as any control's do.
 The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
 Two more mutants and a seed hold the comparison itself.
 `writer-variant-extra-key.patch` adds a key to every `request.created` detail under its unchanged variants and must fail `writer-compatibility`.
@@ -198,7 +200,8 @@ The scenario reads the stored detail and facts, the grant-log API, the grant-log
 One legacy credential crosses a 4-MiB fragment cut of an exported row.
 The original signed request, authority reason, canonical record, its hash and its events must not change.
 Evidence records counts and booleans only, never the synthetic values.
-Skipping request-reason redaction must fail `redaction-request-reason`.
+Skipping request-reason redaction must fail `redaction-request-reason` (the grant-log API and the grant-log line) and `redaction-log-lines` (the `broker: grant log` line), because the API and the line read the one grant-log projector.
+The request-reason control declares `# scenario: head` and so runs the whole redaction scenario, the export and the authority comparison included.
 Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
 Redacting the stored request reason must fail `authority-unchanged`.
 
@@ -450,6 +453,8 @@ Each `testdata/audit-seeds/<label>.seed` declares its check, `# seed:` id and ev
 Each `# must fail:` line declares that its property must FAIL, and each `# must pass:` line that its property must PASS.
 The shared child runner passes that id as test-only `AUDIT_SEED`.
 It clears `AUDIT_SEED` for ordinary head and patch runs.
+A patch or a seed may also declare one `# scenario: head` line: its child then requests every property the head runs beside its declared ones, and so runs the head's whole scenario.
+The build refuses an empty `# scenario: ` value, any value other than `head`, and more than one such line.
 `TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types and checks that each row declares one verdict for each property it names.
 Add each delivered seed's filename, check, fail/pass lists and seed id to `requiredAuditControls` with its scenario implementation.
 No wildcard acceptance or future placeholder row is allowed.
@@ -465,7 +470,10 @@ Each child of `export` and `reader-resources` has a 30-minute hang guard, and ea
 In CI each of `export`, `export-large` and `reader-resources` runs in a leg of `broker-multiprocess` of its own, beside the `core` leg that runs the other modes, and builds with `--checks` for its own check.
 
 Head runs every required property of its mode.
-A control runs its declared fail/pass properties through the same driver.
+A control runs through the same driver and requests its declared fail/pass properties; one whose header says `# scenario: head` also requests every property the head runs.
+What a requested property runs is the mode driver's own.
+The `maintenance` driver runs its old-boot flow, the `writer` driver its source-invariant and producer flows and the `redaction` driver its export phase only when a requested property needs them.
+The `judged` driver runs all five of its cases whatever is requested.
 A completed causal assertion failure still records `scenario-complete`.
 A patch or an assertion-fail seed is caught when each must-fail property fails, each must-pass property passes and its test fails.
 A handled-fault seed is caught when each must-pass property passes and its test passes; a handling property that fails after its fault was observed fails the check.

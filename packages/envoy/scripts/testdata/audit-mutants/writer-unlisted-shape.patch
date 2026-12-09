@@ -1,4 +1,5 @@
 # check: c-one-writer
+# scenario: head
 # must fail: writer-catalog
 # Every grant.moved row gains a third key, a shape that no catalog variant names: the exact
 # {from,to} variant claims none of them, so each such row claims no variant and no real row
