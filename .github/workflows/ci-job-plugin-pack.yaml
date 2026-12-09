@@ -10,11 +10,15 @@ name: CI job plugin-pack
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml. So a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
-# .github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS names. A fourth test of that package
+# packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
 # loading a plugin on the real Oh My Pi stays in daemon-go
 # (TestThePromptReferenceProbeOnTheRealOhMyPi). TestTheRealPluginsOnTheRealOhMyPi packs
 # packages/pi-envoy and packages/pi-legion with `bun pm pack`. Each pack runs that package's
@@ -24,15 +28,14 @@ name: CI job plugin-pack
 # release lays them out. That layout is packages/pi-legion/agents copied and each plugin's
 # partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
-# itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
-# by name now: their reads are the whole reason that job's filter named the lockfile and skills/,
-# and a change to either then ran the daemon's entire Go suite, 1,083 s of tests that could not
-# see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one skill runs
-# them and no other daemon Go test.
+# itself. The race step of .github/workflows/ci-job-daemon-go.yaml skips them by name (daemon_test's
+# -test.skip): their Bazel target declares bun.lock and skills/, so a change to either runs the
+# plugin-pack tests and step-models-chain's, whose target holds the same data, and no other test
+# of internal/daemon.
 #
-# The tests' names are written in .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which
-# builds this step's `-run` and the race step's `-skip` from the one list and holds each step's
-# whole script to the text it builds, so the two cannot come to name different tests.
+# The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
+# (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets
+# skip them, so the two cannot come to name different tests (.github/scripts/go_name_lists.py).
 #
 # Everything the plugin-pack job holds is what those tests need:
 #   * Bun and a frozen install. `bun pm pack` is the pack test's first act. Each prepack builds
@@ -46,8 +49,7 @@ name: CI job plugin-pack
 # That job starts no database, no tmux, no uv and no container image.
 #
 # What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
-# STEP_MODELS_CHAIN_TESTS names, and after them part two's NATS setup test, SESSIONS_NATS_TEST of
-# .github/ci-gates/step-models-chain.py. What it holds is below its own `if:`.
+# STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -89,6 +91,10 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: plugin-pack/plugin-pack
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_plugin_pack_test
+        //.github/ci/jobs:plugin-pack_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,8 +116,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -130,21 +134,22 @@ jobs:
       # it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
-      # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
-      # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
-      # builds.
-      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
-        working-directory: packages/daemon
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: plugin-pack
+          export-go-env: 'true'
 
+      # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
+      # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
+      # Bun's caches where the test reads them.
+      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
+        uses: ./.github/actions/bazel-test
+        with:
+          job: plugin-pack
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: plugin-pack
+          flags: --test_timeout=900 --test_env=HOME
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -169,10 +174,10 @@ jobs:
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
-  # Both go test steps run the daemon's e2e tag, which no other job of ci.yaml runs, and select
-  # with -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the
-  # race detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through
-  # ci.yaml's daemon-go (the TAG_RUNS entries of .github/ci-gates/step-models-chain.py)
+  # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
+  # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
+  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
+  # daemon-go
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
@@ -180,10 +185,9 @@ jobs:
     # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
     # "Runners").
     runs-on: ubuntu-24.04
-    # The chain step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that
-    # names the pane it waited for before the runner cancels the job. The NATS setup step after it
-    # has 5 minutes, for the natsd build and one dial. Around them are the Bun install, the two
-    # harness installs, the image pull and the Go build of internal/daemon's test binary. The
+    # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
+    # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
+    # two harness installs, the image pull and the Go build of internal/daemon's test binary. The
     # cache restore makes that build incremental. 60 minutes leaves that setup room on a slow
     # runner and still fails inside the hour.
     timeout-minutes: 60
@@ -213,6 +217,10 @@ jobs:
       # clean up. Its image (testcontainers/ryuk, on Docker Hub) would be one more registry pull a
       # test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BAZEL_UNIT: step-models-chain/step-models-chain
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_step_models_chain_test
+        //.github/ci/jobs:step-models-chain_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,8 +243,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
@@ -288,54 +294,29 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
-      # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
-      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: step-models-chain
+          export-go-env: 'true'
+
+      # The two e2e-tagged tests of internal/daemon in
+      # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
-        working-directory: packages/daemon
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-
+        uses: ./.github/actions/bazel-test
+        with:
+          job: step-models-chain
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-models-chain
+          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.
       - name: Fail where the step-models chain did not pass
         run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
-
-      # Part two's NATS setup (startSessionsNATS) hands the listener, the scratch Dispatch and the
-      # daemon the URL of the natsd it starts. The test dials that URL and reads natsd's INFO line,
-      # and on Linux refuses a 127.0.0.1 host: natsd with no -a claims a loopback address of its
-      # own, a 127.a.b.c it records in a file under /tmp
-      # (`packages/envoy/internal/testport/claim.go#ClaimDir`). It builds natsd itself and uses no
-      # service of this job. It runs here because this job already compiles internal/daemon's test
-      # binary under -tags e2e, so it reuses that compile through Go's build cache. The first step
-      # records its test2json events; the second requires a pass event for this exact test and its
-      # actual package. A renamed, skipped or unfinished test has no such event and fails the job.
-      # The steps are separate because the CI step readers read one go test per line.
-      # .github/ci-gates/step-models-chain.py builds both scripts and holds each step to its text.
-      - name: Test that part two's NATS setup hands out natsd's own address
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/sessions-nats.jsonl" --format standard-verbose --raw-command -- go test -json -tags e2e -count=1 -timeout 5m -v -run '^(TestSessionsNATSURLNamesNatsdsOwnAddress)$' ./internal/daemon/
-        working-directory: packages/daemon
-
-      - name: Fail where part two's NATS setup test has no pass event
-        working-directory: packages/daemon
-        run: |
-          package="$(go list -tags e2e ./internal/daemon/)"
-          if ! jq -e --arg package "$package" \
-            'select(.Action == "pass" and .Package == $package and .Test == "TestSessionsNATSURLNamesNatsdsOwnAddress")' \
-            "$RUNNER_TEMP/go-test-events/sessions-nats.jsonl" >/dev/null; then
-            printf '%s\n' 'FAIL: no pass event for TestSessionsNATSURLNamesNatsdsOwnAddress' >&2
-            exit 1
-          fi
-
-      # Keep the NATS setup test's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.

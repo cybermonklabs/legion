@@ -1,6 +1,6 @@
 #!/bin/sh
-# tar-options.sh TAR: each tar option that this repository's code, skills and image call, run
-# with the tar binary TAR, and checked against the result that its caller relies on.
+# tar-options.sh TAR: fixed compatibility cases for the tar options its records name, each run with
+# the tar binary TAR and checked against the result that a caller of that option relies on.
 #
 # The worker image's gate runs it as the image's user, under `openat2-enosys run`, with the
 # image's /usr/bin/tar; it needs the image's gzip, xz, bzip2, zstd and sha256sum. It runs in a
@@ -11,21 +11,18 @@
 # at the first case that fails it prints `tar-options: case <options> FAIL: <why>` and exits 1.
 # It exits 0 when every case passes, and 2 for a wrong argument.
 #
-# The inventory test (scripts/e2e/lib/worker-tar.test.ts) reads this file's lines of four fixed
-# forms, each at the start of a line:
-#   option '<option>'                          an option that a case checks
+# Four record forms, each at the start of a line, name what the cases cover. Each prints one
+# `tar-options:` line and checks nothing by itself:
+#   option '<option>'                          an option that the next case checks
 #   caller '<program>' '<tar arguments>' '<file>'
 #                                              a program that runs the image's tar for its caller
 #                                              in <file>, with those arguments
-#   elsewhere '<file>' '<whose tar runs>'      a file whose match of that program runs another
+#   elsewhere '<file>' '<whose tar runs>'      a file whose call of such a program runs another
 #                                              image's tar
-#   package '<option>' '<Debian package>'      an option that the image's own package is there
-#                                              for, with no call in this repository: the test
-#                                              counts it as used only while the runtime-base
-#                                              stage of worker.Dockerfile installs that package
-# The test takes the options of every tar call from its two `git grep` commands, and fails for
-# an option with no `option` line, for an `option` line whose option no call, `caller` line or
-# `package` line uses, and for a program's match that no `caller` or `elsewhere` line names.
+#   package '<option>' '<Debian package>'      an option checked because the image installs that
+#                                              Debian package, with no call in this repository
+# The records name the calls this repository made when each case was written; no test compares
+# them with the repository's current tar calls.
 # A long option is its name before `=`.
 set -u
 LC_ALL=C
@@ -179,6 +176,7 @@ option '-m'
 # shellcheck disable=SC3044 # caller is this script's function, not bash's builtin
 caller 'kubectl cp' '-xmf - -C DIR' 'packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go'
 elsewhere 'packages/envoy/loadtest/cluster/cluster.sh' 'the tar of its runner pod, which runs debian:bookworm-slim'
+elsewhere '.github/workflows/ci-job-daemon-go.yaml' 'the tar of the GitHub runner host, through dpkg-deb --extract'
 mkdir old
 printf 'old\n' > old/f
 touch -t 200109090146.40 old/f

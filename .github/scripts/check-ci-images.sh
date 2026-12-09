@@ -19,15 +19,16 @@
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
 #            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
-#            filter names few of those files, so this half must read every change.
+#            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
-#            runs them, after the copy of that same job. The ci_images filter selects that job
-#            and names every file that decides what the copy and these reads do:
-#            .github/ci-images.yaml, the two scripts, .github/scripts/ci_images.py (the
-#            reference grammar both read a row with, and the Dockerfiles it registers), each
-#            registered build context (rule 10 hashes it), .github/workflows/ci-image-build.yaml
-#            (rule 10 hashes it too), .github/actions/install-crane and ci.yaml itself. The package can
-#            also change under a run that touches none of them, and a re-run reads it again.
+#            runs them, after the copy of that same job. The changes job selects that job when
+#            the tool reaches one of its targets, whose data hold every file that decides what
+#            the copy and these reads do: .github/ci-images.yaml, the two scripts,
+#            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
+#            Dockerfiles it registers), each registered build context (rule 10 hashes it),
+#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too) and
+#            .github/actions/install-crane. The package can also change under a run that touches
+#            none of them, and a re-run reads it again.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -409,7 +410,7 @@ IMAGE_FROM = {
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
-        "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
+        "reference this check reads"
     ),
     ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox"): (
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "

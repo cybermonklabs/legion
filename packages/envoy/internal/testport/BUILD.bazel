@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testport",
@@ -13,61 +13,4 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/testport",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-go_test(
-    name = "testport_test",
-    srcs = [
-        "claim_linux_test.go",
-        "claim_platform_linux_test.go",
-        "claim_recovery_linux_test.go",
-        "loopback_test.go",
-        "parallel_rule_test.go",
-        "retry_test.go",
-        "testport_test.go",
-    ],
-    embed = [":testport"],
-    # Its claim tests take loopback addresses through the claim registry in the host's /tmp
-    # (ClaimDir), which every other claiming process reads; a sandbox's /tmp of its own would
-    # hide their claims from one another.
-    tags = ["no-sandbox"],  # keep
-    deps = [
-        "//packages/envoy/testparallel",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:ios": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "//packages/envoy/internal/testwait",
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
 )

@@ -7,40 +7,9 @@
 # Dispatch, env or python3 argument reveals a password or bearer token.
 #
 # The stand-ins report the startup lines the driver needs without opening network sockets.
-# Run with no argument or `stops`; `--parts` prints the one part.
 set -euo pipefail
 # Give the stack a process group of its own so a failed cleanup can stop its descendants.
 set -m
-
-# The parts, in the order a run with no argument runs them. An argument that names no part, or
-# more than one argument, is refused with exit 2 before anything is created.
-part_names=(stops)
-if (($# == 1)) && [[ "$1" == --parts ]]; then
-  printf '%s\n' "${part_names[@]}"
-  exit 0
-fi
-part=all
-if (($# > 0)); then
-  part=
-  if (($# == 1)); then
-    for listed in "${part_names[@]}"; do
-      [[ "$1" != "$listed" ]] || part=$1
-    done
-  fi
-fi
-if [[ -z "$part" ]]; then
-  {
-    if (($# == 1)); then
-      printf 'dev-stack.test.sh: %s is no part of this test\n' "$1"
-    else
-      printf 'dev-stack.test.sh: given %s arguments, where it takes one part or none\n' "$#"
-    fi
-    printf 'Run one part as dev-stack.test.sh <part>, <part> one of these (--parts prints them):\n'
-    printf '  %s\n' "${part_names[@]}"
-    printf 'and every part, in that order, as dev-stack.test.sh with no argument.\n'
-  } >&2
-  exit 2
-fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly project_root
@@ -55,17 +24,15 @@ mkdir -p "$fake_bin_dir"
 readonly admin_url='postgres://tester:s3cret@127.0.0.1:5999/postgres?sslmode=disable'
 unset DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS
 
-declare -a instance_pid=()
+instance_pid=""
 cleanup() {
   # Best-effort: if an assertion fails mid-test, leave no dev-stack.sh instance, and no stub it
   # started, running.
-  local pid
-  for pid in "${instance_pid[@]}"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-    fi
-  done
+  local pid="$instance_pid"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
   pkill -f "${temporary_dir}/dev-stack\." 2>/dev/null || true
   rm -rf "$temporary_dir"
 }
@@ -101,15 +68,14 @@ exit 0
 EOF
 chmod +x "${fake_bin_dir}/curl"
 
-
 # --- Fake env, first on PATH: appends its arguments, one line per call, to the run's own
-# DEV_STACK_TEST_ARGV_FILE when that is set, and then runs the real env with them. With the fake
-# python3 below, which does the same, it is how the row (u2) reads every argument list a start
+# DEV_STACK_TEST_ARGV_FILE, and then runs the real env with them. With the fake
+# python3 below, which does the same, it is how the run reads every argument list a start
 # handed a process: the URL's password must be in none of them. ---
 real_env="$(command -v env)"
 cat >"${fake_bin_dir}/env" <<EOF
 #!/usr/bin/env bash
-if [[ -n "\${DEV_STACK_TEST_ARGV_FILE:-}" ]]; then printf 'env %s\n' "\$*" >>"\$DEV_STACK_TEST_ARGV_FILE"; fi
+printf 'env %s\n' "\$*" >>"\$DEV_STACK_TEST_ARGV_FILE"
 exec ${real_env} "\$@"
 EOF
 chmod +x "${fake_bin_dir}/env"
@@ -137,7 +103,7 @@ write_fake_python3() {
   {
     printf '#!/usr/bin/env bash\nreal_python3=%q\n' "$real_python3"
     cat <<'EOF'
-if [[ -n "${DEV_STACK_TEST_ARGV_FILE:-}" ]]; then printf 'python3 %s\n' "$*" >>"$DEV_STACK_TEST_ARGV_FILE"; fi
+printf 'python3 %s\n' "$*" >>"$DEV_STACK_TEST_ARGV_FILE"
 script="${1:-}"
 case "$script" in
   */held-port.py) shift ;;
@@ -298,25 +264,19 @@ ISSUER
 #!/usr/bin/env bash
 echo "fake broker: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake broker: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
-BROKER
-      cat >>"$target" <<'LISTENS'
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
-LISTENS
+BROKER
       ;;
     natsd)
       cat >"$target" <<'NATSD'
 #!/usr/bin/env bash
 echo "[INF] Starting nats-server" >&2
 # The ports it was given, bound as nats-server binds them: -1 is its own choice, which this stub's
-# PID stands for, and any other port is that port. Its address is the one -a gave it, else one of
-# its own outside 127.0.0.1, as the real natsd claims one when it is given no -a.
+# PID stands for, and any other port is that port. Its address is one of its own outside
+# 127.0.0.1, as the real natsd claims one when it is given no -a.
 client=$$ host="127.66.$(($$ / 250 % 250 + 1)).$(($$ % 250 + 1))"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -a)
-      host="$2"
-      shift 2
-      ;;
     -p)
       [[ "$2" == -1 ]] || client="$2"
       shift 2
@@ -324,8 +284,6 @@ while [[ $# -gt 0 ]]; do
     *) shift ;;
   esac
 done
-NATSD
-      cat >>"$target" <<'NATSD'
 echo "[INF] Listening for client connections on $host:$client" >&2
 echo "[INF] Server is ready" >&2
 NATSD
@@ -340,8 +298,6 @@ echo "fake listener: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 # stands for a port only where it was handed none.
 port="${ENVOY_PUBLIC_URL##*:}"
 [[ "$port" =~ ^[0-9]+$ ]] || port=$$
-LISTENER
-      cat >>"$target" <<'LISTENER'
 printf '{"level":"INFO","msg":"envoy-listener listening","addr":"127.0.0.1:%s"}\n' "$port" >&2
 LISTENER
       ;;
@@ -351,8 +307,6 @@ LISTENER
 echo "fake dispatch: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake dispatch: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 port=$$
-DISPATCH
-      cat >>"$target" <<'DISPATCH'
 echo "time=2026-01-01T00:00:00.000Z level=INFO msg=\"dispatch: listening\" addr=127.0.0.1:$port" >&2
 DISPATCH
       ;;
@@ -382,29 +336,19 @@ done
 EOF
 chmod +x "${fake_bin_dir}/go"
 
-# Keep the run's pid in the array the EXIT cleanup reads. Its temporary and call files belong
+# Keep the run's pid for the EXIT cleanup. Its temporary and call files belong
 # to this test, and neither database URL variable is inherited from the host.
 run_instance() {
-  local which="$1" log_file="$2"
-  prepare_instance "$@"
-  shift 3
-  "${instance_command[@]}" "$@" >"$log_file" 2>&1 &
-  instance_pid[which]=$!
-}
-
-
-# Prepare the log, password records and command before the background run starts.
-declare -a instance_command=()
-prepare_instance() {
-  local log_file="$2" psql_call_file="$3"
+  local log_file="$1" psql_call_file="$2"
   : >"$log_file"
   : >"$psql_call_file"
   : >"${psql_call_file}.pgpassword"
-  instance_command=(env --default-signal=INT -u LEGION_TEST_PG_DSN -u DATABASE_URL
-    PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir"
-    DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file"
-    DEV_STACK_TEST_ARGV_FILE="${DEV_STACK_TEST_ARGV_FILE:-}"
-    bash "$driver" --database-url "$admin_url")
+  env --default-signal=INT -u LEGION_TEST_PG_DSN -u DATABASE_URL \
+    PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
+    DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" \
+    DEV_STACK_TEST_ARGV_FILE="$DEV_STACK_TEST_ARGV_FILE" \
+    bash "$driver" --database-url "$admin_url" >"$log_file" 2>&1 &
+  instance_pid=$!
 }
 
 wait_for_ready() {
@@ -418,8 +362,7 @@ wait_for_ready() {
 
 # Bound the cleanup wait; a stack that stays alive is stopped as a process group.
 wait_for_exit() {
-  local n="$1" bound="${2:-15}" label="${3:-instance $1}"
-  local pid="${instance_pid[$n]}" left_running=""
+  local bound=15 pid="$instance_pid" left_running=""
   for _ in $(seq 1 $((bound * 10))); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
@@ -433,11 +376,11 @@ wait_for_exit() {
     done
     kill -KILL -"$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    instance_pid[n]=""
-    fail "$label was still running ${bound} s after it was meant to stop: ${left_running:-no process listed}"
+    instance_pid=""
+    fail "instance 1 was still running ${bound} s after it was meant to stop: ${left_running:-no process listed}"
   fi
   wait "$pid" 2>/dev/null || true
-  instance_pid[n]=""
+  instance_pid=""
 }
 
 fail() {
@@ -499,11 +442,11 @@ log1="${temporary_dir}/instance1.log"
 psql_calls1="${temporary_dir}/psql-calls-1"
 argv1="${temporary_dir}/argv-1"
 : >"$argv1"
-DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance 1 "$log1" "$psql_calls1"
+DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
 
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
-# (u2) The broker, the listener and Dispatch are started with exactly the settings env -i gave
+# The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
 # (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
 # Dispatch's own (each stub reads its /proc/<pid>/cmdline), and not those of any env or python3
@@ -515,7 +458,7 @@ declare -A want_environ=(
   [dispatch]="DATABASE_URL DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE DISPATCH_AGENT_SECRETS_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_ACCOUNT_TOKEN_FILE ENVOY_TOKEN ENVOY_URL HOME NATS_URLS PATH XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME "
 )
 listener_token="$(exported "$log1" ENVOY_TOKEN)"
-[[ -n "$listener_token" ]] || fail "instance 1 exported no ENVOY_TOKEN, so (u2) cannot look for the listener's token"
+[[ -n "$listener_token" ]] || fail "instance 1 exported no ENVOY_TOKEN, so the check cannot look for the listener's token"
 for server in broker listener dispatch; do
   got="$(sed -n "s/^fake ${server}: environ=//p" "${work_dir1}/logs/${server}.log" | head -n1 || true)"
   [[ "$got" == "${want_environ[$server]}" ]] ||
@@ -524,7 +467,7 @@ for server in broker listener dispatch; do
   [[ -n "$cmdline" && "$cmdline" != *s3cret* && "$cmdline" != *"$listener_token"* ]] ||
     fail "instance 1's ${server} read no arguments of its own, or holds the database URL's password or the listener's token in them: '${cmdline}'"
 done
-[[ -s "$argv1" ]] || fail "instance 1 recorded no argument list of its env or python3, so (u2) reads nothing"
+[[ -s "$argv1" ]] || fail "instance 1 recorded no argument list of its env or python3, so the check reads nothing"
 if grep -n s3cret "$argv1" >&2; then
   fail "instance 1 handed the database URL's password to a process's arguments (above, from its fake env and python3)"
 fi
@@ -533,8 +476,7 @@ if grep -qF -- "$listener_token" "$argv1"; then
 fi
 printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly the settings env -i gave them, and neither the database URL'"'"'s password nor the listener'"'"'s token in any process'"'"'s arguments\n'
 
-kill -TERM "${instance_pid[1]}"
-wait_for_exit 1
-
+kill -TERM "$instance_pid"
+wait_for_exit
 
 printf 'ALL PASS: dev-stack.test.sh\n'
