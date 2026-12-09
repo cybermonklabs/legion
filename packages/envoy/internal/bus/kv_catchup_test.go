@@ -49,8 +49,7 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 // the start's read limit (readAgain), and every other request of the start keeps js's wait. A
 // lookup the start abandons waits to the test's deadline, and the row's conn.Close cleanup ends it.
 // A context that scripts a start's misses wraps this one (missingOnceJetStream), so a scripted miss
-// is answered before any lookup is sent. deadline serves a row's own request that is sent once
-// too, such as its read of the bucket's stream after the start (hasLeader).
+// is answered before any lookup is sent.
 type deadlineHandleJetStream struct {
 	nats.JetStreamContext
 	deadline nats.JetStreamContext
