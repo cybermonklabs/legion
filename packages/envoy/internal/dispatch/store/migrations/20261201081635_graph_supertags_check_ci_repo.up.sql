@@ -82,23 +82,10 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 14,
 -- "creatable_since": 15}`, with its name, its store name and its position beside it. `ci_repo` is
 -- the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is the attribute's place among its
+-- (pmdoc/schemanodes.StoreName). The position is the attribute's place among its
 -- type's attributes, counted from 0: serves, surface, run, when and negative_control hold 0 to 4
 -- (the seed), ci_check 5 (20261113230000), and subject and program 6 and 7 (20261125125701), so
 -- ci_repo holds 8.
---
--- Migration `20261201081635` requires `20261201075933` to be applied first, for the order of the
--- versions: it moves every block type from 13 to 14, writing on each type node the attributes
--- `20261201075933` left on it but the version.
--- It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from
--- version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same
--- bounded shape.
--- It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the
--- attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since`
--- as it was, so a build at version 14 creates none of them, by the same rule: this change writes
--- none of them.
--- It requires `20261129073743` to be applied first, as `20261201075933` does, so its release
--- follows `legion-envoy-v35.69.0` too.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'check/ci_repo', 'attribute', 'project', 'live',

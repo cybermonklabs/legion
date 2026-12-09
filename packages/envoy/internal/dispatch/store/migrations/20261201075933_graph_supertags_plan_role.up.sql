@@ -48,8 +48,10 @@
 -- after a backfill, with the census at a one-byte limit, and
 -- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
 -- backfilled store of the release before (releaseBeforePlanRole in
--- cmd/dispatch/supertag_nodes_test.go), where it is the one pending type migration. The runner
--- applies the file once, in one transaction, and the triggers of 20261109051232 announce the
+-- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are
+-- the three pending type migrations. The census at a one-byte limit must admit each for bounded
+-- writes, and the store they leave must build the file's schema. The runner
+-- applies each file once, in one transaction, and the triggers of 20261109051232 announce the
 -- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
 -- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
 -- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
@@ -83,27 +85,6 @@
 -- file's types counted from 0 (callout, ask, requirement, plan_task and check hold 0 to 4, and
 -- 20261129151022 gives decision 5 and reading 6, so plan_role holds 7), its `since`, 13, and its
 -- `creatable_since`, 14.
---
--- Migration `20261201075933` requires `20261129151022` to be applied first.
--- It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute
--- nodes, read from version 13 and created from version 14, and moves every block type from 12 to
--- 13, writing on each type node the attributes `20261129151022` left on it but the version.
--- It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes
--- of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves
--- their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a
--- change that is not an element's writer sets that element's `creatable_since` to the new version
--- plus one.
--- It also requires `20261129073743_pull_request_window_facts` to be applied first: that
--- migration's `create sequence` takes the census's size exemptions from every later pending
--- migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is
--- applied before this one, and
--- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's
--- census with the migrations through `20261129073743` applied first.
--- `TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it, `20261201081635`
--- and `20261201193844` over a backfilled store of the release before (`releaseBeforePlanRole` in
--- `supertag_nodes_test.go`), where the three are the pending type migrations: the census at a
--- one-byte table limit must judge all three and admit each for bounded writes, and the store they
--- leave must build the file's schema.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('supertag', 'plan_role', 'supertag', 'project', 'live',
@@ -114,7 +95,7 @@ values ('supertag', 'plan_role', 'supertag', 'project', 'live',
 -- the seed builds for an attribute of the file: the attribute's own JSON, `{"kind": "string",
 -- "default": ""}`, with its name, its store name and its position beside it. Neither `type` nor
 -- `model` is the name of a base attribute, so each store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). Their positions are their places among the
+-- (pmdoc/schemanodes.StoreName). Their positions are their places among the
 -- type's attributes, counted from 0: type holds 0 and model 1.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_role/type', 'attribute', 'project', 'live',

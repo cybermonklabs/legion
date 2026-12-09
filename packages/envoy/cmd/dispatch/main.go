@@ -2,7 +2,7 @@ package main
 
 // Background work is classified at each start in this command. Woken loops run on a wake,
 // retry or due time and may also run at startup. Boot passes and fills start at boot and may
-// retry unfinished work without becoming recurring passes. Timers check for work on a recurring
+// retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
 // schedule even without a notification. Held duties keep a renewable hold across passes or
 // deliveries. Per-process workers serve one process's own connections or memory. Synchronous
 // boot repairs marked unleased are idempotent and can run safely in concurrent boots.

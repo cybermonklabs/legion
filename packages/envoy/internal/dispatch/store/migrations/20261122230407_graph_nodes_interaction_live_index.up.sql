@@ -8,7 +8,7 @@
 -- sweepGoingRequests). The sweep also states gone, once a minute, each interaction node of a run
 -- that is not gone, more than an hour old, and whose going_requests row is no longer there, which
 -- a process of the release before leaves when it deletes a run's rows an hour old during a roll or
--- after a rollback (goingRowlessRuns). The gone nodes grow with every run asked, so a read of the
+-- after a rollback (goingRowlessRuns in internal/dispatch/api/going.go). The gone nodes grow with every run asked, so a read of the
 -- interaction nodes by kind and state would walk every run ever written. This index holds the
 -- runs that read wants alone: it is partial on the interaction kind, on every state but `gone`,
 -- and on `source` `going_requests` (graphstore.AttributeSource), the literals the read binds, so a
@@ -22,21 +22,11 @@
 -- INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again
 -- on the next attempt.
 --
--- Migration `20261122230407_graph_nodes_interaction_live_index` creates
--- `graph_nodes_interaction_live` on `graph_nodes (made_at)`, partial on the `interaction` kind, on
--- every state but `gone` and on the `source` `going_requests`, the index the maintenance sweep
--- reads the runs past the hour whose row is gone through (`goingRowlessRuns`,
--- internal/dispatch/api/maintenance.go).
--- The gone nodes grow with every question asked, so without the index that read is a scan of every
--- interaction ever written, each minute; the index holds the runs not gone, about an hour of them,
--- and its key is the moment the run was asked, which the read bounds an hour back and orders by
--- (`api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded` holds the read to it, in the plan
--- Postgres builds for the sweep's values and in the generic plan a prepared statement settles on).
--- It is built `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`),
--- as every later index on `graph_nodes` is, and nothing depends on it;
--- `20261122230407_graph_nodes_interaction_live_index.down.sql` is the by-hand script that drops
--- it, after which that read scans `graph_nodes` again.
--- Its census answers `0`.
+-- api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded holds the read to this index in the plan
+-- for the sweep's values and in the generic plan a prepared statement settles on.
+-- Built concurrently outside the runner's transaction, as every later graph_nodes index is.
+-- Its census answers `0`. The by-hand rollback script is
+-- 20261122230407_graph_nodes_interaction_live_index.down.sql; after it the read scans graph_nodes.
 
 create index concurrently if not exists graph_nodes_interaction_live
     on graph_nodes (made_at) where kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests';

@@ -66,33 +66,8 @@
 -- relations as the class `store`, and one arm after it answering those out of a finding of a lens
 -- as `lens_block`.
 --
--- Migration `20261126050002_graph_edges_asks_and_store_class` (cybermonklabs/legion#4193) is that
--- child's one statement of the view.
--- It re-states the arm list of `20261125163553_graph_edges_asks` (cybermonklabs/legion#4173) with
--- one class more in the tuple arm, `store`, which joins no projection row: `changed_by_run`,
--- `has_kind`, `triggered_by`, `constrained_by` and `prevented_by` out of any node, and `part_of`
--- and `authored_by` out of an `interaction`, a `lens`, a `risk` or a `constraint`, the relations
--- the store holds with no table behind them.
--- The class is tested before the block-reference class, so a requirement block's `constrained_by`
--- is not looked for in `block_refs`; every other row keeps its class, a comment's `authored_by`
--- and a session's, a page's or a block's `part_of` stay out of the view, and `refs.TupleKinds`,
--- which the announcer writes, lists the seven kinds beside the earlier ones.
---
--- It also adds one arm over the current tuples: every relation of the class `store` out of a
--- finding of a lens — a block node whose id names its lens, `lens/<uuid>#<block id>` — answered
--- with the literal from_kind `lens_block`, the kind the read registry and every reference know a
--- finding by, at the finding's own id, by the tuple arm's own rules.
--- The tuple arm's class `store` leaves out a tuple out of such a block, so no relation is answered
--- twice; no finding exists before this release writes one, so the arm drops no row a build of the
--- release before reads, and the read registry maps the predicate of `lens_block` onto the store's
--- `block` row at that id.
---
--- The two changes are one migration because a migrate pass applies each file in its own
--- transaction, in version order, and applies a file below a version the database already holds: a
--- re-statement from an arm list without `20261125163553`'s would leave a database already at
--- `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the
--- `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads,
--- until a later file put them back.
+-- The read registry maps the lens_block predicate onto the store's block row at that id.
+-- Its census answers `0`.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

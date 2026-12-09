@@ -36,32 +36,9 @@
 -- neither reads nor writes them. By hand, 20261207134734_event_write_ids.down.sql drops an empty
 -- table and its version row, and refuses one that holds a row: the events that carry those UUIDs
 -- stay, so an empty table would let a caller copy one of them onto a second event.
---
--- Migration `20261207134734_event_write_ids` creates `event_write_ids`, one row for each UUID a
--- marked status write (`POST /api/v2/issues/{key}/status-writes`, in the [HTTP API
--- reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)) stored on its event,
--- so Dispatch stores a given UUID on at most one event.
--- A row names the UUID, its primary key, the `issue.updated` or `issue.closed` that carries it
--- (`event_id`, unique, a foreign key to `events` with `on delete cascade`), that event's issue and
--- `created_at`.
--- The route's write inserts the row in the transaction that appends the event, right after the
--- event's insert, and a write whose UUID a row holds, on any issue, fails on the primary key and
--- answers `409 WRITE_ID_TAKEN` with no event.
--- The rule is a table of its own because `events` is past `pgmigrate.CensusTableLimit`: a unique
--- index on it can be built neither in the runner's transaction, which the census refuses for the
--- table's size, nor concurrently, which the loader refuses for a unique index
--- (`internal/dispatch/store/README.md`).
--- A new table: nothing existing is read or rewritten, the previous release neither reads nor
--- writes it, and its census answers `0`; the foreign key takes `SHARE ROW EXCLUSIVE` on `events`
--- for its catalog write, so a write of `events` waits for that moment and a read does not.
--- Rolling back past it is an image rollback alone: the table and its version row stay.
--- By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying
--- why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table
--- would let a release that carries the migration take a write that copies one of them onto a
--- second event.
--- On an empty table it drops the table and deletes the version row, in one transaction, so the
--- next boot of a release that carries the migration applies it again; the drop takes `ACCESS
--- EXCLUSIVE` on `events` for the catalog write that removes the foreign key.
+-- On an empty table that script drops it and deletes the version row in one transaction, so the
+-- next boot applies this file again. The drop takes ACCESS EXCLUSIVE on events for the catalog
+-- write that removes the foreign key. Run it only with this release's processes stopped.
 
 create table event_write_ids (
     write_id uuid primary key,

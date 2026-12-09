@@ -24,7 +24,7 @@ Each item below names an operation and its required fields, then its behavior.
     In a textblock that carries a block id, a `with` of blocks meets no part: its blocks split the paragraph where the `find` stood and drop the spaces beside it, so the parts end and start off a space and the edit is taken (`**said**` with two paragraphs, `X` and `Y`, gives `See **Sami**`, the two paragraphs, and `**bold** now.`).
     A `find` matched as the text is written spells no markup: `2*3*4` inside `*a 2\*3\*4 b*` is the span's own text, so the replacement stays in the italic.
 
-  - A `find` that crosses a span's edge, covering text inside it and text outside it without spelling the span's markup over all of the span's text it covers (`wrote this`, where only `this` is a link), is `400 FIND_CROSSES_SPAN` with nothing written; the refusal names the `find` that spells that markup over the same text (`wrote [this](https://example.com/Sami)`) where it is taken, and otherwise gives the advice of the span that stops every such `find` (`400 FIND_CROSSES_SPAN` below).
+  - A `find` that crosses a span's edge, covering text inside it and text outside it without spelling the span's markup over all of the span's text it covers (`wrote this`, where only `this` is a link), is `400 FIND_CROSSES_SPAN` with nothing written; the refusal names the `find` that spells that markup over the same text (`wrote [this](https://example.com/Sami)`) where it is taken, and otherwise gives the advice of the span that stops every such `find` (`docs.ErrFindCrossesSpan` in `internal/dispatch/docs/edits.go`).
     A link the `replace` removes whole must be spelled as it is wherever the `find` spells it, since the edit would remove a link another writer may have changed, its URL and title with it: a `find` that spells it with another URL or title is refused naming the link where it covers the link's whole text (`[this](https://wrong.example/9)`, `[one](https://wrong.example/9) two` over `[one two](https://example.com/Sami)`), or part of it whose rest is whitespace beside the `find`, which a `with` of blocks drops.
     A `replace` that removes only part of a link (`[one](https://wrong.example/9)` or `wrote [one](https://wrong.example/9)` over `wrote [one two](https://example.com/Sami)`) changes only the text its `find` names, and the rest of the link keeps the document's URL and title.
     The refusal names the `find` over the very text the refused `find` named, the link under its own URL and title, with the `occurrence` at which it matches that text and only where it is taken there.
@@ -65,6 +65,15 @@ Each item below names an operation and its required fields, then its behavior.
   A list item, named by its own id or by the paragraph that is its whole content as `dispatch doc-read --blocks` lists it, moves among the items of the innermost list holding the anchor instead, beside the item the anchor stands in; anchored outside every list, the paragraph moves as any other block does and its emptied item goes, while a move naming the item's own id is `400 INVALID_OP`.
   `"start"` and `"end"` select document edges, and an anchor inside the moved block is `400 INVALID_OP`.
 
+- `retype` (`block`, `type`, optional `attributes`)
+
+  Change the type of the block whose id `block` names.
+
+- `delete_row` or `delete_column` (`block`, `index`)
+
+  Delete a row or column at a zero-based index in the table whose id `block` names, keeping the table's id.
+  Dispatch refuses to remove cells with open asks or unresolved comments.
+
 The operations of one request apply in order, each reading the document as the operations before it left it, and none removes or changes a block it does not name.
 A delete of a block removes all it holds but the blocks an earlier `insert` or `move` of the request wrote into it: list content an `insert` joined to a list it was anchored on, a paragraph it wrote into a typed block, or a list item a `move` put in a list or a block it landed in a typed block, stays where the deleted block stood, a list keeping it as a list of its own; a block an earlier `replace` wrote there goes with it.
 An operation whose `block` names a block an earlier `delete` by `block` removed, that block or one inside it, is `400 INVALID_OP` naming that delete; a `block:<id>` anchor naming such a block, and an operation whose block, text or heading is gone otherwise, are `404 TARGET_NOT_FOUND`, as a target the document never held is;
@@ -76,19 +85,6 @@ A list, a list item or a quote the removal empties of blocks the guard covers ho
 A `delete` of an item's whole text whose one nested list takes the item's place removes that text alone, so a guard on its paragraph takes it.
 A typed block a `replace`'s `with` of blocks rewrites in place under its own id the guard need not name: the answer's `unguarded_blocks` lists each such block the guard did not name, `{id, token}` at the token it carried before the edit rewrote it, to compare with the token the caller read, and a guard that names one is `409 PRECONDITION_FAILED` when that block changed.
 Such a block may still be covered by one the guard names that holds it, whose token covers it; `dispatch doc-edit` prints that list on a `Block guard:` line, which says only that the guard did not name those blocks, and under a refusal for the blocks an edit would remove it prints, under the refusal's `error`, which says what to do with each token, a `Block guard:` line naming each block with the token it carries now and saying that a guard names a block in `precondition.blocks` (`--precondition-json`), and at which token: the one the caller's own read listed.
-
-- `move` (`block`, exactly one of `after` or `before`)
-
-  Move the block whose id `block` names beside the anchor, using the same anchor forms as `insert`.
-
-- `retype` (`block`, `type`, optional `attributes`)
-
-  Change the type of the block whose id `block` names.
-
-- `delete_row` or `delete_column` (`block`, `index`)
-
-  Delete a row or column at a zero-based index in the table whose id `block` names, keeping the table's id.
-  Dispatch refuses to remove cells with open asks or unresolved comments.
 
 Table-row fragments contain body rows only: omit the table header and delimiter row.
 Short rows are padded to the table width while all operations in the edit request add at most 10,000 cells;

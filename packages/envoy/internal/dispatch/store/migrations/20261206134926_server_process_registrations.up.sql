@@ -14,8 +14,6 @@
 -- writes also set each mention row null. Neither table has a foreign key: the statements take no
 -- lock on server_processes or any other existing table.
 --
--- Migration `20261206134926_server_process_registrations` supplies both registration tables where
--- either original column-adding migration ran, with no backfill and no lock on `server_processes`.
 -- Readers ignore orphan registrations because every read starts from live `server_processes` rows.
 --
 

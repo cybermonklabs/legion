@@ -85,22 +85,10 @@
 //
 // # Refusal messages and recovery
 //
-// An identity refusal at preparation reads as follows (the checksums are substituted):
-//
-//	migrations refused, none applied: version 20261117022936 is recorded as 20261117022936_legion_current.up.sql sha256:<recorded>, and this build's file of version 20261117022936 is 20261117022936_legion_current.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 20261117022936_legion_current.up.sql, after the replaces lines it has (its first replaces line names the identity version 20261117022936 first shipped with): -- replaces: 20261117022936_legion_current.up.sql sha256:<recorded>
-//
-// When the file has replaces lines, [Refusal] appends ", whose replaces lines name only
-// <identities>" to the file's identity. When the recorded identity cannot be named in a
-// replaces line, it quotes the recorded name and checksum separately and ends with
-// "no replaces line can name what this row records, so a reset is the one remedy".
-// A refusal of the applied text starts with:
-//
-//	version <v> is recorded as <identity>, which this build's file of version <v>, <file>, accepts, but the text applied under it has sha256 <text>, which neither that file nor its replaces lines name
-//
-// It gives the same reset advice, followed by ", which is also the remedy where a later release
-// created this database from empty". It offers a line for the applied checksum when valid,
-// preceded by a line for the current file's identity if there are no replaces lines yet.
-// Otherwise it ends with "no replaces line can name that text, so a reset is the one remedy".
+// [Refusal.Error] owns the identity and applied-text refusal messages and their variants.
+// A refusal names the recorded identity, this build's file and the accepted replaces identities.
+// It offers valid replaces lines in the order required below, or says that no such line can name
+// the recorded identity or applied text and a reset is the only remedy.
 //
 // Reset a disposable database that ran another branch's or commit's migration text that this
 // build refuses. A replaces line accepts the existing schema and repairs none of it. A schema
@@ -135,9 +123,10 @@
 // command exits 2 if it could not check; go run reports that as exit 1.
 //
 // .github/scripts/edited-migrations-base.sh uses the checked-out commit's first parent for a
-// pull request or merge queue run. For a main-bypass-check.yaml dispatch, ci.yaml's migration-base
-// is the commit main pointed at before the push, which may contain several commits. A dispatch
-// on main without that input fails; one on another branch without it uses the merge base with main.
+// pull-request run, and the merge base with main for a merge-group run.
+// For a main-bypass-check.yaml dispatch, ci.yaml's migration-base is the commit main pointed at
+// before the push, which may contain several commits. A dispatch on main without that input
+// fails; one on another branch without it uses the merge base with main.
 //
 // # Limits of identity checking and the versions command
 //

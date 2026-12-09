@@ -27,16 +27,7 @@
 -- 20261205103101 is apart from 20261205103100: no transaction holds the lock of one of those tables
 -- while it waits for another's, behind a writer that writes them in the other order and waits on it.
 --
--- Migration `20261206010001_issue_components_priority_members_exclusive` creates
--- `issue_components_issue_resolved_exclusive` and
--- `issue_components_issue_resolved_moved_exclusive`, the immediate twins of the two triggers
--- `20261205103101` puts on `issue_components`, whose `issue_resolved_recompute` takes the lock of
--- `priority_members` exclusive.
--- It takes `SHARE ROW EXCLUSIVE` on `issue_components` alone, under a 500 ms `lock_timeout`, and
--- its census answers `0`; it is a migration of its own, apart from the twins on `priority_tuples`
--- and on `issues`, for the reason `20261205103101` is apart from `20261205103100`.
--- It sorts after `20261206010000`, which creates `priority_members_mark_exclusive`, and before the
--- stored fields' migrations, for that migration's reason.
+-- Its census answers `0`.
 
 set local lock_timeout = '500ms';
 

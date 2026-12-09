@@ -26,25 +26,7 @@
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: store-forms-ref-repair
 --
--- Migration `20261206140000_refs_store_forms_owed` creates `refs_store_forms_owed (kind, id,
--- enqueued_at)`, the queue of text owed an index with the reference forms this release adds for a
--- node the store names by its own id
--- — `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`,
--- `dispatch://interaction/<uuid>`, `dispatch://lens_kind/<slug>` and a lens's finding,
--- `dispatch://lens/<uuid>#b-<id>` —
--- which the release before reads as no reference, so its index of a text that holds them deletes
--- their edges: its block pass deletes every block edge outside its own pairs, whatever its kind.
--- It has the columns of `refs_forms_owed` and the index (`refs_store_forms_owed_enqueued`), and no
--- `scope` kind.
--- It is a queue of its own because neither `refs_forms_owed` nor `refs_decisions_forms_owed` can
--- hold this debt:
--- the release before settles a source's row of the first as soon as it has indexed the text
--- itself, in the transaction that deleted the edges, and clears the row that settle relayed into
--- the second in the statement after it, so nothing in either says the text was indexed without
--- them.
--- A row stays in the new queue until a build that reads these forms has indexed that text itself.
--- It creates a table and its index and touches no row, and the release before neither reads nor
--- writes them; its census answers `0`.
+-- Its census answers `0`: the queue is new and no stored row is touched.
 
 create table refs_store_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

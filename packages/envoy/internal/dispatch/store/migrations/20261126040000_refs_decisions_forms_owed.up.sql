@@ -35,23 +35,8 @@
 -- migration after it holds one table's own (20261117025900's precedent).
 -- kept for one release: decisions-ref-repair
 --
--- Migration `20261126040000_refs_decisions_forms_owed` creates `refs_decisions_forms_owed (kind,
--- id, enqueued_at)`, the queue of text owed an index with the reading of an issue's Decisions page
--- this release adds
--- — `dispatch://CORE-45/decisions` and the page's own link, `/issues/CORE-45/decisions` on the
--- deployment's origin, which both name the issue, whose decision nodes the page reads —
--- where the release before reads the first as no reference and the second as the issue's former
--- decisions document, so re-indexing either can delete the issue's edge and add the document's.
--- It has the columns of `refs_forms_owed` and the index (`refs_decisions_forms_owed_enqueued`),
--- and no `scope` kind, and the migration creates a second table of the same shape,
--- `refs_decisions_forms_seed_owed` with `refs_decisions_forms_seed_owed_enqueued`, which only the seed 20261126040600 writes.
--- It is a queue of its own because `refs_forms_owed` cannot hold this debt:
--- the release before drains that table too, and settles a source's row of it as soon as it has
--- indexed the text itself, in the transaction that deleted the edges of this reading, so nothing
--- there says the text was indexed without them.
--- A row stays in the new queue until a build that reads the page has indexed that text itself.
--- It creates two tables and their indexes and touches no row, and the release before neither reads
--- nor writes them; its census answers `0`.
+-- It touches no row; its census answers `0`. The release before neither reads nor writes the new
+-- tables directly; the triggers relay its work.
 
 create table refs_decisions_forms_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),

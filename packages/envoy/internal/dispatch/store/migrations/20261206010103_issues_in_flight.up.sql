@@ -27,11 +27,6 @@
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on (20261117100010 gives the
 -- same reason). A failed build leaves an INVALID index of this name on issues, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
---
--- Migration `20261206010103_issues_in_flight` created `issues_in_flight` on `issues (key)`,
--- partial on the open issues in flight (`closed_at is null and status in ('in_progress',
--- 'testing', 'needs_review', 'retro')`, `model.IssueStatusesInFlight` in its order), which the
--- first fault of the priorities read and its summary read through in place of a scan of `issues`.
 
 create index concurrently if not exists issues_in_flight on issues (key)
     where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

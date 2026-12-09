@@ -57,6 +57,20 @@
 -- serves the v1 routes from issue_role_session_holders, no earlier than the release after every
 -- running Dispatch server and every daemon that publishes role holders runs this one.
 --
+-- It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET
+-- /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
+-- `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the
+-- previous release serves too, keep their one-session-per-role shape and answer the fold (see the
+-- [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and
+-- the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
+-- There is no deploy order: a publication of a role two sessions hold to
+-- `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not
+-- serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so
+-- Dispatch and its callers deploy in either order.
+-- The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own
+-- handler, keep their one-session-per-role shape; a claim member sent to them is dropped in
+-- silence (the decode ignores a field the shape does not declare), and two sessions of one role
+-- are refused a coded `400`.
 -- There is no down file. The way back is the one transaction that closes this header, run against
 -- Dispatch's database with this release's servers stopped,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
@@ -70,57 +84,6 @@
 -- drop table issue_role_session_holders;
 -- delete from schema_migrations where version = 20261203183106;
 -- commit;
---
--- Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an
--- expand-then-contract change, so it drops, renames and narrows nothing.
--- `issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on
--- `(issue_key, session)` and its columns, as the previous release has them, and that release reads
--- and writes it unchanged.
--- A new table `issue_role_session_holders`, keyed by `(issue_key, session)`, holds each session
--- with the role it holds, the claim it holds the role by, whether that claim works the role's step
--- and when the pair was recorded;
--- the migration fills it from `issue_role_holders`, one row per stored pair, with no claim,
--- `works_step` false and the stored `recorded_at`.
--- A server of this release writes both tables:
--- it replaces the issue's rows in `issue_role_session_holders` and writes `issue_role_holders` one
--- row per role, the holder whose claim works the role's step, else the newest (`recorded_at`, then
--- `session`).
--- It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET
--- /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
--- `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the
--- previous release serves too, keep their one-session-per-role shape and answer the fold (see the
--- [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and
--- the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
--- A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on
--- conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds
--- that serve while this release rolls out both answer `200`;
--- its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER
--- INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not
--- fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads
--- and skips it.
--- A new table and a trigger: nothing existing is refused or rewritten, and its census answers `0`.
--- The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll
--- that mixes this release's by-session publications with the previous release's writes, a session
--- that exists only in `issue_role_session_holders` survives a previous-release whole-set replace,
--- and the new table can hold a session the old table does not.
--- There is no deploy order: a publication of a role two sessions hold to
--- `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not
--- serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so
--- Dispatch and its callers deploy in either order.
--- The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own
--- handler, keep their one-session-per-role shape; a claim member sent to them is dropped in
--- silence (the decode ignores a field the shape does not declare), and two sessions of one role
--- are refused a coded `400`.
--- The contracting half is a later migration:
--- once every running Dispatch server and every daemon that publishes role holders runs this
--- release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its
--- function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from
--- `issue_role_session_holders`.
--- It ships no earlier than then.
--- `20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with
--- this release's servers stopped:
--- it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders`
--- untouched, and deletes the version row so the roll forward runs the file again.
 
 lock table issue_role_holders in share row exclusive mode;
 

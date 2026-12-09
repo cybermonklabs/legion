@@ -27,7 +27,7 @@
 -- the class `store` first, the sub-select's test holds the same condition as one more disjunct,
 -- now seven, `case edge.projects` answers `store` with true, and the `lens_block` arm follows the
 -- tuple arm. Every other arm, the column list and the order of the arms are 20261125163554's, and
--- `block_pointer_targets` is as 20261109215947 created it. This is a new migration rather than an
+-- `block_pointer_targets` keeps 20261116081010's replacement predicate, state <> 'gone'. This is a new migration rather than an
 -- edit of any of the three because a database that ran one of them keeps the definition it wrote
 -- until a later version restates it.
 --
@@ -47,47 +47,11 @@
 -- Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the migration's short transaction,
 -- so a reference read waits behind it. Nothing here reads, refuses or rewrites a row.
 --
--- Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm
--- list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the
--- kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and
--- its `lens_block` arm.
--- From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553`
--- and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs
--- `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition,
--- the arm list a later migration re-states from.
---
--- Each row decides which arm answers it: each of the four old arms answers only the rows of its
--- own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while
--- the projection row that names it carries its node — the `document_blocks` row of the block for
--- `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments`
--- row of the comment for `anchored_to` and `owned_by`.
--- One transaction writes both sides of a row — the writer that states a row's tuples names its
--- node on the row — so the view answers each row exactly once, at every point of the backfill and
--- not only at its end, and a row a previous release wrote during a roll, a row written after a
--- rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
--- The join is what keeps a rollback whole, since a build of the previous release retracts nothing
--- in the store: a row it deletes leaves its tuple standing and answers from neither arm, and a row
--- it deletes and writes again with no node answers once, from its old arm.
--- The arm also answers no row for a node whose current `state` is `gone`, the test the backfill's
--- pointer guard takes too, and a pointer a version dropped is retracted in the same statement that
--- deletes its `block_refs` row.
--- `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the
--- rows that name no node and the tuples, through the same join, for the rest, so a count and the
--- list behind it cannot disagree.
--- A pointer's allowed targets come from the attribute node once the store answers it
--- (`block_pointer_targets`), read as `pmdoc/schemanodes.Read` installs the schema: through the
--- current `attribute_of` tuple and from an attribute node that is not `gone` (migration
--- `20261116081010_block_pointer_targets_present` replaced the function's test of `state = 'live'`
--- with that one and nothing else), so a change to an attribute's `targets` reaches every link of
--- that attribute with no pass over documents nobody edits.
--- The reads of the `block_refs` rows themselves, a document's links out (`refs.Edges`) and
--- `refs.BlockLinks`, make the same test of a row that names its node (`refs.blockRefListed`), so
--- no reader lists a link another hides; a row that names no node keeps the `to_types` its index
--- copied.
--- `TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list back out of the catalogue and
--- reads the whole view, the previous release's view over the same rows and each arm on its own
--- before the backfill, after it, beside rows a previous release wrote and after a rollback that
--- deletes and rewrites rows, with every backlink count and the store census beside them.
+-- Per-row cutover, rollback joins, backlink counts and the whole-view test:
+-- 20261109215947_graph_edges_tuples.up.sql. Pointer target freshness and the replacement state
+-- predicate: 20261116081010_block_pointer_targets_present.up.sql.
+-- This header owns the combined definition above, which is the arm list a later migration
+-- re-states from; its census answers `0`.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

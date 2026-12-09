@@ -1,3 +1,22 @@
 -- 20261205093459_issues_fillfactor.up.sql
+-- replaces: 20261205093459_issues_fillfactor.up.sql sha256:dd90118b0e48779afcefefd79aa8fbddf575dd9a3cd35199314eaa69ab5d1150
 -- Reserve heap space for same-page updates without rewriting existing pages.
+--
+-- This sets fillfactor = 80 on public.issues alone. In the reduced synthetic fixture,
+-- pageinspect measured a 352 B heap tuple for the busy issue and 336 B for the typical issue.
+-- Each includes an 18 B pointer to its out-of-line search vector in PostgreSQL's TOAST storage;
+-- the vectors occupy 172,532 B and 20,770 B there, respectively.
+--
+-- On an 8 KiB page, the 20% target is about 1,638 B: room for about four more versions of either
+-- row, including alignment and line pointers. The target guarantees no page's free space.
+-- Existing pages are not repacked, so a row's first update on a packed page can still move it
+-- to another page. That adds issues_search GIN entries even when its vector is unchanged.
+-- The index keeps fastupdate = off (20261108015800_issues_search_fastupdate.up.sql), so those
+-- entries go directly into the index.
+--
+-- A heap-only tuple (HOT) update needs room for the new version on the old version's page and
+-- cannot change a column used by an index, including in an expression or predicate.
+-- Summarizing indexes such as BRIN are excluded from that rule. A HOT update adds no GIN entry.
+-- This changes no TOAST or index setting. Its census returns 0 because it rewrites and refuses
+-- no row; the usual pre-deploy census size limit still applies.
 alter table public.issues set (fillfactor = 80);

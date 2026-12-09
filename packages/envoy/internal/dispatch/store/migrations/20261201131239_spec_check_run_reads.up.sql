@@ -19,6 +19,7 @@
 --   reason_code, reason
 --                  a refusal's code, upper case as the API's codes are, and its words; both null
 --                  on a recorded read.
+--                  The table's check holds both to the outcome.
 --   results        how many results the read wrote: 0 on a refused read.
 --   read_at        when the row was written.
 -- One writer inserts a row (specresults.RecordRead, specresults.RefuseRead), first in the
@@ -47,37 +48,6 @@
 -- each run again while GitHub still holds its report and write its results a second time. If the
 -- table is empty, the down migration drops it and deletes the version row in the same transaction,
 -- so the next boot of a release carrying this migration applies it again.
---
--- Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, one row for each
--- attempt of a CI-results run Dispatch read with its own GitHub App to record the results of the
--- checks of the spec files its jobs' reports hold.
--- A row names the run's repository (`owner/name` in lower case), the run and its attempt, which
--- are its primary key, the project whose default repository the run is of, the path of the run's
--- workflow file and its event as GitHub names them, the commit the run ran at, the outcome
--- (`recorded`, the read wrote the run's results, or `refused`, the run failed a condition of the
--- read and it wrote none), a refusal's code and words (null on a recorded read, and a table check
--- holds the pair to the outcome), how many results the read wrote (0 on a refusal) and `read_at`.
--- The one writer (`specresults.RecordRead` and `specresults.RefuseRead`) inserts the row first in
--- the transaction that writes the read's results, with `on conflict (repository, run_id, attempt)
--- do nothing`: a second read of the same run and attempt finds the row and writes nothing, and of
--- two readers at once the second's insert waits on the first's uncommitted row and writes nothing
--- once the first commits.
--- A result such a read writes names the read as its recorder (`specresults.ReadSession`, the
--- principal of the run's workflow, and the run and attempt read, `model.SpecCheckRecorder.Read`),
--- a member a release before it does not know and a reader of the session and the principal alone
--- reads past.
--- Only the boot's repository-rename pass writes a row after its insert: it moves a row to its
--- repository's new name, and deletes one whose key the new name already holds (below), so a run
--- listed under the new name finds its read; the table has no foreign key.
--- A new table: nothing existing is read, locked or rewritten, the previous release neither reads
--- nor writes it, and its census answers `0`.
--- Rolling back past it is an image rollback alone.
--- By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row,
--- saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and
--- without the reads' record a release that carries the migration would read each run GitHub still
--- holds the report of again and write its results a second time.
--- On an empty table it drops the table and deletes the version row, in one transaction, so the
--- next boot of a release that carries the migration applies it again.
 
 create table spec_check_run_reads (
     repository text not null check (repository = lower(repository)),

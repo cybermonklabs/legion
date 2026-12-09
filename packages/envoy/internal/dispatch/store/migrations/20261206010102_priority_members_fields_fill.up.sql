@@ -26,34 +26,9 @@
 -- `cursor` is the last `issues.key` the fill wrote in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits.
 --
--- Migrations `20261206010100_priority_members_fields`,
--- `20261206010101_priority_members_fields_trigger` and
--- `20261206010102_priority_members_fields_fill` store on each row of `priority_members` the values
--- of its issue that the priorities read counts, narrows and dates by:
--- `project_key`, `status`, `closed_at`, `claimed` (whether `claimed_by` is set), `last_seq`, and
--- the newest-event pair `last_event_at` and `last_event_at_seq`, the same on every row of one
--- issue.
--- `20261206010100` adds the seven as nullable columns, which writes the catalog alone and holds
--- `priority_members` `ACCESS EXCLUSIVE` for that write under a 500 ms `lock_timeout`, and replaces
--- `priority_members_recompute` so every row it writes takes the seven from its issue.
--- `20261206010101` creates three deferred constraint triggers on `issues`, under `SHARE ROW
--- EXCLUSIVE` on `issues` alone:
--- after an update that changes the project, the status, the close or whether the issue is claimed,
--- it writes the four onto that issue's own rows in place;
--- after an update that changes `last_seq` or the pair, which every event append makes whichever
--- build appends, it writes the three onto that issue's rows;
--- and after a delete of an issue, it deletes that issue's rows, since the table declares no
--- foreign key to `issues` (`TestADeletedIssueLeavesNoRowOfPriorityMembers`).
--- None inserts a row: `priority_members_recompute` stays the one writer that inserts rows.
--- Each firing runs at the commit of the write, in the order of the writes, so the last one writes
--- what the transaction leaves.
--- The same migration creates the immediate twins of the four triggers `20261203101732` and
--- `20261205103100` put on `issues`, and replaces `events_session_title` (`20261117100015`) by the
--- same function that first takes `priority_members_lock` as its three triggers take it; `create or
--- replace function` locks no table, so the migration still locks `issues` alone.
--- The lock commentary in 20261206010101_priority_members_fields_trigger.up.sql explains both.
--- `20261206010102` creates `priority_members_fields_fill`, the fill's one progress row, with its
--- own `migration_xid`.
+-- Projection, reader cutover, census comparison and rollback:
+-- 20261206010100_priority_members_fields.up.sql. Lock ordering:
+-- 20261206010101_priority_members_fields_trigger.up.sql.
 -- The fill, `store.FillPriorityMembersFields`, run from boot in the background by
 -- `api.RunPriorityMembersFieldsFill` with no lease, is store.FillPriorityMembers over its own
 -- record:
@@ -68,17 +43,7 @@
 -- It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is
 -- waiting for transactions older than the migration` and `… has nothing to do: every row stored
 -- before this release has its issue's fields`.
--- Once both fills' records read `done`, the full read and the summary take the seven from the
--- table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an
--- issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
--- until the fields' fill is done they send the read over `issues` that this release's predecessor
--- sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the
--- same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
--- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
--- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
--- printing `census: priority_members fields_differing=N` and each row that differs.
--- Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which
--- keep the rows right whichever build writes.
+-- This migration's census answers `0`.
 
 create table priority_members_fields_fill (
   singleton boolean primary key default true check (singleton),

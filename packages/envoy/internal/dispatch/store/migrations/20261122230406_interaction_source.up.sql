@@ -33,10 +33,7 @@
 
 -- The attribute node, holding its kind, its name, its store name and its position.
 --
--- Migration `20261122230406_interaction_source` writes the `attribute` node `interaction/source`,
--- kind `string`, the fourth of the interaction type's attributes, with its tuples and its
--- `attribute_of` tuple to the `interaction` supertag, as `20261123174710` writes `words`,
--- `ends_at` and `frame`, in literal rows; its census answers `0`.
+-- Its census answers `0`.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values

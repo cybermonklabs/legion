@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261120004316_events_ask_state.up.sql sha256:2926fef4356e3ba427d5c2fb7395638596b4782e1a7fdbd84710a82ad34e1073
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:c8c5d4954a8f1e0f2ebdbc8d6d6ed726532dccec117be2c211a9ff0ad78de22d
 --
 -- 20261120004316_events_ask_state.up.sql: the index on events through which a read at a cut
 -- finds the state of each ask, built concurrently.
@@ -13,6 +14,9 @@
 -- finds the newest of them at the cut with no sort. The index includes created_at, which the read
 -- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
 -- first key, but its predicate names four of these seven types, so it cannot serve this read.
+-- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
+-- opening event ids (events.openedEventIDsQuery), a copied ask's history
+-- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),

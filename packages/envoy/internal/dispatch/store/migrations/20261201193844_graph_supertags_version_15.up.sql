@@ -103,18 +103,6 @@
 -- so that is what each holds, and this rewrites nothing but those values (the census says why). No
 -- two carry the same value, so each is a statement of its own. A supertag that declares no block
 -- type carries no version and is left alone.
---
--- Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the
--- versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json`
--- declares, writing on each type node the attributes `20261201081635` left on it but the values it
--- moves, in the same bounded shape.
--- It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and
--- `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them:
--- this release writes them.
--- It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute
--- node, by the same rule: this release writes neither, so a build at version 15 creates none of
--- them.
--- Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
 
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 15, "position": 0}'::jsonb

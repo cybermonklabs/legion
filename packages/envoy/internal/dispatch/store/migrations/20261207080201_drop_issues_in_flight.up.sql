@@ -28,11 +28,6 @@
 -- internal/dispatch/store/README.md, "A table past the census limit still takes a new index.",
 -- states when the census voids that exemption (pgmigrate/census.go holds the rule).
 --
--- This is the contracting index drop after 20261207080200 built issues_in_flight_projects
--- concurrently. The replacement includes project_key so the generic summary plan can use an
--- index-only scan. DROP INDEX CONCURRENTLY takes SHARE UPDATE EXCLUSIVE on issues, not the
--- ACCESS EXCLUSIVE table lock a plain drop would take; ordinary issue reads and writes do not
--- wait for it. IF EXISTS makes another attempt safe after an interrupted drop or version record.
 -- The migration reads no row and its census answers 0.
 
 drop index concurrently if exists issues_in_flight;

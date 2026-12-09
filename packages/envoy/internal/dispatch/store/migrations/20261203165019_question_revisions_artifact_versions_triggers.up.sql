@@ -4,13 +4,8 @@
 -- (20261203165018) and move a version's document and the stamp of each slot a write leaves or
 -- takes.
 --
--- Each of the nine tables whose writes move the question map's revisions has its triggers in a
--- migration of its own, 20261203165019 to 20261203165027 in the alphabetical order of the tables,
--- so no migration transaction holds one of those tables' locks while it waits for another's: the
--- release before writes graph_nodes before comments and document_blocks, and artifact_versions and
--- graph_nodes in both orders, so one transaction that held one table's SHARE ROW EXCLUSIVE while it
--- waited for another's could close a cycle with such a writer (20261203165018's header gives the
--- whole reason).
+-- Shared revision rules, split rationale and supported schema histories:
+-- 20261203165018_question_map_revisions.up.sql.
 --
 -- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
 -- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
@@ -22,11 +17,7 @@
 -- text of 20261203165018 already holds these triggers, and `create or replace trigger` replaces
 -- each with the same definition, so it boots.
 --
--- The question-map revision triggers are split by table across migrations 20261203165019 through
--- 20261203165027. Each migration takes SHARE ROW EXCLUSIVE on its own table alone, under its 500
--- ms lock_timeout, so no migration holds one table while waiting for a writer of another.
--- Migration 20261203165018 describes the shared revision rules and the two supported schema
--- histories. Each census is select 0: these triggers refuse and rewrite no stored row.
+-- Its census is select 0: it refuses and rewrites no stored row.
 
 set local lock_timeout = '500ms';
 

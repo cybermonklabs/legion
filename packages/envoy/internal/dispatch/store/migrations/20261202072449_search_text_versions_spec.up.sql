@@ -8,7 +8,7 @@
 -- already stored in artifact_versions.search, the row its spec_artifact_id and spec_version name
 -- (av below). The keyword fill (internal/dispatch/textversions) writes every new issue version
 -- whole and marks none, so an issue's latest version is always whole and unmarked. The fill's
--- background pass narrows each issue version that a later version of the same issue has replaced:
+-- background pass (runner.specVectors in internal/dispatch/textversions/specvectors.go) narrows each issue version that a later version of the same issue has replaced:
 -- where the row's whole vector equals ts_filter(search, '{a}') || setweight(av.search, 'C') byte for
 -- byte, it stores ts_filter(search, '{a}') || strip(av.search) in its place (the key and the title
 -- with their positions, and the spec's lexemes without positions, which the GIN index still holds)
@@ -17,9 +17,9 @@
 -- ts_filter(search, '{a}') || setweight(av.search, 'C'), the value the pass proved equal, and the
 -- stored vector as its match_search column.
 --
--- So 20261120021308's "A row is never updated" now holds of that relation and not of the rows: the
--- pass updates a replaced issue version once, when it narrows it. Its "a version of an unchanged
--- item equals that column" still holds of the rows, since an unchanged item's version is its latest,
+-- This is the narrowing case of 20261120021308's three permitted updates: re-read, narrowing and
+-- restoration. The pass updates a replaced issue version once when it narrows it.
+-- Its "a version of an unchanged item equals that column" still holds of the rows, since an unchanged item's version is its latest,
 -- which the pass never narrows; a narrowed row's search equals no item's column. An issue's spec
 -- version cannot go from under a 'version' row: a primary document keeps is_primary for good and
 -- cannot be removed. A version's stored vector changes where its markdown is updated, which the
@@ -55,8 +55,8 @@
 -- fill_token is the cursor row's token: store.TextVersions.SQL() reads a row whose mark carries
 -- another token as an unmarked one, the restore (envoy-dispatch keyword-versions-restore) deletes
 -- such a mark, writes no row and counts it, and the first batches of each first sweep of the pass
--- delete such marks, a bounded number a batch, before any batch marks a row. A reset of this
--- release's fill deletes every mark itself.
+-- delete such marks, at most 5,000 a batch, before any batch marks a row, and log how many.
+-- A reset of this release's fill deletes every mark itself.
 --
 -- A search at a past time matches match_search through the GIN index by the query's words alone
 -- (api/search_as_of.go, searchAsOfQueryWords): the query's querytree with each phrase operator
@@ -99,56 +99,8 @@
 -- and writer. A database that ran that text keeps the unused column, and migration 20261206134926
 -- creates server_process_keyword_spec_vectors for it.
 --
--- Migration `20261202072449_search_text_versions_spec` lets an issue version that a later version
--- of the same issue replaced store its spec's vector once, since the spec version's own vector is
--- already stored in its `artifact_versions.search`.
--- The fill still writes every version whole and marks none, so an issue's latest version is always
--- whole.
--- The fill's spec vector pass (internal/dispatch/api/maintenance.go) narrows a replaced issue
--- version whose vector equals `ts_filter(search, '{a}') || setweight(artifact_versions.search,
--- 'C')` byte for byte:
--- it stores `ts_filter(search, '{a}') || strip(artifact_versions.search)` in its place, the key
--- and the title with their positions and the spec's lexemes without them, which the GIN index
--- still holds.
--- A narrowed vector holds the same lexemes as its whole vector, so a search at a past time matches
--- it through the GIN index by the query's words alone, unless its querytree is T, which it tests
--- on `search` with no index read, and keeps and ranks the versions whose whole vector the query
--- matches (store.TextVersions.SQL and api/search_as_of.go).
--- The migration creates `search_text_versions_spec`, the pass's marks: one row for each issue
--- version the pass examined, keyed `(id, event_seq)` with no foreign key, `'version'` for a
--- narrowed row with the bytes of the spec vector it was compared with (`spec_vector_bytes`), and
--- `'row'` for a row the pass keeps whole, each with `fill_token`, the token of the fill's cursor
--- row the pass wrote it under.
--- It creates `server_process_keyword_spec_vectors`, keyed by the process's `instance`, with
--- `keyword_spec_vectors integer not null`, which this build registers as 1 ("the process
--- registry).
--- Admission writes it in the same statement as `server_processes`; deregistration and prune delete
--- both in one statement.
--- The table has no foreign key, so the migration takes no lock on `server_processes`.
--- It adds `search_text_versions_fill.token`, `uuid not null default gen_random_uuid()`, which each
--- new cursor row takes: the one a fill writes where it finds none, and the one it writes again
--- where it finds the log reset, a fill of the release before this one included, whose insert names
--- its columns and not `token`.
--- A mark counts only while its `fill_token` is the cursor row's `token`.
--- A fill of the release before this one knows no mark: where it finds the log reset, it deletes
--- the keyword table's rows and its cursor row, writes the cursor row again, fills the table again
--- and leaves the marks, each keyed by a row of the table it emptied, and a row of the new table
--- under such a key may not recompose from its spec version.
--- `store.TextVersions` reads a row whose mark carries another token as an unmarked one, its stored
--- vector as its `search`, reading the cursor row's token once in each statement; the first batches
--- of each first sweep of this build's pass, so at the start of each hold, delete such marks, at
--- most 5,000 a batch, before any batch marks a row, and log how many; and `envoy-dispatch
--- keyword-versions-restore` deletes such a mark, writes no row, and counts it as `stale`.
--- A reset of this build's fill deletes every mark itself.
--- It adds no column to `search_text_versions`, since an added column takes `ACCESS EXCLUSIVE` on
--- that table for the catalog write: the marks are a table of their own, and no statement of the
--- migration names the keyword table.
--- The new tables hold no row; the volatile default of `token` makes Postgres rewrite
--- `search_text_versions_fill`, one row at most, under `ACCESS EXCLUSIVE` until the migration
--- commits, so a fill batch and a read of the cursor row wait only for the migration's last
--- statements; no value a row holds changes, so its census answers `0`.
--- The release before it names neither new table nor the new column.
--- Databases that ran the original `20261202072449` text keep its unused keyword column.
+-- The relation reads the cursor row's token once per statement. Marks are a separate table because
+-- adding a column to search_text_versions would take ACCESS EXCLUSIVE on that large table.
 --
 -- Before rolling back past migration `20261202072449_search_text_versions_spec` to a build before
 -- it, run `envoy-dispatch keyword-versions-restore`, and roll back only once it reports none left:

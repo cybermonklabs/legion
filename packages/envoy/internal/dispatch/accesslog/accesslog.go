@@ -397,10 +397,10 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<person>` (`broker-token:service:<service>`
-// for a broker token that names no person) or `shared-token`. For the first
-// three that session is text the caller wrote, except under a broker-issued token, where the
-// token itself names it.
+// `token:<owner>`, `service:<subject>`, `broker-token:<writer>` or `shared-token`.
+// A broker writer is a person, `service:<service>`, or a results token's
+// `ci-results:<repository>/<workflow>` run session (api.brokerTokenActor).
+// For the first three the session is caller-written except when the broker token proves it.
 func Note(ctx context.Context, kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -858,44 +858,22 @@ const (
 	// records zero.
 	fieldRosterWaitMS = "roster_wait_ms"
 
-	// fieldCredential appears only when a session was noted with a credential: token:<owner>,
-	// service:<subject>, shared-token, or broker-token:<person>. For a service's broker token
-	// with no person it is broker-token:service:<service>, using the service identity assigned
-	// to the machine or job. The session ID is caller-written except when the broker token
-	// itself proves it.
+	// fieldCredential appears only when a session was noted with a credential, in the forms
+	// documented by Note. The broker token proves its session; other session IDs are caller-written.
 	fieldCredential = "credential"
 
-	// fieldSearchKey is set when a search notes its shape (GET /api/v1/search,
-	// /api/v1/search/results or /api/v2/search-results). It is the prefix of an HMAC-SHA256
-	// selected by api.searchRequestKeyHex. api.searchRequestKey hashes a JSON array: trimmed
-	// query, one project or a list of projects, number-project, status, author, since and
-	// until, normalized kinds, limit, offset, keywords-only, whether the caller reads display
-	// trees and the effective past-time cut. Times are RFC 3339 in UTC with nanoseconds
-	// where needed, or empty if absent. The caller is not in the array.
-	// This counts repeated searches, including equivalent spellings of the same cut, without
-	// their text. The process makes its own random searchLogKey at startup, never logs it or
-	// takes it from a setting, and hashes the same request differently from other processes.
+	// fieldSearchKey counts repeated route searches without query text.
+	// api.searchRequestKey in internal/dispatch/api/search.go owns its hash inputs and encoding.
 	fieldSearchKey = "search_key"
 
-	// fieldSearchShape names the result statement chosen, even if it times out or the client
-	// closes the request. "keyword" means keywords_only, and "keyword-degraded" means keyword
-	// search because no embedder answered. "meaning-every" searches all projects,
-	// "meaning-scoped" searches selected projects once the project fill is done, and
-	// "meaning-joined" uses joins for filters or before the fill. A broadened second search over
-	// the rarest words appends "+broadened". "none" means stop words only and no result statement;
-	// "busy" means SEARCH_BUSY because all slots (api.meaningSearchLimit) are held, before calling
-	// the embedder or running a result statement. A search at a cut uses the same keyword
-	// shapes. Its meaning statement is "meaning-as-of-scoped" for one project after the
-	// embeddings project fill, and "meaning-as-of" otherwise; neither is broadened.
+	// fieldSearchShape names the result statement chosen; api.searchShape* in
+	// internal/dispatch/api/search.go owns the values. "meaning-every" searches all projects,
+	// "meaning-scoped" searches selected projects after the project fill, and "meaning-joined"
+	// uses joins for filters or before the fill.
 	fieldSearchShape = "search_shape"
 
-	// fieldSearchFallback names the bounded keyword read beside or after a meaning statement.
-	// "keyword" means the meaning statement timed out: the answer is 200 with hits marked
-	// degraded: "meaning_timeout", or 503 SEARCH_TIMEOUT if the keyword read fails or finds
-	// none. With DISPATCH_SEARCH_HEDGE_AFTER, "keyword-cancelled" means the hedge started
-	// the read but the meaning statement finished without timing out, so the read was
-	// discarded and cancelled if still running. A 200 is then the full meaning answer.
-	// No field means no such keyword read. The fallback does not replace the meaning shape.
+	// fieldSearchFallback names a keyword read beside or after the meaning statement without
+	// replacing its shape. api.searchFallback* in internal/dispatch/api/search.go owns its values.
 	fieldSearchFallback = "search_fallback"
 
 	// fieldCut records only the source of a past-time read, never its timestamp. A read-only

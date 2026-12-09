@@ -1,5 +1,6 @@
 -- 20261118020802_github_read_attempts.up.sql
 -- replaces: 20261118020802_github_read_attempts.up.sql sha256:cde59527010a8a7187710df1135f0dc541e07c0b1411a4823a498cd510ef5da4
+-- replaces: 20261118020802_github_read_attempts.up.sql sha256:5dc90777686ab20439ff6afa2659cef5ab05ccb049e81acf83b5634eac14d072
 --
 -- INFRA-4324: one row per GitHub read Dispatch makes under a lease, holding that read's newest
 -- attempt, so GET /healthz can name each read with whether its newest attempt succeeded, when it
@@ -29,7 +30,7 @@
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
 --
--- The probe answers these attempts in `github` (`healthzHandler` in `cmd/dispatch/main.go`); with
+-- The probe answers these attempts in `github` (`healthzHandler` in `cmd/dispatch/startup_healthz.go`); with
 -- no GitHub App configured, that member is null. A row trigger notifies
 -- `dispatch_github_read_attempts` with the read's name at each write, and each listening process
 -- reloads its `githubreads.Copy`. Creating the table and its trigger reads, locks and rewrites no

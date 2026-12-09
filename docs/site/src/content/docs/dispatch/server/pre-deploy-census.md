@@ -421,7 +421,7 @@ Read-only does not stop `pg_terminate_backend` (which, as that role, ends the se
 Review is the control past that, since any non-zero integer a census answers is printed.
 
 **What the report prints:** counts, sizes (in KiB, MiB and GiB, or in bytes where a size above the limit would round to the limit's figure), versions, file names, the names of the enabled triggers of a table admitted for bounded writes, and session metadata (pid, role, application name, state, transaction age as Postgres measured it, to the microsecond, the figure the minute's bound is compared with;
-never query text, "not visible" for a field Postgres hides, and "autovacuum worker" for one).
+query text only with every literal, number and comment replaced, "not visible" for a field Postgres hides, and "autovacuum worker" for one).
 For a census that fails, its file name and the SQLSTATE;
 Postgres's own message only when the error points into the census's own text (a position, which a parse or analysis error carries), since then it quotes that text and its identifiers.
 An error raised while the census runs carries none, and its message is never printed:

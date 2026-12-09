@@ -29,16 +29,6 @@
 -- columns unread. A pull request such a release reads leaves the record as this release last
 -- wrote it, and the window reads it only at that same head and base, so it is GitHub's own answer
 -- for that pair until a read of this release answers again.
---
--- Migration `20261206113015_pull_request_window_facts_conflicting_head` adds nullable
--- `conflicting_head` and `conflicting_base_ref` columns.
--- A `CONFLICTING` answer records the head and base branch together, and a `MERGEABLE` answer
--- clears them.
--- `UNKNOWN`, null or an omitted answer preserves the last observation, which applies only at that
--- same head and base branch.
--- The columns have no defaults or checks, so the migration reads and rewrites no rows.
--- The runner bounds acquisition of the table lock, which lasts through commit.
--- Older builds ignore the columns and leave existing observations unchanged.
 -- Its census answers `0`.
 
 alter table pull_request_window_facts

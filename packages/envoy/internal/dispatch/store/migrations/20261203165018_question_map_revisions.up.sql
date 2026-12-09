@@ -25,6 +25,8 @@
 -- number, its document or its markdown, so that the parsed-blocks cache of a question map reads
 -- another stamp for a number written again after its version's delete and for a markdown rewritten
 -- in place, while every other version of the document keeps its own.
+-- Each row holds its key, weight bigint and the writing transaction's xid, indexed on key and xid.
+-- refs.QuestionBlocksCache reads the version stamp.
 --
 -- A key's revision is the sum of the weight of its rows, and 0 where it has none, so this
 -- migration writes no row: every key starts at 0, a write made before its table's triggers exist
@@ -48,6 +50,11 @@
 -- concurrent bumps leaves on one key shrink at each later bump. Each statement is one SQL
 -- statement, so the ctids it collects are read under the one snapshot that keeps vacuum from
 -- reusing them.
+-- Each bump disables sequential and bitmap scans for that function call alone, so its ordered
+-- index scan stops at the limit.
+-- The storage parameters are autovacuum_vacuum_scale_factor = 0,
+-- autovacuum_vacuum_threshold = 1000, autovacuum_vacuum_insert_threshold = 1000 and
+-- autovacuum_vacuum_cost_delay = 0.
 --
 -- Each bump can delete up to 16 rows, so a busy key makes dead tuples fast. The tables are created
 -- with storage parameters that make autovacuum follow each thousand dead rows of the table,
@@ -81,6 +88,8 @@
 -- the function of 20261201082432's trigger on messages, whose body this migration replaces: that
 -- one function now queues the message's search item and moves the owner revisions of the question
 -- map (its comment below says how, and why it is not a trigger of its own).
+-- That existing trigger fires on every insert and delete and on every update of issue_key;
+-- replacing its function takes no lock on messages.
 --
 -- The first text of this migration, which the replaces line above names, created two triggers on
 -- messages for those bumps instead (messages_question_revisions_changed and
@@ -120,98 +129,16 @@
 -- this one. The migration locks no existing table, so no writer of one queues behind it. A wait it
 -- meets all the same ends its attempt, applying nothing, and the runner applies it again.
 --
--- Migration `20261203165018_question_map_revisions` keeps the revisions a question-map poll
--- answers `304` from (`GET /api/v1/references/questions` in the [HTTP API v1
--- reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), in four new
--- tables with no foreign key, each row a key, a `weight bigint` and the `xid` of the transaction
--- that wrote it, indexed on the key and `xid`:
--- `question_document_revisions` by `artifact_id`, a document;
--- `question_owner_revisions` by `issue_key` or `artifact_id`, exactly one of the two, the owner of
--- a source, an issue or a document no issue owns;
--- `question_project_revisions` by `project_key`, a project's access rule;
--- and `question_version_revisions` by `artifact_id` and `number`, the stamp of one stored version,
--- which no tag names and the parsed question-blocks cache reads (`refs.QuestionBlocksCache`).
--- A key's revision is the sum of its rows' weights, 0 where it has none, so the migration writes
--- no row, and a key taken again, an issue key a new issue reuses, keeps rising from where it
--- stood, since no row is deleted but by a fold.
--- Its four bump functions wait on no lock: each first probes the key's index for a row of its own
--- transaction's `xid` and ends there, so a write of many rows of one document bumps it once;
--- otherwise one statement takes the key's first 16 rows in index order, locks those it can lock
--- without waiting (`for update skip locked`), deletes them and inserts one row whose weight is 1
--- plus theirs.
--- So a bump reads at most 17 rows and writes at most 17, never waits on another bump, and the sum
--- rises by exactly one for each bump that commits.
--- Each bump runs with sequential and bitmap scans off, a setting of the function's call alone, so
--- its plan is the ordered index scan that stops at its limit.
--- A busy key leaves dead rows fast, so each table is created with `autovacuum_vacuum_scale_factor
--- = 0`, `autovacuum_vacuum_threshold = 1000`, `autovacuum_vacuum_insert_threshold = 1000` and
--- `autovacuum_vacuum_cost_delay = 0`: a vacuum follows each thousand dead rows, whatever the
--- table's size.
--- Twenty-one plain `after … for each row` triggers, none deferred, move the keys each write of an
--- input of a map names, on `artifact_versions`, `artifacts`, `asks`, `comments`,
--- `document_blocks`, `graph_nodes`, `graph_tuples`, `project_access` and `projects`, each table's
--- in a migration of its own after this one (below);
--- sixteen of them carry a `WHEN` clause, so a write that changes no input of a map runs no
--- function, and the five with none are the inserts and deletes of `artifact_versions`, `asks` and
--- `project_access` and the deletes of `artifacts` and `comments`.
--- No trigger of the question map is on `messages`: a message's delete moves the owner its issue
--- names, and its move to another issue the owner of each side, through
--- `messages_search_items_queue()`, the function of `20261201082432`'s trigger on `messages`, whose
--- body the migration replaces so that it queues the message's search item as before and moves
--- those owners too.
--- That trigger already fires on every insert and delete of a message and on every update of its
--- `issue_key`, and `create or replace function` takes no lock on `messages`.
--- A trigger moves the keys its own row's old and new values name, and where it must read another
--- row it reads by an index alone: the `graph_nodes` trigger reads the node's artifact through
--- `artifacts_ref_key_key` and its ask, comment or message through `asks_id_text`,
--- `comments_id_text` or `messages_id_text`, and the `graph_tuples` trigger, which runs for a
--- `copied_from` tuple to an ask, reads the `document_blocks` rows that hold the tuple's from node
--- through `document_blocks_node_address`, the join the map's copy statement makes.
--- An ask's anchor whose `artifact_id` is no uuid names no document there (`pg_input_is_valid`),
--- and the write goes on.
--- The migration creates the tables, their indexes and the functions, which lock no existing table,
--- and no trigger.
--- Each table's triggers are a migration of their own, right after it in the alphabetical order of
--- the tables, `20261203165019_question_revisions_artifact_versions_triggers` to
--- `20261203165027_question_revisions_projects_triggers`, whose `create or replace trigger`
--- statements take `SHARE ROW EXCLUSIVE` on that one table alone;
--- each of the ten sets its own `lock_timeout` of 500 ms:
--- in each of the nine, while its `SHARE ROW EXCLUSIVE` request waits for a writer already in
--- flight, every later writer of that table queues behind it, so the bound keeps that queue to half
--- a second, and the runner then applies the migration again;
--- `20261203165018` locks no existing table, and a lock wait it meets anyway ends its attempt in
--- the same way.
--- The runner commits each migration in a transaction of its own, so no migration transaction holds
--- the lock of one of the nine tables while it waits for another's:
--- the server writes `graph_nodes` before `comments` and `document_blocks`, and `artifact_versions`
--- and `graph_nodes` in both orders, and the release before serves while the migrations run, so one
--- transaction that held one table's lock while it waited for another's could close a cycle with
--- one of its writes, as the first text, which created all twenty-one in one transaction, could.
--- Every statement of `20261203165018` is a `set`, a `create table`, a `create index` on a table it
--- creates or a `create function` in plpgsql (the replace of `messages_search_items_queue()` among
--- them), and every statement of the nine is a `set` or a `create or replace trigger`, which
--- exempts each from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the
--- size of the nine tables;
--- each census is `select 0`, since none reads, alters or refuses a stored row.
+-- Every statement of the nine trigger migrations is a set or create or replace trigger, also
+-- exempt from the census's table-size limit (internal/pgmigrate/exempt.go).
+-- Each census is `select 0`, since none reads, alters or refuses a stored row.
 -- The three `graph_nodes` triggers (`20261203165024`) are on the census's reviewed list
 -- (`reviewedTriggers`, internal/pgmigrate), so a later bounded write of `graph_nodes` is still
 -- admitted.
--- The migration's first text, which its replaces line names, created two triggers on `messages`
--- instead (`messages_question_revisions_changed` and `messages_question_revisions_deleted`,
--- running `messages_question_revisions()`), and `create trigger` takes `SHARE ROW EXCLUSIVE`,
--- which waits on every open writer of `messages`, so a release's migration run stopped behind the
--- old release's writes.
--- Production never ran that text.
--- A database that did keeps those two triggers, their function and the old body of
--- `messages_search_items_queue()`, since the replaces line accepts its row and the new text never
--- runs there, and its triggers move the same revisions;
--- no later migration drops them, because `drop trigger` takes `ACCESS EXCLUSIVE` on `messages`.
--- That text also created the twenty-one triggers of the nine tables, which such a database holds,
--- and the nine migrations after it replace each with the same definition, so it boots.
 -- The release before it neither reads nor writes the new tables, and the triggers and
 -- `messages_search_items_queue()` are the database's, so its writes move the revisions too.
--- Each of the nine has a `.down.sql` that drops its own triggers, and
--- `20261203165018_question_map_revisions.down.sql` drops what the migration made, on a database
+-- Each of the nine has a .down.sql that drops its own triggers.
+-- 20261203165018_question_map_revisions.down.sql drops what this migration made, on a database
 -- that ran either text, the nine tables' triggers included, and gives
 -- `messages_search_items_queue()` back the body `20261201082432` created;
 -- its drops of those triggers use `if exists`, so after the nine down files it finds none of them

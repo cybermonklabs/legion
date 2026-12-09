@@ -1,3 +1,4 @@
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:a145ac80d7d373301fdcb7b36a05e55ff612c099a6630fef3dc7a89c68d6e9d0
 -- 20261109120100_embeddings_project_key_backfill.up.sql — how far the labelling of the rows
 -- stored before 20261109120000 has got, and nothing else: one row holding the keyset cursor
 -- and whether the pass is finished.
@@ -8,7 +9,7 @@
 -- the stored rows have to be labelled once. The pass itself is
 -- store.FillEmbeddingProjectKeys, which the boot starts in the background in committed batches
 -- under the lease embeddings-project-key-fill (api.RunEmbeddingProjectKeyFill,
--- cmd/dispatch/main.go), so one process of a roll labels and the other skips, and this
+-- cmd/dispatch/startup_store_loops.go), so one process of a roll labels and the other skips, and this
 -- migration is the one row it records its place in, as 20261101182501 is for document_search's
 -- fill.
 --

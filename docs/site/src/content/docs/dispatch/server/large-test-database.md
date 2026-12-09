@@ -101,8 +101,7 @@ The report compares stored counts for these tables and for `graph_nodes` and `gr
 This profile does not run the separate display-tree fill.
 
 The issue and thread distributions are synthetic, not measured production percentiles.
-For standalone issue asks and independently assigned issue comments, the hub has weight 320, every hundredth other issue has weight 40, every tenth remaining issue has weight 8, and other issues have weight 1.
-Odd-indexed issues get no standalone asks from that draw.
+Standalone issue asks and independently assigned issue comments follow the synthetic distribution `expertPressIssuePicker` defines in `cmd/dispatch-seed/plan.go`, including which issues receive no standalone asks.
 An ask in a document block belongs to the document's issue, or to the document itself if it has no issue.
 Replies keep the owner of their thread.
 Three open asks on the hub have at least 512, 256, and 128 comments at scale 1.

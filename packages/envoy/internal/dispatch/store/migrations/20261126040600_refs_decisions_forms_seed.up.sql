@@ -32,39 +32,15 @@
 -- stops reading it (docs.formsDrain).
 -- kept for one release: decisions-ref-repair
 --
--- Migration `20261126040600_refs_decisions_forms_seed` owes that index to every text already
--- stored: each comment, each ask, each issue message and each document with a markdown version, as
--- `20261117025905` does for `refs_forms_owed`, and for its reason, since no SQL predicate finds
--- the texts (a link's address may be written percent-encoded).
--- It writes `refs_decisions_forms_seed_owed`, the bootstrap queue, and no other table, and nothing
--- else inserts into that table:
--- the live queue is the one the relay and the insert triggers write for the release before, and
--- the two share no key.
--- A seed into the live queue could block a writer on an uncommitted key.
--- If a writer owed two sources in the reverse order of the seed, this could deadlock (`40P01`),
--- which the migration runner does not retry.
--- The bootstrap queue has no such writer, so the seed waits for no write and no write waits for
--- it, and a write that lands while it runs is owed by the triggers in the live queue
--- (`TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed`).
--- A source can be in both queues, and a complete index of it by this build clears its row of each:
--- the delete of the live row, and of the bootstrap row beside it, is the statement after the
--- delete from `refs_forms_owed`.
--- The seed runs after every trigger above, so no write is between a seed that has read it and a
--- trigger that has not begun, and in a migration of its own, so that no `create trigger` holds the
--- lock of a table the writers of a text write for as long as the seed runs.
--- It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions`
--- and `ROW EXCLUSIVE` on the queue it writes.
--- Its census answers `0`: the one table it writes is `20261126040000`'s, which holds no row at
--- deploy, and the rows it inserts are new work owed, not a rewrite.
+-- TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed holds this separation.
+-- Clearing both queues follows the delete from refs_forms_owed in a separate statement
+-- (20261126040100_refs_forms_decisions_relay_trigger.up.sql).
+-- Its census answers `0`: the written table is new and the inserts are new work, not a rewrite.
 --
--- The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the
--- forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo
--- of the documents it found live ahead and a log line of its own (`queue=`);
--- the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full
--- never keeps another from running.
--- Only the seed migration writes the bootstrap queue, so the first pass that runs without an error
--- and leaves it empty ends its drain, which logs that once and reads the queue no more for the
--- life of the process; a database whose seed found no text costs the duty that one read and count.
+-- docs.Service.RunRefsFormsReconciliation and docs.newFormsDrains
+-- (internal/dispatch/docs/refs_forms.go) own the queues, their order and the tick's scheduling.
+-- The first bootstrap pass that runs without an error and leaves it empty ends its drain,
+-- logs that once and reads it no more for the process's life. An empty seed costs one read and count.
 -- Its lease is `refs-forms-store`, which no earlier build takes: the paragraph of the store forms
 -- queue's relay migration, `20261206140100_refs_forms_store_relay_trigger.up.sql`, says why.
 -- The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in

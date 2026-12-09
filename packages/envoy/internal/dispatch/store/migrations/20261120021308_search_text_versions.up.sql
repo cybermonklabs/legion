@@ -5,11 +5,18 @@
 -- One row per version of the text keyword search reads of an issue, a comment, an issue message
 -- or an ask, so a search can be answered as that text stood at a past time. A version starts at
 -- the event that changed the text and holds until the item's next version, in its owner's seq
--- order, starts. A new version is a new row. The re-read can revise its text, the spec-vector pass can narrow it, and keyword-versions-restore can restore it whole. The keyword table's fill
--- (internal/dispatch/textversions) writes every row from the event log while Dispatch serves, and
--- no migration writes one. A search joins store.TextVersions, the relation of each item's version
--- that held at one time, which store.TextVersionsAt hands out only for a time the fill has
--- reached.
+-- order, starts. A new version is a new row. A row is updated in three cases alone: the fill's
+-- re-read revises text decided under earlier rules, the spec-vector pass narrows a replaced issue
+-- version, and keyword-versions-restore restores it whole
+-- (20261202072449_search_text_versions_spec.up.sql). The fill, textversions.Run in
+-- internal/dispatch/textversions/run.go, writes from the event log while Dispatch serves; no
+-- migration writes a version row. The past-time search in api/search_as_of.go joins
+-- store.TextVersions, which store.TextVersionsAt hands out only for a time the fill has reached.
+-- An event that changes no searchable text starts no version. An edit of a comment or issue
+-- message starts a version of its new body; a delete starts one of the empty body.
+-- For a cut post body the fill tries the present row where no later text change exists, then
+-- post_body_history's exact body, then a comment.created's first blocks where its own transaction
+-- wrote them. Otherwise it keeps the event's cut text (textversions.wholeBody in bodies.go).
 --
 --   kind              the kind of item the row is a version of: 'issue', 'comment', 'message' or
 --                     'ask', the present search's own kinds and no other, which the check below
@@ -92,62 +99,13 @@
 -- The release with version 2 introduced the three event types; reading them through the cursor
 -- misses none of the events earlier fill rules skipped.
 --
--- Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill
--- writes (internal/dispatch/api/maintenance.go) and a search at a past time reads
--- (internal/dispatch/api/search.go).
--- `search_text_versions` holds one row for each version of the text that keyword search reads of
--- an issue, a comment, an issue message or an ask.
--- Its key is `(kind, id, event_seq)`, and a new version is a new row.
--- A row is updated in three cases alone: the fill's re-read (textversions.rereadBatch), writes again the rows a fill
--- of a lower rules version decided otherwise than this build's rules;
--- the fill's spec vector pass narrows an issue version once a later version of the same issue has
--- replaced it (migration `20261202072449_search_text_versions_spec`, below);
--- and `envoy-dispatch keyword-versions-restore` writes such a row whole again.
--- `search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the
--- holder that wrote the last batch, the version of the event rules that wrote the rows up to the
--- cursor, and, from migration `20261202072449_search_text_versions_spec` on, the token the spec vector pass's marks carry (20261202072449).
--- `search_text_versions_item_start` on `(kind, id, started_at)` serves the relation's test for a
--- later version of the same item.
--- `search_text_versions_search` is a GIN index on the vector with `fastupdate = off`, so a search
--- never scans a pending list and an insert never empties one.
--- Neither table has a foreign key: a key locks the table it names, and a version is history that a
--- later change to its item must not follow or refuse.
--- It is a new-table migration: it holds only `create table` and `create index` on the two new
--- tables, the release before it neither reads nor writes them, and its census answers `0`.
--- No migration writes a row of either table, except migration
--- `20261202072449_search_text_versions_spec`: the volatile default of its `token` column makes
--- Postgres rewrite the one cursor row of `search_text_versions_fill` to give it a token.
--- The migration estimated the table and its indexes at about 2 GB, growing by 30 to 40 MB a day,
--- from production's counts at the time.
--- A read of production's `pg_total_relation_size` at 2026-12-02T06:59:16Z gave 3,673,063,424
--- bytes, and the total grew by about 160 MB a day between that read and one 11.8 hours before it.
--- With the spec vector pass, the growth is predicted, not measured, to fall to about 134 MB a day
--- at 2026-12-01's versions, once new rows have used the space the pass's first sweep frees.
--- A filled table of that size is far above the census's 1 GiB limit, so the census refuses a later
--- migration that names it unless the census admits every statement of that migration.
--- A change to its shape is a new table that the fill writes again.
--- The cursor row's `rules` holds the lowest version of the event rules that wrote the rows up to
--- the cursor: each batch keeps the lower of its own version and the one stored, so a newer build
--- that takes the hold after an older one does not hide the older one's events.
--- Version 2 reads, besides version 1's, `message.edited`, `comment.deleted` and `message.deleted`,
--- and takes a cut post body from the post's body history (`post_body_history`).
--- A version 1 fill that runs beside a version 2 build during a roll passes over the events of
--- those three types and reads a cut body from a post's row after a later edit or delete changed
--- it; and it lowers `rules` to 1.
--- So a batch of version 2 that finds `rules` below 2 reads again before it writes past the cursor
--- (`textversions`' `rereadBatch`), in batches bounded as the fill's are, each after the pause and
--- before the rest:
--- every event of the three types up to the cursor, decided against the row its post held just
--- before it, each version written unless the table holds it;
--- and each row of a post with a later edit or delete whose body its event cut and that was read
--- from another source than the post's body history, written again as version 2 decides it.
--- Its last batch raises `rules` to 2, and only it does: a re-read stopped before then, or a later
--- version 1 batch that lowers `rules` again, has the next version 2 batch read again from the
--- log's first event, which writes nothing twice.
--- Only a build with version 2 writes an event of the three types, so every one in the log was
--- written by the roll that brought them or later, and the re-read misses none.
--- Its read takes the events of the types that change a post's text through
--- `events_post_text_changes` (20261121160853), under a batch's statement time.
+-- From 20261202072449_search_text_versions_spec.up.sql on, the cursor also holds the token the
+-- spec-vector pass's marks carry. That migration's volatile token default rewrites the one cursor
+-- row; no other migration writes a row of either table.
+-- A read of production's pg_total_relation_size at 2026-12-02T06:59:16Z gave 3,673,063,424
+-- bytes, growing about 160 MB a day between that read and one 11.8 hours before it.
+-- With the spec-vector pass, growth is predicted, not measured, to fall to about 134 MB a day at
+-- 2026-12-01's versions, once new rows use the space the first sweep frees.
 
 create table search_text_versions (
     kind text not null check (kind in ('issue', 'comment', 'message', 'ask')),

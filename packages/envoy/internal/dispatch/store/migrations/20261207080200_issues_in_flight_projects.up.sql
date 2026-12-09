@@ -47,34 +47,8 @@
 -- before this one writes the same conditions, so while it still serves its planner proves this
 -- predicate as it proved issues_in_flight's.
 --
--- Migration `20261207080200_issues_in_flight_projects` replaces it with
--- `issues_in_flight_projects`, the same partial index on `issues (key)` with `project_key`
--- included, and `20261207080201_drop_issues_in_flight` drops the old one
--- (`TestTheInFlightIndexHoldsTheStatusesInFlight` holds the predicate and the read's conditions to
--- one list).
--- The generic plan of a prepared statement cannot drop the read's project filter,
--- `(cardinality($2) = 0 or i.project_key = any($2))`, so it tests `project_key` on each issue in
--- flight; with the column in the index, the summary reads them by an index-only scan, as the plan
--- made for the request's own values does, whatever the heap's layout
--- (`TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`,
--- `TestThePrioritiesReadKeepsItsPlansWithAProjectNamed`).
--- The full read also selects `updated_at`, which the index does not hold, so both of its plans
--- read the heap tuple of each issue in flight.
--- An issue enters and leaves the index as its status or close changes, and its entry is written
--- again when it moves to another project while in flight; an event append changes neither its key,
--- its `project_key` nor a column of its predicate.
--- The new index is built `concurrently`, outside the runner's transaction, as `20261117100010` is,
--- and the old one is dropped `concurrently` too, with `drop index concurrently if exists` in a
--- file marked `-- pgmigrate:non-transactional`.
--- A plain `drop index` takes ACCESS EXCLUSIVE on `issues`, and while it waits for that lock behind
--- an older transaction, every new read and write of an issue queues behind its wait, and every
--- page reads `issues`.
--- The concurrent drop takes SHARE UPDATE EXCLUSIVE on `issues`, which no read or write of an issue
--- waits on, waits for each older transaction that holds a lock on `issues` under the index build's
--- five minutes, and takes ACCESS EXCLUSIVE on the index alone, once no session can use it.
--- Its `IF EXISTS` makes a repeat after a failed version record drop nothing, and a retry finishes
--- a drop that failed part-way.
--- The drop reads no row, and each census answers `0`.
+-- Its census answers `0`. The concurrent drop's locks, retry and census exemption are owned by
+-- 20261207080201_drop_issues_in_flight.up.sql.
 
 create index concurrently if not exists issues_in_flight_projects on issues (key) include (project_key)
     where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

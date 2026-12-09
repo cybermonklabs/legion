@@ -49,8 +49,15 @@ function e2eDocFiles() {
   return files;
 }
 
+/** Every Dispatch server page is checked, including pages added after this test was written. */
+function dispatchGuideFiles() {
+  const files = markdownFiles(DISPATCH_GUIDES);
+  if (files.length === 0) throw new Error(`${DISPATCH_GUIDES} has no Markdown guides`);
+  return files;
+}
+
 function guideFiles() {
-  return [...GUIDES, ...testingGuideFiles(), ...e2eDocFiles(), ...markdownFiles(DISPATCH_GUIDES)];
+  return [...GUIDES, ...testingGuideFiles(), ...e2eDocFiles(), ...dispatchGuideFiles()];
 }
 
 /** The rollback directory holds migration entries and a directory for section-only pages. */
@@ -78,15 +85,6 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
 
 test("the repository guides keep the layout", () => {
   const { exitCode, stdout, stderr } = run(guideFiles());
-  expect(stdout).toBe("");
-  expect(stderr).toBe("");
-  expect(exitCode).toBe(0);
-});
-
-test("the Dispatch server guide pages keep the layout", () => {
-  const files = markdownFiles(DISPATCH_GUIDES);
-  expect(files).not.toEqual([]);
-  const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);

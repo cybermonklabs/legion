@@ -6,7 +6,7 @@ title: Merge-group cancel
 `DISPATCH_MERGE_GROUP_CANCELS` is a comma-separated list of `owner/name/workflow file` entries, such as `acme/widgets/ci.yaml`, naming the workflows whose merge-group runs Dispatch force-cancels once the merge queue replaces or removes their group (`internal/dispatch/mergewindow/cancel`).
 An empty list turns the cancel off: no cancel App client is built, the intake records no merge group event for it, and no worker runs.
 A list without the primary App's private key leaves it off too, since the delivery intakes that record its events are then idle: no worker runs, the process logs `dispatch: merge group cancel off` with the reason in place of its start line, and startup goes on.
-`loadAppCredentials` selects the primary App [Required configuration](/legion/dispatch/server/credentials-and-scopes/).
+`loadAppCredentials` (`cmd/dispatch/startup_preflight.go`) selects the primary App.
 With a nonempty `DISPATCH_APP_CLIENT_ID`, it reads the key from `DISPATCH_APP_PEM_B64` and does not read `app.json`.
 Otherwise it reads the `pem` field of `app.json` in the configured data directory.
 The cancel is independent of the merge window: either list runs without the other, and one repository can be in both.

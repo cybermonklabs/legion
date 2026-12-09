@@ -36,15 +36,6 @@
 -- again, as every trigger migration's is. It touches no row.
 -- kept for one release: store-forms-ref-repair
 --
--- Migration `20261206140100_refs_forms_store_relay_trigger` relays each row a delete from
--- `refs_forms_owed` removes into `refs_store_forms_owed`, whoever sends the delete, through one
--- statement trigger over the deleted rows (`refs_store_forms_relay`) that keeps a row already owed
--- as it stands.
--- Only the row of a source that still exists is relayed, by `20261126040100`'s predicate, so a
--- gone source owes nothing and the orphan sweep's own delete relays nothing.
--- Every way the release before indexes a text ends in a delete from `refs_forms_owed`, and that
--- release knows nothing of this queue, so it never clears the row the relay writes: the source
--- stays owed until this release indexes the text with its own grammar.
 -- This release clears the row in the statement that follows its delete from `refs_forms_owed` in
 -- every transaction that indexes a source's whole text, the one that clears the Decisions page's
 -- queues, as one more delete of that statement (`refs.queueSettleSourceOwed`,
@@ -63,10 +54,7 @@
 -- first.
 -- After a rollback to the release before the relay keeps writing a row for each source that
 -- release settles, which the next release drains.
--- `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of
--- a text insert into, so the migration waits for each writer of the table, within the runner's
--- lock timeout, and is tried again;
--- it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
+-- Its census answers `0`.
 
 create or replace function refs_store_forms_relay() returns trigger language plpgsql as $$
 begin

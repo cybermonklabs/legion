@@ -7,17 +7,8 @@
 -- columns of merge_window_passes and never reads this one, and now() is a stable default, which
 -- Postgres stores once in the catalog, so the add rewrites no row.
 --
--- Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`,
--- `timestamptz not null default now()`: when the merge window's evaluator began reading each
--- repository.
--- The first write that inserts a repository's row stores the pass's watched time, whether it is
--- the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
--- No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes
--- from that first stored time and names it in the give-way's title.
--- It is additive: the release before names its columns of the table and never reads this one, so
--- the two roll side by side, and rolling back past it is an image rollback alone.
--- An existing row gets the migration's time, which only delays a give-way.
--- `now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no
--- row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
+-- watched_at is timestamptz not null default now(). The first insert can be the pending upsert,
+-- recordMintRetry or beginGiveWayMint. Rollback is the image alone. The catalog change holds
+-- merge_window_passes ACCESS EXCLUSIVE for milliseconds; its census answers `0`.
 
 alter table merge_window_passes add column watched_at timestamptz not null default now();
