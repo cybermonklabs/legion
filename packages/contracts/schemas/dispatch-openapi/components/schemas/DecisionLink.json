@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "changed_since_tie": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_version": {
+      "type": "integer"
+    },
+    "event": {
+      "type": "integer"
+    },
+    "from_block": {
+      "type": "string"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "text_changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "text_changed_event": {
+      "type": "integer"
+    },
+    "to": {
+      "$ref": "#/components/schemas/GraphNode"
+    }
+  },
+  "required": [
+    "from_block",
+    "to",
+    "created_version",
+    "created_at",
+    "stale",
+    "changed_since_tie"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "steps"
+  ],
+  "type": "object"
+}

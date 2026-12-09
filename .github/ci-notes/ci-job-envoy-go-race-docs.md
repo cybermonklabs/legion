@@ -25,13 +25,30 @@ with this job's Postgres service, its memory sampler, its cleanup detector and i
 Three legs, from the measured times: each models 444 s, and the longest test's 491.6 s is the
 floor of the leg that holds it. A fourth leg would move nothing.
 
-The groups are `packages/envoy/internal/dispatch/docs/test_groups.bzl#GROUPS`: each group but
-the last is a `go_test_part` target (`docs_group1_test`, `docs_group2_test`) that runs its names,
-and the package's own `docs_test` skips them and runs the last group. The job's `legs[3]` unit takes
-one target a leg. The rules the groups keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs).
+The native groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
+Each of the three static legs asks `.github/scripts/go_legs.py` for its group's test arguments.
+Prepared `test_groups.bzl` and Bazel targets remain available, but do not select or execute this job.
 
-This lane needs one thing the daemon's does not: Bazel runs each test binary under
-`.github/scripts/race_memory.py`, through `--run_under`, with `RACE_MEM_LIMIT_KB` passed by
-`--test_env`. The sampler reads the binary's `-test.v=test2json` lines to name the tests running
-at each sample, and passes every line to the leg's `test.log` unchanged.
+Each leg pipes those arguments through `xargs -r` to `.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m`.
+`set -o pipefail` preserves a failed listing, `GODEBUG=checkfinalizers=1` enables the cleanup detector,
+and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
+The native JSON events are uploaded even on failure.
+The caller retains the existing draft, event and lane-label rules without a graph-reach prerequisite.
+
+## How the native test groups are validated
+
+`.github/scripts/go_legs.py` validates the module's [package assignments](ci-job-envoy-go.md#how-the-native-package-assignments-are-validated) before selecting a document-service group.
+The group file must name exactly the native job's legs.
+Each group runs the package alone, with an anchored `-run=^(<name>|...)$` pattern that includes each selected top-level test's subtests.
+The helper lists the current package's tests with `go test -list . -race`, using the run's own build flags, and includes tests, fuzz tests and examples, but not benchmarks.
+
+A test no group names is a warning, not an error.
+Every leg uses the name's CRC32 modulo the group count as an index into the sorted group keys.
+That group's leg runs it, so a newly added test still runs once without an assignment edit.
+A listed name the package no longer declares is also a warning and is left out of the pattern.
+Remove or rename that entry in the same change as the test.
+Use `.github/scripts/go_legs_groups.py` with measurements from the legs' runner to rebalance the groups.
+
+Duplicate membership, a group with no current test after automatic assignment, a pattern above the helper's 100,000-character limit, or a mismatch between the manifest's groups and the group file is an error.
+The helper prints no test arguments on an error.
+The caller's `pipefail` and `xargs -r` then fail the leg without running a partial group or passing an empty test run.

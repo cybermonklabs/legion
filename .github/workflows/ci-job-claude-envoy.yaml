@@ -26,6 +26,7 @@ on:
 
 jobs:
   claude-envoy:
+    name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
     timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s

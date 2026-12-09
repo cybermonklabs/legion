@@ -140,9 +140,9 @@ jobs:
       # API contract check reads there too, as DAEMON_API_CONTRACT_BASE; on a pull request, HEAD's
       # first parent, off the header lines of git cat-file commit HEAD, as
       # `.github/scripts/check-daemon-api-contract.sh#merge_ref_parent` and
-      # `tools/quality/cmd/quality/report.go#firstParent` read it, and only where HEAD has two
-      # parents or more: with fewer those two refuse by themselves, and this step fetches nothing
-      # for them. It fetches each commit the checkout lacks once, one commit deep and without
+      # `tools/quality/cmd/quality/report.go#firstParent` read it,
+      # and only where HEAD has two parents or more: with fewer those two refuse by themselves,
+      # and this step fetches nothing for them. It fetches each missing commit once, one commit deep without
       # blobs, in one fetch, before the pool's first command starts. A commit the checkout holds,
       # as it holds the base step's, is not fetched again: a fetch of it with a depth would cut the
       # history the base step fetched under it. The step exists because a fetch with a depth
@@ -472,7 +472,7 @@ jobs:
       - name: Check the Go daemon's formatting
         run: |
           pooled_gofmt() {
-            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
+            unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go .github/scripts/ci_citations_code.go tools)
             if [ -n "$unformatted" ]; then
               echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
               echo "$unformatted"
