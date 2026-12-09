@@ -12,9 +12,10 @@
 #   2. The volume's /proc/mounts line, the image and its revision, `legion version`, git's
 #      version and every jj's. The image reads: `git config --system --get` of the four pack
 #      settings, in c-pack-window-config's order, and the image's `jj --version`, which must print
-#      the release this checkout's worker.Dockerfile names (ARG JJ_TOOL, which the harness passes
-#      as PACK_MEMORY_JJ_TOOL_VERSION). R10's released jj is the image's own: the binary its jj
-#      wrapper runs, /usr/local/bin/jj, so a later pin needs no change here.
+#      the release the jj row of this checkout's .github/ci-tools.yaml names (the image's
+#      JJ_TOOL, which the harness passes as PACK_MEMORY_JJ_TOOL_VERSION). R10's released jj is the
+#      image's own: the binary its jj wrapper runs, /usr/local/bin/jj, so a later pin needs no
+#      change here.
 #   3. `legion workspace-init cache` in the background, then `workspace-init provision` from it
 #      with the repository cache URL and token. Provisioning looks jj up on PATH once
 #      (cmd/legion/workspace_init.go, workspaceProcess.tools) and so runs every jj command of its
@@ -908,7 +909,7 @@ for i in "${!setting_keys[@]}"; do
   same "c-pack-window-config system ${setting_keys[$i]}" "$(git config --system --get "${setting_keys[$i]}" 2>&1)" "${setting_values[$i]}"
 done
 tool_version=${PACK_MEMORY_JJ_TOOL_VERSION:-}
-want="jj $tool_version-<commit>, the release worker.Dockerfile's ARG JJ_TOOL names"
+want="jj $tool_version-<commit>, the release the jj row of .github/ci-tools.yaml names"
 if [ -z "$tool_version" ]; then
   verdict "c-release-source image jj version" fail "$image_jj_version" "$want" "the harness passed no PACK_MEMORY_JJ_TOOL_VERSION"
 else

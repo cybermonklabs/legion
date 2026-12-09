@@ -25,7 +25,7 @@ A marker planted in the snapshot would need a write between the boot's `prompts.
 A child's architect's addressing names the architect above it (`addressingFragment`, in `internal/daemon/specs.go`), and the proof holds that clause, which is the daemon's own Go text and no prompt part's.
 The unit tests of `internal/prompts` compose each role's parts, but none of them starts a process, so none says a role process was ever launched with them, and that is what this proof is for.
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no Claude Code, no tmux and no model route — so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
-On the hosted runner `.github/actions/install-omp` installs the Oh My Pi `.omp-pin` names, and the job names it to the script as `LEGION_OMP_PATH`.
+On the hosted runner `.github/actions/install-omp` installs the Oh My Pi the `omp` row of `.github/ci-tools.yaml` names, and the job names it to the script as `LEGION_OMP_PATH`.
 `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` are required and mean what they mean for [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh), the DSN's host must be loopback as it must there, and the broker is the run's own.
 Two runs of this proof, with its three panes, took 76 s and 70 s in a Legion worker pod (omp/18.16.0), the driver 59 s and 48 s of them, and the three panes were ready 19 s and 16 s into its first step.
 A first run in such a pod took 179 s, with the Go build cache cold and the pinned `nats-server` installed by the run itself.
@@ -37,7 +37,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | what [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh)'s holds, in the same words and with the same refusals |
-| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | a test binary of `TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive` (`internal/daemon/role_prompt_rule_live_test.go`, `-tags e2e`) |
 | `proof` | the four steps below, each printing what it read between its own `== <name>` and `ok <name>` |
 

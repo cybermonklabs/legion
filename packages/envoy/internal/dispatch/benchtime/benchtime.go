@@ -64,9 +64,10 @@
 //
 // It is an ordinary package rather than a _test.go file because all four statement-owning
 // packages (api, refs, docs and sessionanswers) run it and Go cannot share test-only code across
-// packages, which is why store/storetest is one too. CI never runs a measurement: every entry
-// point skips while DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
-// api/related_recall_test.go already use.
+// packages, which is why store/storetest is one too. CI never runs a measurement: every test file
+// that measures on DISPATCH_BENCH_DATABASE_URL builds only under the benchdb tag (go test -tags
+// benchdb, docs/testing.md), which no CI target sets, and every entry point here skips while that
+// variable is unset, as api/search_bench_test.go does too.
 package benchtime
 
 import (
@@ -179,13 +180,13 @@ type Runner struct {
 // beside, and binds the subjects. databaseURL is what DatabaseURLEnv names, read by the caller:
 // a non-test file of internal/dispatch may not read the process environment, which
 // internal/textcheck's TestNoReaderBypassesTheSettingsTable holds, so each _test.go caller passes
-// os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t,
-// which is how CI never runs a measurement, and the four callers share that one sentence rather
-// than each keeping a copy of it.
+// os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t, and
+// the four callers share that one sentence rather than each keeping a copy of it. The test files
+// that measure build only under the benchdb tag, which is how CI never runs a measurement.
 func Open(t *testing.T, databaseURL string) *Runner {
 	t.Helper()
 	if databaseURL == "" {
-		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
+		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI never starts one")
 	}
 	// With the session settings every Dispatch connection carries (store.ConnConfig), so a
 	// statement is measured as Dispatch runs it.

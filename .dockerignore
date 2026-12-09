@@ -40,9 +40,9 @@ packages/envoy/deploy/
 # The envoy-infra Pulumi plugin's module, which no image builds, so the context leaves it out.
 # The worker image's target (//packages/daemon:worker_image) still holds it in its data, through
 # //packages/envoy:context_tree, so a merge group whose change touches only it builds the worker
-# image in ci.yaml's worker-image job: a run that costs runner time and misses no test. On main,
-# release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on main
-# builds the worker image.
+# image in that target, which a shard job runs: a run that costs runner time and misses no test.
+# On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on
+# main builds the worker image.
 packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
@@ -52,5 +52,5 @@ packages/envoy/infra/
 # already calls these fragments non-inputs, so the context leaves them out. The worker image's
 # target holds them in its data, through the context files of the packages it names, so a merge
 # group whose change only writes a changelog entry under one of those packages builds the worker
-# image in ci.yaml's worker-image job: a run that costs runner time and misses no test.
+# image in that target, which a shard job runs: a run that costs runner time and misses no test.
 packages/*/.changes/

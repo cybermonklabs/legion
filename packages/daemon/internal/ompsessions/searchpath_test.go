@@ -23,16 +23,15 @@ import (
 // PoolImage is ghcr.io/cybermonklabs/legion/ci, the copy of PgBouncer 1.25.2 (.github/ci-images.yaml),
 // the pool TestEveryPoolPinsItsSearchPath starts in transaction mode in front of its test server.
 // 1.25.2 refuses search_path as a startup parameter, and 1.26.0 and later accept it, so it stays
-// at 1.25.2 while a pool the session database is reached through does. CI's daemon-go job pulls it
-// before its tests run (.github/actions/pull-test-images reads this constant).
+// at 1.25.2 while a pool the session database is reached through does. The test pulls it itself:
+// its docker run fetches the image where the machine does not hold it yet (runContainer).
 const PoolImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340"
 
 // Postgres16Image is ghcr.io/cybermonklabs/legion/ci, the copy of PostgreSQL 16.16
 // (.github/ci-images.yaml, its postgres-3950ad7c row), the server TestTheClientHoldsUnderEveryLeftSetting
 // starts with docker, directly and behind PoolImage. 16.4 is the first 16 release with
 // restrict_nonsystem_relation_kind, which every transaction of the session client sets, so it stays
-// at 16.4 or later. CI's daemon-go job pulls it before its tests run (.github/actions/pull-test-images
-// reads this constant).
+// at 16.4 or later. The test pulls it itself, as it pulls PoolImage (runContainer).
 const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
 
 // containerReadiness bounds the wait for a server the test started with docker, the pool or
@@ -567,8 +566,9 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 }
 
 // TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
+// database to test against outside CI, as every test of the module that needs one does (under
+// GITHUB_ACTIONS it fails there, testdb.SkipOutsideCI, so the child runs without it); skips
+// saying so where there is a database and no docker on PATH outside CI; and fails there under
 // GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
 // TestTheClientHoldsUnderEveryLeftSetting, which reads no LEGION_TEST_* variable and starts its
 // servers itself, skips saying so with no docker on PATH outside CI, and fails so under
@@ -576,7 +576,8 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 // test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
 // empty directory of the test's, and the case's own settings put back. Each case looks for the
 // first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
+// of the pin check with a database need one themselves, and skip without it, or fail without it
+// under GITHUB_ACTIONS (testdb.SkipOutsideCI).
 func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
 	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
 	firstLine := func(message string) string {
@@ -606,7 +607,7 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 	database := os.Getenv("LEGION_TEST_PG_DSN")
 	t.Run("a database and no docker outside CI", func(t *testing.T) {
 		if database == "" {
-			t.Skip(testdb.SkipMessage)
+			testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
 		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
@@ -615,7 +616,7 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 	})
 	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
 		if database == "" {
-			t.Skip(testdb.SkipMessage)
+			testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
 		var exit *exec.ExitError

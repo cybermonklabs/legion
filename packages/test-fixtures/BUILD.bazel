@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # Job test-fixtures (unit test-fixtures/test-fixtures): the package's test script
 # (`bun run test`).
@@ -19,18 +19,21 @@ bun_script_test(
     data = glob(["**"]),
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
-# whose exports map names them.
+# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest's
+# read fields, whose exports map names them.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
+    ) + [":package_fields"],
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl).
+bun_manifest_fields(name = "package_fields")
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

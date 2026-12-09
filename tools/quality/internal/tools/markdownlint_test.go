@@ -77,7 +77,7 @@ func TestMarkdownlintCopiesOnlyTheLintedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := run.Env{Temp: t.TempDir(), ConfigSource: configAt(config)}
-	dir, _, err := markdownlintTree(env, run.Side{Name: "head", Root: root, Files: []string{"docs/a.md"}}, "/npm")
+	dir, _, err := markdownlintTree(context.Background(), env, run.Side{Name: "head", Root: root, Files: []string{"docs/a.md"}}, "/npm")
 	if err != nil {
 		t.Fatal(err)
 	}

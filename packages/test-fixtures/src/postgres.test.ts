@@ -1,13 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { SQL } from "bun";
 import { captureEnvironment } from "./environment";
 import { fixtureSecret } from "./fixture-secret";
+import { hostGate } from "./host-tools";
 import { available, ownDatabase } from "./postgres";
 import { refusingOrigin } from "./refused-port";
 
 // ownDatabase's refusals, and its failure on a port that refuses connections, hold on any host.
 // The database it makes needs a server, which LEGION_TEST_PG_DSN names in a pod and in every CI
-// job that gives one; a host with none skips that block, saying so.
+// job that runs this file; a host with none skips that block, saying so, and a run on GitHub
+// Actions with none fails it (hostGate).
 
 test("a prefix that is no lowercase name is refused before the server is asked", async () => {
   await expect(ownDatabase("Message-Wait")).rejects.toThrow(
@@ -79,15 +81,11 @@ test("a creation and a drop that both fail name the owned database where Bun pri
     restore();
   }
 });
+const server = hostGate({
+  reason: available() ? "" : "LEGION_TEST_PG_DSN names no Postgres server here.",
+});
 
-const withoutServer = !available();
-if (withoutServer) {
-  console.warn(
-    `Skipped the database block of ${import.meta.path}: LEGION_TEST_PG_DSN names no server here.`
-  );
-}
-
-describe.skipIf(withoutServer)("ownDatabase on the server LEGION_TEST_PG_DSN names", () => {
+server.describe("ownDatabase on the server LEGION_TEST_PG_DSN names", () => {
   test("makes a database of its own, which its URL opens and its drop removes", async () => {
     const database = await ownDatabase("test_fixtures_postgres");
     expect(database.name).toMatch(/^test_fixtures_postgres_[0-9a-f]{32}$/);

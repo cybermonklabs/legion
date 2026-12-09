@@ -26,7 +26,6 @@
 # that hung would fail its case instead of hanging the job.
 #
 # Run from anywhere: .github/scripts/merge-group-cancels.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

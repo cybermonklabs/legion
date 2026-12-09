@@ -1791,15 +1791,16 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 //
 // The row runs again alone, in a run of this test binary of its own with the variable taken out
 // of that run's environment: the variable belongs to the process, and unsetting it here would
-// unset it for every test running beside this one. alonetest.Run starts such a run too, but it
-// adds a variable and wants the run to pass with measurements, where this one takes a variable
-// away and wants a skip.
+// unset it for every test running beside this one. GITHUB_ACTIONS is taken out of it too, since
+// storetest.Open fails rather than skips under it (testdb.SkipOutsideCI). alonetest.Run starts
+// such a run too, but it adds a variable and wants the run to pass with measurements, where this
+// one takes a variable away and wants a skip.
 func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") && !strings.HasPrefix(entry, "GITHUB_ACTIONS=") {
 			child.Env = append(child.Env, entry)
 		}
 	}

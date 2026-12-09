@@ -51,7 +51,6 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
   "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
-  "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
   "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
@@ -78,38 +77,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
+  `symbols` is for references written relative to a module, as in the `go test` package arguments of a script (`./internal/dispatch/api/`).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
-
-- `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
-  Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
-  With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
-  Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
-  A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
-  In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
-  A `#` comment line at column 0 ends no section: it stays in the section above it.
-  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
-
-  ```yaml
-  packages/daemon:
-    daemon-go:
-      1:
-        - internal/redact
-  packages/envoy:
-    envoy-go:
-      1:
-        - internal/redact
-  ```
-
-  In every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
-  The path before the key is the run of ASCII letters, digits, `_`, `-`, `.` and `/` right before it; where that run is empty or does not end with `/`, no module owns the match, and otherwise its last `/` is dropped.
-  Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest owns the match, the sources' own module included; at equal lengths, whichever comes first in the tree's order owns it.
-  The root's `.` never counts as a directory, but the root's module path counts.
-  The key is left alone where another module owns the match, and rewritten where the sources' module owns it or no module does.
-  So in this repository, a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`, and rewrites it in `packages/envoy/cmd/tools/internal/redact`: of the module texts that path passes through, `packages/envoy` and `tools`, `packages/envoy` is the longer.
-  In a tree whose only `go.mod` files are a root one that names `github.com/org/repo` and `packages/daemon/go.mod` that names `github.com/org/repo/daemon`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`, since `github.com/org/repo` is longer than `packages/daemon`; with a root module path shorter than `packages/daemon` there, the daemon owns that match and the key is left alone.
-  A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
-  A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
-  A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
@@ -265,22 +234,25 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
 3. Commit nothing else: the head must be exactly the map applied to its merge base.
-   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a module-relative name in `symbols`, with `"symbols_scope": "module"` where another module's text names the same path);
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name);
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module.
+CI's arm64 registry configuration runs it with CI_BASE_SHA, the immutable base recorded in the shard plan, and the target fetches that base and its range rather than read a moving `origin/main`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+For each added map, it applies that map to the base's tree; a local run's base is the head's merge base with `origin/main`.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+On a merge group, the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
-For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
-That base must be on the tested commit's first-parent history.
+For a manual CI run on `main`, the base is the supplied `migration-base`, which must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
+The changes job selects this committed-range mode before Bazel for a merge group and a dispatch of main, and head mode for every other run, so a branch can commit the map before applying it as described above.
+Only this target's configuration declares REGISTRY_MODE, and the target reads no event or event file.
+REGISTRY_HEAD_SHA is the immutable head from the same plan, declared only for this check.
+The committed-range mode reads that commit, and head mode verifies it checked that same head; identical final trees with different intermediate histories do not share a result.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move

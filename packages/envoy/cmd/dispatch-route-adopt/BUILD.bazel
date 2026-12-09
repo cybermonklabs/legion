@@ -27,5 +27,7 @@ go_test(
     srcs = ["adopt_test.go"],
     data = glob(["testdata/**"]),
     embed = [":dispatch-route-adopt_lib"],
+    # The route adopter's rows run the pinned jj, first on PATH (bazel/tools/defs.bzl).
+    tools = ["jj"],
     deps = ["//packages/envoy/testexec"],
 )

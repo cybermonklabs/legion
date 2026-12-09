@@ -484,7 +484,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	t.Parallel()
 	const lifetime = 40 * time.Second
-	rig := newBrokerRig(t, ciphertest.WithAccessLifetime(lifetime))
+	rig := ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 	env := map[string]string{
 		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,

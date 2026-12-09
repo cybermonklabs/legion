@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), each
@@ -22,14 +22,35 @@ harness_test(
     shard_count = 8,
 )
 
-# Files the step target //.github/ci/jobs:envoy-infra-build_steps reads.
-# keep
-exports_files(
-    [
+# The quoted-path proof of the gcp fixtures (scripts/quoted-path-control.sh): one head sample of the
+# named tests of gcp/data_disk_test.go and gcp/tailnet_service_test.go under each TMPDIR forcing (a
+# space, a single quote, a question mark), from one `go test -c -race ./gcp` that the go of the Go
+# SDK the target holds builds in the checkout. RUNNER_TEMP names the target's undeclared outputs for
+# the script, so its record, each sample's native events among it, is kept under
+# go-test-events/quoted-path-control/ there. It reads the gcp package's files, the sources a host
+# `go test -c` of that package reads (//packages/envoy/infra/gcp:test_go_srcs) and //:go_work, and
+# fetches the modules that build reads at its run time (bazel/fetch/targets.json).
+step_test(
+    name = "quoted_path_control_test",
+    timeout = "long",
+    command = [
+        "env",
+        "RUNNER_TEMP=$${TEST_UNDECLARED_OUTPUTS_DIR}",
+        "scripts/quoted-path-control.sh",
+    ],
+    data = [
         "quoted-path-control.jq",
         "quoted-path-control.sh",
+        "//:go_work",
+        "//packages/envoy/infra/gcp:all_files",
+        "//packages/envoy/infra/gcp:test_go_srcs",
     ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

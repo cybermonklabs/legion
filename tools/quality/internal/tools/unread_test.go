@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
 // TestTscUnlistedNamesAChangedFileInNoProgram: a changed file that no program's list holds is a
@@ -47,8 +48,19 @@ func emptySide(t *testing.T) run.Side {
 }
 
 func TestTscOnASideWithNoProgramInstallsNothing(t *testing.T) {
-	side := emptySide(t)
-	res, err := NewTsc().Run(context.Background(), run.Env{HeadRoot: t.TempDir(), Temp: t.TempDir(), Cache: t.TempDir()}, side, run.Plan{Pin: "5.9.3", Units: []string{"packages/a/tsconfig.json"}, Whole: true})
+	base := testgit.Init(t, map[string]string{"README.md": "# Empty base\n"})
+	head := testgit.Init(t, map[string]string{
+		"bun.lock":                 tscLockWith("5.9.3"),
+		"packages/a/tsconfig.json": "{}\n",
+	})
+	env := run.Env{BaseRoot: base, HeadRoot: head, Temp: t.TempDir(), Cache: t.TempDir()}
+	tool := NewTsc()
+	plan, err := tool.Plan(context.Background(), env, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	res, err := tool.Run(context.Background(), env, run.Side{Name: "base", Root: base}, plan)
 	if err != nil {
 		t.Fatalf("Run on a side with no program: %v", err)
 	}

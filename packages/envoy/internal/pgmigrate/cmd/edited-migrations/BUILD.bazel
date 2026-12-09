@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")
 
 go_library(
     name = "edited-migrations_lib",
@@ -12,4 +13,42 @@ go_binary(
     name = "edited-migrations",
     embed = [":edited-migrations_lib"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# envoy-go-build's migration identity check: the existing binary, run in the checkout with the
+# one keyed base and both stores' migration files. Building it as data keeps its failure code,
+# rather than go run's wrapper status, and uses the same Go toolchain as every other target.
+# In a plan with no base the configuration passes CI_COMPARISON_KIND=none in place of
+# CI_BASE_SHA, and the command runs the binary with --no-base, reading no base and no event: the
+# helper's event policy would choose a base the plan does not name. CI_COMPARISON_KIND of another
+# value exits 2.
+step_test(
+    name = "check",
+    command = [
+        "bash",
+        "-c",
+        "case \"$${CI_COMPARISON_KIND+set:}$${CI_COMPARISON_KIND-}\" in " +
+        "set:none) \"$${TEST_SRCDIR}/$(rlocationpath :edited-migrations)\" --no-base ;; " +
+        "'') base=$$(.github/scripts/edited-migrations-base.sh) && " +
+        "\"$${TEST_SRCDIR}/$(rlocationpath :edited-migrations)\" --base \"$$base\" ;; " +
+        "*) echo \"check: CI_COMPARISON_KIND is '$$CI_COMPARISON_KIND': a plan with no base passes none\" >&2; exit 2 ;; " +
+        "esac",
+    ],
+    data = [
+        ":edited-migrations",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+)
+
+go_test(
+    name = "edited-migrations_test",
+    srcs = ["main_test.go"],
+    embed = [":edited-migrations_lib"],
 )

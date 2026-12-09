@@ -90,9 +90,8 @@
 # count, and bounds a row's items too: a row of one plant per item runs its items each in a world
 # of its own (each), up to 8 at a time and never more than the slots, so under
 # OPERATOR_MINTERS_TEST_SLOTS=1 a part runs one row file and one item at a time, and keeps about one
-# core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU). CI runs each part as
-# a pool entry of its own under OPERATOR_MINTERS_TEST_SLOTS=1, in envoy-go-checks
-# (.github/workflows/ci-job-envoy-go-checks.yaml).
+# core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU). CI runs it as
+# //packages/envoy/infra/scripts:operator_token_minters_test, under OPERATOR_MINTERS_TEST_SLOTS=1.
 set -euo pipefail
 shopt -s inherit_errexit
 

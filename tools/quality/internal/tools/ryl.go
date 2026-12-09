@@ -45,7 +45,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 	if version.Exit != 0 || !strings.HasPrefix(text, "ryl ") || len(strings.Fields(text)) != 2 {
 		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("ryl version: exit %d, %q: %s", version.Exit, text, lastLines(version.Stderr, 20))}
 	}
-	config, err := env.Config(rylConfig)
+	config, err := env.Config(ctx, rylConfig)
 	if err != nil {
 		return run.Result{}, err
 	}

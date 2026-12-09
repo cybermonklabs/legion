@@ -1,29 +1,28 @@
 name: Dispatch browser nightly
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
-# pull-request lane on a pull request, the rows a pull request is held to, and its
-# dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
-# the two stub ones and the two-process job - in the merge queue, so the merge group runs it on
-# the tree a change lands as. This run covers a day with no such event, and is what runs the full
-# lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
-# re-record job's own head, below, says what it guards and why it is here rather than in a file
-# of its own.
+# recordings. ci.yaml calls neither this file nor the workflow it calls. It requests the full
+# lane's targets on merge groups, ordinary full dispatches and the scheduled audit; an ordinary
+# pull request keeps embedder and needs lane:dispatch_browser to request the held-back suite.
+# A trusted large-PR approval also requests the held-back suites
+# (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
+# The former pull-request and references lanes have no targets. This separate nightly runs the
+# full lane's shard legs, four alone legs, multiprocess, embedder and visual legs on main's tip
+# every night with no remote cache reader (.github/workflows/dispatch-browser.yaml, which holds
+# every step). The re-record job's own head, below, says what it guards and why it is here.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
-# modified the cron syntax in the workflow file." Nothing else is told: this call passes no
-# `ci-ok-changes`, so the merge job's report step does not run and the run posts no check, files
-# no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader for nightly results,
-# and this workflow deliberately builds no second one: a reader written here is the thing R22
-# would then have to replace.
+# modified the cron syntax in the workflow file." Nothing else is told: dispatch-browser.yaml has
+# no ci-ok report step, so the run posts no check, files no issue and sends no message.
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
-# the same of its own nightly). A change to either is proven before main by ci.yaml's two
-# callers of it: the pull-request lane on the pull request that makes it, and the full lane in the
-# merge group that lands it. It runs here only once it is on main.
+# the same of its own nightly). ci.yaml requests the same targets before main according to its
+# run policy, not this nightly's orchestration. An ordinary pull request's embedder run therefore
+# exercises neither the full lane nor that orchestration. A workflow_dispatch of this nightly
+# reads the selected ref's copy of both files (the re-record job's head, below).
 
 on:
   schedule:
@@ -58,16 +57,13 @@ jobs:
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
   # "Supported keywords for jobs that call a reusable workflow"), so what dispatch-browser.yaml's
   # jobs need is declared here. `contents: read` is the `actions/checkout` step every one of its
-  # jobs starts with, and the pinned tools its setup steps download; `actions: read` is the
-  # merge job's "Reading one, the rows" step, which reads this run's own attempt's jobs by running
-  # `.github/scripts/dispatch-browser-run-reads.sh jobs` (and its "Reading three" step reads that
-  # same file). No `checks: write`, which the ci-ok report would need: this call passes no
-  # `ci-ok-changes`, so that step does not run and this workflow posts no check.
+  # jobs starts with, and the pinned tools its setup steps download. The merge job downloads this
+  # run's kept test logs (actions/download-artifact, with no `github-token` or `run-id` input),
+  # runs //packages/dispatch:e2e_report_merge over them, then uploads the merged report. This
+  # workflow posts no check.
   #
-  # The job carries the id of ci.yaml's full-lane caller and passes it as `job`, so its jobs are
-  # named `dispatch-browser / <job>` and its artifacts carry the names that caller's do:
-  # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
-  # name `dispatch-browser-report-1`.
+  # The job passes `job`, the prefix of every artifact it uploads: packages/dispatch/e2e/tools/
+  # shard-weights.ts reads it here to name the merged report's artifact.
   dispatch-browser:
     permissions:
       contents: read

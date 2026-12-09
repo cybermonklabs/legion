@@ -4,9 +4,8 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
 
 /**
- * The NATS server image the tests run. The envoy-client and claude-envoy jobs pull it before their
- * tests; the pi-envoy job pulls none, so there the start's `docker run` pulls it, within the
- * start's deadline.
+ * The NATS server image the tests run. The start's `docker run` pulls it where the machine does not
+ * hold it yet, within the start's deadline.
  * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
  */
 const NATS_IMAGE =
@@ -57,13 +56,17 @@ export interface NatsServer {
    * test's server on the same port, which the stray client then reaches. Every client a test opens
    * is closed before its server stops.
    *
+   * `leftOpen` names clients the caller left open on purpose, as the leak check's control does: the
+   * read then ends the moment the server's clients are exactly those, since a client left open never
+   * leaves, and the stop still throws naming them. With none named, the read ends when none is left.
+   *
    * If the first monitor response cannot be read, cleanup still runs before the stop throws.
    * Once the first stop's read settles, it retires the monitor address before removal can release
    * its port. Later stops still remove the container by its unique name and the configuration
    * file, without reading the retired address. A removal error takes precedence over a read or
    * leak error.
    */
-  stop(deadline: number): Promise<void>;
+  stop(deadline: number, leftOpen?: readonly string[]): Promise<void>;
   /**
    * The server's own log so far (nats-server writes it to stderr), where it names every publish
    * it refused: `Publish Violation`, then the subject. The `docker logs` call is killed at
@@ -243,17 +246,23 @@ export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_R
 
 /**
  * The names of the clients still connected to the server whose monitor is at `monitor`
- * (`host:port`), read from its /connz once none is left or once `window` aborts. A client's close
- * is asynchronous, so one closed a moment ago can still be counted: the read polls the server's own
- * count, which no fake clock advances, until none is left or the window ends. A client with no name
- * is named by its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its
- * deadline.
+ * (`host:port`), read from its /connz once they are exactly `leftOpen` (none, unless a caller left
+ * clients open on purpose) or once `window` aborts. A client's close is asynchronous, so one closed
+ * a moment ago can still be counted: the read polls the server's own count, which no fake clock
+ * advances, until it is what the caller left or the window ends. A client with no name is named by
+ * its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its deadline.
  *
  * Each poll's request is cut when `window` aborts. A poll the window cuts after an earlier poll
  * answered gives that earlier answer, so a client left open is named rather than lost to "could not
- * be read"; a first poll that fails throws.
+ * be read"; a first poll that fails throws. It is exported for the row that cuts a poll on purpose
+ * (nats-server.test.ts).
  */
-async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
+export async function connectedClients(
+  monitor: string,
+  window: AbortSignal,
+  leftOpen: readonly string[]
+): Promise<string[]> {
+  const expected = [...leftOpen].sort().join("\n");
   let last: string[] | undefined;
   for (;;) {
     let open: string[];
@@ -266,7 +275,7 @@ async function connectedClients(monitor: string, window: AbortSignal): Promise<s
       if (last !== undefined && window.aborted) return last;
       throw error;
     }
-    if (open.length === 0 || window.aborted) return open;
+    if ([...open].sort().join("\n") === expected || window.aborted) return open;
     last = open;
     await Bun.sleep(100);
   }
@@ -366,7 +375,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         })
       ).stdout.split("\n")[0];
     },
-    async stop(deadline) {
+    async stop(deadline, leftOpen = []) {
       // The read ends before the removal's own bound, and the removal runs whatever the read gave.
       const clients =
         monitor === undefined
@@ -375,7 +384,8 @@ export function natsServerWithConfig(directory: string, configuration: string): 
               monitor,
               AbortSignal.timeout(
                 Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
-              )
+              ),
+              leftOpen
             ).catch(
               (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
             );

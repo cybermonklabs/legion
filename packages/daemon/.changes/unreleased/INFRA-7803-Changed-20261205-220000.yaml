@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The worker image carries Claude Code 2.1.311 in place of 2.1.310: the `claude-code` row of
+  `.github/ci-tools.yaml` pins it, the image's lock is written from that row, and CI's
+  claude-envoy job runs the same release. Each tool the image shares with CI (Bun, Go, jj, mise,
+  uv, Bazelisk, Bazel, Oh My Pi, gh, gh-stack, Node, the PostgreSQL apt key, the leak check's tag
+  and GNU tar) now has its pin in one place: its row of `.github/ci-tools.yaml`, `.bun-version`,
+  or `go.work` and `MODULE.bazel.lock` for Go. `packages/daemon/docker/worker.Dockerfile` declares
+  those `ARG`s with no default, so a build of it outside this repository's workflows passes the
+  lines `go run ./tools/bazelci/cmd/bazel-pins build-args` prints, and a build without them fails.
+  `.omp-pin` and `.claude-code-pin` are gone; the `omp` and `claude-code` rows hold those pins.
+time: 2026-12-05T22:00:00Z
+custom:
+    Issue: INFRA-7803

@@ -67,7 +67,6 @@
 # in that case and in every other, is the real mktemp.
 #
 # Run from anywhere: .github/scripts/ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Each digest and each payload below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a value that failed to build would be written
@@ -1487,6 +1486,62 @@ check "and the release asset that did" \
 check "which was read through the github seam" \
   "$(is "$(asked_for "$log" "/$CLITOOL_ASSET_PATH")" true)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: ci_tools_github_pin"
+# A row's github:<owner>/<repo>@<version> is read from the first GitHub release-asset address
+# among its primary, mirror_from and url, in that order whatever the row's own order, and that
+# address's tag must be `v` and the row's version: the rule tools/bazelci/pins reads the worker
+# image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by, so each reader of a row names one build. These
+# cases read a manifest of their own and no source.
+base="http://127.0.0.1:1"
+manifest_of_fetches=$manifest
+manifest="$work/github-pin.yaml"
+cat > "$manifest" <<'YAML'
+tools:
+  - name: mirrored
+    version: 1.0.0
+    primary: ""
+    mirror_from: https://github.com/example/mirrored/releases/download/v1.0.0/mirrored.tar.gz
+  - name: forked
+    version: 1.0.0
+    mirror_from: https://github.com/example/forked/releases/download/v1.0.0/forked.tar.gz
+    primary: https://github.com/fork/forked/releases/download/v1.0.0/forked.tar.gz
+  - name: offsite
+    version: 2.0.0
+    primary: https://example.com/offsite.tar.gz
+    mirror_from: https://github.com/example/offsite/releases/download/v2.0.0/offsite.tar.gz
+  - name: retagged
+    version: 2.0.0
+    primary: https://github.com/example/retagged/releases/download/v1.9.0/retagged.tar.gz
+    mirror_from: https://github.com/example/retagged/releases/download/v2.0.0/retagged.tar.gz
+  - name: unreleased
+    version: 1.0.0
+    primary: https://example.com/unreleased.tar.gz
+pins:
+  - name: urled
+    version: 0.3.0
+    url: https://github.com/github/urled/releases/download/v0.3.0/linux-amd64
+YAML
+run ci_tools_github_pin mirrored
+check "an empty primary leaves the mirror_from's repository" \
+  "$(is "$status $out" "0 github:example/mirrored@1.0.0")"
+run ci_tools_github_pin forked
+check "a primary that is a release asset is read before the mirror_from written above it" \
+  "$(is "$status $out" "0 github:fork/forked@1.0.0")"
+run ci_tools_github_pin offsite
+check "a primary that is no release asset is passed over for the mirror_from" \
+  "$(is "$status $out" "0 github:example/offsite@2.0.0")"
+run ci_tools_github_pin urled
+check "a pins row's url is read too" "$(is "$status $out" "0 github:github/urled@0.3.0")"
+run ci_tools_github_pin retagged
+check "a first release asset of another tag fails" "$(is "$status" 1)"
+check "naming the field, its tag and the row's version" \
+  "$(contains "$out" "^::error::ci-tools: retagged: this row's primary names the tag v1.9.0, and the row's version is 2.0.0, whose tag is v2.0.0$")"
+run ci_tools_github_pin unreleased
+check "a row with no release asset fails" "$(is "$status" 1)"
+check "naming the three fields it read" \
+  "$(contains "$out" "^::error::ci-tools: unreleased: this row names no GitHub release asset in its primary, mirror_from or url")"
+manifest=$manifest_of_fetches
 
 echo "case: the repository's own .github/ci-tools.yaml"
 # The default manifest seam, and every row of the real file, read off that file rather than

@@ -77,13 +77,21 @@ go_test(
         "wire_test.go",
         "x509tls_linux_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "@com_google_cloud_go_auth//internal/credsfile:filetype.go",
+        "@com_google_cloud_go_auth//internal/transport/cert:workload_cert.go",
+    ],  # keep
     embed = [":cipherclient"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    env = {
+        "GOOGLE_AUTH_CREDSFILE_SOURCE": "$(rlocationpath @com_google_cloud_go_auth//internal/credsfile:filetype.go)",
+        "GOOGLE_AUTH_WORKLOAD_CERT_SOURCE": "$(rlocationpath @com_google_cloud_go_auth//internal/transport/cert:workload_cert.go)",
+        "LEGION_TOOL_FILES": "GOOGLE_AUTH_CREDSFILE_SOURCE GOOGLE_AUTH_WORKLOAD_CERT_SOURCE",
+    },  # keep
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = [],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

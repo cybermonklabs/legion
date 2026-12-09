@@ -1,4 +1,7 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("//bazel/dispatch:defs.bzl", "dispatch_build")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:host.bzl", "host_go_harness")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -96,14 +99,15 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # daemon-release-gate.sh (fakes gh and docker; no registry or GitHub): harness.sh runs each group
-# that --groups prints, over two shards. The --clients groups find the real npm and node on PATH,
-# as --real-npm does.
+# that --groups prints, over two shards. The --clients groups run npm and Node.js from the pinned
+# Node.js distribution the target holds, first on its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     parts = "--groups",
     shard_count = 2,
+    tools = ["node"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for dev-airlock.sh
@@ -241,8 +245,8 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
+# package's own files, its testdata among them. The go of the Go SDK the target holds is first on
+# its PATH (bazel/tools/defs.bzl).
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -252,7 +256,6 @@ harness_test(
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
-        "//bazel:bazel_patterns.py",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -263,6 +266,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
@@ -281,13 +285,13 @@ go_srcs(
 )
 
 # Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
-# forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
-# of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
-# (go mod download fetches what it lacks) and patches with internal/testnats/testdata/hooked:
-# no-sandbox, requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest
-# packages, which the host go builds in the module of the checkout, as the sibling
-# forced_order_*_test targets run it.
-harness_test(
+# forced-order.sh's refusal harness. Its summary case runs go test -race in a module of its own
+# against the hooked nats-server, which forced-order.sh copies out of the module cache (go mod
+# download fetches what it lacks) and patches with internal/testnats/testdata/hooked: no-sandbox,
+# requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest packages,
+# which the go of the Go SDK the target holds builds in the checkout, as the sibling
+# forced_order_*_test targets run it. That go is first on its PATH (bazel/tools/defs.bzl).
+host_go_harness(
     name = "forced_order_test",
     timeout = "long",
     src = "forced-order.test.sh",
@@ -301,6 +305,10 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "go",
+        "patch",
     ],
 )
 
@@ -318,9 +326,9 @@ go_srcs(
 
 # Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the refusal test for e2e-local.sh
 # (scripts/e2e-local.test.sh). Its last case starts a whole run of the driver, which builds the
-# listener and the NATS server with the host go, imports nats from the checkout's node_modules with
-# bun -e and claims packages/envoy/out/e2e: it runs in the checkout, outside the sandbox, and holds
-# what the driver builds and reads.
+# listener and the NATS server with the go of the Go SDK it holds, imports nats with bun -e from
+# the checkout's scripts workspace (scripts/package.json) and claims packages/envoy/out/e2e: it
+# runs in the checkout, outside the sandbox, and holds what the driver builds and reads.
 harness_test(
     name = "e2e_local_test",
     timeout = "long",
@@ -329,19 +337,60 @@ harness_test(
     data = [
         ":e2e_local_go_srcs",
         ":files",
-        "//:bun_install_inputs",
         "//:go_work",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    # The pinned Bun and Go SDK first on PATH, and @bun_deps' install in the checkout where it has
+    # none, for its bun -e of the scripts workspace (bazel/tools/defs.bzl).
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],
 )
 
-# What e2e-local.sh builds with the host go: the listener and the NATS server.
+# Job envoy-e2e-local (unit envoy-e2e-local/envoy-e2e-local): the local end-to-end acceptance run,
+# `bash scripts/e2e-local.sh` in packages/envoy. It builds the listener and the NATS server with
+# the go of the Go SDK it holds, imports nats with bun -e from the checkout's scripts workspace and
+# writes its evidence to packages/envoy/out/e2e, which the job uploads when it fails: it runs in the
+# checkout, outside the sandbox, alone, since it holds the ports the refusal test above also takes.
+step_test(
+    name = "e2e_local",
+    timeout = "long",
+    command = [
+        "bash",
+        "scripts/e2e-local.sh",
+    ],
+    data = [
+        ":e2e_local_go_srcs",
+        ":files",
+        "//:go_work",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+        "//scripts:package_fields",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+    ],
+)
+
+# What e2e-local.sh builds with its targets' go: the listener and the NATS server.
 go_srcs(
     name = "e2e_local_go_srcs",
     deps = [
@@ -353,9 +402,10 @@ go_srcs(
 # Job envoy-refill (unit envoy-refill/envoy-refill, step "Refill live proof"): `bash
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox: the script builds refillrig, the
-# listener and natsd with the host go, runs them on host ports and needs curl, flock, jq and setsid
-# on PATH. Its evidence directory, less the binaries it built, is kept in the target's undeclared
-# outputs, which the job's step uploads.
+# listener and natsd with the Go SDK it holds, first on PATH (bazel/tools/defs.bzl), and
+# loopbackhost through lib/nats-host.sh, which it sources to claim natsd's loopback address.
+# It runs them on host ports and needs curl, flock, jq and setsid on PATH. Its evidence directory,
+# less the binaries it built, is kept in the target's undeclared outputs, which the job uploads.
 step_test(
     name = "e2e_refill",
     timeout = "eternal",
@@ -371,6 +421,7 @@ step_test(
     ],
     data = [
         "e2e-refill.sh",
+        "lib/nats-host.sh",
         ":e2e_refill_go_srcs",
         "//:go_work",
     ],
@@ -378,13 +429,16 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
-# What e2e-refill.sh builds with the host go: the refill rig, the listener and the NATS server.
+# What e2e-refill.sh builds with its target's Go SDK: the refill rig, the listener, the NATS server,
+# and, through lib/nats-host.sh's claim_nats_host, loopbackhost.
 go_srcs(
     name = "e2e_refill_go_srcs",
     deps = [
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
     ],
@@ -407,8 +461,17 @@ filegroup(
 
 filegroup(
     name = "reads_pi_legion",
-    srcs = ["lib/pg-url.sh"],
+    srcs = [
+        "lib/nats-host.sh",
+        "lib/pg-url.sh",
+    ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["lib/nats-host.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 filegroup(
@@ -434,6 +497,13 @@ exports_files(
     ],
 )
 
+# This BUILD file, which //.github/scripts:go_cpu_record_test reads for the targets
+# go_cpu_record.py names here (PROOF_TARGETS).
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 filegroup(
     name = "files_fixtures_github_any",
     srcs = glob(["fixtures/github/*"]),
@@ -443,12 +513,12 @@ filegroup(
     ],
 )
 
-# The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
-# target (//.github/ci/jobs:formal-models_steps).
+# The paths the model manifest names (tools/models/internal/manifest), and the formal models' legs
+# at the depth ci (//tests/models), whose models command runs it as the airlock's axioms script.
 exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -477,10 +547,11 @@ exports_files(
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
 # forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# internal/testnats/testdata/hooked and runs `go test -tags odatrace -race` of the packages against
+# the copy, in the checkout: no-sandbox, requires-network. It fails a package whose forced-order
+# tests all skipped. Each holds the Go SDK whose go it runs, first on PATH (bazel/tools/defs.bzl),
+# and what that go test compiles (go_srcs, the packages' own files, whose odatrace files no default
+# build compiles, and the hooks).
 # A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
 # runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
@@ -489,7 +560,7 @@ exports_files(
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -510,10 +581,14 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -536,10 +611,14 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_linked_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -565,10 +644,14 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -593,6 +676,10 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = [
+        "go",
+        "patch",
+    ],
 )
 
 # nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
@@ -601,7 +688,7 @@ harness_test(
 # forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
 # and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -624,6 +711,10 @@ harness_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "go",
+        "patch",
     ],
 )
 
@@ -648,9 +739,10 @@ go_srcs(
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
-# and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
-# no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
+# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the go of
+# the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl), and runs them on the job's
+# Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
+# commands' sources (go_srcs) and the scripts it sources.
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -667,6 +759,7 @@ harness_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["go"],
 )
 
 # The eight commands dev-stack.sh --callout builds.
@@ -688,17 +781,15 @@ go_srcs(
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the step targets of //.github/ci/jobs read (the two-build job's build script, the
-# backend-count/database-skips/e2e-local step scripts, and the files
-# .github/scripts/check-ci-images.sh reads image references out of), and the database URL helper
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run.
+# Files the step targets of //.github/ci/jobs read (the database-skips/e2e-local step scripts, and
+# the files .github/scripts/check-ci-images.sh reads image references out of), the database URL
+# helper the browser legs of //packages/dispatch and the docs site's build (//docs/site:build)
+# run, and the skip counter, which the report-skips tests of
+# //tools/bazelci/cmd/bazel-shards:bazel-shards_test run over their fixture Go tests' output.
 # keep
 exports_files(
     [
-        "backend-count.sh",
-        "build-dispatch-build.sh",
         "corpus-copy.sh",
-        "database-skips-targets.py",
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",
@@ -710,45 +801,160 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//tools/bazelci/cmd/bazel-shards:__pkg__",
     ],
 )
 
-# Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
-# earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
-# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
-# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
-# build-dispatch-build.sh from the checkout, which builds the commit the unit names
-# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
-# the release tags) from a git archive of it, into the directory the unit names
-# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
-# already hold whole. Its one file
-# input is the script, which the job's _steps target holds too, so a change to it runs the whole
-# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
-# older than the checkout, and the build reads their trees out of git history, not the checkout's
-# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
-# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
-# target, holds instead. The job's unit runs these before the two-build tests that read the
-# directories.
-[
-    step_test(
-        name = name,
-        timeout = "eternal",
-        command = [
-            "packages/envoy/scripts/build-dispatch-build.sh",
-            "--commit",
-            "$${%s}" % commit,
-            "--out",
-            "$${%s}" % out,
-        ],
-        data = ["build-dispatch-build.sh"],
-        tags = [
-            "no-cache",
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
-    for name, commit, out in [
-        ("dispatch_first_rollout_build", "FIRST_ROLLOUT_COMMIT", "DISPATCH_FIRST_ROLLOUT_BUILD"),
-        ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
-    ]
-]
+# The report of the store-form targets (cmd/cipher's and internal/cipher/api's backend-count
+# go_test_report targets), and a step file of envoy-go's, which //.github/ci/jobs:envoy-go_steps
+# holds.
+# keep
+exports_files(
+    ["backend-count.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/cipher:__pkg__",
+        "//packages/envoy/internal/cipher/api:__pkg__",
+    ],
+)
+
+# The one action of the rule dispatch_build (bazel/dispatch/defs.bzl), the script that rule names;
+# //packages/dispatch:e2e_multiprocess holds it too, since its two-builds rows run the retention
+# tool, whose builder it is (packages/dispatch/e2e/tools/retention-pair.ts).
+# keep
+exports_files(
+    ["build-dispatch-build.sh"],
+    visibility = [
+        "//bazel/dispatch:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)
+
+# The pin files. The first-rollout pin's commit is the one the two-build tests hold the
+# first-rollout build to: firstRolloutRelease in //packages/envoy/cmd/dispatch's
+# twobuild_harness_test.go, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT of
+# //packages/dispatch:e2e_cross_build_first_rollout. A dispatch of ci.yaml that names a previous
+# build has `bazel-shards run` write that commit into the previous pin before Bazel runs
+# (tools/bazelci/cmd/bazel-shards; //.github/ci/jobs:dispatch-two-builds_steps holds both pins).
+# keep
+exports_files(
+    ["dispatch-first-rollout-commit.txt"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["dispatch-previous-build-commit.txt"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
+# Job dispatch-two-builds: the three Dispatch builds the two-build tests run beside this tree, each
+# the directory build-dispatch-build.sh writes (bazel/dispatch/defs.bzl), built by Bazel and held
+# by the tests that read it, so a cache hit on a build gives those tests their build. The previous
+# release is also B of the two-builds rows of dispatch-browser's multiprocess job
+# (//packages/dispatch:e2e_multiprocess).
+#
+# The previous release and the first-rollout release each build GitHub's archive of the commit its
+# own pin file names, with the sha256 that file holds (dispatch_release_source,
+# bazel/dispatch/repositories.bzl, in MODULE.bazel). Neither holds the other's pin, so a new pin
+# runs its own build alone. release-envoy-listener.yaml's release_publish pushes the branch
+# release-pin/<tag>, which moves the previous pin to each release it tags and whose pull request
+# the deployment's Legion controller opens; a dispatch of ci.yaml that names a previous build
+# writes that commit into the checkout's pin file before Bazel runs (`bazel-shards run`). The
+# first-rollout pin stays at the release tagged legion-envoy-v30.20.2.
+dispatch_build(
+    name = "dispatch_previous_build",
+    archive = "@dispatch_previous_source//:source.tar.gz",
+    pin = "dispatch-previous-build-commit.txt",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+dispatch_build(
+    name = "dispatch_first_rollout_build",
+    archive = "@dispatch_first_rollout_source//:source.tar.gz",
+    pin = "dispatch-first-rollout-commit.txt",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# This tree, built the same way from its own files, for dispatch-two-builds-same, which runs the
+# twobuild suite with this tree's build as the previous build (--config=twobuild-same), and for the
+# browser targets of //packages/dispatch, which serve its web/ as the dashboard (:e2e_dashboard).
+# srcs are what the build reads: the install's inputs (and the postinstall's
+# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
+# `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
+# root Go workspace, the dispatch command's bundle by packages/envoy-client's
+# build-dispatch-cli.sh, and pmdoc's corpus and block manifest and text's testdata, which it
+# copies. Its stamp is a commit no release carries, as the earlier build's commit the suite reads
+# back from the database (requireEarlierBuildFirst), the same in every run so the build's key is
+# its files'.
+dispatch_build(
+    name = "dispatch_head_build",
+    srcs = [
+        ":dispatch_head_go_srcs",
+        "//:bun_frozen_install_inputs",
+        "//:go_work",
+        "//packages/contracts:head_build_inputs",
+        "//packages/dispatch:build_inputs",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:head_build_inputs",
+        "//packages/envoy/internal/dispatch/text:head_build_inputs",
+    ],
+    stamp = "1148114811481148114811481148114811481148",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# The Go sources `go build ./cmd/dispatch` reads, for :dispatch_head_build.
+# keep
+go_srcs(
+    name = "dispatch_head_go_srcs",
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# Which build //packages/envoy/cmd/dispatch:dispatch_test runs as the previous build under the
+# twobuild configuration: the previous release (twobuild, with the first-rollout release beside
+# it), or this tree's own (twobuild_head, which .bazelrc's twobuild-same configuration sets).
+bool_flag(
+    name = "previous_is_head",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "twobuild",
+    flag_values = {"@rules_go//go/config:tags": "twobuild"},
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+config_setting(
+    name = "twobuild_head",
+    flag_values = {
+        ":previous_is_head": "true",
+        "@rules_go//go/config:tags": "twobuild",
+    },
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

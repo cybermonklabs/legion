@@ -84,8 +84,6 @@ Dockerfile     quality-class=dockerfile
 .gitattributes quality-class=config
 .shellcheckrc  quality-class=config
 .bun-version   quality-class=config
-.omp-pin       quality-class=config
-.claude-code-pin quality-class=config
 .rebuild       quality-class=config
 .sqlfluff      quality-class=config
 .sqruff        quality-class=config
@@ -96,6 +94,7 @@ CODEOWNERS     quality-class=config
 BUILD.bazel    quality-class=config
 MODULE.bazel   quality-class=config
 REPO.bazel     quality-class=config
+.bazelignore   quality-class=config
 .bazelrc       quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config
@@ -111,6 +110,7 @@ packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+packages/envoy/scripts/forced-order.sum            quality-class=generated
 **/CHANGELOG.md                                    quality-class=generated
 
 # Areas whose files no tool reads, whatever their kind.

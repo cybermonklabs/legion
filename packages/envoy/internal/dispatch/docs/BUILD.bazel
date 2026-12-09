@@ -499,6 +499,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
@@ -586,6 +587,19 @@ go_test_part(
         ]),
         "-test.v",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): docs' tests built with the benchdb tag and
+# not run, so statement_timing_test.go compiles in a required target: no unit's configuration sets
+# benchdb (docs/testing.md, "A test that needs a corpus database"). A build target, tagged manual:
+# envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "docs_benchdb_build",
+    of = "docs_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

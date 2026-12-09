@@ -18,12 +18,13 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 	f := planFile{
 		Head: "head", CIBaseSHA: "base", RegistryMode: "head", QuerySeconds: 2.5,
 		TwoBuildsPrevious: &planPrevious{Named: "previous", Commit: "commit", SHA256: "digest"},
+		DispatchAdmission: json.RawMessage(`{"schema_version":1,"inputs":["source.go"],"configurations":[{"configuration":"pair","architecture":"x86-64","startup_flags":[],"flags":["--config=twobuild"],"labels":["//:pass_test"]}]}`),
 		Shard: []planEntry{
-			{"x86-64-1", "x86-64", "ubuntu-24.04", []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
-			{"arm64-1", "arm64", "ubuntu-24.04-arm", []planGroup{g("arm-test", "test", "labels/arm.txt", 1)}},
+			{"x86-64-1", "x86-64", "ubuntu-24.04", []string{"airlock-fuzz"}, []planGroup{g("x86-test", "test", "labels/test.txt", 2), g("x86-build", "build", "labels/build.txt", 1)}},
+			{"arm64-1", "arm64", "ubuntu-24.04-arm", nil, []planGroup{g("arm-test", "test", "labels/arm.txt", 1)}},
 		},
-		Browser: []planEntry{{"alone", "x86-64", "ubuntu-24.04", []planGroup{g("browser-alone", "test", "labels/browser.txt", 1)}}},
-		Lint:    []planEntry{{"lint", "arm64", "ubuntu-24.04-arm", []planGroup{g("lint", "test", "labels/lint.txt", 1), g("lint-base", "test", "labels/lint-base.txt", 1)}}},
+		Browser: []planEntry{{"alone", "x86-64", "ubuntu-24.04", nil, []planGroup{g("browser-alone", "test", "labels/browser.txt", 1)}}},
+		Lint:    []planEntry{{"lint", "arm64", "ubuntu-24.04-arm", nil, []planGroup{g("lint", "test", "labels/lint.txt", 1), g("lint-base", "test", "labels/lint-base.txt", 1)}}},
 	}
 	raw, err := json.Marshal(f)
 	if err != nil {
@@ -106,6 +107,56 @@ func TestShardPlanAcceptsRegistryMetadataAndRejectsUnknownFields(t *testing.T) {
 			}
 			if _, err := ReadShardPlan(path); err == nil || !strings.Contains(err.Error(), `unknown field "unknown_metadata"`) {
 				t.Fatalf("unknown field: %v", err)
+			}
+		})
+	}
+}
+
+// TestShardPlanReadsAPlanWithNoBaseAndRefusesADisagreeingComparison: the replay reads a local
+// plan with no base, whose no_base_configurations name its groups marked with the no-base fact,
+// as it reads a plan with a base, legacy or of kind commit; it refuses every comparison that
+// disagrees with itself, and a field of the comparison it does not know.
+func TestShardPlanReadsAPlanWithNoBaseAndRefusesADisagreeingComparison(t *testing.T) {
+	const commit = "0d51350de0ac78891abaf81b031eafd95655e418"
+	group := func(configuration, comparison string) string {
+		return `{"configuration":"` + configuration + `","command":"test","startup_flags":[],"flags":[],` + comparison + `"labels_file":"labels/` + configuration + `.txt","count":1}`
+	}
+	none := `"comparison":{"kind":"none","commit":null},`
+	body := func(envelope, lintComparison string) string {
+		return `{"head":"head",` + envelope + `"registry_mode":"head","query_seconds":0,"shard":[],"browser":[],` +
+			`"lint":[{"entry":"lint","architecture":"arm64","runs_on":"ubuntu-24.04-arm","groups":[` + group("lint", "") + `,` + group("lint-base", lintComparison) + `]}]}`
+	}
+	labels := map[string]string{"labels/lint.txt": "//:pass_test\n", "labels/lint-base.txt": "//:pass_test\n"}
+	for _, tc := range []struct {
+		name, body string
+		refuse     bool
+	}{
+		{name: "a plan with no base", body: body(`"comparison":{"kind":"none","commit":null},"no_base_configurations":["lint-base"],`, none)},
+		{name: "a plan with a base and no comparison", body: body(`"ci_base_sha":"`+commit+`",`, "")},
+		{name: "a plan of kind commit", body: body(`"ci_base_sha":"`+commit+`","comparison":{"kind":"commit","commit":"`+commit+`"},`, "")},
+		{name: "kind none beside a ci_base_sha", refuse: true, body: body(`"ci_base_sha":"`+commit+`","comparison":{"kind":"none","commit":null},"no_base_configurations":["lint-base"],`, none)},
+		{name: "kind none with a commit", refuse: true, body: body(`"comparison":{"kind":"none","commit":"`+commit+`"},"no_base_configurations":["lint-base"],`, none)},
+		{name: "a comparison of another kind", refuse: true, body: body(`"comparison":{"kind":"local","commit":null},`, "")},
+		{name: "kind commit that is not ci_base_sha", refuse: true, body: body(`"ci_base_sha":"base","comparison":{"kind":"commit","commit":"`+commit+`"},`, "")},
+		{name: "a marked group in a plan with a base", refuse: true, body: body(`"ci_base_sha":"`+commit+`",`, none)},
+		{name: "a marked group of kind commit", refuse: true, body: body(`"comparison":{"kind":"none","commit":null},"no_base_configurations":["lint-base"],`, `"comparison":{"kind":"commit","commit":"`+commit+`"},`)},
+		{name: "no_base_configurations that name no marked group", refuse: true, body: body(`"comparison":{"kind":"none","commit":null},"no_base_configurations":["lint"],`, none)},
+		{name: "no_base_configurations that leave out a marked group", refuse: true, body: body(`"comparison":{"kind":"none","commit":null},`, none)},
+		{name: "a comparison field the replay does not know", refuse: true, body: body(`"comparison":{"kind":"none","commit":null,"base":""},"no_base_configurations":["lint-base"],`, none)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := ReadShardPlan(writeShardPlan(t, tc.body, labels))
+			if tc.refuse {
+				if err == nil {
+					t.Errorf("read %+v", p)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Jobs) != 1 || len(p.Jobs[0].Groups) != 2 || p.Jobs[0].Groups[1].Configuration != "lint-base" {
+				t.Errorf("jobs %+v", p.Jobs)
 			}
 		})
 	}

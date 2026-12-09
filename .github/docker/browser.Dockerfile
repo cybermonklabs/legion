@@ -1,14 +1,14 @@
-# The image every CI job that can launch WebKit or Firefox runs in: Playwright's own browser
-# host image, with the few tools the Dispatch end-to-end harness needs added at image-build
-# time, so that no CI job installs a browser host package from Ubuntu's apt mirror pool
-# (dispatch://INFRA-1443).
+# Browser targets that can launch WebKit or Firefox run in Playwright's browser host image.
+# The extra harness tools are installed from the digest-pinned package closure prepared before
+# the Docker build, without reading an Ubuntu or PGDG mirror during installation.
 #
-# .github/workflows/ci-image-build.yaml builds and publishes it, and .github/ci-images.yaml holds
-# its row: `built: .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
-# the digest the two `container:` jobs of .github/workflows/dispatch-browser.yaml pin, `shard`
-# and `alone`. They are named and not numbered: a line number in another file goes stale at the
-# next edit there, and a job name is what a reader greps for anyway. ci.yaml declares no
-# `container:` of its own: it reaches those jobs by calling that workflow.
+# .github/workflows/browser-image.yaml builds it, .github/workflows/browser-image-publish.yaml
+# publishes it from main, and .github/ci-images.yaml holds its row: `built:
+# .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
+# the digest .github/scripts/dispatch-browser-target.sh pins for shard and alone targets.
+# CI requests those Bazel targets through its existing shard and browser jobs.
+# The image's build and loaded-image probe run as //:browser_image without publication.
+# Only main's publisher pushes it, before an independent trusted pin update.
 #
 # The base bakes the browsers and every host package they need under /ms-playwright, with
 # PLAYWRIGHT_BROWSERS_PATH pointing at it, and its Playwright version is the one bun.lock
@@ -18,26 +18,15 @@
 # the Playwright release out of that row's upstream tag. The base is this repository's own copy
 # of mcr.microsoft.com/playwright:v1.64.1-noble, row playwright-v1.64.1-noble-2f05f8a7;
 # 990,220,611 bytes compressed in 7 layers for linux/amd64.
+# A shard target starts the file store from this image's weed binary on 127.0.0.1:18333.
+# dispatch-browser-target.sh runs the target through docker run without a Docker daemon inside.
+# The source is this repository's own copy of chrislusf/seaweedfs:3.97, row
+# seaweedfs-3.97-bb05d66d of .github/ci-images.yaml. Its /usr/bin/weed is a static ELF,
+# so it needs nothing else copied with it.
 #
-# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, and the server's postgresql.conf.sample
-# preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
-# preloads it (packages/dispatch/e2e/harness-postgres.ts).
+# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, preloaded by each cluster's sample.
 #
-# The file store the Dispatch browser suite uploads through, which CI ran as a `docker run` of
-# chrislusf/seaweedfs:3.97 published on 127.0.0.1:18333. A job inside a container cannot reach a
-# container the job started, so the binary is baked in below and the job starts it on that same
-# address. The source is this repository's own copy of that image, row seaweedfs-3.97-bb05d66d
-# of .github/ci-images.yaml; `weed` lives at /usr/bin/weed there and is a static ELF, so it
-# needs nothing else copied with it.
-#
-# The SHA-256 of apt.postgresql.org's armored signing key, checked in both stages that read that
-# repository (textsearch-build and the final stage) before apt reads one index signed by it: apt
-# trusts every package the key signs, so a rotated or re-exported key has to fail this build and
-# be read by a person rather than be trusted as served. It is the same key, from the same URL,
-# that packages/daemon/docker/worker.Dockerfile fetches, and this value is that file's own ARG
-# PGDG_KEY_SHA256 copied across; its header records which key it stands for, RSA-4096 B97B 0AFC
-# AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository". It is declared
-# before the first FROM so both stages take one value.
+# Both installation stages verify the prepared PGDG key against its pinned digest.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 
 # A named stage, and never `COPY --from=<a registry reference>`:
@@ -46,36 +35,35 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # .github/ci-images.yaml.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e AS weed
 
-# pg_textsearch is built from source in a stage of its own, so the final image carries only its
-# installed files and none of postgresql-server-dev-18 or the source tree. The stage starts from
-# the same Playwright base, whose git and curl it uses, and builds against noble-pgdg's 18, the
-# server the final stage installs.
+# Build against extracted server headers without installing their LLVM/Clang dependencies.
+# Only the extension's installed files and license enter the final image.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f AS textsearch-build
 ARG PGDG_KEY_SHA256
-# Use the same noble-pgdg headers and checked key as the server below.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-      -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
-    printf '%s  %s\n' "$PGDG_KEY_SHA256" \
-      /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /tmp/pgdg-key.sha256; \
-    sha256sum --check --strict /tmp/pgdg-key.sha256; \
-    rm -f /tmp/pgdg-key.sha256; \
-    echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' \
-      > /etc/apt/sources.list.d/pgdg.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18; \
-    rm -rf /var/lib/apt/lists/*
-
+ARG DEBIAN_FRONTEND=noninteractive
+ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 WORKDIR /src/pg_textsearch
-# v1.5.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
-# the commit, not a movable tag, and skip PGXS's LLVM bitcode.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
-    && git checkout --detach FETCH_HEAD \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
-    && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
+RUN --network=none --mount=type=bind,from=browser_inputs,source=.,target=/tmp/browser-inputs \
+    set -eux; \
+    cd /tmp/browser-inputs; \
+    sha256sum --check --strict manifest.sha256; \
+    sha256sum --check --strict build-manifest.sha256; \
+    printf '%s  %s\n' "$PGDG_KEY_SHA256" apt.postgresql.org.asc | sha256sum --check --strict; \
+    printf '%s  %s\n' 445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0 \
+      "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" | sha256sum --check --strict; \
+    install -d /etc/postgresql-common /tmp/empty-lists/partial /tmp/pg-headers; \
+    echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf; \
+    apt-get install -y --no-install-recommends \
+      -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+      -o Dir::State::Lists=/tmp/empty-lists \
+      /tmp/browser-inputs/debs/*.deb /tmp/browser-inputs/build-debs/*.deb; \
+    dpkg-deb --extract headers-deb/postgresql-server-dev-18_*.deb /tmp/pg-headers; \
+    tar -xzf "sources/pg_textsearch-${PG_TEXTSEARCH_COMMIT}.tar.gz" \
+      -C /src/pg_textsearch --strip-components=1; \
+    cd /src/pg_textsearch; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server; \
+    make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
+      includedir_server=/tmp/pg-headers/usr/include/postgresql/18/server install DESTDIR=/install
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
@@ -87,9 +75,8 @@ LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with Postgr
 # ca-certificates (so the openssl CLI too, which `packages/dispatch/e2e/run-server.sh#openssl genrsa`
 # needs), git,
 # openssh-client, zstd, `flock` (util-linux is an Ubuntu base package), a `pwuser` at
-# **uid 1001, gid 1001** -- not 1000 -- and the browsers at /ms-playwright. Its apt sources
-# point at azure.archive.ubuntu.com, which this build inherits. A stalled mirror here fails one
-# image build and no test job, which is the whole point of installing at build time.
+# **uid 1001, gid 1001** -- not 1000 -- and the browsers at /ms-playwright.
+# The offline install below ignores every inherited apt source.
 # What it does not carry is a toolchain: its own build installs curl, wget, gpg,
 # ca-certificates, nodejs, git, openssh-client and zstd, adds yarn through npm, and then runs
 # `playwright-core install-deps`, which is the browsers' runtime libraries and no compiler.
@@ -99,101 +86,56 @@ LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with Postgr
 # g++, binutils or libc6-dev. build-essential below is what answers for that, and says why.
 ARG DEBIAN_FRONTEND=noninteractive
 
-# PostgreSQL's own apt repository (apt.postgresql.org), because Ubuntu noble carries 16 and the
-# harness's migration 0072 needs a `vector` extension built against the server it runs
-# (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
-# postgresql-18-pgvector 0.8.7.
+# PostgreSQL 18 and its matching vector extension come from PGDG, since Ubuntu noble carries 16.
+# browser-packages.lock.json pins the complete package closure for this base on linux/amd64.
 # pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
+# The SHA-256 of PGDG's armored signing key, checked before it is installed from the prepared
+# inputs. A rotated or re-exported key fails rather than being trusted as served.
+# This repeats the pgdg-key row's digest in .github/ci-tools.yaml;
+# tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow holds it to that row.
+# browser_pgdg_key and browser-inputs read the row to prepare the key.
+# This ARG independently checks those bytes inside the build; the recipe also hashes the row.
+# Native input keys decide candidate execution, and only main publishes changed recipes.
 ARG PGDG_KEY_SHA256
-# The uid GitHub's ubuntu-24.04 runner runs as, and the uid that owns $GITHUB_WORKSPACE and
-# every bind mount a `container:` job gets. `initdb` refuses to run as root, so the job runs the
-# container as this uid -- and `initdb` refuses a uid with no passwd entry too. This base
-# already answers for uid 1001: it is `pwuser`, created by the base image's own `adduser
-# pwuser`. Nothing here creates that user, so the assertion block below is what holds the
-# promise: a future base that numbers pwuser differently fails the build by name instead of
-# publishing an image whose steps run as somebody else.
+# The uid GitHub's ubuntu-24.04 runner runs as, which owns $GITHUB_WORKSPACE and its bind mounts.
+# dispatch-browser-target.sh uses docker run with the runner's uid, not a container: job.
+# initdb refuses root and a uid with no passwd entry.
+# The base already provides uid 1001 as pwuser, created by its own adduser pwuser.
+# Nothing here creates that user. The assertion below refuses a base that numbers pwuser differently.
 ARG RUNNER_UID=1001
 
-# One layer for everything that is installed. The apt lists are removed in the same layer, so
-# they never reach the pushed image.
-RUN set -eux; \
-    # postgresql-common's postinst runs `pg_createcluster` and so a whole `initdb` for a cluster
-    # at /var/lib/postgresql/18/main that nothing here ever starts: the harness makes its own
-    # under the run's temporary directory. Turning it off keeps both the build and the image
-    # smaller.
+# Original .debs retain their maintainer scripts: postinst registers the compiler alternatives
+# and PostgreSQL wrappers that the assertion block below checks.
+# The lock's direct requests include PyYAML for ci-tools.sh, unzip for setup-bun, DejaVu for
+# consistent sans-serif metrics, build-essential for node-gyp, and the GStreamer inspection tool.
+# Apt reads neither sources nor package indexes, and maintainer scripts have no network.
+# The pinned BuildKit image's bundled frontend supports --network=none without a syntax pull.
+RUN --network=none --mount=type=bind,from=browser_inputs,source=.,target=/tmp/browser-inputs \
+    set -eux; \
+    # The harness makes its own cluster, so postgresql-common must not create the default one.
     install -d /etc/postgresql-common; \
     echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf; \
-    install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-      -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
-    # The key is checked before the source that trusts it is written, so no index signed by an
-    # unexpected key is ever read. The ARG above says what the value is and where it came from.
     printf '%s  %s\n' "$PGDG_KEY_SHA256" \
-      /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /tmp/pgdg-key.sha256; \
+      /tmp/browser-inputs/apt.postgresql.org.asc > /tmp/pgdg-key.sha256; \
     sha256sum --check --strict /tmp/pgdg-key.sha256; \
     rm -f /tmp/pgdg-key.sha256; \
-    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
-      > /etc/apt/sources.list.d/pgdg.list; \
-    apt-get update; \
+    install -D -m 0644 /tmp/browser-inputs/apt.postgresql.org.asc \
+      /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
+    cd /tmp/browser-inputs; \
+    sha256sum --check --strict /tmp/browser-inputs/manifest.sha256; \
+    cut -d ' ' -f3- manifest.sha256 | LC_ALL=C sort > /tmp/browser-manifest-files; \
+    printf '%s\n' debs/*.deb | LC_ALL=C sort > /tmp/browser-archive-files; \
+    cmp /tmp/browser-manifest-files /tmp/browser-archive-files; \
+    rm -f /tmp/browser-manifest-files /tmp/browser-archive-files; \
+    install -d /tmp/empty-lists/partial; \
+    # Apt's file method resolves local archives to absolute paths for dpkg. \
+    # --no-download discards that queued work and leaves relative cache filenames. \
     apt-get install -y --no-install-recommends \
-      "postgresql-${PG_MAJOR}" \
-      "postgresql-client-${PG_MAJOR}" \
-      "postgresql-${PG_MAJOR}-pgvector" \
-      python3 \
-      # yaml, which .github/scripts/ci-tools.sh imports to read a row of
-      # .github/ci-tools.yaml (its functions ci_tools__row and ci_tools_rows). GitHub's
-      # ubuntu-24.04 runner carries PyYAML in its system python, so the second source every
-      # tool install reads was written against an interpreter that has it; this base's python3
-      # has it not. Without this package ./.github/actions/setup-bun dies with
-      # `ModuleNotFoundError: No module named 'yaml'` in its second-source step, which runs
-      # before any browser step of the jobs this image serves -- measured in runs 42564330394
-      # and 42564284422, where all seven container legs of each died there.
-      python3-yaml \
-      util-linux \
-      jq \
-      # fc-list and fc-match, and the font the runner image resolves `sans-serif` to.
-      # Measured: on ubuntu-24.04 `fc-match sans-serif` answers the system's DejaVuSans.ttf,
-      # family "DejaVu Sans", style "Book", and in this base, which carries Playwright's
-      # `tools` fonts and no DejaVu at all, it answers wqy-zenhei.ttc, family
-      # "WenQuanYi Zen Hei", style "Regular" -- a CJK face with different metrics.
-      # Every layout row of the suite measures text, and one of them, the reasoning link's padded
-      # box (`packages/dispatch/e2e/agent-view.e2e.ts#on a phone the live view keeps a reasoning link's padded box off the line above`), failed by 0.8 px in runs
-      # 42338254048, 42339402235 and 42340825955 for exactly that reason. fonts-dejavu-core is
-      # 1.1 MB and makes the two machines resolve the same family. The assertion block below is
-      # what holds the answer where it has to be.
-      fontconfig \
-      fonts-dejavu-core \
-      # oven-sh/setup-bun extracts Bun's release zip with @actions/tool-cache, whose
-      # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
-      # ./.github/actions/setup-bun fails in a container before anything else runs.
-      unzip \
-      # A C and C++ toolchain, for the dependency whose prebuilt binary is not there to be
-      # downloaded: `bun install --frozen-lockfile` falls back to building that package from
-      # source with node-gyp, which runs make and a compiler. The bare ubuntu-24.04 runner
-      # these jobs ran on until this image carries build-essential, so that fallback compiled
-      # there and nobody had to think about it. This container had nothing to fall back to:
-      # job 128723749461 died inside `bun install` with
-      # `gyp ERR! stack Error: not found: make` before a browser started, because
-      # better-sqlite3 12.11.1's prebuilt download was answering 5xx through that run. No
-      # green leg's log holds `node-gyp` at all, so the source build is the exception -- which
-      # is what makes it worth carrying here rather than reading again at the next 5xx, since
-      # an image that is occasionally less survivable than the runner it replaces is this
-      # issue's own failure mode in a new coat.
-      #
-      # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
-      # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
-      # installed where the metapackage is 48 and 240 MiB -- 4.4 MiB for the name the runner
-      # itself carries. Those figures are summed from noble's own package indexes against this
-      # base's dpkg status rather than measured in a built image, which no machine outside CI
-      # here can build.
-      build-essential \
-      # gst-inspect-1.0, which Playwright's own dependency list does not install: it ships the
-      # GStreamer libraries and plugins WebKit links and loads, not the command-line tools. The
-      # registry assertion below is the thing that needs it.
-      gstreamer1.0-tools; \
+      -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+      -o Dir::State::Lists=/tmp/empty-lists /tmp/browser-inputs/debs/*.deb; \
     apt-get clean; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /tmp/empty-lists /var/lib/apt/lists/*
 
 # The `weed` of the stage above, in the one place a PATH lookup finds it.
 COPY --from=weed /usr/bin/weed /usr/local/bin/weed
@@ -239,13 +181,11 @@ RUN set -eux; \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
       printf '%-10s %s\n' "$tool" "$(command -v "$tool")"; \
     done; \
-    # The uid every `container:` job of .github/workflows/dispatch-browser.yaml runs as
-    # (`--user 1001`), which the base's own `adduser pwuser` answers for. Nothing in this file
-    # creates it, so this read is what holds that promise: a base numbering pwuser differently
-    # fails the build here by name, rather than publishing an image whose steps run as a uid
-    # with no passwd entry -- which `initdb` refuses outright.
+    # dispatch-browser-target.sh runs browser targets through docker run as the runner's uid.
+    # The base's adduser pwuser provides uid 1001. Nothing here creates it.
+    # Refuse a base numbering pwuser differently, since initdb requires a passwd entry.
     getent passwd "${RUNNER_UID}" \
-      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which every container: job runs as"; exit 1; }; \
+      || { echo "::error::no passwd entry holds uid ${RUNNER_UID}, which native browser targets run as"; exit 1; }; \
     # The generic family the docs site's screenshots and the suite's layout rows measure text
     # in. This image must answer it as GitHub's ubuntu-24.04 runner does, which is the whole
     # reason fonts-dejavu-core is installed above; without it fontconfig falls through to

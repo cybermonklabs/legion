@@ -34,7 +34,8 @@ import (
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
+// to test: the store has no in-memory mode by design, so a test skips, and fails on GitHub
+// Actions, whose jobs give it one (testdb.SkipOutsideCI). A pool a test opens on it keeps the
 // pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
@@ -47,7 +48,7 @@ func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
+		testdb.SkipOutsideCI(t, "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
 	}
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {

@@ -921,13 +921,13 @@ func TestLoopSeedWriteResumes(t *testing.T) {
 // loopTestPG is the Postgres a test that needs one writes to: $LEGION_TEST_PG_DSN, the pod's own
 // test server, with connect_timeout set to the test binary's deadline (testdb.WithConnectDeadline),
 // so every connect to it and to the databases made from it waits that long, not pgx's default
-// (two minutes in a pool, no bound through pgx.Connect). A test skips without it, since this
-// package's checks run where there is none.
+// (two minutes in a pool, no bound through pgx.Connect). A test skips without it outside CI, and
+// fails without it on GitHub Actions, whose jobs give it one (testdb.SkipOutsideCI).
 func loopTestPG(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
+		testdb.SkipOutsideCI(t, "LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
 	}
 	return testdb.WithConnectDeadline(t, dsn)
 }

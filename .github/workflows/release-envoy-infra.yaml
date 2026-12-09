@@ -30,6 +30,7 @@ on:
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"
       - ".github/scripts/ci-tools.sh"
+      - "tools/bazelci/cmd/release-go/main.go"
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
 
@@ -99,15 +100,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-envoy-infra, restored and never saved: .github/workflows/ci-caches.yaml
-      # fills that family on a push to main.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
-          restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       - name: Determine next version
         id: version
         run: |
@@ -121,7 +113,7 @@ jobs:
           # touching none of them, such as one to the module's README or its live-test harness, cuts
           # no version.
           infra=packages/envoy/infra
-          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json)
+          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json tools/bazelci/cmd/release-go/main.go)
           # add <absolute path>: the path relative to the checkout. Every path the plugin builds
           # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
           # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
@@ -167,10 +159,10 @@ jobs:
           # release-bump.sh reads a --patch-path only when it is also one of the paths after --.
           .github/scripts/release-push.sh version envoy-infra-v \
             --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
+            --patch-path tools/bazelci/cmd/release-go/main.go \
             -- "${paths[@]}" >> "$GITHUB_OUTPUT"
-      # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's envoy-infra-build job runs them on a pull request only when Bazel selects
-      # the job, so the release checks the behaviour it publishes itself, as
+      # The release checks the module's vet, both live-test tags included, and its unit tests
+      # before anything is built, as
       # release-envoy-listener.yaml runs its container smoke test in its docker job before
       # release_publish publishes. Vet compiles the live tests without running them; the unit tests
       # start no container, so this job needs no Docker.
@@ -218,15 +210,17 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS='' \
+            go build -trimpath -o "$RUNNER_TEMP/release-go" tools/bazelci/cmd/release-go/main.go
           mkdir -p out assets
           for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
             os=${target%/*}
             arch=${target#*/}
             dir="out/$os-$arch"
             mkdir -p "$dir"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
-              -ldflags "-X main.version=$VERSION -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$PLUGIN_DOWNLOAD_URL'" \
-              -o "$GITHUB_WORKSPACE/$dir/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra
+            "$RUNNER_TEMP/release-go" build infra-plugin "$target" pulumi-resource-envoy-infra \
+              "$GITHUB_WORKSPACE/$dir/pulumi-resource-envoy-infra" \
+              "-X main.version=$VERSION -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$PLUGIN_DOWNLOAD_URL'"
             (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
               ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/$dir/THIRD_PARTY_NOTICES" \
               ./cmd/pulumi-resource-envoy-infra)
@@ -234,9 +228,8 @@ jobs:
               pulumi-resource-envoy-infra THIRD_PARTY_NOTICES
             cli="envoy-infra-$os-$arch"
             mkdir -p "out/$cli"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
-              -ldflags "-X main.version=$VERSION" \
-              -o "$GITHUB_WORKSPACE/out/$cli/envoy-infra" ./cmd/envoy-infra
+            "$RUNNER_TEMP/release-go" build infra-cli "$target" envoy-infra \
+              "$GITHUB_WORKSPACE/out/$cli/envoy-infra" "-X main.version=$VERSION"
             (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
               ../../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$cli/THIRD_PARTY_NOTICES" \
               ./cmd/envoy-infra)

@@ -32,6 +32,7 @@ go_test(
         "depcruise_test.go",
         "env_test.go",
         "exec_test.go",
+        "golangci_install_test.go",
         "jsenv_test.go",
         "knip_test.go",
         "markdownlint_test.go",
@@ -43,15 +44,21 @@ go_test(
         "unread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "golangci.go",  # keep
+        "shellcheck.go",  # keep
+        "sqruff.go",  # keep
         "//:.dependency-cruiser.json",  # keep
+        "//:.github/ci-images.yaml",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
         "//:bun.lock",  # keep
+        "//:go.work",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
     embed = [":tools"],
+    tools = ["go"],
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
@@ -74,13 +81,13 @@ exports_files(
 )
 
 # The pin lint's boundary step reads golangci-lint's version from (GolangciVersion), for its step
-# target (//.github/ci/jobs:lint_boundary_steps).
+# target (//.github/scripts:dispatch_envoy_boundary).
 # keep
 exports_files(
     [
         "golangci.go",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

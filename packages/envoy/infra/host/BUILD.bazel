@@ -1,6 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# Only the live test file consumes an image. In particular the ordinary ARM race route must
+# neither build nor load this x86-64 image.
+# keep
+config_setting(
+    name = "pulumilive",
+    flag_values = {"@rules_go//go/config:tags": "pulumilive"},
+)
+
 go_library(
     name = "host",
     srcs = [
@@ -31,17 +39,25 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:go_work",  # keep
-        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which the envoy-smoke job
-        # builds before them (heldport_image): a change to an input of the image reaches these
-        # tests too.
-        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
-    ],
+    ] + select({
+        # keep
+        ":pulumilive": ["//packages/envoy/infra/host/heldportwrapper:heldport_image"],
+        "//conditions:default": [],
+    }),
     embed = [":host"],
-    # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
+    env = {"ENVOY_SMOKE_HELD_PORT_IMAGE_OUTPUT": "packages/envoy/infra/host/heldportwrapper/heldport_image"},  # keep
+    # Its live tests run go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The pinned Pulumi CLI, first on PATH, the docker provider plugin's tarball its live programs
+    # install (ENVOY_INFRA_DOCKER_PLUGIN), and the Go SDK whose go builds the provider plugin and
+    # the SDK consumer, first on PATH: bazel/tools/defs.bzl.
+    tools = [
+        "go",
+        "pulumi",
+    ],
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
@@ -57,7 +73,7 @@ go_test(
     ],
 )
 
-# The provider plugin pulumitest.Plugin builds with the host go, as its sources
+# The provider plugin pulumitest.Plugin builds with the target's go, as its sources
 # (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of host_test compiles nothing
 # of it.
 # keep

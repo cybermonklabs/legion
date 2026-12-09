@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -64,7 +65,7 @@ func newDaily(stdout io.Writer) *cobra.Command {
 		Short: "Compare each test spawn of a daily audit-mode run with the entry the cache holds for its input key",
 		Long: "Compare each test spawn of the job's invocations with the entry the cache holds for each action digest the index gives its input key, and fail on a difference or a missing comparison.\n" +
 			"EVENTS is the job's results root, which holds one directory for each invocation of the job (each a results directory, bazel-cache bundle's, or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner) beside files such as the job's s3-requests.jsonl, which the comparison does not read; or EVENTS is one invocation's directory itself. " +
-			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the reader role, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
+			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, the reader role's session, which the daily step's own env takes from setup-bazel's outputs, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
@@ -147,26 +148,109 @@ func readDailyInvocation(dir string) *dailyInvocation {
 		return inv
 	}
 	inv.tests = analyze(a).tests
-	spawned := map[string]bool{}
+	if err := a.Stream.Complete(); err != nil {
+		inv.problem = err.Error()
+	}
+	if a.Stream.Started.Command != "test" {
+		// Compiling a test in a build-only group does not request a test verdict.
+		return inv
+	}
+	spawned := map[bep.ResultID]bool{}
 	for _, g := range inv.tests {
-		spawned[g.label] = true
-	}
-	slices.SortFunc(inv.tests, func(a, b *testGroup) int {
-		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.shard, b.shard), cmp.Compare(a.bazelRun, b.bazelRun))
-	})
-	tested := map[string]bool{}
-	for _, r := range a.Stream.TestResults {
-		tested[r.ID.Label] = true
-	}
-	for _, s := range a.Stream.TestSummaries {
-		tested[s.Label] = true
-	}
-	for label := range tested {
-		if !spawned[label] {
-			inv.untested = append(inv.untested, label)
+		for _, id := range g.results {
+			spawned[id] = true
 		}
 	}
-	slices.Sort(inv.untested)
+	slices.SortFunc(inv.tests, func(a, b *testGroup) int {
+		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.configuration, b.configuration),
+			cmp.Compare(a.shard, b.shard), cmp.Compare(a.bazelRun, b.bazelRun))
+	})
+	untested := map[string]bool{}
+	type configuredTest struct{ label, configuration string }
+	results := map[configuredTest][]*bep.TestResult{}
+	testLabels := map[string]bool{}
+	for _, c := range a.Stream.Configured {
+		if c.TestSize != "" {
+			testLabels[c.Label] = true
+		}
+	}
+	for i := range a.Stream.TestResults {
+		r := &a.Stream.TestResults[i]
+		testLabels[r.ID.Label] = true
+		id := configuredTest{r.ID.Label, r.ID.Configuration}
+		results[id] = append(results[id], r)
+		if !spawned[r.ID] {
+			untested[r.ID.Label] = true
+		}
+	}
+	summaries := map[configuredTest]bool{}
+	var populationErrors []string
+	for _, s := range a.Stream.TestSummaries {
+		id := configuredTest{s.Label, s.Configuration}
+		testLabels[s.Label] = true
+		if summaries[id] {
+			populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s has duplicate summaries", s.Label, s.Configuration))
+		}
+		summaries[id] = true
+		rs := results[id]
+		if len(rs) == 0 {
+			untested[s.Label] = true
+		}
+		if !verdictRecorded(s.OverallStatus) {
+			untested[s.Label] = true
+		}
+		if len(rs) != int(s.TotalRunCount) {
+			populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s has %d results, summary requires %d", s.Label, s.Configuration, len(rs), s.TotalRunCount))
+		}
+		runs, shards := max(1, s.RunCount), max(1, s.ShardCount)
+		type attempts struct{ maximum, count int32 }
+		seen := map[[2]int32]attempts{}
+		for _, r := range rs {
+			if r.ID.Run < 1 || r.ID.Run > runs || r.ID.Shard < 1 || r.ID.Shard > shards || r.ID.Attempt < 1 {
+				populationErrors = append(populationErrors, fmt.Sprintf("%+v is outside its summary's run/shard/attempt population", r.ID))
+				continue
+			}
+			key := [2]int32{r.ID.Run, r.ID.Shard}
+			held := seen[key]
+			held.maximum = max(held.maximum, r.ID.Attempt)
+			held.count++
+			seen[key] = held
+		}
+		if int64(len(seen)) != int64(runs)*int64(shards) {
+			populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s has %d run/shard groups, summary requires %d", s.Label, s.Configuration, len(seen), int64(runs)*int64(shards)))
+		}
+		perRun := map[int32]int32{}
+		for coordinates, tries := range seen {
+			if tries.maximum != tries.count {
+				populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s run %d shard %d has a missing retry attempt", s.Label, s.Configuration, coordinates[0], coordinates[1]))
+			}
+			perRun[coordinates[0]] = max(perRun[coordinates[0]], tries.maximum)
+		}
+		// Native attemptCount sums, for each run, the highest attempt count across shards.
+		var attemptCount int64
+		for _, count := range perRun {
+			attemptCount += int64(count)
+		}
+		if attemptCount != int64(s.AttemptCount) {
+			populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s has attempt count %d, summary requires %d", s.Label, s.Configuration, attemptCount, s.AttemptCount))
+		}
+	}
+	for _, c := range a.Stream.Completed {
+		if c.Aspect == "" && testLabels[c.Label] {
+			id := configuredTest{c.Label, c.Configuration}
+			if !c.Success || c.Aborted != nil || !summaries[id] {
+				populationErrors = append(populationErrors, fmt.Sprintf("%s configuration %s has no successful completion and summary", c.Label, c.Configuration))
+			}
+		}
+	}
+	if len(populationErrors) > 0 {
+		slices.Sort(populationErrors)
+		if inv.problem != "" {
+			populationErrors = append(populationErrors, inv.problem)
+		}
+		inv.problem = "incomplete configured test population: " + strings.Join(populationErrors, "; ")
+	}
+	inv.untested = slices.Sorted(maps.Keys(untested))
 	return inv
 }
 

@@ -136,10 +136,10 @@ go_library(
 )
 
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
+# package, the workflow and intake from their source with the go of the Go SDK api_census_test
+# holds, in the checkout (testcheckout), whose go list reads the source of every package they
+# import. It runs in api_census_test, whose data is //:tree; api_test skips it, so a change outside
+# this package's data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
@@ -405,8 +405,9 @@ go_test_part(
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
+# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the Go SDK it holds, and the whole
+# tree in its data; text-checks runs it, keeping a change outside packages/daemon from starting
+# daemon-go.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -416,10 +417,20 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its test runs the go of that Go SDK in the checkout (testcheckout), with the runner's module
+    # cache.
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
     ],
 )
 
@@ -470,7 +481,7 @@ exports_files(
 
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# Go SDK its Bun lanes hold (bazel/go:srcs.bzl); the go_test is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",

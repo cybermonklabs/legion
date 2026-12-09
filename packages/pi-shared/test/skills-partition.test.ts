@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { REPO_ROOT, stageSkills } from "./skills-guard";
@@ -42,6 +42,15 @@ test("the two partitions together are every skill directory", () => {
 
 test("no skill is in both partitions", () => {
   expect(envoySkills.filter((skill) => legionSkills.includes(skill))).toEqual([]);
+});
+
+// A skill is its directory's SKILL.md: a directory with none ships in its plugin's partition and
+// loads as no skill, and the docs site's skills page (docs/site/generators/legion-skills.ts) reads
+// the SKILL.md files there are and lists none for it.
+test("every skill directory holds a SKILL.md", () => {
+  expect(
+    skillDirectories.filter((skill) => !existsSync(path.join(skillsRoot, skill, "SKILL.md")))
+  ).toEqual([]);
 });
 
 test("a staged skill is a copy of the repository's", () => {

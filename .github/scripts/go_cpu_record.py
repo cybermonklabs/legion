@@ -248,12 +248,13 @@ arm, or a failed method check; it prints no named rows in those cases.
 each head run separately against each base job: Go tests (including subtests and their execution
 ranks), the skip counter's control cases, and passing proof and changed shell harness cases.
 A head run is a Bazel run. There each changed harness and each proof is a Bazel target, read from
-the test.log in the bazel-bep-<job>-<unit>-<leg> artifact of each leg the job's log names
-(.github/actions/bazel-test): a changed harness's target must have passed, with no `FAIL:` line,
-and the few harnesses a Bazel run still runs as steps of their own (DIRECT_HARNESS_STEPS) must
-have a successful conclusion under their step's name and no failure in the job's log, even if
-every case from the base still passes. A base run may be from before the Bazel cutover, whose
-jobs' logs hold every verdict: kept reads those there, so a comparison across the cutover holds.
+the test.log in the bazel-bep-<job>-<unit>-<leg> artifact of each leg the job's log names (the
+bazel-test action of such a run wrote it): a changed harness's target must have passed, with no
+`FAIL:` line, and the few harnesses a Bazel run still runs as steps of their own
+(DIRECT_HARNESS_STEPS) must have a successful conclusion under their step's name and no failure in
+the job's log, even if every case from the base still passes. A base run may be from before the
+Bazel cutover, whose jobs' logs hold every verdict: kept reads those there, so a comparison across
+the cutover holds.
 Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
 reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
 changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
@@ -355,11 +356,11 @@ HISTORICAL_JOB_NAMES = {
 }
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
-# .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
-# for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
-# bazel test; and now that file under the name of its first run, shard and attempt (-1-0-1), which
-# bazel-test gives each executed result's events. The older names stay for the runs that wrote
-# them.
+# the bazel-test action wrote for the pg-stat unit's one target; then the events it wrote
+# for api_pg_stat_test in the race-impossible unit, which ran the job's four targets in one
+# bazel test; and last that file under the name of its first run, shard and attempt (-1-0-1),
+# which the bazel-test action gave each executed result's events. The older names stay for the
+# runs that wrote them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
@@ -1817,7 +1818,7 @@ class Invocation:
 
 
 def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
-    """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
+    """The window of a Bazel events file, which holds no `Time`: the bazel-test action wrote
     it after the target ran, with `go tool test2json -t` over its test.log, dropping conversion-time
     `Time` stamps but keeping per-test `Elapsed` and the BEP result's test time as package `Elapsed`.
     Its test binary's own CPU rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
@@ -2273,12 +2274,12 @@ BACKEND_COUNT_TARGETS = (
     f"//{MODULE_DIR}/cmd/cipher:cipher_backend_count_test",
     f"//{MODULE_DIR}/internal/cipher/api:api_backend_count_test",
 )
-# The line .github/actions/bazel-test prints before the targets of a leg, one a line: the leg's
+# The line the bazel-test action printed before the targets of a leg, one a line: the leg's
 # artifact is bazel-bep-<job>-<unit>-<leg>.
 BAZEL_LEG = re.compile(r"bazel-test: (\S+)/(\S+) leg (\d+) of \d+ runs (\d+) target\(s\):")
 # The BEP file's overallStatus of a test that passed.
 BAZEL_PASSED = "PASSED"
-# Current and historical jobs that run forced-order.sh's proof.
+# Historical jobs that ran forced-order.sh before the shard jobs took its targets.
 RACE_FORCED_ORDER_JOBS = (
     "envoy-go-race / envoy-go-race (leg 6)",
     "envoy-go-race / envoy-go-race (forced-order share)",
@@ -2289,9 +2290,7 @@ TEST_JOB = "test / test"
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
-# The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
-# name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
-# parents, and lint's two. kept judges such a step at head by its conclusion.
+# The harnesses judged from standalone step conclusions in recorded Bazel runs, by step name.
 DIRECT_HARNESS_STEPS = {
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
     ".github/scripts/ci-citations.test.sh": "Test the citation check",
@@ -2397,7 +2396,7 @@ class KeptLog:
     unread: dict[str, str] = field(default_factory=dict)
     cases: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
     proofs: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
-    # The artifact of each leg the job ran through .github/actions/bazel-test, with its targets.
+    # The artifact of each leg the job ran through the bazel-test action, with its targets.
     legs: list[tuple[str, set[str]]] = field(default_factory=list)
     case_ranks: Counter = field(default_factory=Counter, repr=False)
     proof_ranks: Counter = field(default_factory=Counter, repr=False)
@@ -2479,7 +2478,7 @@ def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
     """What a job's log holds of harness and proof verdicts. A base run from before the Bazel
     cutover holds them all in its jobs' logs: the pool's groups, the harnesses run as steps of
     their own and the proofs' steps. A Bazel run's log holds only DIRECT_HARNESS_STEPS and, for
-    each leg the job ran through .github/actions/bazel-test, the leg's artifact and targets, whose
+    each leg the job ran through the bazel-test action, the leg's artifact and targets, whose
     test logs kept_targets reads."""
     result = KeptLog()
     direct = pool = case = proof = ""
@@ -2541,7 +2540,7 @@ def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
 def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Of each of the labels a BEP file holds: its verdict (its testSummary's overallStatus), and
     the test.log of the last attempt of each of its shards and runs, by its path under testlogs/,
-    where .github/actions/bazel-test keeps it (the path after the log's URI's /testlogs/)."""
+    where the bazel-test action kept it (the path after the log's URI's /testlogs/)."""
     statuses, logs = {}, defaultdict(dict)
     for event in json_events(bep) if bep.is_file() else ():
         ident = event.get("id") or {}

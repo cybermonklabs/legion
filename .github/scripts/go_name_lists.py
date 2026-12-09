@@ -2,12 +2,14 @@
 """The rules that hold the Go test name lists of the Bazel targets current.
 
 The Go jobs split a package's tests between targets by name: a part (bazel/go/defs.bzl's
-go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
-them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
-groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
-the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no unit, and stay
-green. This program holds the targets' lists, read from Bazel, to these rules:
+go_test_part, or its go_test_report, which runs its go_test's own binary with the part's
+`-test.run` and holds the run to a report) runs the tests its `-test.run` names, and its package's
+own `<dir>_test` skips them (the alone rows, the plugin-pack tests, the store-form counts, the web
+fixture, the test groups), or a plain part runs what the race build cannot run (the `!race` rows,
+the claim model, the source guards, the pg_stat_statements rows). The lists are written by hand,
+so a test that is renamed, moved or added later would leave a list naming nothing, or would run in
+no configuration, and stay green. This program holds the targets' lists, read from Bazel, to these
+rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
@@ -19,21 +21,22 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    is the plugin-pack job's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
-   file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
-   a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
-   package whose names match it. The units are read through `bazel/bazel-select.sh units`
-   (each sub-job's BAZEL_UNIT[_<n>] and BAZEL_TARGETS[_<n>], and the `.github/actions/bazel-test`
-   step that runs the unit: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
-   a race unit has --config=race in its flags.
+   file, and every test whose own body reads raceEnabled) of a package a race configuration runs
+   is run by a plain one: that configuration runs the package's `<dir>_test` with no
+   --test_filter, or a part of the package whose names match it. The configurations are the test
+   configurations of .github/ci/configurations.json, which the run's jobs run; a race
+   configuration has --config=race in its flags, and a plain one has neither that nor a
+   --test_filter, nor a Go build tag, whose filter bazel-shards computes.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
-   skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+   run by another Go test target of the package (a go_test or a go_test_report) by its
+   `-test.run`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
+   or dropped in one would run nowhere.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
 module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race unit and in their part, not nowhere).
+would then run twice, in the race configuration and in their part, not nowhere).
 
 Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -47,7 +50,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import Graph, expression, flag_value  # noqa: E402
+from bazel_patterns import Graph, expression  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
@@ -55,7 +58,7 @@ from go_build_tags import compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
-BAZEL_TEST_ACTION = "./.github/actions/bazel-test"
+CONFIGURATIONS = REPO_ROOT / ".github/ci/configurations.json"
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
 # no lower-case letter, in column 0 of gofmt'd code.
@@ -198,16 +201,37 @@ def bazel_query(text: str, output: str = "label") -> list:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
+def go_test_rules(universe: str) -> str:
+    """The query of the Go test targets of `universe`: each go_test rule, and each go_test_report
+    (bazel/go/defs.bzl), the sh_test whose src is bazel/go/test-report.sh, which runs a go_test's
+    binary with the -test.run of its args, as a part does."""
+    return (f'kind("go_test rule", {universe}) + '
+            f'attr("srcs", "//bazel/go:test-report\\.sh", kind("sh_test rule", {universe}))')
+
+
 def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
+    """Each Go test target of the tree (go_test_rules): label -> (package, name, args)."""
     rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    for line in bazel_query(go_test_rules("//packages/... + //tools/..."), "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
     return rules
+
+
+def flag_value(args: list, flag: str):
+    """The last value of a go test flag (`-test.run`, `-test.skip`) in a target's args, as two
+    words or `flag=value`, Bazel's `$$` read as `$`, or None when absent. Go test replaces an
+    earlier assignment with a later one; an empty value is kept."""
+    value = None
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            value = args[i + 1].replace("$$", "$")
+        elif arg.startswith(flag + "="):
+            value = arg.split("=", 1)[1].replace("$$", "$")
+    return value
 
 
 def alternatives(pattern: str) -> list:
@@ -230,36 +254,30 @@ def named(pattern: str, have: set) -> list:
     return [(alternative, matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
-def units():
-    """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
-    reads (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or
-    None when that reader fails."""
-    try:
-        data = bazel_patterns.read_units()
-    except bazel_patterns.UnitsFailed as error:
-        problems.append(f"bazel/bazel-select.sh units fails: {error.reason}")
-        return None
+def test_configurations() -> list:
+    """[(patterns, flags, tag), ...] for each pattern set of each test configuration of
+    .github/ci/configurations.json, with its configuration's flags and Go build tag."""
+    data = json.loads(CONFIGURATIONS.read_text())
     return [
-        (entry["patterns"], step["flags"])
-        for job_units in data.values()
-        for entry in job_units.values()
-        for run_entry in entry["runs"]
-        for step in run_entry["steps"]
+        (pattern_set["patterns"], configuration.get("flags") or [], configuration.get("tag"))
+        for configuration in data["configurations"]
+        if configuration["command"] == "test"
+        for pattern_set in configuration["pattern_sets"]
     ]
 
 
 def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    """The Go test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
+    The patterns are read against the Go test targets themselves, which is what
+    go_test_rules(tests(...)) answers here: no test_suite widens a pattern (this tree declares
+    none), and only a label of `graph` is read below. A pattern of another shape is asked of Bazel,
+    one query a pattern set."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    return set(bazel_query(go_test_rules(f"tests({expression(patterns)})")))
 
 
 def main():
@@ -315,18 +333,17 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
+                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
                                 "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
                                 "take it out of the skip")
     # Rule 3.
-    every = units()
-    if every is None:
-        return
+    every = test_configurations()
     race = [u for u in every if "--config=race" in u[1]]
     if not race:
-        problems.append(f"no step of bazel/bazel-select.sh units runs {BAZEL_TEST_ACTION} with --config=race, so the "
-                        "rule of the tests only a plain run covers reads no race unit")
-    plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
+        problems.append(f"no test configuration of {CONFIGURATIONS.relative_to(REPO_ROOT)} has --config=race, so the "
+                        "rule of the tests only a plain run covers reads no race configuration")
+    plain = [u for u in every
+             if "--config=race" not in u[1] and not u[2] and not any(f.startswith("--test_filter") for f in u[1])]
     graph = Graph(rules)
     race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
     plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
@@ -340,7 +357,7 @@ def main():
             continue
         if not only_plain:
             continue
-        # A plain unit's target of the package with no -test.run (its <dir>_test, or a part that
+        # A plain configuration's target of the package with no -test.run (its <dir>_test, or a part that
         # runs it whole) runs each of these its -test.skip does not take; a part runs its names.
         covered = set()
         for label in plain_reached:
@@ -354,8 +371,8 @@ def main():
         main_label = f"//{package}:{Path(package).name}_test"
         for name in sorted(only_plain - covered):
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
-                            f"raceEnabled), a race unit runs {main_label}, and no plain unit runs it: name it in "
-                            "a plain part of the package (its _norace_test) that a plain unit runs")
+                            f"raceEnabled), a race configuration runs {main_label}, and no plain configuration runs "
+                            "it: name it in a plain part of the package (its _norace_test) that a plain configuration runs")
 
 
 main()

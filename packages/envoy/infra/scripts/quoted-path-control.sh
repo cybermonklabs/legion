@@ -24,8 +24,9 @@
 # Exits 0 when every sample matched, 1 when one did not, the build failed or a frozen file changed
 # during the run, and 2 when it could not run: an argument, a missing tool or a sample that could not be started.
 #
-# The record is $RUNNER_TEMP/go-test-events/quoted-path-control/ in CI, which the job's step
-# "Upload the go test events" uploads with the job's other events; elsewhere it is a new
+# The record is $RUNNER_TEMP/go-test-events/quoted-path-control/ where RUNNER_TEMP is set: in CI,
+# //packages/envoy/infra/scripts:quoted_path_control_test sets it to the target's undeclared
+# outputs, which the shard job keeps with the target's test log; elsewhere it is a new
 # directory under TMPDIR, named at the end. It holds expected.tsv (every named test must pass),
 # reader.jq (the frozen reader), frozen.sha256, build.stdout and build.stderr (the one compile),
 # statuses.tsv (each sample's test2json status and verdict), seconds (the measured total wall time),

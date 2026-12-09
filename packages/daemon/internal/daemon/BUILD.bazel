@@ -208,6 +208,7 @@ go_test(
         "approved_version_news_prompt_file_test.go",
         "approved_version_news_seed_live_test.go",
         "approved_version_news_sessions_live_test.go",
+        "approved_version_news_sessions_nats_live_test.go",
         "approved_version_news_sessions_setup_live_test.go",
         "approved_version_news_steps_live_test.go",
         "approved_version_news_transcript_test.go",
@@ -836,6 +837,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -853,11 +855,22 @@ go_test(
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds in the checkout (testcheckout), with the
+    # runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and that Go SDK, each first on PATH: the
+    # groups below take them with daemon_test's data.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
+    ],
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -1015,24 +1028,39 @@ go_test_part(
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
+    # Pack loads every workspace; only the plugins being packed need packaging fields whole.
+    "//:bun_workspace_fields",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
+    "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
+# The tools of the two parts below: the daemon's (bazel/tools/defs.bzl, go_tools), the pinned Bun
+# and @bun_deps' install in the checkout.
+_PLUGIN_PACK_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "gh",
+    "jj",
+    "omp",
+    "tmux",
+    "uv",
+]
+
+# The plugin-pack pattern set's tests: the real Oh My Pi over the
 # packed plugins (`packedPlugin` in promptreferences_omp_test.go and `shippedPromptPlugin` in
-# agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits give daemon_test and its
+# race runs no new key. Beside the daemon's tools (bazel/tools/defs.bzl,
+# go_tools), it holds the pinned Bun, first on its PATH, and @bun_deps' install, placed in the
+# checkout where it has none: `bun pm pack` runs each plugin's prepack over the installed workspace.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -1042,11 +1070,15 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    tools = _PLUGIN_PACK_TOOLS,
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
-# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
-# daemon_test for the same reason.
+# `late_completion_live_test.go`, `live_agent_proof_test.go`'s `installProofPlugins`, and
+# `approved_version_news_sessions_nats_live_test.go`'s TestSessionsNATSURLNamesNatsdsOwnAddress,
+# which builds natsd through testbuild.EnvoyBinary from //packages/envoy:envoy_stack_go_srcs).
+# Kept off daemon_test for the same reason. It also holds the pinned Claude Code its tester panes
+# and late-completion proof panes run (LEGION_TEST_CLAUDE), and the Go SDK that builds its commands.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1059,11 +1091,17 @@ go_test_part(
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
         "//:.bun-version",
+        "//:go_work",
         "//packages/claude-envoy:tree",
+        "//packages/envoy:envoy_stack_go_srcs",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
+    ],
+    tools = _PLUGIN_PACK_TOOLS + [
+        "claude",
+        "go",
     ],
 )
 
@@ -1106,7 +1144,7 @@ filegroup(
 
 # The sources of this package's test binary and of everything it imports, which
 # packages/pi-legion/scripts/skill-scenarios/label-texts.sh compiles with `go test -c` and the
-# host go (bazel/go:srcs.bzl); the go_test is visible to this package alone.
+# Go SDK its Bun lanes hold (bazel/go:srcs.bzl); the go_test is visible to this package alone.
 # keep
 go_srcs(
     name = "test_go_srcs",
@@ -1115,7 +1153,7 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
+# Two commands the tests build with the go of the Go SDK they hold, as sources (bazel/go:srcs.bzl):
 # cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
 # The other two, the Envoy module's cmd/listener and internal/testnats/cmd/natsd, which
 # daemon_test's tests build through testbuild.EnvoyBinary, are //packages/envoy:envoy_stack_go_srcs

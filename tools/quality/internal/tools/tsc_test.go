@@ -716,3 +716,42 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 		t.Fatalf("new findings %#v, want exactly TS2532 at packages/app/test/values.test.ts:3", added)
 	}
 }
+
+func TestTscExpectedProgramDisappearingOrUnreadableFails(t *testing.T) {
+	for _, unreadable := range []bool{false, true} {
+		name := "disappeared"
+		if unreadable {
+			name = "unreadable"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo := testgit.Init(t, map[string]string{
+				"bun.lock":                 tscLockWith("5.9.3"),
+				"packages/a/tsconfig.json": "{}\n",
+			})
+			env := run.Env{BaseRoot: repo, HeadRoot: repo}
+			tool := NewTsc()
+			plan, err := tool.Plan(context.Background(), env, nil, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			program := "packages/a/tsconfig.json"
+			file := filepath.Join(repo, filepath.FromSlash(program))
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if unreadable {
+				// A symlink loop cannot be opened, even when the test runs as root.
+				if err := os.Symlink(filepath.Base(file), file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, side := range []string{"base", "head"} {
+				_, err := tool.Run(context.Background(), env, run.Side{Name: side, Root: repo}, plan)
+				var u *run.Unreadable
+				if !errors.As(err, &u) || !strings.Contains(u.Reason, program) {
+					t.Fatalf("%s Run = %v, want *run.Unreadable naming %s", side, err, program)
+				}
+			}
+		})
+	}
+}

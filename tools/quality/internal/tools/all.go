@@ -39,7 +39,8 @@ var wholeTree = []string{census.Golangci, census.Tsc, census.Depcruise, census.K
 // and the report's busy limit sheds it.
 func WholeTree(name string) bool { return slices.Contains(wholeTree, name) }
 
-// pinFiles are the files that hold a tool's pin.
+// pinFiles are the files that hold a tool's pin. go.work's go line is the Go the lint job's
+// setup-bazel puts on PATH, which builds golangci-lint and which golangci-lint reads the code with.
 var pinFiles = []string{
 	"tools/quality/internal/tools/golangci.go",
 	"tools/quality/internal/tools/sqruff.go",
@@ -48,7 +49,7 @@ var pinFiles = []string{
 	"tools/quality/npm/bun.lock",
 	".github/ci-images.yaml",
 	"bun.lock",
-	".github/workflows/ci-job-lint.yaml",
+	"go.work",
 }
 
 // PinFile reports whether the repository path p holds a tool's pin: a change to it changes what

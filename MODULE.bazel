@@ -1,6 +1,7 @@
 module(name = "legion")
 
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
@@ -9,9 +10,37 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+# Resolve the existing host SDK through rules_go's published binding, not its generated name.
+use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# rules_go's SDK provider omits the root LICENSE and adjacent NOTICE files.
+release_sdk_notices = use_repo_rule("//bazel/go:release_repositories.bzl", "release_sdk_notices")
+release_sdk_notices(name = "release_sdk_notices")
+
+release_manifests = use_repo_rule("//bazel/go:release_repositories.bzl", "release_manifests")
+release_manifests(
+    name = "release_manifests",
+    targets = "//:.github/go-release-targets.json",
+    client_targets = "//:.github/agent-secrets-client-targets.json",
+    infra_targets = "//:.github/envoy-infra-targets.json",
+    stamps = "//:.github/legion-release-stamps.json",
+)
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
+
+# The tests read these modules' published fixtures and source files as data. Export just those
+# files after Gazelle generates their BUILD files, keeping go.work's resolved versions and sums.
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/go:auth-source-inputs.patch"],
+    path = "cloud.google.com/go/auth",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/go:storage-conformance-inputs.patch"],
+    path = "cloud.google.com/go/storage",
+)
 
 # The Go modules the tests reach that ship .proto files next to their generated .pb.go files.
 # Gazelle would write proto_library and go_proto_library rules for them, which build protoc and
@@ -37,6 +66,11 @@ go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
     path = "github.com/pulumi/appdash",
 )
+go_deps.gazelle_override(
+    build_file_generation = "clean",
+    directives = ["gazelle:proto disable"],
+    path = "github.com/bazelbuild/remote-apis",
+)
 
 # pg_query_go's root package holds libpg_query's generated parse-tree types, which
 # internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the functions that call its
@@ -48,7 +82,7 @@ go_deps.gazelle_override(
     directives = ["gazelle:exclude pg_query.go"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
+use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_remote_apis", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_licenses_v2", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_genproto_googleapis_bytestream", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -65,4 +99,313 @@ bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
     package_json = "//:package.json",
+)
+
+# The golden rows //bazel/bun:tool_row_test holds repositories.bzl's _tool_row to: the fixture
+# tools/bazelci/pins's TestRowsGolden reads, as a .bzl file a test can load
+# (bazel/bun/tool_row_fixture.bzl).
+tool_row_fixture = use_repo_rule("//bazel/bun:tool_row_fixture.bzl", "tool_row_fixture")
+
+tool_row_fixture(
+    name = "tool_row_fixture",
+    golden = "//tools/bazelci/pins:testdata/rows.golden.json",
+    rows = "//tools/bazelci/pins:testdata/rows.yaml",
+)
+
+# The tools the tests run (bazel/tools/repositories.bzl): each from its rows of
+# .github/ci-tools.yaml for the host's machine (`rows`), held to the row's digest, and named by
+# bazel/tools/defs.bzl, whose macros put it in a target's data and its directory first on the
+# target's PATH (//bazel/tools:with_tools). .github/scripts/tool-fallback-row-call-sites.sh reads
+# each `rows` line as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
+# publisher builds no Linux arm64 asset) gets a repository whose programs refuse when run, so its
+# targets run in configurations of the other machine (.github/ci/configurations.json).
+ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
+
+# The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
+# (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
+# .github/actions/install-model-tools installs them (tests/models/models.sh). Apalache's asset is
+# QUINT_HOME's apalache-dist-<version>, where Quint looks for it.
+ci_tool(
+    name = "apalache",
+    executables = {"apalache_mc": "apalache/bin/apalache-mc"},
+    into = "apalache-dist-{version}",
+    rows = {
+        "amd64": "apalache",
+        "arm64": "apalache",
+    },
+)
+
+ci_tool(
+    name = "bazel_remote",
+    archive_type = "file",
+    executables = {"bazel-remote": "bazel-remote"},
+    rows = {
+        "amd64": "bazel-remote",
+        "arm64": "bazel-remote-aarch64",
+    },
+)
+
+ci_tool(
+    name = "browser_pgdg_key",
+    archive_type = "file",
+    executables = {"key": "apt.postgresql.org.asc"},
+    rows = {"amd64": "pgdg-key", "arm64": "pgdg-key"},
+)
+
+ci_tool(
+    name = "changie",
+    executables = {"changie": "changie"},
+    rows = {
+        "amd64": "changie",
+        "arm64": "changie-aarch64",
+    },
+)
+
+ci_tool(
+    name = "claude_code",
+    executables = {"claude": "package/claude"},
+    rows = {
+        "amd64": "claude-code-native",
+        "arm64": "claude-code-native-aarch64",
+    },
+)
+
+ci_tool(
+    name = "crane",
+    executables = {"crane": "crane"},
+    rows = {
+        "amd64": "crane",
+        "arm64": "crane-aarch64",
+    },
+)
+
+ci_tool(
+    name = "gh",
+    executables = {"gh": "bin/gh"},
+    rows = {"amd64": "gh", "arm64": "gh-aarch64"},
+    strip_prefix = "{asset}",
+)
+
+ci_tool(
+    name = "helm",
+    executables = {"helm": "helm"},
+    rows = {"amd64": "helm", "arm64": "helm-aarch64"},
+    strip_prefix = "linux-{machine}",
+)
+
+ci_tool(
+    name = "jj",
+    executables = {"jj": "jj"},
+    rows = {
+        "amd64": "jj",
+        "arm64": "jj-aarch64",
+    },
+)
+
+ci_tool(
+    name = "lean_toolchain",
+    executables = {
+        "lake": "bin/lake",
+        "lean": "bin/lean",
+    },
+    rows = {
+        "amd64": "lean-toolchain",
+        "arm64": "lean-toolchain-aarch64",
+    },
+    strip_prefix = "{asset}",
+    version_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+    version_prefix = "leanprover/lean4:v",
+)
+
+ci_tool(
+    name = "node",
+    executables = {"node": "bin/node"},
+    rows = {"amd64": "node", "arm64": "node-aarch64"},
+    strip_prefix = "{asset}",
+)
+
+ci_tool(
+    name = "omp",
+    executables = {"omp": "bin/omp"},
+    rows = {"amd64": "omp"},
+    strip_prefix = "{asset}",
+)
+
+ci_tool(
+    name = "pulumi",
+    executables = {"pulumi": "pulumi/pulumi"},
+    rows = {"amd64": "pulumi-cli", "arm64": "pulumi-cli-aarch64"},
+)
+
+# The docker provider plugin's tarball itself, which the envoy-infra live tests install into a
+# PULUMI_HOME of their own (packages/envoy/infra/internal/pulumitest, ENVOY_INFRA_DOCKER_PLUGIN).
+ci_tool(
+    name = "pulumi_docker",
+    archive_type = "file",
+    executables = {"tarball": "{asset}.tar.gz"},
+    rows = {"amd64": "pulumi-docker", "arm64": "pulumi-docker-aarch64"},
+)
+
+ci_tool(
+    name = "quint",
+    archive_type = "file",
+    executables = {"quint": "quint"},
+    rows = {
+        "amd64": "quint",
+        "arm64": "quint-aarch64",
+    },
+)
+
+# QUINT_HOME, which Quint reads its evaluator from: rust-evaluator-v<version>/quint_evaluator.
+ci_tool(
+    name = "quint_evaluator",
+    executables = {"quint_evaluator": "quint_evaluator"},
+    into = "rust-evaluator-v{version}",
+    rows = {
+        "amd64": "quint-evaluator",
+        "arm64": "quint-evaluator-aarch64",
+    },
+)
+
+ci_tool(
+    name = "shellcheck",
+    executables = {"shellcheck": "shellcheck"},
+    rows = {
+        "amd64": "shellcheck",
+        "arm64": "shellcheck-aarch64",
+    },
+    strip_prefix = "shellcheck-v{version}",
+)
+
+# The Java home: the release tarball's top directory, jdk-<version>+<build>-jre, whose build is the
+# `+2` of the rows' addresses (jdk-21.0.13.1+2-jre/, with bin/java, in both rows' tarballs).
+ci_tool(
+    name = "temurin_jre",
+    executables = {"java": "bin/java"},
+    rows = {
+        "amd64": "temurin-jre",
+        "arm64": "temurin-jre-aarch64",
+    },
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tool(
+    name = "uv",
+    executables = {"uv": "uv"},
+    rows = {"amd64": "uv", "arm64": "uv-aarch64"},
+)
+
+# The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's
+# shard job restores before Bazel runs on the entry whose restores name airlock-fuzz, the one that
+# holds //tests/models:airlock_ci_test, which fuzzes from it, so a cached result is keyed on the
+# corpus it ran with: an empty one where no corpus was restored, and the restored one's inputs
+# otherwise.
+go_fuzz_corpus = use_repo_rule("//bazel/go:fuzz_corpus.bzl", "go_fuzz_corpus")
+
+go_fuzz_corpus(
+    name = "airlock_fuzz_corpus",
+    fuzz = "FuzzAirlock",
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+)
+
+# The Ubuntu 24.04 and PostgreSQL programs the tests run (bazel/deb/repositories.bzl), from
+# bazel/deb/packages.lock.json, each first on the PATH of a target that holds it. PostgreSQL 18's
+# run through runners that put the libraries the runner image lacks first on the library path.
+deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+# Image builds install these original archives offline, running their maintainer scripts.
+# A host fetches only the locks for its own architecture.
+deb_archives = use_repo_rule("//bazel/deb:repositories.bzl", "deb_archives")
+
+deb_archives(
+    name = "browser_deb_archives",
+    lock = "//:.github/docker/browser-packages.lock.json",
+)
+
+deb_archives(
+    name = "pgvector_textsearch_deb_archives_amd64",
+    lock = "//:.github/pgvector-textsearch/packages-amd64.lock.json",
+)
+
+deb_archives(
+    name = "pgvector_textsearch_deb_archives_arm64",
+    lock = "//:.github/pgvector-textsearch/packages-arm64.lock.json",
+)
+
+deb_package(
+    name = "patch",
+    executables = {"patch": "usr/bin/patch"},
+    package = "patch",
+)
+
+deb_package(
+    name = "postgresql",
+    executables = {
+        "createdb": "usr/lib/postgresql/18/bin/createdb",
+        "dropdb": "usr/lib/postgresql/18/bin/dropdb",
+        "initdb": "usr/lib/postgresql/18/bin/initdb",
+        "pg_config": "usr/lib/postgresql/18/bin/pg_config",
+        "pg_ctl": "usr/lib/postgresql/18/bin/pg_ctl",
+        "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
+        "pg_isready": "usr/lib/postgresql/18/bin/pg_isready",
+        "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
+        "postgres": "usr/lib/postgresql/18/bin/postgres",
+        "psql": "usr/lib/postgresql/18/bin/psql",
+    },
+    library_path = True,
+    package = "postgresql",
+)
+
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
+)
+
+deb_package(
+    name = "zsh",
+    executables = {"zsh": "bin/zsh"},
+    package = "zsh",
+)
+
+# The browser suite's Chromium (bazel/playwright/repositories.bzl): the build the pinned
+# @playwright/test names, from bazel/playwright/browsers.lock.json.
+playwright_chromium = use_repo_rule("//bazel/playwright:repositories.bzl", "playwright_chromium")
+
+playwright_chromium(name = "playwright_chromium")
+
+# The Dispatch releases the two-build tests run beside this tree (bazel/dispatch/repositories.bzl):
+# GitHub's archive of the commit each pin file names, held to the sha256 the same file names, which
+# //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build build.
+# dispatch_release_source_mismatch is the rule's own test's: a scratch pin whose sha256 the file
+# served in place of the archive does not have (//bazel/dispatch:source_digest_mismatch_test).
+dispatch_release_source = use_repo_rule("//bazel/dispatch:repositories.bzl", "dispatch_release_source")
+
+dispatch_release_source(
+    name = "dispatch_previous_source",
+    pin = "//packages/envoy/scripts:dispatch-previous-build-commit.txt",
+)
+
+dispatch_release_source(
+    name = "dispatch_first_rollout_source",
+    pin = "//packages/envoy/scripts:dispatch-first-rollout-commit.txt",
+)
+
+dispatch_release_source(
+    name = "dispatch_release_source_mismatch",
+    archive = "//bazel/dispatch:testdata/archive.txt",
+    pin = "//bazel/dispatch:testdata/mismatch-pin.txt",
+)
+
+# The outage drill's markers (bazel/fetch/repositories.bzl): one file holding 0 for each target of
+# bazel/fetch/targets.json, the targets that fetch at their own run time, but R13's eight
+# exceptions, which each such target holds through its macro (bazel/fetch/defs.bzl). The scratch
+# branch of c-fetch-outage writes its run's id into them with
+# --repo_env=LEGION_FETCH_FORCE_ID=<run id>, and leaves one at 0 with
+# --repo_env=LEGION_FETCH_FORCE_OMIT=<label>.
+cache_fetch_drill = use_repo_rule("//bazel/fetch:repositories.bzl", "cache_fetch_drill")
+
+cache_fetch_drill(
+    name = "cache_fetch_drill",
+    targets = "//bazel/fetch:targets.json",
 )

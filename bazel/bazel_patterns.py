@@ -1,21 +1,27 @@
-"""Bazel target patterns, read as Bazel's command line reads them, and `bazel query`.
+"""Bazel target patterns, read as Bazel's command line reads them, the pattern sets of
+.github/ci/configurations.json, and `bazel query`.
 
-A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
-.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel) are read left to
+A pattern set's patterns (a leading - subtracting:
+.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan) are read left to
 right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_test`
-holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a unit
-otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage-list.py,
-.github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh.
-.github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
-packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
+holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a set
+otherwise than Bazel and bazel-shards do: bazel/coverage-list.py reads the sets through
+pattern_sets, and .github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh read
+each set of the file with expression and Graph.
 
 BAZEL names the Bazel command (default: bazel).
 """
 
 import json
 import os
+import re
 import subprocess
 import tempfile
+
+# The required build and test configurations of ci.yaml, from the root of a checkout.
+CONFIGURATIONS = ".github/ci/configurations.json"
+# A pattern set's `from`: the job and the unit it names, `<job>/<unit>`.
+SOURCE = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)")
 
 
 class QueryFailed(Exception):
@@ -27,24 +33,38 @@ class QueryFailed(Exception):
         self.reason = reason
 
 
-class UnitsFailed(Exception):
-    """`bazel/bazel-select.sh units` exited non-zero."""
-
-    def __init__(self, returncode, stderr):
-        lines = [line for line in stderr.splitlines() if line.strip()]
-        self.returncode = returncode
-        self.stderr = stderr
-        self.reason = lines[-1] if lines else f"exit {returncode}"
-        super().__init__(f"bazel/bazel-select.sh units failed: {self.reason}")
+class ConfigurationsFailed(Exception):
+    """The pattern sets of a checkout's .github/ci/configurations.json cannot be read."""
 
 
-def read_units(cwd=None):
-    """The unit map `bazel/bazel-select.sh units` prints, parsed from JSON."""
-    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bazel-select.sh")
-    done = subprocess.run([script, "units"], cwd=cwd, capture_output=True, text=True)
-    if done.returncode != 0:
-        raise UnitsFailed(done.returncode, done.stderr)
-    return json.loads(done.stdout)
+def pattern_sets(root):
+    """(job, unit, patterns, pattern_set, configuration) for each pattern set of the configurations
+    file under root, in the file's order: job and unit are the set's `from`, patterns is its
+    target-pattern list, pattern_set is the complete set object, and configuration holds it.
+    ConfigurationsFailed where the file cannot be read, a set's `from` is no `<job>/<unit>`, or
+    its patterns name no target, with every such set named."""
+    path = os.path.join(root, CONFIGURATIONS)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            configurations = json.load(handle)["configurations"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ConfigurationsFailed(f"{CONFIGURATIONS} cannot be read: {error}") from error
+    found, problems = [], []
+    for configuration in configurations:
+        for pattern_set in configuration.get("pattern_sets") or []:
+            source = str(pattern_set.get("from", ""))
+            where = f"configuration {configuration.get('name')!r} pattern set from {source!r}"
+            patterns = [str(pattern) for pattern in pattern_set.get("patterns") or []]
+            match = SOURCE.fullmatch(source)
+            if not match:
+                problems.append(f"{where}: its from is no <job>/<unit>")
+            elif not patterns or patterns[0].startswith("-"):
+                problems.append(f"{where}: its patterns name no target")
+            else:
+                found.append((match.group(1), match.group(2), patterns, pattern_set, configuration))
+    if problems:
+        raise ConfigurationsFailed(f"{CONFIGURATIONS}: " + "; ".join(problems))
+    return found
 
 
 def query_lines(text, output="label"):
@@ -87,13 +107,46 @@ def query(text, output="label"):
     return list(query_lines(text, output=output))
 
 
-def expression(patterns):
-    """The patterns as one query, read left to right as a command line reads them."""
+def query_rules(text, fields):
+    """Rules keyed by label, retaining their kind and the requested string-list attributes.
+    Stream one rule at a time; callers that only need tags do not retain sources or data."""
+    rules = {}
+    for line in query_lines(text, output="streamed_jsonproto"):
+        target = json.loads(line)
+        rule = target.get("rule")
+        if target.get("type") != "RULE" or not rule:
+            continue
+        attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
+                      if a["name"] in fields}
+        rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in fields}}
+    return rules
+
+
+def expression(patterns, target_tag=None):
+    """The patterns as one query, optionally restricted to one exact Bazel target tag."""
     text = ""
     for pattern in patterns:
         word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
         text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
+    if target_tag:
+        tag = rf"[\[ ]{target_tag}[,\]]"
+        text = f'attr(tags, "{tag}", {text})'
     return text
+
+
+def named_labels(configuration):
+    """Positive, non-wildcard labels across all sets, as Configuration.NamedLabels reads them."""
+    named = set()
+    for pattern_set in configuration["pattern_sets"]:
+        for pattern in pattern_set["patterns"]:
+            if pattern.startswith("-") or "..." in pattern:
+                continue
+            package, colon, name = pattern.partition(":")
+            if not colon:
+                name = package.rsplit("/", 1)[-1]
+            if name not in ("all", "*", "all-targets", ""):
+                named.add(f"{package}:{name}")
+    return named
 
 
 def path_of(label):
@@ -103,19 +156,6 @@ def path_of(label):
         return None
     package, _, name = label[2:].partition(":")
     return f"{package}/{name}" if package else name
-
-
-def flag_value(args, flag):
-    """The last scalar flag value, as two words or `flag=value`, or None when absent.
-    Go test and database-skips.sh both replace earlier assignments; keep empty values too.
-    Bazel's `$$` is read as `$`."""
-    value = None
-    for i, arg in enumerate(args):
-        if arg == flag and i + 1 < len(args):
-            value = args[i + 1].replace("$$", "$")
-        elif arg.startswith(flag + "="):
-            value = arg.split("=", 1)[1].replace("$$", "$")
-    return value
 
 
 class Graph:
@@ -169,3 +209,12 @@ class Graph:
                 return None
             held = held - named if negative else held | named
         return held
+
+    def tests(self, patterns, named, manual):
+        """Test labels requested for execution or compilation, with the planner's manual rule.
+        A suite or an unfamiliar pattern falls back to Bazel; an unreadable query raises
+        QueryFailed. `named` spans the configuration, not just this pattern set."""
+        labels = self.evaluate(patterns, every_positive_names=True)
+        if labels is None:
+            labels = set(query(f"tests({expression(patterns)})"))
+        return labels - (manual - named)

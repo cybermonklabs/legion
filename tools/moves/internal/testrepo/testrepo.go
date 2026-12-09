@@ -45,19 +45,19 @@ func Isolate(t testing.TB) {
 }
 
 // RequireJJ skips the test when jj is not on PATH, naming jj, and fails it instead on GitHub
-// Actions, whose job installs jj for these tests: a skip there would be a green job with the jj
-// half of the proof gone.
+// Actions, where the Bazel target holds jj and puts it first on PATH: a skip there would be a
+// green job with the jj half of the proof gone.
 func RequireJJ(t testing.TB) {
 	t.Helper()
-	require(t, "jj", "jj is not on PATH, and on GitHub Actions the job installs it for this test", "jj is not on PATH: this test runs a jj checkout")
+	require(t, "jj", "jj is not on PATH, and this test's Bazel target holds it", "jj is not on PATH: this test runs a jj checkout")
 }
 
 // RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
-// Actions, whose job installs Bun for these tests: a skip there would be a green job with
-// TypeScript's half of the proof gone.
+// Actions, where the Bazel target holds Bun and puts it first on PATH: a skip there would be a
+// green job with TypeScript's half of the proof gone.
 func RequireBun(t testing.TB) {
 	t.Helper()
-	require(t, "bun", "bun is not on PATH, and on GitHub Actions the job installs Bun for this test", "bun is not on PATH: this test runs TypeScript in Bun")
+	require(t, "bun", "bun is not on PATH, and this test's Bazel target holds Bun", "bun is not on PATH: this test runs TypeScript in Bun")
 }
 
 // require skips the test with the message skip when program is not on PATH, and fails it with
@@ -85,6 +85,31 @@ func Bridge(t *testing.T) context.Context {
 		}
 	})
 	return ctx
+}
+
+// LegionCarry returns the legion-carry command a test runs as a program. Under Bazel that is the
+// prebuilt binary LEGION_CARRY_BIN names, which a target holding the legion_carry tool
+// (bazel/tools/defs.bzl) supplies; elsewhere the go on PATH builds pkg, the command's package
+// directory relative to the test's, into the test's temporary directory.
+func LegionCarry(t testing.TB, pkg string) string {
+	t.Helper()
+	if bin := os.Getenv("LEGION_CARRY_BIN"); bin != "" {
+		info, err := os.Stat(bin)
+		if err != nil {
+			t.Fatalf("LEGION_CARRY_BIN %q: %v", bin, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("LEGION_CARRY_BIN %q is not an executable file (mode %s)", bin, info.Mode())
+		}
+		return bin
+	}
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, pkg)
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
+	}
+	return bin
 }
 
 // Git runs git in dir and returns its standard output with the trailing newline removed. A

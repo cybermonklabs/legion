@@ -85,5 +85,6 @@ filegroup(
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:__pkg__",
     ],
 )

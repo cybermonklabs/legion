@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package refs
 
 import (
@@ -15,10 +17,11 @@ import (
 // TestExcerptStatementPlans prints the plans of the excerpt statements listed below, on the seeded
 // measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each under EXPLAIN (ANALYZE,
 // BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound, except the after side's
-// last row, which runs once. CI never sets the variable, so CI never runs it. This build's marking
-// reads reference_excerpt_freshness, a table its migration adds, so no one schema holds both
-// sides, and each row is one side alone (benchtime.Before, After): the side the database's schema
-// holds, read from to_regclass('reference_excerpt_freshness') on the runner's connection.
+// last row, which runs once. CI never sets the variable, and this file builds only under the
+// benchdb tag (go test -tags benchdb), so no CI target runs it. This build's marking reads
+// reference_excerpt_freshness, a table its migration adds, so no one schema holds both sides, and
+// each row is one side alone (benchtime.Before, After): the side the database's schema holds, read
+// from to_regclass('reference_excerpt_freshness') on the runner's connection.
 // scripts/excerpt-writes.sh runs it twice on one database: at the base commit's schema, and again
 // once the head's server has migrated it and written a day of versions.
 //
