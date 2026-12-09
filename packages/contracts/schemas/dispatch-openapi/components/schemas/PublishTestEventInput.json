@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "payload": {},
+    "project": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "payload"
+  ],
+  "type": "object"
+}

@@ -2,7 +2,7 @@
  *  writes, `e2e/shapes/census.json`, which `e2e/shapes.ts` reads.
  *
  *  The rows that read the committed file hold its census fields, and three rows hold the
- *  routes of `shapes/read.ts` to the committed OpenAPI document of `/api/v2`. The other rows run the
+ *  routes of `shapes/read.ts` to the generated OpenAPI document of `/api/v2`. The other rows run the
  *  census against a `Bun.serve` stand-in that answers each read from an answer captured from
  *  production (`fixtures/shapes-census/`, whose README names the command that captured each file
  *  and the jq filter that reduced it) and records each request it was sent. The stand-in's event

@@ -53,7 +53,7 @@ import {
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
-import { exitOf, type TabWorkVerdict } from "../tab-work/report";
+import { exitOf, reportLines, type TabWorkVerdict } from "../tab-work/report";
 import type { EventReading } from "../tab-work/window";
 
 const onA = (type: string): EventReading => ({
@@ -1021,14 +1021,47 @@ describe("a renderer crash", () => {
       read: null,
       why: `the renderer crashed at architecture.sync_failed: ${OOM}`,
     });
-    // A crash in a step names the step and no class, and says so where Chromium wrote no reason.
+    // A crash in a step names the step and no class.
     const inQuiet = judgeCrash({ page: "spec", where: "the quiet step", words: null }, STEPS);
     expect(inQuiet.breach).toMatchObject({
       classType: null,
       crash: { page: "spec", where: "the quiet step" },
       page: "spec",
-      why: "the renderer crashed at the quiet step (Chromium wrote no reason)",
     });
+  });
+
+  test("an unrecognized Chromium reason keeps the crash and step and reports the matcher's limitation", () => {
+    const reason = "Renderer terminated after synthetic state corruption.";
+    const words = crashWords(
+      `[1209/024500.000001:ERROR:content/renderer/synthetic_reason.cc:7] ${reason}\n`
+    );
+    expect(words).toBeNull();
+    const crashed = judgeCrash({ page: "spec", where: "the quiet step", words }, STEPS);
+    expect(crashed.breach).toMatchObject({
+      classType: null,
+      count: 1,
+      crash: { page: "spec", where: "the quiet step" },
+      group: "requests",
+      page: "spec",
+    });
+    const run: TabWorkVerdict = {
+      breaches: [crashed.breach],
+      broadRules: [],
+      checked: TAB_WORK_GROUPS,
+      leftOut: [],
+      lines: [],
+      shape: "ci",
+      summary: [],
+      unknowns: crashed.unknowns,
+      verdictVersion: 1,
+    };
+    const report = reportLines(run);
+    const crashLine = report.find((line) => line.startsWith("breach requests:"));
+    expect(crashLine).toContain("spec: the renderer crashed at the quiet step");
+    expect(crashLine).toMatch(/no known crash.reason line matched/u);
+    expect(crashLine).toContain("captured Chromium log");
+    expect(report.join("\n")).not.toContain("Chromium wrote no reason");
+    expect(exitOf(run)).toBe(1);
   });
 
   test("each class window and group the crashed tab could not then measure is UNKNOWN, the crash its one cause", () => {
@@ -1474,6 +1507,17 @@ describe("a renderer crash", () => {
       )
     ).toBeNull();
     expect(crashWords("")).toBeNull();
+  });
+
+  test("Chromium's deliberate-crash reason is retained instead of an OOM-score permission warning", () => {
+    const reason =
+      "Intentionally crashing (with null pointer dereference) because user navigated to chrome://crash/";
+    const log = [
+      "[1209/012719.541190:ERROR:content/browser/zygote_host/zygote_host_impl_linux.cc:312] Failed to adjust OOM score of renderer with pid 10429: Permission denied (13)",
+      `[1209/012936.503940:ERROR:third_party/blink/common/chrome_debug_urls.cc:167] ${reason}`,
+      "",
+    ].join("\n");
+    expect(crashWords(log)).toBe(reason);
   });
 });
 

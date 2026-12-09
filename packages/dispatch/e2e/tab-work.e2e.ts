@@ -19,11 +19,11 @@
  * tabs, as `e2e/tab-work/window.ts` says.
  *
  * A tab whose renderer crashes is seen by `page.on("crash")` alone, never by a timeout. The row
- * notes the step or class window it crashed in and Chromium's words of it (from the log the
- * runner names), closes the tab, and steps, reads and waits on it no more, while every other tab
- * is measured through every step and class. A tab that, with no crash, receives no frame of a
- * window's marker or no heartbeat in the time `SILENCE_WAITS` gives went silent: the row notes the
- * step or class window, records it no more and steps, reads and waits on it no more, but leaves it
+ * notes the step or class window and a known crash-reason line when matched, otherwise the
+ * matcher's limitation. It closes the tab and steps, reads and waits on it no more, while every
+ * other tab is measured through every step and class. A tab that, with no crash, receives no frame
+ * of a window's marker or no heartbeat in the time `SILENCE_WAITS` gives went silent: the row notes
+ * the step or class window, records it no more and steps, reads and waits on it no more, but leaves it
  * open. A tab whose renderer stops answering, with no crash, holds each call that waits on it, and
  * each call of the context's clock waits on every page the context holds open: so each such call
  * after the load is bounded by the load's time (`LOAD_TIMEOUT_MS`), and where the bound passes,
@@ -103,6 +103,7 @@ import {
   type SignedOutStop,
   type SignInSteps,
   type StepCompletion,
+  UNMATCHED_CRASH_REASON,
   unansweredPages,
   withinDeadline,
 } from "./tab-work/bounds";
@@ -185,8 +186,9 @@ import { asUser, signIn } from "./users";
 
 const optionsFile = process.env.DISPATCH_E2E_TAB_WORK;
 
-/** Chromium's own log, the file the runner names: a renderer that crashes writes why there, and
- *  Playwright's crash event carries no reason. */
+/** Chromium's own log, the file the runner names, can hold a known crash-reason line.
+ *  The row reports it when matched, otherwise the matcher's limitation. Playwright's crash event
+ *  carries no reason. */
 const chromiumLog = process.env.DISPATCH_E2E_TAB_WORK_CHROMIUM_LOG;
 
 /** What Chromium's log holds now; nothing where the runner named none, or Chromium wrote none. */
@@ -656,7 +658,8 @@ test.describe.configure({ retries: 0 });
 // same-origin tabs into one renderer process, one 4 GiB V8 heap for all five, so it is told to
 // give each tab a renderer and a heap of its own. At production-10x the board's own renderer still
 // runs out of its 4 GiB, which no flag raises, and the row names that crash as a breach. Chromium
-// logs to the runner's file, where the renderer writes why it crashed.
+// logs to the runner's file. The row reports a known crash-reason line when matched, otherwise the
+// matcher's limitation.
 test.use({
   launchOptions: {
     args: [
@@ -687,8 +690,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   mkdirSync(join(run.out, "raw"), { recursive: true });
   const runUnknowns: GroupUnknown[] = [];
   const started = Date.now();
-  /** Where Chromium's log stood as the run started, and since, as the last crash read it: a crash
-   *  takes its words from what the log gained after. */
+  /** Where Chromium's log stood as the run started, and since, as the last crash read it: the row
+   *  matches a known crash-reason line only in what the log gained after. */
   let chromiumLogFrom = chromiumLogBytes().length;
   /** One line of the run's own progress on stderr, which no count reads. */
   const diagnose = (line: string) => console.error(`tab-work diagnostic: ${line}`);
@@ -946,7 +949,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const words = crashWords(bytes.subarray(chromiumLogFrom).toString("utf8"));
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
-      diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
+      diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? UNMATCHED_CRASH_REASON}`);
       closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it

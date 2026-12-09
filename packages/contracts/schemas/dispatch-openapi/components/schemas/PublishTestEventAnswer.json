@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "seq",
+    "type"
+  ],
+  "type": "object"
+}

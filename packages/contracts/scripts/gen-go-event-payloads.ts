@@ -1,22 +1,25 @@
-import openapi from "../schemas/dispatch-openapi.json";
+import { resolve } from "node:path";
 import { DISPATCH_EVENT_TYPES, EVENT_PAYLOAD_CONTRACTS, type EventType } from "../src/dispatch-api";
 import { dispatchShape, goRawString } from "./gen-go-dispatch-frame";
+import { openAPISource } from "./openapi-files";
 
 // gen-go's event payload outputs: the payload contract of each event type (EVENT_PAYLOAD_CONTRACTS
 // in src/dispatch-api-event-payload-contracts.ts) rendered as one JSON Schema 2020-12 document,
 // one $defs entry per type of DISPATCH_EVENT_TYPES and nothing else, which the server's test hook
 // that publishes an event of a given type checks a payload against. A zod contract is rendered
 // from the schema itself, by the dispatchShape gen-go-dispatch-frame.ts renders the frame's shapes
-// with; an OpenAPI contract is its component of schemas/dispatch-openapi.json, copied with every
-// component it refers to under its own $defs, so the document refers to nothing outside itself. A
-// type whose contract is the one an earlier type's is (the nine comment.* events and suggestions
-// share one) is a $ref to that type's definition, so each shape is written once.
+// with; an OpenAPI contract is its component assembled from schemas/dispatch-openapi/ entries,
+// copied with every component it refers to under its own $defs, so the document refers to nothing
+// outside itself. A type whose contract is the one an earlier type's is (the nine comment.* events
+// and suggestions share one) is a $ref to that type's definition, so each shape is written once.
 
 type JsonSchema = { [key: string]: unknown };
 
 const DEFS = "#/$defs/";
 
-const components = openapi.components.schemas as Record<string, JsonSchema>;
+const components = JSON.parse(
+  openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))
+).components.schemas as Record<string, JsonSchema>;
 
 function pointer(segment: string) {
   return encodeURIComponent(segment.replaceAll("~", "~0").replaceAll("/", "~1"));

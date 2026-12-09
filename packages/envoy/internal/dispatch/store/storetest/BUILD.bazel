@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "storetest",
@@ -78,17 +78,6 @@ go_test(
     ],
 )
 
-# The package whole without the race detector, alone on a runner (the envoy-go-alone job), where
-# its xid window rows judge their gaps.
-# keep
-go_test_part(
-    name = "storetest_alone_test",
-    of = "storetest_test",
-    args = [],
-    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
-)
-
 # A file the tests of another package read, named in the data of that test:
 # question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
 # migration's first text, which this package embeds, from its runfiles.
@@ -99,7 +88,8 @@ exports_files(
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",

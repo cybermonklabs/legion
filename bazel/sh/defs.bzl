@@ -17,9 +17,14 @@ A src that is a label of another package (//bazel/sh:python-unittest.sh) is the 
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
-(checkout.sh), on a machine where the caller has set up the services and tools it needs, with
-each variable its ${NAME} arguments read passed with --test_env=NAME. It is tagged no-sandbox, and
-its data names every file the command reads, which is what the tool hashes.
+(checkout.sh), on the runner with the services and tools the job's earlier steps set up. It is
+tagged no-sandbox, and its data names every file the command reads, which is what
+the tool hashes.
+
+job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
+actions it uses, the scripts its steps run and the files those read in turn, each in data.
+job-steps.sh checks each of them: an action parses and names files that exist, a shell script
+passes bash -n, a Python script compiles.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -84,11 +89,11 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
     Args:
       name: what the step runs, in snake_case.
       command: the step's command and its arguments, run with directory as its working
-        directory; checkout.sh's ${NAME} and @<path> arguments stand for a variable the caller
-        passes with --test_env=NAME and for the words of a file. Each word reaches checkout.sh as
-        written: Bazel splits a test's args at their spaces as a Bourne shell does, so the macro
-        quotes each word (a `bash -c` script is one word with spaces, which unquoted ran its first
-        word alone, the next as its $0).
+        directory; checkout.sh's ${NAME} and @<path> arguments stand for a variable the unit passes
+        and for the words of a file. Each word reaches checkout.sh as written: Bazel splits a
+        test's args at their spaces as a Bourne shell does, so the macro quotes each word (a
+        `bash -c` script is one word with spaces, which unquoted ran its first word alone, the
+        next as its $0).
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
@@ -102,5 +107,21 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = tags,
+        **kwargs
+    )
+
+def job_steps_test(name, data, **kwargs):
+    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
+
+    Args:
+      name: <ci.yaml job id>_steps, the id as ci.yaml writes it.
+      data: each local action the job's steps use (its filegroup of what it reads), each script
+        the steps run, and each file those read in turn.
+      **kwargs: passed to sh_test.
+    """
+    sh_test(
+        name = name,
+        srcs = ["//bazel/sh:job-steps.sh"],
+        data = data + ["//:bazel_pins"],
         **kwargs
     )

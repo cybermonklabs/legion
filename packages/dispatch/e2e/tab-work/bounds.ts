@@ -5,10 +5,10 @@
  *
  * A TAB WHOSE RENDERER CRASHED. The browser spec sees the crash by Playwright's
  * `page.on("crash")` alone, never by a timeout, and then reads and waits on that tab no more.
- * `judgeCrash` makes the crash a breach that names the page, the class or step and Chromium's
- * words, and makes each class window and group the tab could not then measure UNKNOWN, with that
- * crash as its one cause (`crashOf`). What the tab measured before the crash, and every other tab,
- * are judged as in a run with no crash.
+ * `judgeCrash` makes the crash a breach that names the page and the class or step. It reports a
+ * known crash-reason line when matched, otherwise the matcher's limitation. Each class window and
+ * group the tab could not then measure is UNKNOWN, with that crash as its one cause (`crashOf`).
+ * What the tab measured before the crash, and every other tab, are judged as in a run with no crash.
  *
  * A TAB WHOSE RENDERER STOPPED ANSWERING. A tab whose renderer,
  * with no crash, answers no call of the browser spec's after the load in the load's time, and then
@@ -1049,10 +1049,15 @@ export function judgeSockets(
 // ---------------------------------------------------------------------------------------------
 // A tab lost to a renderer crash, to silence, or to a renderer that stopped answering
 
-/** A tab's renderer crash, with Chromium's words of it: null where Chromium wrote none. */
+/** A tab's renderer crash, with a known crash-reason line from Chromium's log,
+ *  or null if none matched. */
 export interface TabCrash extends RendererCrash {
   readonly words: string | null;
 }
+
+/** What an unmatched crash reason says in the verdict and diagnostic. */
+export const UNMATCHED_CRASH_REASON =
+  "no known crash-reason line matched the captured Chromium log";
 
 /** What the measure waits for on a tab before the tab is silent, and how long in real time: the
  *  window's marker on a tab that holds the events view, and a heartbeat on a tab that holds a
@@ -1244,7 +1249,8 @@ function lostUnknowns(lost: LostTab, steps: readonly CrashWhere[]): GroupUnknown
 }
 
 /** A tab whose renderer crashed, in a run that entered `steps` (its steps and class windows) in
- *  that order. The crash is a breach that names the page, the class or step and Chromium's words.
+ *  that order. The breach names the page and the class or step, with a known crash-reason line
+ *  when matched, otherwise the matcher's limitation.
  *  It is a breach of `requests`, the group whose windows the five tabs are stepped through and
  *  whose bound every production run checks; a class is named where the tab crashed in its window.
  *  Each class window and group the crash cut short is UNKNOWN (`lostUnknowns`), naming the crash
@@ -1253,7 +1259,7 @@ function lostUnknowns(lost: LostTab, steps: readonly CrashWhere[]): GroupUnknown
 export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): CrashJudgment {
   const lost: LostTab = { ...crash, cause: "crash" };
   const unknowns = lostUnknowns(lost, steps);
-  const words = crash.words === null ? " (Chromium wrote no reason)" : `: ${crash.words}`;
+  const words = crash.words === null ? ` (${UNMATCHED_CRASH_REASON})` : `: ${crash.words}`;
   const named: Breach = {
     ...breach("requests", crash.page, `${lostWhy(lost)}${words}`, 1, {
       classType: isEventType(crash.where) ? crash.where : null,
@@ -1407,12 +1413,14 @@ export function withCrashes(
   });
 }
 
-/** What a line of Chromium's log holds where a process died: V8's line of its heap running out,
- *  a fatal error or a failed check — never Linux's container warning on adjusting OOM score. */
-const CRASH_LINE = /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed/u;
+/** Known crash-reason lines: `v8_oom.cc`, `javascript OOM`, `Out of memory`, `FATAL`, `Check failed`,
+ *  or `chrome_debug_urls.cc`'s `Intentionally crashing` line. Linux's OOM-score permission warning
+ *  reports a failed container adjustment, not why a process died. */
+const CRASH_LINE =
+  /v8_oom\.cc|javascript OOM|Out of memory|FATAL|Check failed|chrome_debug_urls\.cc.*Intentionally crashing/u;
 
-/** Chromium's words of a crash: the newest line of its log `text` that says why a process died,
- *  with the log's `[pid:tid:time:LEVEL:file:line] ` prefix stripped; null where no line says. */
+/** The newest known crash-reason line in Chromium's log `text`, with its
+ *  `[pid:tid:time:LEVEL:file:line] ` prefix stripped, or null if no known crash-reason line matched. */
 export function crashWords(text: string): string | null {
   const line = text
     .split("\n")

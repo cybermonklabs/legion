@@ -9,11 +9,12 @@
  *  holds a project key, an issue key or an event id. A non-2xx answer throws with the pattern, the
  *  query and the status.
  *
- *  Each route it reads is the GET its `operationId` names in the committed OpenAPI document of
- *  `/api/v2` (`packages/contracts/schemas/dispatch-openapi-v2.json`, which
+ *  Each route it reads is the GET its `operationId` names in the OpenAPI document of `/api/v2`
+ *  (`packages/contracts/schemas/dispatch-openapi-v2.json`), read when this module loads.
+ *  `packages/contracts/scripts/gen-api.ts` generates that document from the committed entries
+ *  under `packages/contracts/schemas/dispatch-openapi-v2/`, which
  *  `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` of
- *  `packages/envoy/internal/dispatch/api/openapi_test.go` holds to the server's route table), read
- *  when this module loads. */
+ *  `packages/envoy/internal/dispatch/api/openapi_test.go` holds to the server's route table. */
 
 import { readFileSync } from "node:fs";
 import type { BlockAttributeValue } from "@legion/contracts";
@@ -125,7 +126,7 @@ export const LIST_PAGE = 200;
 export const ARTIFACT_PAGE = 20;
 export const EVENT_PAGE = 1_000;
 
-/** The committed OpenAPI document of `/api/v2`, read at a path resolved from this module, as
+/** The generated OpenAPI document of `/api/v2`, read at a path resolved from this module, as
  *  `e2e/tab-work/reads.ts` reads it: `@legion/contracts` exports no schema, and the composite
  *  program of `e2e/tsconfig.json` refuses a JSON import of a file it does not list (TS6307), and
  *  it lists files under `e2e/` alone. */

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "xidwindowtest",
@@ -72,4 +72,15 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The package whole without the race detector, alone on a runner (envoy-go's alone unit), where
+# its xid window rows judge their gaps.
+# keep
+go_test_part(
+    name = "xidwindowtest_alone_test",
+    of = "xidwindowtest_test",
+    args = [],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    tags = ["exclusive"],
 )
