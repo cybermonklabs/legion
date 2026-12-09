@@ -867,9 +867,10 @@ What each part is for:
   per configured pair, so you can read back what the daemon will treat as one repository before
   the transfer.
 - **`prepush_repositories`** (optional, Kubernetes pods only) lists the repositories whose pushes
-  from a pod run the push step, which runs `check:fast` once on each pushed commit after the leak
-  check clears the push. Each entry is a repository URL. With no key the list is
-  `https://github.com/cybermonklabs/legion.git` alone, and `prepush_repositories: []` trusts none.
+  from a pod run the push step, which runs each pushed commit's own `bazel/prepush.sh` once on that
+  commit after the leak check clears the push. Each entry is a repository URL. With no key the
+  list is `https://github.com/cybermonklabs/legion.git` alone, and `prepush_repositories: []`
+  trusts none.
   A github.com URL matches a push to the same owner and name, compared without case, in any
   spelling git writes it in; another host's URL matches a push to that exact URL alone. The daemon
   writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, which no

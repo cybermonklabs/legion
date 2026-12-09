@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""The stand-in Bazel of the push step harness's mechanism cases
+(packages/daemon/internal/leakguard/prepush_step_test.go).
+
+Every commit of a mechanism case holds this file as standin/bazel, and the commit's fixture
+setup-bazel bootstrap (bootstrap.sh beside this file in testdata) installs it where the real
+bootstrap installs bazelisk, so the pushed commit's own bazel/prepush.sh, its selector and its
+invocation builder run it as they run Bazel. Bazel is the one stand-in of that route: the
+selection, the invocation and the native verdict reader are the commit's real ones, and the
+reader this file builds is the real compiled //tools/bazelci/cmd/bazel-cache that
+PREPUSH_STANDIN_BAZEL_CACHE names.
+
+It reads the commit's graph from standin/graph.json in the worktree it runs in, each check's label
+to the argv of its work, and answers what bazel/prepush.sh and bazel/bazel-select.sh ask of Bazel:
+  query  the labels of the expression in --query_file, or in the last word, over that graph, with
+         the operators and patterns the selector writes (tests(), +, -, //..., //p/..., //p:name,
+         //p), every label a test; and the label of the declared producer of the lint inputs;
+  run    that producer: `collect` writes the comparison fact of its --base or --no-base, with
+         its head and event, to --out, as the schema-1 producer does;
+  build  //tools/bazelci/cmd/bazel-cache: the real compiled reader, linked where rules_go puts it
+         under bazel-bin;
+  info   bazel-bin, under the output base bazel/prepush.sh names;
+  test   each requested check's work, at once beside the others (keep_going), each in a process
+         group of its own, from this worktree and with this environment, and the native build
+         events of each as it ends, from its actual exit: TargetConfigured as it starts, then
+         TargetCompleted, TestResult and TestSummary, and last BuildFinished with Bazel's exit
+         code, 0, or 3 where a test failed. A check that a signal ended is FAILED with the exit
+         128 plus that signal. A signal to this process goes on to each check's process group,
+         and this process then ends with no further event, as an interrupted invocation does.
+         The profile and the compact execution log the invocation names hold one line each: no
+         action of a real graph ran, and the evidence that bazel/prepush.sh retains only has to
+         be there.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+PRODUCER = "//tools/bazelci/cmd/lint-inputs"
+READER = "//tools/bazelci/cmd/bazel-cache"
+COMMANDS = {"query", "build", "run", "info", "test"}
+
+args = sys.argv[1:]
+index = next((i for i, word in enumerate(args) if word in COMMANDS), None)
+if index is None:
+    sys.exit(f"stand-in bazel: no command it answers in {args}")
+startup, command, flags = args[:index], args[index], args[index + 1:]
+graph = json.loads(Path("standin/graph.json").read_text())
+
+
+def flag(name):
+    return next((word.split("=", 1)[1] for word in flags if word.startswith(name + "=")), None)
+
+
+def bazel_bin():
+    base = next((word.split("=", 1)[1] for word in startup if word.startswith("--output_base=")), None)
+    if base is None:
+        sys.exit("stand-in bazel: no --output_base, which bazel/prepush.sh names on every call")
+    return Path(base) / "bazel-bin"
+
+
+def query(text):
+    tokens = re.findall(r'"[^"]*"|\(|\)|\+|-|[^\s()+]+', text)
+    position = 0
+
+    def atom():
+        nonlocal position
+        token = tokens[position]
+        position += 1
+        if token == "tests" and tokens[position:position + 1] == ["("]:
+            return atom()
+        if token == "(":
+            held = expression()
+            if tokens[position:position + 1] != [")"]:
+                sys.exit(f"stand-in bazel: no ) in the query {text!r}")
+            position += 1
+            return held
+        pattern = token.strip('"')
+        if pattern == "//...":
+            return set(graph)
+        if pattern.endswith("/..."):
+            prefix = pattern[:-len("/...")]
+            return {label for label in graph if label.startswith(prefix + ":") or label.startswith(prefix + "/")}
+        if pattern.startswith("//") and ":" not in pattern:
+            pattern += ":" + pattern.rsplit("/", 1)[-1]
+        return {pattern} & set(graph)
+
+    def expression():
+        nonlocal position
+        held = atom()
+        while position < len(tokens) and tokens[position] in ("+", "-"):
+            operator = tokens[position]
+            position += 1
+            other = atom()
+            held = held | other if operator == "+" else held - other
+        return held
+
+    labels = expression()
+    if position != len(tokens):
+        sys.exit(f"stand-in bazel: the query {text!r} holds more than one expression")
+    return labels
+
+
+if command == "query":
+    path = flag("--query_file")
+    text = (Path(path).read_text() if path else flags[-1]).strip()
+    if text == PRODUCER:
+        print(PRODUCER + ":lint-inputs")
+    else:
+        print("\n".join(sorted(query(text))))
+    sys.exit(0)
+
+if command == "run":
+    if PRODUCER not in flags or "--" not in flags:
+        sys.exit(f"stand-in bazel: runs {PRODUCER} alone, not {flags}")
+    rest = flags[flags.index("--") + 1:]
+    if rest[:1] != ["collect"]:
+        sys.exit(f"stand-in bazel: {PRODUCER} answers collect alone, not {rest}")
+
+    def value(name):
+        return rest[rest.index(name) + 1]
+
+    comparison = {"kind": "none"} if "--no-base" in rest else {"kind": "base", "base": value("--base")}
+    out = Path(value("--out"))
+    out.mkdir(parents=True)
+    (out / "schema1-fixture").write_text(json.dumps(
+        {"schema": 1, "head": value("--head"), "event": value("--event"), "comparison": comparison}) + "\n")
+    sys.exit(0)
+
+if command == "build":
+    if READER not in flags:
+        sys.exit(f"stand-in bazel: builds {READER} alone, not {flags}")
+    built = os.environ.get("PREPUSH_STANDIN_BAZEL_CACHE", "")
+    if not os.path.isfile(built):
+        print(f"ERROR: PREPUSH_STANDIN_BAZEL_CACHE names no built {READER}: {built!r}", file=sys.stderr)
+        sys.exit(1)
+    destination = bazel_bin() / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staged = destination.with_name(f".bazel-cache.{os.getpid()}")
+    os.symlink(built, staged)
+    os.replace(staged, destination)
+    sys.exit(0)
+
+if command == "info":
+    if flags[-1:] != ["bazel-bin"]:
+        sys.exit(f"stand-in bazel: answers info bazel-bin alone, not {flags}")
+    print(bazel_bin())
+    sys.exit(0)
+
+assert command == "test"
+requested = Path(flag("--target_pattern_file")).read_text().split()
+unknown = [label for label in requested if label not in graph]
+if not requested or unknown:
+    sys.exit(f"stand-in bazel: the graph standin/graph.json holds no check {unknown or requested}")
+for name in ("--profile", "--execution_log_compact_file"):
+    Path(flag(name)).write_text("the stand-in Bazel's evidence of one bazel test\n")
+bep = open(flag("--build_event_json_file"), "a")
+
+
+def event(payload):
+    bep.write(json.dumps(payload) + "\n")
+    bep.flush()
+
+
+running = {}
+
+
+def interrupted(signum, _frame):
+    for process, _ in list(running.values()):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+    os._exit(128 + signum)
+
+
+for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(signum, interrupted)
+
+configuration = {"id": "prepush-standin"}
+event({"id": {"started": {}}, "started": {"uuid": str(uuid.uuid4()), "command": "test",
+                                          "buildToolVersion": "prepush-standin"}})
+for label in requested:
+    target = {"label": label, "configuration": configuration}
+    event({"id": {"targetConfigured": {"label": label}}, "children": [{"targetCompleted": target}],
+           "configured": {"targetKind": "prepush_check_test rule", "testSize": "MEDIUM"}})
+    process = subprocess.Popen(graph[label], stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr,
+                               process_group=0)
+    running[label] = (process, time.monotonic())
+failed = False
+while running:
+    for label, (process, started) in list(running.items()):
+        status = process.poll()
+        if status is None:
+            continue
+        del running[label]
+        passed = status == 0
+        failed = failed or not passed
+        target = {"label": label, "configuration": configuration}
+        result = dict(target, run=1, shard=1, attempt=1)
+        verdict = "PASSED" if passed else "FAILED"
+        event({"id": {"targetCompleted": target}, "children": [{"testResult": result}, {"testSummary": target}],
+               "completed": {"success": True}})
+        event({"id": {"testResult": result},
+               "testResult": {"status": verdict,
+                              "testAttemptDurationMillis": str(int((time.monotonic() - started) * 1000)),
+                              "executionInfo": {"strategy": "prepush-standin",
+                                                "exitCode": 128 - status if status < 0 else status}}})
+        event({"id": {"testSummary": target},
+               "testSummary": {"overallStatus": verdict, "totalRunCount": 1, "runCount": 1, "attemptCount": 1,
+                               "shardCount": 1}})
+    time.sleep(0.05)
+code, name = (3, "TESTS_FAILED") if failed else (0, "SUCCESS")
+event({"id": {"buildFinished": {}}, "finished": {"overallSuccess": not failed, "exitCode": {"name": name, "code": code}},
+       "lastMessage": True})
+bep.close()
+sys.exit(code)

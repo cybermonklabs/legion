@@ -76,57 +76,110 @@ func PinnedJJ(tb testing.TB) string {
 	return ""
 }
 
-// PinnedMise is the first mise on the test process's PATH, as an absolute path, which must be the
-// release .github/ci-tools.yaml pins (row mise), for a test of what that release does: the row's
-// digest is the release tarball's, not the binary's, so the binary is held to the row's version by
-// what its `mise --version` prints first. The test fails, naming both versions, when that mise is
-// another release, and when PATH holds no mise: such a machine fails the test by name rather than
-// testing another release. On CI .github/actions/install-mise installs the pinned one.
-func PinnedMise(tb testing.TB) string {
+// pinnedBazelRows are the rows of .github/ci-tools.yaml that pin bazelisk and the Bazel it runs, by
+// GOARCH: each row's digest is the sha256 of the release binary itself.
+var pinnedBazelRows = map[string][2]string{"amd64": {"bazelisk", "bazel"}, "arm64": {"bazelisk-aarch64", "bazel-aarch64"}}
+
+// PinnedTool is one tool .github/ci-tools.yaml pins and the file of this machine's that holds its
+// bytes: the row, its version and digest, the URL its primary source serves it at, and the path.
+type PinnedTool struct {
+	Row, Version, Digest, Primary, Path string
+}
+
+// PinnedBazel is the bazelisk and the Bazel that .github/ci-tools.yaml pins for this machine's
+// architecture, for a test that serves .github/actions/setup-bazel the bytes of those two rows
+// and then runs what it installs: bazelisk, the first bazelisk or bazel on the test process's PATH
+// whose bytes have the bazelisk row's sha256 (the worker image's /usr/local/bin/bazelisk, or the
+// bazel that setup-bazel puts on a runner's PATH); and Bazel, the binary of the bazel row's sha256
+// where bazelisk keeps it, downloads/sha256/<digest>/bin/bazel under BAZELISK_HOME, under
+// /opt/bazelisk (the worker image's) or under the user's cache directory. The test fails, naming
+// the pin and each file it read, where the machine holds either binary nowhere: such a machine
+// fails the test by name rather than testing another release.
+func PinnedBazel(tb testing.TB) (bazelisk, bazel PinnedTool) {
 	tb.Helper()
-	version, _, err := readPin("mise")
-	if err != nil {
-		tb.Fatal(err)
+	rows, ok := pinnedBazelRows[runtime.GOARCH]
+	if !ok {
+		tb.Fatalf(".github/ci-tools.yaml pins no bazelisk or Bazel for %s", runtime.GOARCH)
 	}
-	found, err := exec.LookPath("mise")
-	if err != nil {
-		tb.Fatalf("PATH holds no mise: this test runs mise %s, which .github/ci-tools.yaml (row mise) pins: %v", version, err)
+	for i, tool := range []*PinnedTool{&bazelisk, &bazel} {
+		pin, err := readRow(rows[i])
+		if err != nil {
+			tb.Fatal(err)
+		}
+		*tool = PinnedTool{Row: rows[i], Version: pin.Version, Digest: pin.Digest, Primary: pin.Primary}
 	}
-	path, err := filepath.Abs(found)
-	if err != nil {
-		tb.Fatal(err)
+	var onPath []string
+	for _, name := range []string{"bazelisk", "bazel"} {
+		found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
+		for _, each := range found {
+			onPath = append(onPath, each.Path)
+		}
 	}
-	// The read runs with an empty mise home: no data, configuration, cache or state of the
-	// machine's, and an empty global configuration file (mise reads /dev/null as a file of no type
-	// it knows, and fails on it).
-	home := tb.TempDir()
-	global := filepath.Join(home, "mise-config.toml")
-	if err := os.WriteFile(global, nil, 0o600); err != nil {
-		tb.Fatal(err)
+	var homes []string
+	if home := os.Getenv("BAZELISK_HOME"); home != "" {
+		homes = append(homes, home)
 	}
-	command := exec.Command(path, "--version")
-	command.Dir = tb.TempDir()
-	command.Env = append(fixtureenv.Isolated(home),
-		"MISE_DATA_DIR="+filepath.Join(home, "mise-data"), "MISE_CONFIG_DIR="+filepath.Join(home, "mise-config"),
-		"MISE_CACHE_DIR="+filepath.Join(home, "mise-cache"), "MISE_STATE_DIR="+filepath.Join(home, "mise-state"),
-		"MISE_GLOBAL_CONFIG_FILE="+global)
-	out, err := command.Output()
-	if err != nil {
-		tb.Fatalf("the mise on PATH, %s: --version: %v", path, err)
+	homes = append(homes, "/opt/bazelisk")
+	if cache, err := os.UserCacheDir(); err == nil {
+		homes = append(homes, filepath.Join(cache, "bazelisk"))
 	}
-	if fields := strings.Fields(string(out)); len(fields) == 0 || fields[0] != version {
-		tb.Fatalf("the mise on PATH, %s, is %q, not mise %s, which .github/ci-tools.yaml (row mise) pins: this test tests that release", path, strings.TrimSpace(string(out)), version)
+	var kept []string
+	for _, home := range homes {
+		kept = append(kept, filepath.Join(home, "downloads", "sha256", bazel.Digest, "bin", "bazel"))
 	}
-	tb.Logf("the pinned mise %s (.github/ci-tools.yaml row mise) is %s", version, path)
-	return path
+	bazelisk.Path = pinnedFile(tb, bazelisk, onPath)
+	bazel.Path = pinnedFile(tb, bazel, kept)
+	tb.Logf("the pinned bazelisk %s (row %s) is %s, and the pinned Bazel %s (row %s) is %s", bazelisk.Version, bazelisk.Row, bazelisk.Path, bazel.Version, bazel.Row, bazel.Path)
+	return bazelisk, bazel
+}
+
+// pinnedFile is the first of paths, made absolute, whose bytes have tool's digest, failing the test,
+// with each path and what it held, where none has.
+func pinnedFile(tb testing.TB, tool PinnedTool, paths []string) string {
+	tb.Helper()
+	passed := make([]string, 0, len(paths))
+	for _, each := range paths {
+		path, err := filepath.Abs(each)
+		if err != nil {
+			passed = append(passed, fmt.Sprintf("%s (%v)", each, err))
+			continue
+		}
+		sum, err := fileSHA256(path)
+		if err != nil {
+			passed = append(passed, fmt.Sprintf("%s (%v)", path, err))
+			continue
+		}
+		if sum != tool.Digest {
+			passed = append(passed, fmt.Sprintf("%s (sha256 %s)", path, sum))
+			continue
+		}
+		return path
+	}
+	if len(passed) == 0 {
+		passed = append(passed, "none")
+	}
+	tb.Fatalf("no file holds the %s %s whose sha256 is %s, which .github/ci-tools.yaml (row %s) pins: this test serves and runs that binary, which .github/actions/setup-bazel installs. The files read: %s", tool.Row, tool.Version, tool.Digest, tool.Row, strings.Join(passed, ", "))
+	return ""
 }
 
 // readPin reads the version and digest of row from the .github/ci-tools.yaml of the repository
-// the test runs in, found by walking up from the test's working directory.
+// the test runs in (readRow).
 func readPin(row string) (version, digest string, err error) {
+	pin, err := readRow(row)
+	return pin.Version, pin.Digest, err
+}
+
+// pinRow is what readRow reads of a row: its version, its digest and its primary URL.
+type pinRow struct {
+	Version, Digest, Primary string
+}
+
+// readRow reads row from the .github/ci-tools.yaml of the repository the test runs in, found by
+// walking up from the test's working directory.
+func readRow(row string) (pinRow, error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return "", "", err
+		return pinRow{}, err
 	}
 	var path string
 	for {
@@ -137,33 +190,34 @@ func readPin(row string) (version, digest string, err error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", "", fmt.Errorf("no .github/ci-tools.yaml in the test's working directory or any above it")
+			return pinRow{}, fmt.Errorf("no .github/ci-tools.yaml in the test's working directory or any above it")
 		}
 		dir = parent
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", "", err
+		return pinRow{}, err
 	}
 	var tools struct {
 		Tools []struct {
 			Name    string `yaml:"name"`
 			Version string `yaml:"version"`
 			Digest  string `yaml:"digest"`
+			Primary string `yaml:"primary"`
 		} `yaml:"tools"`
 	}
 	if err := yaml.Unmarshal(data, &tools); err != nil {
-		return "", "", fmt.Errorf("read %s: %w", path, err)
+		return pinRow{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	for _, tool := range tools.Tools {
 		if tool.Name == row {
 			if tool.Version == "" || len(tool.Digest) != sha256.Size*2 {
-				return "", "", fmt.Errorf("%s's row %s has version %q and digest %q, want a version and a sha256", path, row, tool.Version, tool.Digest)
+				return pinRow{}, fmt.Errorf("%s's row %s has version %q and digest %q, want a version and a sha256", path, row, tool.Version, tool.Digest)
 			}
-			return tool.Version, tool.Digest, nil
+			return pinRow{Version: tool.Version, Digest: tool.Digest, Primary: tool.Primary}, nil
 		}
 	}
-	return "", "", fmt.Errorf("%s has no row %s", path, row)
+	return pinRow{}, fmt.Errorf("%s has no row %s", path, row)
 }
 
 // fileSHA256 is the hex sha256 of the file at path.

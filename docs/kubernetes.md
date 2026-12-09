@@ -122,9 +122,12 @@ It carries:
   Its reads, `git remote` and `git remote get-url`, share one bound of 5 seconds, and a read that fails or reaches the bound prints one `prepush:` line, `prepush: the default branch's remote-tracking ref was not read within 5 s` for the bound, and leaves the ref empty.
   A list that cannot be read trusts no repository, with one `prepush:` line that says so.
   A script that cannot start, since its standard input cannot be kept for it or the exec fails, prints `prepush: the push step could not start (<what failed>), not checked` and lets the push go on with exit 0.
-  The script runs `mise run --at <commit> --at-setup 'mise run check:prepare' --continue-on-error check:fast` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
+  The script reads each pushed commit's own `bazel/prepush.sh` out of that commit and runs it as `bazel/prepush.sh <commit> <ref>` once on each pushed commit, all of them under one bound of 240 seconds, and prints `prepush: started at <epoch seconds>, bound 240 s` and then one line for each commit: pass, FAIL, or why it was not checked or is incomplete.
+  A commit whose tree holds no `bazel/prepush.sh` is incomplete, and the push goes on.
+  The verdict is that script's exit status alone: 0 a pass, 1 a FAIL, 3 incomplete, and any other status incomplete.
+  After the work's session is killed, the script reads each commit's native failure records before it removes anything, so a check that failed before a kill still refuses the push.
   With no ref, or one the repository lacks, it prints `prepush: no remote-tracking ref of the destination's default branch here, not checked`.
-  It exits 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and the bound let the push go on; 1 for a FAIL, with a line below mise's own output that names each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it; git stops the push on any status but 0.
+  It exits 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and the bound let the push go on; 1 for a FAIL, with a line below the checks' own output that names each failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it; git stops the push on any status but 0.
   It runs its work in a session of its own under `setsid -w timeout -k 10 215`, kills every process left in that session with `pkill -s` and reads that session's id with `ps`, so the image installs `procps` (`pkill`, `ps`) and `util-linux` (`setsid`) for it (`worker.Dockerfile`);
 
 - the rules engine that hook and those wrappers run:

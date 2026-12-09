@@ -2,12 +2,13 @@ package leakguard_test
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +42,8 @@ import (
 // real `git push` and `jj git push` pushes through copies of a pod's git and jj wrappers
 // (packages/daemon/docker/git and docker/jj) and of its pre-push hook (docker/githooks/pre-push),
 // pointed at a legion built from the head, whose push step is the head's own script
-// (docker/githooks/prepush-check), copied byte for byte, which runs the pinned mise
-// (fixturegit.PinnedMise). The wrappers run the real git and jj (fixturegit.CompiledGit and
+// (docker/githooks/prepush-check), copied byte for byte, which runs each pushed commit's own
+// bazel/prepush.sh. The wrappers run the real git and jj (fixturegit.CompiledGit and
 // CompiledJJ). It is in package leakguard_test rather than beside wrappers_test.go's helpers,
 // because internal/runtime/sandbox imports this package and the pushes carry the runtime's git
 // settings (sandbox.GitConfigPairs), as a pod's role environment does.
@@ -52,12 +52,19 @@ import (
 // workspace is, and each destination that must not read as local is a bare repository behind a git
 // daemon of the test's own on 127.0.0.1 (fixturegit.ServeGitDaemon), Q, so that the leak check
 // does not clear its push as one that can only write to this machine. Every commit the harness
-// pushes holds the stand-in tasks of testdata/prepush-standin (mise.toml and check-fast.sh), but a
-// commit of a case that holds none: check:prepare fails for a tree that holds PREPFAIL, and
-// check:fast records its run in a directory the push names (prepushStandInLog) and fails for a tree
-// that holds FAIL. The push step's script takes nothing out of a task's environment but
-// PREPUSH_DIR and the eight Git context variables, so a variable the push carries reaches the task,
-// which is how the test names that directory.
+// pushes holds the head's own consumer, bazel/prepush.sh, and the selector and readers it runs
+// (prepushConsumerFiles), beside a fixture of testdata/prepush-standin (prepushStandInFiles), but
+// a commit of a case that holds no bazel/prepush.sh: a CI definition of one unit, lint/lint, whose
+// checks //checks/... its catalog marks quality; a setup-bazel bootstrap that installs the
+// commit's stand-in Bazel (standin/bazel) and refuses a tree that holds PREPFAIL; and the stand-in
+// check check-fast.sh, which records its run in a directory the push names (prepushStandInLog)
+// and fails for a tree that holds FAIL. So each push runs the real consumer, selector, invocation
+// builder and native verdict reader (the real //tools/bazelci/cmd/bazel-cache, prepushReader), and
+// only Bazel is a stand-in: it runs each requested check's work and writes native build events from
+// what that work did. The native cases of c-6618-recovery run real Bazel in place of the stand-in
+// (prepushNative). Neither the push step nor bazel/prepush.sh takes anything out of a check's
+// environment but PREPUSH_DIR, PREPUSH_EVIDENCE_DIR and the eight Git context variables, so a
+// variable the push carries reaches the check, which is how the test names that directory.
 //
 // Beside Q, the cases of c-6618-untrusted and c-6618-recovery push to G, the listed repository of
 // github.com (prepushGURL), which the GitHub stand-in serves (fixturegit.GitHubStandIn, and
@@ -69,8 +76,9 @@ import (
 
 // The variables a push carries for the harness: the stand-in's log directory, the wrappers and the
 // local bare repository of its nested push and the client it pushes with, the file whose being
-// there lets a held stand-in run end, and the base URL of the tool server of the real preparation
-// (check-fast.sh, mise-prepare.toml); the file the shared check appends git's update lines to
+// there lets a held stand-in run end (check-fast.sh); the real compiled verdict reader the
+// stand-in Bazel builds (testdata/prepush-standin/bazel) and the bun a native case's repository
+// rule installs with (prepushNative); the file the shared check appends git's update lines to
 // (prepushCheck); the push's own mark, which every process the push starts inherits, so a process
 // of it that is left is found by it; what gitKit's git and hook and the stand-in timeout of
 // TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts do for the push; and the fixture's system-trust
@@ -81,7 +89,8 @@ const (
 	prepushStandInLocal        = "PREPUSH_STANDIN_LOCAL"
 	prepushStandInClient       = "PREPUSH_STANDIN_CLIENT"
 	prepushStandInRelease      = "PREPUSH_STANDIN_RELEASE"
-	prepushStandInTools        = "PREPUSH_STANDIN_TOOLS"
+	prepushStandInBazelCache   = "PREPUSH_STANDIN_BAZEL_CACHE"
+	prepushHarnessBun          = "PREPUSH_HARNESS_BUN"
 	prepushCheckLog            = "PREPUSH_HARNESS_CHECK_LOG"
 	prepushPushMark            = "PREPUSH_HARNESS_PUSH"
 	prepushHarnessGit          = "PREPUSH_HARNESS_GIT"
@@ -92,10 +101,11 @@ const (
 )
 
 // prepushGitContext is R11's eight Git context variables (spec v33 of dispatch://INFRA-6606, R11),
-// which the push step takes out of every task's environment: a task that inherited one would read
-// the caller's repository, index or objects in place of its own worktree's. It is the one table of
-// them that the harness exports (TestPushStepGivesTheTasksNoCallerGitContext) and that every
-// stand-in run is held to, so a script that leaves out any one fails.
+// which the push step takes out of the environment it starts bazel/prepush.sh with: a check that
+// inherited one would read the caller's repository, index or objects in place of its own
+// worktree's. It is the one table of them that the harness exports
+// (TestPushStepGivesTheTasksNoCallerGitContext) and that every stand-in run is held to, so a script
+// that leaves out any one fails.
 var prepushGitContext = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_CONFIG_PARAMETERS",
@@ -104,21 +114,31 @@ var prepushGitContext = []string{
 // prepushAdded is every name a stand-in run may see that its push did not carry, and who adds it:
 // git puts its exec path in a hook's environment; jj runs its git with LC_MESSAGES=C, so that git
 // prints what jj reads in the words jj knows; legion jj marks the jj it runs (cmd/legion's
-// wrappedJJAt); the push step sets the five of R2's command; the shell sets its own; and mise
-// 2026.12.4, the pinned release, sets the rest for a task of an `--at` run (each read off a
-// stand-in run of this harness): where the run is, the task it runs, and its own state. A name
-// outside it, or a value of the push's own that changed on the way, is a variable the step gave a
-// task, which R5 holds to no secret (checkRuns).
+// wrappedJJAt); the push step names the commit's scratch parent and failure marker; and
+// bazel/prepush.sh (each read off its source at the head) exports the three of its own shell, sets
+// the fixed local event and its own paths for the selector, takes the bazelisk home and its digest
+// from H's setup-bazel bootstrap, names its bounded Bazel and that Bazel's rc file and output base,
+// and hands one group's Bazel the lint inputs and the shared invocation's four inputs, beside the
+// env: of the workflow's job that runs the unit (the fixture's lint.yaml); its python3 may set
+// LC_CTYPE where the push's locale is C, as Python coerces that locale for itself and the programs
+// it starts (PEP 538); and the shells set their own. The stand-in Bazel hands a check the
+// environment bazel/prepush.sh started it with and adds nothing. A name outside it, or a value of
+// the push's own that changed on the way, is a variable the step gave a check, which R5 holds to
+// no secret (checkRuns).
 var prepushAdded = []string{
 	"GIT_EXEC_PATH",
 	"LC_MESSAGES",
 	"WRAPPED_JJ_AT",
-	"MISE_AFFECTED_BASE", "MISE_STATE_DIR", "MISE_TRUSTED_CONFIG_PATHS", "MISE_TASK_CACHE", "MISE_JOBS",
+	"PREPUSH_SCRATCH_PARENT", "PREPUSH_FAILURE_MARKER",
+	"PYTHONDONTWRITEBYTECODE", "PREPUSH_GIT_COMMAND", "PREPUSH_RM_COMMAND",
+	"HEAD", "BASE", "NO_BASE_REASON", "RUNNER_TEMP", "BAZEL_SELECT_DIR", "BAZEL_REACHED_DIR",
+	"BAZEL_AFFECTED_DIR", "EVENT_FIELDS", "CI_TOOLS_MANIFEST",
+	"BAZELISK_HOME", "BAZELISK_VERIFY_SHA256", "BAZEL_DIFF",
+	"BAZEL", "PREPUSH_BAZEL", "PREPUSH_BAZEL_RC", "PREPUSH_OUTPUT_BASE", "OUTCOMES",
+	"LEGION_LINT_INPUTS_DIR", "COMMAND", "STARTUP_FLAGS", "FLAGS", "GO_CPU_EXEC",
+	"BAZEL_UNIT", "BAZEL_TARGETS",
+	"LC_CTYPE",
 	"PWD", "OLDPWD", "SHLVL", "_",
-	"MISE_CEILING_PATHS", "MISE_CONFIG_ROOT", "MISE_ORIGINAL_CWD", "MISE_PROJECT_ROOT",
-	"MISE_RUN_AT_REV", "MISE_RUN_AT_SOURCE",
-	"MISE_TASK_COLOR", "MISE_TASK_DIR", "MISE_TASK_FILE", "MISE_TASK_NAME", "MISE_TASK_PGID_MANAGED", "MISE_TASK_TIMINGS",
-	"__MISE_DIFF", "__MISE_REQUIRE_EXPLICIT_TRUST",
 }
 
 // prepushHost is the invented host of the harness's one private-name rule (prepushRules), a
@@ -203,6 +223,38 @@ func harnessKit(t *testing.T) *prepushKit {
 	return sharedKits.step.get(t, "", func(*testing.T, string) kitBuild { return kitBuild{prefix: prepushTrustPrefix} })
 }
 
+// prepushRoot is the root of the repository the test runs in, from the test's working directory.
+const prepushRoot = "../../../.."
+
+// sharedReader is the head's native verdict reader, //tools/bazelci/cmd/bazel-cache, compiled once
+// for the whole test binary in leakguard.PrepushHarnessDir: the stand-in Bazel of every push builds
+// that target by linking this file where rules_go puts it (testdata/prepush-standin/bazel), and
+// the Bazel of a native case by copying it (prepushNative), so each push reads its checks' native
+// events with the real program.
+var sharedReader struct {
+	once sync.Once
+	path string
+}
+
+// prepushReader is the path of the head's compiled bazel-cache, which `go build` makes in the tools
+// module on the first call.
+func prepushReader(t *testing.T) string {
+	t.Helper()
+	sharedReader.once.Do(func() {
+		path := filepath.Join(leakguard.PrepushHarnessDir, "bazel-cache")
+		command := exec.Command("go", "build", "-o", path, "./bazelci/cmd/bazel-cache")
+		command.Dir = filepath.Join(prepushRoot, "tools")
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("go build the head's //tools/bazelci/cmd/bazel-cache: %v\n%s", err, out)
+		}
+		sharedReader.path = path
+	})
+	if sharedReader.path == "" {
+		t.Fatal("the head's bazel-cache was not built: the test that first asked for it says why")
+	}
+	return sharedReader.path
+}
+
 // prepushStepCall is the decision's one call of the push step in leakCheckPrePush
 // (cmd/legion/leak_check.go), which steplessKit's build takes out.
 const prepushStepCall = "step = prepushStepOf(ctx, guard, dir, remote, url, lines, stderr)"
@@ -268,17 +320,19 @@ func gitKit(t *testing.T) *prepushKit {
 	})
 }
 
-// gitStandIn is gitKit's git, first on the PATH of the leak check and the step: it runs real, the
-// real git, for every call but those of the step's script (a process whose environment holds
-// PREPUSH_DIR, which the script sets and takes out of mise's) that PREPUSH_HARNESS_GIT names. With
-// `merge-base` it hangs in git merge-base, and with `rev-parse` in the git rev-parse that peels a
-// pushed object, (r12)'s two; with `worktree-remove` it ignores SIGTERM and hangs in git worktree
-// remove, (r13)'s cleanup, after it appends the command of its parent and its own arguments to the
+// gitStandIn is gitKit's git, first on the PATH of the leak check, the step and the bazel/prepush.sh
+// the step runs: it runs real, the real git, for every call but those of the step's script and of
+// the consumer it starts (a process whose environment holds PREPUSH_DIR, which the script sets and
+// takes out of the consumer's, or PREPUSH_SCRATCH_PARENT, which it sets for the consumer) that
+// PREPUSH_HARNESS_GIT names. With `merge-base` it hangs in the consumer's git merge-base, and with
+// `rev-parse` in the step's git rev-parse that peels a pushed object, (r12)'s two; with
+// `worktree-remove` it ignores SIGTERM and hangs in any git worktree remove of the step's cleanup or
+// the consumer's, (r13)'s, after it appends the command of its parent and its own arguments to the
 // file PREPUSH_HARNESS_GIT_LOG names. A hang is a sleep that ends at the first signal it does not
 // ignore, as a git that waits on its network or disk does.
 func gitStandIn(real string) string {
 	return "#!/bin/sh\n" +
-		"if [ -n \"${PREPUSH_DIR:-}\" ]; then\n" +
+		"if [ -n \"${PREPUSH_DIR:-}${PREPUSH_SCRATCH_PARENT:-}\" ]; then\n" +
 		"  case ${" + prepushHarnessGit + ":-} in\n" +
 		"  merge-base)\n" +
 		"    [ \"$1\" = merge-base ] && exec sleep 300\n" +
@@ -289,11 +343,13 @@ func gitStandIn(real string) string {
 		"    done\n" +
 		"    ;;\n" +
 		"  worktree-remove)\n" +
-		"    if [ \"$1 $2\" = 'worktree remove' ]; then\n" +
+		"    case \" $* \" in\n" +
+		"    *' worktree remove '*)\n" +
 		"      echo \"$(cat /proc/$PPID/comm) $*\" >>\"$" + prepushHarnessGitLog + "\"\n" +
 		"      trap '' TERM\n" +
 		"      exec sleep 300\n" +
-		"    fi\n" +
+		"      ;;\n" +
+		"    esac\n" +
 		"    ;;\n" +
 		"  esac\n" +
 		"fi\n" +
@@ -432,10 +488,49 @@ func (k *prepushKit) setTrusted(t *testing.T, on bool, urls ...string) {
 	}
 }
 
+// prepushConsumerFiles are the files of the head that every commit of the harness holds as the head
+// holds them: the consumer bazel/prepush.sh, and the selector and readers it runs from the pushed
+// commit, the set bazel/prepush.test.sh copies into its own fixtures.
+var prepushConsumerFiles = []string{
+	"bazel/prepush.sh", "bazel/bazel-select.sh", "bazel/bazel_patterns.py",
+	".github/scripts/ci-ok-classes.jq", ".github/scripts/ci_ok_classes.py",
+	".github/scripts/ci_router_outputs.py", ".github/scripts/fetch-depth-if-shallow.sh",
+}
+
+// prepushStandInFiles is the rest of a mechanism case's commit: each path in the commit to its file
+// of testdata/prepush-standin, the stand-in check, the stand-in Bazel and its graph, the setup-bazel
+// bootstrap that installs that Bazel, and the CI definition and catalog of the one unit.
+var prepushStandInFiles = map[string]string{
+	"check-fast.sh":      "check-fast.sh",
+	"standin/bazel":      "bazel",
+	"standin/graph.json": "graph.json",
+	".github/actions/setup-bazel/bootstrap.sh": "bootstrap.sh",
+	".github/workflows/ci.yaml":                "ci.yaml",
+	".github/workflows/lint.yaml":              "lint.yaml",
+	".github/ci/configurations.json":           "configurations.json",
+}
+
+// prepushStandInPins are a mechanism case's pins, which bazel/prepush.sh keys the installation of
+// the stand-in Bazel by and the fixture's bootstrap reads none of.
+var prepushStandInPins = map[string]string{
+	".bazelversion":         "prepush-harness-stand-in\n",
+	".github/ci-tools.yaml": "# The push step harness's commits install their own stand-in Bazel: no tool row.\ntools: []\n",
+}
+
+// prepushFile is the file at path, read.
+func prepushFile(t *testing.T, path string) string {
+	t.Helper()
+	read, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(read)
+}
+
 // prepushRig is one case's destinations and the runner of its setup: its own git daemon, Q (a bare
-// repository behind it, on the kit's trusted list, whose main holds three commits of the stand-in
-// tasks, main[2] its tip), a home that setup and every push share, the pinned mise, the rule file
-// and the shared check.
+// repository behind it, on the kit's trusted list, whose main holds three commits of the fixture,
+// main[2] its tip, none of them a Bazel workspace), a home that setup and every push share, the
+// head's compiled verdict reader, the rule file and the shared check.
 type prepushRig struct {
 	kit        *prepushKit
 	root, home string
@@ -443,10 +538,12 @@ type prepushRig struct {
 	daemon     *fixturegit.GitDaemon
 	q, qURL    string
 	main       []string
-	// mise is the pinned mise's directory, which each push's PATH holds.
-	mise         string
+	// reader is the head's compiled bazel-cache (prepushReader), which each push names to the
+	// stand-in Bazel.
+	reader       string
 	rules, check string
-	// standIn is the stand-in tasks' files, by name, as testdata/prepush-standin holds them.
+	// standIn is the mechanism fixture's files, by their paths in a commit: the head's consumer
+	// files, testdata/prepush-standin's and the pins.
 	standIn map[string]string
 	// pairs is the runtime's git settings (sandbox.GitConfigPairs), which each push carries.
 	pairs  [][2]string
@@ -458,17 +555,16 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	root := t.TempDir()
 	r := &prepushRig{kit: kit, root: root, home: filepath.Join(root, "home"), pairs: sandbox.GitConfigPairs()}
 	r.setup = fixturegit.Isolated(t, r.home).With("GIT_ALLOW_PROTOCOL=git:file")
-	r.mise = filepath.Dir(fixturegit.PinnedMise(t))
+	r.reader = prepushReader(t)
 	r.daemon = fixturegit.ServeGitDaemon(t, kit.git)
 	r.q, r.qURL = r.daemon.Bare(r.setup, "q.git", "main")
 	r.pinMaintenance(t, r.q)
-	r.standIn = map[string]string{}
-	for _, name := range []string{"mise.toml", "check-fast.sh"} {
-		read, err := os.ReadFile(filepath.Join("testdata/prepush-standin", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.standIn[name] = string(read)
+	r.standIn = maps.Clone(prepushStandInPins)
+	for _, name := range prepushConsumerFiles {
+		r.standIn[name] = prepushFile(t, filepath.Join(prepushRoot, name))
+	}
+	for name, file := range prepushStandInFiles {
+		r.standIn[name] = prepushFile(t, filepath.Join("testdata/prepush-standin", file))
 	}
 	parent := ""
 	for i := range 3 {
@@ -514,8 +610,7 @@ func (r *prepushRig) pinMaintenance(t *testing.T, repos ...string) {
 	}
 }
 
-// tree is the stand-in tasks with files beside them, each a path at the tree's root to its
-// content; a nil value takes that stand-in file out.
+// tree is the mechanism fixture with files beside it, each a path in the tree to its content.
 func (r *prepushRig) tree(files map[string]string) map[string]*string {
 	tree := map[string]*string{}
 	for name, body := range r.standIn {
@@ -527,10 +622,10 @@ func (r *prepushRig) tree(files map[string]string) map[string]*string {
 	return tree
 }
 
-// withoutTasks is tree with no stand-in task at all, as a commit cut before the tasks existed is.
-func withoutTasks(tree map[string]*string) map[string]*string {
-	delete(tree, "mise.toml")
-	delete(tree, "check-fast.sh")
+// withoutInterface is tree with no bazel/prepush.sh, as a commit cut before the direct check
+// existed is.
+func withoutInterface(tree map[string]*string) map[string]*string {
+	delete(tree, "bazel/prepush.sh")
 	return tree
 }
 
@@ -539,21 +634,38 @@ func withoutTasks(tree map[string]*string) map[string]*string {
 // touched.
 func (r *prepushRig) commit(t *testing.T, dir string, tree map[string]*string, message string, parents ...string) string {
 	t.Helper()
-	var entries strings.Builder
-	names := make([]string, 0, len(tree))
-	for name := range tree {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		blob := r.gitIn(t, dir, *tree[name], "hash-object", "-w", "--stdin")
-		fmt.Fprintf(&entries, "100644 blob %s\t%s\n", blob, name)
-	}
-	args := []string{"commit-tree", r.gitIn(t, dir, entries.String(), "mktree"), "-m", message}
+	args := []string{"commit-tree", r.mktree(t, dir, tree), "-m", message}
 	for _, parent := range parents {
 		args = append(args, "-p", parent)
 	}
 	return r.git(t, dir, args...)
+}
+
+// mktree writes, in the git directory or repository at dir, the tree of files, each a path under the
+// tree to its content, and answers it: a file whose content begins with #! is a program (mode
+// 100755), as the head's own scripts are, and each directory a path names is a tree of its own.
+func (r *prepushRig) mktree(t *testing.T, dir string, files map[string]*string) string {
+	t.Helper()
+	var entries strings.Builder
+	subtrees := map[string]map[string]*string{}
+	for name, body := range files {
+		if first, rest, nested := strings.Cut(name, "/"); nested {
+			if subtrees[first] == nil {
+				subtrees[first] = map[string]*string{}
+			}
+			subtrees[first][rest] = body
+			continue
+		}
+		mode := "100644"
+		if strings.HasPrefix(*body, "#!") {
+			mode = "100755"
+		}
+		fmt.Fprintf(&entries, "%s blob %s\t%s\n", mode, r.gitIn(t, dir, *body, "hash-object", "-w", "--stdin"), name)
+	}
+	for name, subtree := range subtrees {
+		fmt.Fprintf(&entries, "040000 tree %s\t%s\n", r.mktree(t, dir, subtree), name)
+	}
+	return r.gitIn(t, dir, entries.String(), "mktree")
 }
 
 // gitIn is git in dir with stdin on its standard input, and its trimmed standard output.
@@ -625,8 +737,8 @@ func (r *prepushRig) holds(t *testing.T, dir, name string) string {
 // transports it may use (GIT_ALLOW_PROTOCOL, git where empty); and whether the recorder (strace)
 // logs every program its process tree starts. The rest a case sets where it needs it: the kit
 // whose wrappers, hook and legion the push runs (the rig's where nil); the directories its PATH
-// holds first, and the system's directories after the pinned mise (/usr/bin and /bin where
-// empty); what the case does while the push runs (during); a session of the push's own, as a
+// holds first, and the system's directories after the wrappers (/usr/bin and /bin where empty);
+// what the case does while the push runs (during); a session of the push's own, as a
 // terminal's foreground group is, so a signal to its process group reaches git and the hook
 // (setsid); and the worktrees git worktree list may name besides the repository's own once the
 // push has ended: each under others.
@@ -685,12 +797,15 @@ func (s prepushStream) Write(p []byte) (int, error) {
 	return s.out.merged.Write(p)
 }
 
-// standInRun is one run of the stand-in check:fast, as check-fast.sh recorded it.
+// standInRun is one run of the stand-in check, as check-fast.sh recorded it: its arguments, its
+// environment, its working directory, the worktree its own file came from (source), the commit
+// that worktree holds (head), what its HEAD names (ref), the common git directory of the
+// repository it is a worktree of (common), and the run's own directory.
 type standInRun struct {
-	args      []string
-	env       map[string]string
-	pwd, head string
-	dir       string
+	args              []string
+	env               map[string]string
+	pwd, source, head string
+	ref, common, dir  string
 }
 
 // prepushRunning is a push while it runs, which a case acts on then (prepushPush.during): its
@@ -846,25 +961,20 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound 240 s`)
 
 // environment is the environment of a push of p through kit whose own directory is dir, which it
-// makes: the rig's home, a TMPDIR (dir/tmp) and an empty mise home (MISE_DATA_DIR,
-// MISE_CONFIG_DIR, MISE_CACHE_DIR, and a MISE_GLOBAL_CONFIG_FILE naming an empty file) of the
-// push's own, git's identity and no configuration file but the repository's, the runtime's git
-// settings (sandbox.GitConfigPairs, as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n)
-// and GIT_TERMINAL_PROMPT=0, its transports, the rig's rule file and shared check, the stand-in's
-// log (dir/stand-in), the push's mark, and a PATH of p's directories, the wrappers, the pinned
-// mise and the system's programs: nothing more of the test process's, so a stand-in run's
-// environment shows what the step added. p's own variables come last.
+// makes: the rig's home, whose cache bazel/prepush.sh keeps its tools, output base and evidence in
+// as a role's home holds them, a TMPDIR (dir/tmp) of the push's own, git's identity and no
+// configuration file but the repository's, the runtime's git settings (sandbox.GitConfigPairs, as
+// GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n) and GIT_TERMINAL_PROMPT=0, its
+// transports, the rig's rule file and shared check, the stand-in's log (dir/stand-in), the head's
+// compiled verdict reader, the push's mark, and a PATH of p's directories, the wrappers and the
+// system's programs: nothing more of the test process's, so a stand-in run's environment shows
+// what the step added. p's own variables come last.
 func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p prepushPush) []string {
 	t.Helper()
-	mise := filepath.Join(dir, "mise")
-	for _, sub := range []string{filepath.Join(dir, "tmp"), filepath.Join(dir, "stand-in"), filepath.Join(mise, "data"), filepath.Join(mise, "config"), filepath.Join(mise, "cache")} {
+	for _, sub := range []string{filepath.Join(dir, "tmp"), filepath.Join(dir, "stand-in")} {
 		if err := os.MkdirAll(sub, 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	global := filepath.Join(mise, "config.toml")
-	if err := os.WriteFile(global, nil, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	protocols := p.protocols
 	if protocols == "" {
@@ -874,7 +984,7 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 	if system == "" {
 		system = "/usr/bin:/bin"
 	}
-	env := slices.Concat([]string{"PATH=" + strings.Join(slices.Concat(p.path, []string{kit.bin, r.mise, system}), ":")}, fixtureenv.Home(r.home), []string{
+	env := slices.Concat([]string{"PATH=" + strings.Join(slices.Concat(p.path, []string{kit.bin, system}), ":")}, fixtureenv.Home(r.home), []string{
 		"TMPDIR=" + filepath.Join(dir, "tmp"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=Legion test", "GIT_AUTHOR_EMAIL=legion-test@example.invalid",
@@ -888,11 +998,10 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 	env = append(env,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ALLOW_PROTOCOL="+protocols,
-		"MISE_DATA_DIR="+filepath.Join(mise, "data"), "MISE_CONFIG_DIR="+filepath.Join(mise, "config"),
-		"MISE_CACHE_DIR="+filepath.Join(mise, "cache"), "MISE_GLOBAL_CONFIG_FILE="+global,
 		leakguard.CheckVar+"="+r.check, prepushCheckLog+"="+filepath.Join(dir, "update-lines"),
 		leakguard.RulesFileVar+"="+r.rules,
 		prepushStandInLog+"="+filepath.Join(dir, "stand-in"),
+		prepushStandInBazelCache+"="+r.reader,
 		prepushPushMark+"="+dir,
 	)
 	return append(env, p.env...)
@@ -991,7 +1100,10 @@ func standInRuns(t *testing.T, log string) []standInRun {
 			run.env[name] = value
 		}
 		run.pwd = strings.TrimSpace(read("pwd"))
+		run.source = strings.TrimSpace(read("source"))
 		run.head = strings.TrimSpace(read("head"))
+		run.ref = strings.TrimSpace(read("ref"))
+		run.common = strings.TrimSpace(read("common"))
 		runs = append(runs, run)
 	}
 	return runs
@@ -1180,51 +1292,46 @@ func straceString(s string) (string, string, error) {
 	return "", "", fmt.Errorf("an unterminated string at %q", s)
 }
 
-// checkRuns holds res's stand-in runs to one run for each of commits, in order, from repo, each
-// as R2's command runs a commit (spec v33, R11): the commit of its worktree the pushed commit; its
-// working directory that worktree, under MISE_STATE_DIR's run-at, which is under the push's own
-// directory in its TMPDIR, outside the checkout's working tree; MISE_TRUSTED_CONFIG_PATHS the
-// repository's root; MISE_AFFECTED_BASE the merge base of its commit and the repository's
-// remote-tracking ref of the destination's default branch, which the test computes apart; none of
-// the eight Git context variables; the runtime's git settings and GIT_TERMINAL_PROMPT as the push
-// set them; and no variable the push did not carry but those prepushAdded names, and no value of
-// the push's own changed but PATH's, so the step gave the tasks no secret.
+// checkRuns holds res's stand-in runs to one run for each of commits, in order, from repo, each as
+// the step runs a commit's own bazel/prepush.sh and the stand-in Bazel hands the check the
+// environment bazel/prepush.sh started Bazel with (spec v46, R2 and R11): the check came from the
+// private worktree of the pushed commit (checkWorktree) and ran from its root; the push step named
+// the commit's own directory under the push's (PREPUSH_SCRATCH_PARENT) and its failure marker
+// there (PREPUSH_FAILURE_MARKER); bazel/prepush.sh named the commit as HEAD and as BASE the merge
+// base of the commit and the repository's remote-tracking ref of the destination's default
+// branch, which the test computes apart, with a NO_BASE_REASON where, and only where, there is
+// none; none of PREPUSH_DIR and the eight Git context variables; the runtime's git settings and
+// GIT_TERMINAL_PROMPT as the push set them; and no variable the push did not carry but those
+// prepushAdded names, and no value of the push's own changed but PATH's, so the step and
+// bazel/prepush.sh gave the checks no secret.
 func (r *prepushRig) checkRuns(t *testing.T, repo string, res prepushResult, commits ...string) {
 	t.Helper()
-	var ran []string
-	for _, run := range res.runs {
-		ran = append(ran, run.head)
-	}
-	if !slices.Equal(ran, commits) {
-		t.Fatalf("the stand-in ran on the worktree commits %q, want %q, one run each in the order of git's lines", ran, commits)
-	}
-	root, err := filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, run := range res.runs {
+	for i, run := range r.checkWorktrees(t, repo, res, commits) {
 		commit := commits[i]
-		state := run.env["MISE_STATE_DIR"]
-		if parent := filepath.Dir(state); filepath.Dir(parent) != res.tmp || filepath.Base(state) != "state" || !strings.HasPrefix(filepath.Base(parent), "tmp.") {
-			t.Errorf("the run of %s had MISE_STATE_DIR=%q, want <the push's own directory>/state, the push's directory made by mktemp -d in its TMPDIR %s", commit, state, res.tmp)
+		if run.pwd != run.source {
+			t.Errorf("the run of %s ran in %s, want the root of the worktree its check came from, %s", commit, run.pwd, run.source)
 		}
-		if !strings.HasPrefix(run.pwd, state+"/run-at/") {
-			t.Errorf("the run of %s ran in %s, want a worktree under MISE_STATE_DIR/run-at (%s)", commit, run.pwd, state)
+		parent := run.env["PREPUSH_SCRATCH_PARENT"]
+		if push := filepath.Dir(filepath.Dir(parent)); filepath.Dir(push) != res.tmp || !strings.HasPrefix(filepath.Base(push), "tmp.") ||
+			filepath.Base(filepath.Dir(parent)) != "scratch" || filepath.Base(parent) != commit {
+			t.Errorf("the run of %s had PREPUSH_SCRATCH_PARENT=%q, want <the push's own directory>/scratch/%s, the push's directory made by mktemp -d in its TMPDIR %s", commit, parent, commit, res.tmp)
 		}
-		if run.pwd == root || strings.HasPrefix(run.pwd, root+"/") {
-			t.Errorf("the run of %s ran in %s, inside the checkout's working tree %s", commit, run.pwd, root)
+		if got, want := run.env["PREPUSH_FAILURE_MARKER"], parent+"/native-failures"; got != want {
+			t.Errorf("the run of %s had PREPUSH_FAILURE_MARKER=%q, want %q in the commit's own directory", commit, got, want)
 		}
-		if got := run.env["MISE_TRUSTED_CONFIG_PATHS"]; got != root {
-			t.Errorf("the run of %s had MISE_TRUSTED_CONFIG_PATHS=%q, want the repository's root %s", commit, got, root)
+		if got := run.env["HEAD"]; got != commit {
+			t.Errorf("the run of %s had HEAD=%q, want the pushed commit", commit, got)
 		}
-		base, _ := r.setup.Try(repo, r.kit.git, "merge-base", commit, "refs/remotes/origin/HEAD")
-		if got, set := run.env["MISE_AFFECTED_BASE"]; !set || got != strings.TrimSpace(base) {
-			t.Errorf("the run of %s had MISE_AFFECTED_BASE=%q (set %t), want %q, the merge base of the commit and refs/remotes/origin/HEAD", commit, got, set, strings.TrimSpace(base))
+		out, _ := r.setup.Try(repo, r.kit.git, "merge-base", commit, "refs/remotes/origin/HEAD")
+		base := strings.TrimSpace(out)
+		if got, set := run.env["BASE"]; !set || got != base {
+			t.Errorf("the run of %s had BASE=%q (set %t), want %q, the merge base of the commit and refs/remotes/origin/HEAD", commit, got, set, base)
 		}
-		for _, name := range prepushGitContext {
-			if value, ok := run.env[name]; ok {
-				t.Errorf("the run of %s saw %s=%q, one of the Git context variables the step takes out", commit, name, value)
-			}
+		if reason := run.env["NO_BASE_REASON"]; (base == "") != (reason != "") {
+			t.Errorf("the run of %s had NO_BASE_REASON=%q with the base %q, want a reason exactly where there is no base", commit, reason, base)
+		}
+		if value, ok := run.env["PREPUSH_DIR"]; ok {
+			t.Errorf("the run of %s saw PREPUSH_DIR=%q, which the step takes out", commit, value)
 		}
 		for i, pair := range r.pairs {
 			key, value := "GIT_CONFIG_KEY_"+strconv.Itoa(i), "GIT_CONFIG_VALUE_"+strconv.Itoa(i)
@@ -1243,10 +1350,67 @@ func (r *prepushRig) checkRuns(t *testing.T, repo string, res prepushResult, com
 			case carried && name != "PATH" && value != pushed:
 				t.Errorf("the run of %s saw %s=%q, which the push set to %q", commit, name, value, pushed)
 			case !carried && !slices.Contains(prepushAdded, name):
-				t.Errorf("the run of %s saw %s=%q, which the push did not carry and no program between it and the task adds", commit, name, value)
+				t.Errorf("the run of %s saw %s=%q, which the push did not carry and no program between it and the check adds", commit, name, value)
 			}
 		}
 	}
+}
+
+// checkWorktrees holds res's runs to one run for each of commits, in order, from repo, each a check
+// of the commit's own private worktree, and answers the runs: the commit its check's worktree
+// holds is the pushed commit; that worktree is the one bazel/prepush.sh makes for it,
+// <the push's own directory>/scratch/<commit>/prepush.<random>/worktrees/head, under the push's
+// TMPDIR, outside the checkout's working tree; its HEAD is detached; and it is a worktree of repo's
+// own repository, which bazel/prepush.sh found from the root of repo's working tree; and the check
+// saw none of the eight Git context variables.
+func (r *prepushRig) checkWorktrees(t *testing.T, repo string, res prepushResult, commits []string) []standInRun {
+	t.Helper()
+	var ran []string
+	for _, run := range res.runs {
+		ran = append(ran, run.head)
+	}
+	if !slices.Equal(ran, commits) {
+		t.Fatalf("the stand-in ran on the worktree commits %q, want %q, one run each in the order of git's lines", ran, commits)
+	}
+	root, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := filepath.EvalSymlinks(res.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common, err := filepath.EvalSymlinks(filepath.Join(root, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, run := range res.runs {
+		commit := commits[i]
+		worktrees := filepath.Dir(run.source)
+		scratch := filepath.Dir(worktrees)
+		parent := filepath.Dir(scratch)
+		push := filepath.Dir(filepath.Dir(parent))
+		if filepath.Base(run.source) != "head" || filepath.Base(worktrees) != "worktrees" || !strings.HasPrefix(filepath.Base(scratch), "prepush.") ||
+			filepath.Base(parent) != commit || filepath.Base(filepath.Dir(parent)) != "scratch" ||
+			filepath.Dir(push) != tmp || !strings.HasPrefix(filepath.Base(push), "tmp.") {
+			t.Errorf("the check of %s came from %s, want bazel/prepush.sh's private worktree <the push's own directory>/scratch/%s/prepush.<random>/worktrees/head, the push's directory made by mktemp -d in its TMPDIR %s", commit, run.source, commit, tmp)
+		}
+		if run.source == root || strings.HasPrefix(run.source, root+"/") {
+			t.Errorf("the check of %s came from %s, inside the checkout's working tree %s", commit, run.source, root)
+		}
+		if run.ref != "HEAD" {
+			t.Errorf("the worktree the check of %s came from has HEAD naming %q, want it detached", commit, run.ref)
+		}
+		if got, err := filepath.EvalSymlinks(run.common); err != nil || got != common {
+			t.Errorf("the worktree the check of %s came from is one of the repository %q (%v), want the checkout's own, %s", commit, run.common, err, common)
+		}
+		for _, name := range prepushGitContext {
+			if value, ok := run.env[name]; ok {
+				t.Errorf("the run of %s saw %s=%q, one of the Git context variables the step takes out", commit, name, value)
+			}
+		}
+	}
+	return res.runs
 }
 
 // prepushClient is the client a case pushes with, `git push` or `jj git push`, and the command
@@ -1309,19 +1473,32 @@ func eachClient(t *testing.T, run func(t *testing.T, client prepushClient)) {
 	}
 }
 
+// prepushCheckLabel is the check of the fixture's graph whose work is check-fast.sh, and so the
+// check a FAIL of the harness's comes from.
+const prepushCheckLabel = "//checks:fast"
+
 // refusedFail holds res to a refusal of the push to Q by the step for a FAIL of each of failed
-// (refusedAt), whose failing task, check:fast, mise's own list names.
+// (refusedAt), whose failing check, //checks:fast, bazel/prepush.sh's native verdict names.
 func (r *prepushRig) refusedFail(t *testing.T, res prepushResult, before string, failed ...string) {
 	t.Helper()
 	r.refusedAt(t, res, r.q, before, failed...)
-	if !strings.Contains(res.out, "[check:fast] exited with status 1") {
-		t.Errorf("the push's output holds no line of mise's that names the failing task check:fast")
+	failedChecks(t, res, prepushCheckLabel)
+}
+
+// failedChecks fails the test unless the push's output holds, for each of labels, the line in which
+// bazel/prepush.sh reports that check's native verdict a FAIL.
+func failedChecks(t *testing.T, res prepushResult, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		if !regexp.MustCompile(`(?m)prepush: ` + regexp.QuoteMeta(label) + `: FAIL;`).MatchString(res.out) {
+			t.Errorf("the push's output holds no native verdict of bazel/prepush.sh's that names the failed check %s", label)
+		}
 	}
 }
 
 // refusedAt holds res to a refusal of the push by the step for a FAIL of each of failed: the FAIL
-// line of each commit, the refusal line below mise's own output that names them, and no ref of
-// the bare repository dest changed from before.
+// line of each commit, the refusal line below the checks' own output that names them, and no ref
+// of the bare repository dest changed from before.
 func (r *prepushRig) refusedAt(t *testing.T, res prepushResult, dest, before string, failed ...string) {
 	t.Helper()
 	if res.code == 0 {
@@ -1342,7 +1519,7 @@ func (r *prepushRig) refusedFor(t *testing.T, res prepushResult, dest, before st
 	if res.code == 0 {
 		t.Fatalf("the push exited 0, want it refused for a FAIL of %q", failed)
 	}
-	refusal := "prepush: the push is refused, since check:fast failed on " + strings.Join(failed, " ")
+	refusal := "prepush: the push is refused, since a check failed on " + strings.Join(failed, " ")
 	if !regexp.MustCompile(`(?m)` + regexp.QuoteMeta(refusal) + `[ \t]*$`).MatchString(res.out) {
 		t.Errorf("the push's output holds no refusal line %q", refusal)
 	}
@@ -1366,7 +1543,7 @@ func (r *prepushRig) landed(t *testing.T, res prepushResult, dest string, pairs 
 }
 
 // (a) A push of a commit that holds FAIL, from a clean checkout, is refused before any ref reaches
-// Q, and the refusal names the commit with FAIL and its failing task.
+// Q, and the refusal names the commit with FAIL and its failing check.
 func TestPushStepRefusesAFailingCommit(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1408,11 +1585,12 @@ func noStep(t *testing.T, res prepushResult) {
 	}
 }
 
-// (b) A clean commit pushed from a checkout whose working tree holds an uncommitted FAIL reaches Q:
-// the step checks the pushed commit, in a worktree of its own, never the checkout. The hook writes
-// nothing to git's standard output, which `git push --porcelain` keeps for its own lines and which
-// jj's push reads: jj's push reaching Q with status 0 is that, and git's porcelain output holds
-// git's lines alone.
+// (b) A clean commit pushed from a checkout whose working tree holds an uncommitted FAIL, and an
+// uncommitted bazel/prepush.sh of its own that refuses every commit, reaches Q: the step checks the
+// pushed commit with the commit's own bazel/prepush.sh, in a worktree of its own, never the
+// checkout or the checkout's file. The hook writes nothing to git's standard output, which `git
+// push --porcelain` keeps for its own lines and which jj's push reads: jj's push reaching Q with
+// status 0 is that, and git's porcelain output holds git's lines alone.
 func TestPushStepChecksThePushedCommitNotTheCheckout(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1424,6 +1602,12 @@ func TestPushStepChecksThePushedCommitNotTheCheckout(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(repo, "FAIL"), []byte("uncommitted\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Mkdir(filepath.Join(repo, "bazel"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeExecutable(t, filepath.Join(repo, "bazel", "prepush.sh"), []byte("#!/bin/sh\n"+
+			"echo \"the checkout's own uncommitted bazel/prepush.sh ran\" >&2\n"+
+			"exit 1\n"))
 		args := client.push("b")
 		if client == gitClient {
 			args = []string{"git", "push", "--porcelain", "origin", "b"}
@@ -1432,6 +1616,9 @@ func TestPushStepChecksThePushedCommitNotTheCheckout(t *testing.T) {
 		r.landed(t, res, r.q, "b", clean)
 		says(t, res, "prepush "+clean+": pass")
 		r.checkRuns(t, repo, res, clean)
+		if strings.Contains(res.out, "uncommitted bazel/prepush.sh ran") {
+			t.Errorf("the step ran the checkout's own bazel/prepush.sh, not the pushed commit's")
+		}
 		if client == gitClient {
 			for line := range strings.Lines(res.stdout) {
 				if !prepushPorcelain.MatchString(strings.TrimSuffix(line, "\n")) {
@@ -1606,22 +1793,23 @@ func samePrograms(t *testing.T, with, without []prepushExec) {
 	}
 }
 
-// (i) A clean commit whose tree holds no tasks at all, as main's commits before the tasks merged,
-// reaches Q, and the step says why it was not checked: check:prepare did not finish, so the run is
-// incomplete, not a FAIL.
+// (i) A clean commit whose tree holds no bazel/prepush.sh, as main's commits before the direct
+// check merged, reaches Q, and the step says why it was not checked: the commit has no interface
+// of the check, so the run is incomplete, not a FAIL, and no check of it runs, though the commit
+// holds FAIL and the rest of the fixture.
 func TestPushStepLetsACommitWithNoTasksGoOn(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
 		repo := r.repo(t, "repo", r.qURL, true)
-		bare := r.commit(t, repo, withoutTasks(r.tree(map[string]string{"FAIL": "x\n"})), "a commit with no tasks", r.main[2])
+		bare := r.commit(t, repo, withoutInterface(r.tree(map[string]string{"FAIL": "x\n"})), "a commit with no bazel/prepush.sh", r.main[2])
 		r.branch(t, repo, "i", bare)
 		res := r.push(t, repo, prepushPush{args: client.push("i")})
 		r.landed(t, res, r.q, "i", bare)
-		says(t, res, "prepush "+bare+": incomplete, check:prepare did not finish")
-		if strings.Contains(res.out, ": FAIL") || len(res.runs) > 0 {
-			t.Errorf("a commit with no tasks ran the stand-in %d times or read as a FAIL", len(res.runs))
+		saysLine(t, res, "prepush "+bare+": incomplete, the commit holds no bazel/prepush.sh")
+		if strings.Contains(res.out, ": FAIL") || len(res.runs) > 0 || res.sentinel {
+			t.Errorf("a commit with no bazel/prepush.sh ran the stand-in %d times or read as a FAIL", len(res.runs))
 		}
 	})
 }
@@ -1682,8 +1870,10 @@ func TestPushStepBoundsItsRefReads(t *testing.T) {
 	})
 }
 
-// (k) A commit whose tree holds PREPFAIL and FAIL reaches Q: check:prepare failed, so the step's
-// line says the run is incomplete, and no FAIL is read, though the commit holds one.
+// (k) A commit whose tree holds PREPFAIL and FAIL reaches Q: its setup-bazel bootstrap refuses the
+// preparation (testdata/prepush-standin/bootstrap.sh), so bazel/prepush.sh says why and exits 3,
+// the step's line says the run is incomplete, and no check runs and no FAIL is read, though the
+// commit holds one.
 func TestPushStepReadsAFailedPrepareAsIncomplete(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1694,9 +1884,10 @@ func TestPushStepReadsAFailedPrepareAsIncomplete(t *testing.T) {
 		r.branch(t, repo, "k", commit)
 		res := r.push(t, repo, prepushPush{args: client.push("k")})
 		r.landed(t, res, r.q, "k", commit)
-		says(t, res, "prepush "+commit+": incomplete, check:prepare did not finish")
-		if strings.Contains(res.out, ": FAIL") || len(res.runs) > 0 {
-			t.Errorf("a failed check:prepare ran the stand-in %d times or read as a FAIL", len(res.runs))
+		saysLine(t, res, "prepush "+commit+": incomplete")
+		says(t, res, "prepush: INCOMPLETE: setup-bazel exited 7")
+		if strings.Contains(res.out, ": FAIL") || len(res.runs) > 0 || res.sentinel {
+			t.Errorf("a failed preparation ran the stand-in %d times or read as a FAIL", len(res.runs))
 		}
 	})
 }
@@ -1770,11 +1961,11 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 // of Verification's (n) naming the checkout, GIT_ALTERNATE_OBJECT_DIRECTORIES naming an empty
 // objects directory and GIT_CONFIG_PARAMETERS naming user.name, reaches Q, and no stand-in run saw
 // any of them (checkRuns), while each saw the runtime's GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n,
-// GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT as the push set them. mise 2026.12.4's `--at` itself
-// takes six of the eight out of a task's environment (all but GIT_PREFIX and
-// GIT_CONFIG_PARAMETERS, measured), so a task seeing none of them does not show the step took them
-// out: the recorder shows it, the environment the step started `mise run --at` with holding none
-// of the eight, where the hook's own holds each one the push carried to it.
+// GIT_CONFIG_VALUE_n and GIT_TERMINAL_PROMPT as the push set them. bazel/prepush.sh takes the
+// eight out of its own environment too, so a check seeing none of them does not show the step
+// took them out: the recorder shows it, the environment the step started the commit's
+// bazel/prepush.sh with, `bash <the commit's own directory>/prepush.sh <commit> <ref>`, holding
+// none of the eight, where the hook's own holds each one the push carried to it.
 func TestPushStepGivesTheTasksNoCallerGitContext(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1804,21 +1995,24 @@ func TestPushStepGivesTheTasksNoCallerGitContext(t *testing.T) {
 		res := r.push(t, repo, prepushPush{args: client.push("n"), env: env, record: true})
 		r.landed(t, res, r.q, "n", clean)
 		r.checkRuns(t, repo, res, clean)
-		var hook, mise []prepushExec
+		var hook, consumer []prepushExec
 		for _, program := range res.programs {
 			switch {
 			case program.argv[0] == filepath.Join(kit.hooks, "pre-push"):
 				hook = append(hook, program)
-			case filepath.Base(program.argv[0]) == "mise" && slices.Contains(program.argv, "--at"):
-				mise = append(mise, program)
+			case filepath.Base(program.argv[0]) == "bash" && len(program.argv) > 2 && strings.HasSuffix(program.argv[2], "/scratch/"+clean+"/prepush.sh"):
+				consumer = append(consumer, program)
 			}
 		}
-		if len(hook) != 1 || len(mise) != 1 {
-			t.Fatalf("the recorder logged the hook %d times and the step's mise run --at %d times, want each once", len(hook), len(mise))
+		if len(hook) != 1 || len(consumer) != 1 {
+			t.Fatalf("the recorder logged the hook %d times and the step's bazel/prepush.sh of %s %d times, want each once", len(hook), clean, len(consumer))
+		}
+		if argv := consumer[0].argv; len(argv) != 5 || argv[3] != clean || argv[4] == "" {
+			t.Errorf("the step started bazel/prepush.sh as %q, want it given the pushed commit %s and the remote-tracking ref", argv, clean)
 		}
 		for _, name := range prepushGitContext {
-			if value, ok := prepushLookup(mise[0].env, name); ok {
-				t.Errorf("the step started mise run --at with %s=%q, one of the Git context variables it takes out", name, value)
+			if value, ok := prepushLookup(consumer[0].env, name); ok {
+				t.Errorf("the step started bazel/prepush.sh with %s=%q, one of the Git context variables it takes out", name, value)
 			}
 		}
 		// The hook's environment holds the variables git hands it, so the case did carry them there:
@@ -1843,9 +2037,10 @@ func prepushLookup(env []string, name string) (string, bool) {
 }
 
 // Each pushed commit's run gets the merge base of that commit and the pushing repository's
-// remote-tracking ref of Q's default branch as MISE_AFFECTED_BASE, which the test computes apart
-// (checkRuns): two commits that fork from main's first and second commit, while main's tip is its
-// third, so neither base is the tip and the two are not one.
+// remote-tracking ref of Q's default branch as BASE, which bazel/prepush.sh computes and hands its
+// selection and Bazel, and which the test computes apart (checkRuns): two commits that fork from
+// main's first and second commit, while main's tip is its third, so neither base is the tip and
+// the two are not one.
 func TestPushStepGivesEachCommitItsMergeBase(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
@@ -1860,7 +2055,7 @@ func TestPushStepGivesEachCommitItsMergeBase(t *testing.T) {
 		r.landed(t, res, r.q, "base1", older, "base2", newer)
 		r.checkRuns(t, repo, res, older, newer)
 		if len(res.runs) == 2 {
-			if got := []string{res.runs[0].env["MISE_AFFECTED_BASE"], res.runs[1].env["MISE_AFFECTED_BASE"]}; !slices.Equal(got, []string{r.main[0], r.main[1]}) {
+			if got := []string{res.runs[0].env["BASE"], res.runs[1].env["BASE"]}; !slices.Equal(got, []string{r.main[0], r.main[1]}) {
 				t.Errorf("the runs had the bases %q, want main's first and second commit %q, neither main's tip %s", got, r.main[:2], r.main[2])
 			}
 		}
@@ -2263,7 +2458,7 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
 					noStep(t, res)
 					if res.sentinel {
-						t.Errorf("a stand-in check:fast wrote its sentinel for a push to %s, which the list does not hold", dest.name)
+						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", dest.name)
 					}
 				}
 				with := r.push(t, dest.repo, p)
@@ -2371,51 +2566,191 @@ func saysLine(t *testing.T, res prepushResult, line string) {
 	}
 }
 
-// prepushSources is the three sources the real check:prepare of (r1) to (r3) and (r5) reads
-// (testdata/prepush-standin/mise-prepare.toml), at a small size, from one server of the test's
-// own: the tarball of one tool, prepush-tool 1.0.0, under /tools; a Go module proxy of one module,
-// example.com/prepushdep v1.0.0, under /go; and an npm registry of one package, prepush-dep 1.0.0,
-// under /npm. Each source answers 503 once the case refuses it (tool, module, pkg). tools is a
-// directory of links to the go and bun of the test's PATH, which a push's PATH holds, as a pod's
-// holds them, and files is a commit's files beside the stand-in's check-fast.sh: the tasks as its
-// mise.toml, a go.mod and a package.json of one requirement each, and the mise.lock and bun.lock
-// that mise and Bun wrote against the server (prepare).
-type prepushSources struct {
-	url               string
-	tool, module, pkg atomic.Bool
-	tools             string
-	files             map[string]string
+// prepushNative is the native preparation of c-6618-recovery's (r1) to (r3) and (r5): a pushed
+// commit that is a real Bazel workspace, small, whose own bazel/prepush.sh installs bazelisk and the
+// Bazel it runs through the head's real setup-bazel bootstrap (.github/actions/setup-bazel and
+// .github/scripts/ci-tools.sh) from the head's own tool rows (.github/ci-tools.yaml, .bazelversion),
+// and whose one check, //checks:fast, needs two repositories that repository rules fetch: a file
+// that Bazel's own http_file downloads, by its sha256 and so through Bazel's repository cache, and
+// the node_modules that the head's own bun_install (bazel/bun/repositories.bzl) installs with
+// `bun install --frozen-lockfile` over the commit's bun.lock. One server of the test's serves the
+// three sources: the tool rows' release binaries, from the files that hold the machine's pinned
+// bazelisk and Bazel (fixturegit.PinnedBazel), under /github as CI_TOOLS_GITHUB_BASE names it; the
+// file under /deps; and an npm registry of one package, prepush-dep 1.0.0, under /npm. Each source
+// answers 503 once the case refuses it (tools, dep, pkg), and each request a refused source answers
+// is counted (refused); the tool rows' second source, the ghcr mirror, which CI_TOOLS_GHCR_BASE
+// puts under /ghcr, answers 503 always, so a refused tool row has no source at all. The rest of
+// the commit's graph is the fixture's own (prepushNativeFiles): the producer of the lint inputs, a
+// script that writes the schema-1 fact bazel/prepush.sh asks it for, since the head holds no
+// //tools/bazelci/cmd/lint-inputs, and a copy of the head's compiled bazel-cache (prepushReader),
+// which a repository rule links from the path PREPUSH_STANDIN_BAZEL_CACHE names, where rules_go
+// puts it. No source of a preparation is the network's but the Bazel Central Registry, from which
+// Bazel reads the module graph of its own built-in modules.
+type prepushNative struct {
+	url             string
+	tools, dep, pkg atomic.Bool
+	refused         atomic.Int64
+	// bun is the bun of the test's PATH, which the commit's repository rule installs with.
+	bun string
+	// sha256 is the digest of the file under /deps, which the commit's http_file names.
+	sha256 string
+	// files is the commit's files but the two that name the file's repository (tree).
+	files map[string]string
 }
 
-// The module and the package the sources serve, and the go.mod and package.json that require
-// them.
-const (
-	prepushModuleMod = "module example.com/prepushdep\n\ngo 1.22\n"
-	prepushGoMod     = "module example.com/prepushstandin\n\ngo 1.22\n\nrequire example.com/prepushdep v1.0.0\n"
-	prepushPackage   = `{"name":"prepush-standin","private":true,"dependencies":{"prepush-dep":"1.0.0"}}` + "\n"
+// The package the registry serves, and the package.json of the native commit that requires it.
+const prepushPackage = `{"name":"prepush-standin","private":true,"dependencies":{"prepush-dep":"1.0.0"}}` + "\n"
+
+// prepushNativeHeadFiles are the files of the head beside prepushConsumerFiles that a native commit
+// holds as the head holds them: the setup-bazel bootstrap, the tool rows and the pin it reads, and
+// the repository rule of the Bun targets.
+var prepushNativeHeadFiles = []string{
+	".github/actions/setup-bazel/bootstrap.sh", ".github/scripts/ci-tools.sh", ".github/ci-tools.yaml",
+	".bazelversion", "bazel/bun/repositories.bzl",
+}
+
+// prepushNativeFiles are the native commit's own graph: the configuration CI's invocation names
+// (--config=ci), the root package, whose files the check reads (FAIL among them), the check's rule,
+// a repository rule that links a file of this machine's that a variable names, the producer of the
+// lint inputs, the native reader's target and the package of bazel/bun/repositories.bzl.
+var prepushNativeFiles = map[string]string{
+	".bazelrc": "# The configuration that CI's shared invocation and bazel/prepush.sh name.\n" +
+		"common:ci --color=no\n",
+	"BUILD.bazel": "# The root package of the push step harness's native fixture\n" +
+		"# (packages/daemon/internal/leakguard/prepush_step_test.go, prepushNative).\n" +
+		"exports_files([\"package.json\"])\n\n" +
+		"# Every file at the root: the check's work and the files it reads, FAIL among them.\n" +
+		"filegroup(\n" +
+		"    name = \"markers\",\n" +
+		"    srcs = glob([\"*\"], exclude = [\"MODULE.bazel.lock\"]),\n" +
+		"    visibility = [\"//visibility:public\"],\n" +
+		")\n",
+	"harness.bzl": "\"\"\"A repository of one file of this machine's, which the variable `variable` names.\"\"\"\n\n" +
+		"def _host_file_impl(rctx):\n" +
+		"    path = rctx.getenv(rctx.attr.variable)\n" +
+		"    if not path:\n" +
+		"        fail(\"%s names no file for this repository\" % rctx.attr.variable)\n" +
+		"    rctx.symlink(path, rctx.attr.file)\n" +
+		"    rctx.file(\"BUILD.bazel\", 'exports_files([\"%s\"], visibility = [\"//visibility:public\"])\\n' % rctx.attr.file)\n\n" +
+		"host_file = repository_rule(\n" +
+		"    implementation = _host_file_impl,\n" +
+		"    attrs = {\n" +
+		"        \"file\": attr.string(mandatory = True),\n" +
+		"        \"variable\": attr.string(mandatory = True),\n" +
+		"    },\n" +
+		")\n",
+	"checks/defs.bzl": "\"\"\"The check of the push step harness's native fixture: a test whose work is check-fast.sh.\"\"\"\n\n" +
+		"def _prepush_check_test_impl(ctx):\n" +
+		"    launcher = ctx.actions.declare_file(ctx.label.name + \".sh\")\n" +
+		"    ctx.actions.write(launcher, \"#!/bin/sh\\nexec sh check-fast.sh \\\"$@\\\"\\n\", is_executable = True)\n" +
+		"    return [DefaultInfo(executable = launcher, runfiles = ctx.runfiles(files = ctx.files.data))]\n\n" +
+		"prepush_check_test = rule(\n" +
+		"    implementation = _prepush_check_test_impl,\n" +
+		"    test = True,\n" +
+		"    attrs = {\"data\": attr.label_list(allow_files = True)},\n" +
+		")\n",
+	"tools/bazelci/cmd/lint-inputs/BUILD.bazel": "# The producer of the lint inputs that bazel/prepush.sh runs before its checks.\n" +
+		"genrule(\n" +
+		"    name = \"lint-inputs\",\n" +
+		"    srcs = [\"collect.sh\"],\n" +
+		"    outs = [\"lint-inputs.sh\"],\n" +
+		"    cmd = \"cp $< $@ && chmod +x $@\",\n" +
+		"    executable = True,\n" +
+		")\n",
+	"tools/bazelci/cmd/lint-inputs/collect.sh": "#!/bin/sh\n" +
+		"# `collect --head <H> (--base <B> | --no-base) --event <event> --out <dir>`: the schema-1\n" +
+		"# comparison fact of the push step harness's native fixture, written to <dir>.\n" +
+		"set -eu\n" +
+		"[ \"${1:-}\" = collect ] || { echo \"lint-inputs: answers collect alone\" >&2; exit 2; }\n" +
+		"shift\n" +
+		"out= comparison=\n" +
+		"while [ \"$#\" -gt 0 ]; do\n" +
+		"  case $1 in\n" +
+		"  --out) out=$2; shift 2 ;;\n" +
+		"  --base) comparison=\"{\\\"kind\\\":\\\"base\\\",\\\"base\\\":\\\"$2\\\"}\"; shift 2 ;;\n" +
+		"  --no-base) comparison='{\"kind\":\"none\"}'; shift ;;\n" +
+		"  --head | --event) shift 2 ;;\n" +
+		"  *) echo \"lint-inputs: no argument $1\" >&2; exit 2 ;;\n" +
+		"  esac\n" +
+		"done\n" +
+		"[ -n \"$out\" ] && [ -n \"$comparison\" ] || { echo \"lint-inputs: no --out or no base fact\" >&2; exit 2; }\n" +
+		"mkdir -p \"$out\"\n" +
+		"printf '{\"schema\":1,\"comparison\":%s}\\n' \"$comparison\" >\"$out/schema1-fixture\"\n",
+	"tools/bazelci/cmd/bazel-cache/BUILD.bazel": "# The head's compiled native verdict reader, where rules_go puts a go_binary's output.\n" +
+		"genrule(\n" +
+		"    name = \"bazel-cache\",\n" +
+		"    srcs = [\"@prepush_reader//:bazel-cache\"],\n" +
+		"    outs = [\"bazel-cache_/bazel-cache\"],\n" +
+		"    cmd = \"cp -L $< $@ && chmod +x $@\",\n" +
+		"    executable = True,\n" +
+		")\n",
+	"bazel/bun/BUILD.bazel": "# The package of repositories.bzl, which MODULE.bazel loads its bun_install from.\n",
+	"patches/.keep":         "",
+}
+
+// prepushNativeModule is the native commit's MODULE.bazel, of the name of the file's repository,
+// its sha256 and the server's URL.
+const prepushNativeModule = `module(name = "prepush_harness")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "%[1]s",
+    sha256 = "%[2]s",
+    urls = ["%[3]s/deps/prepush-dep.txt"],
 )
 
-// serveSources starts the rig's sources and makes their files.
-func (r *prepushRig) serveSources(t *testing.T) *prepushSources {
+host_file = use_repo_rule("//:harness.bzl", "host_file")
+
+host_file(
+    name = "prepush_host_bun",
+    file = "bun",
+    variable = "` + prepushHarnessBun + `",
+)
+
+host_file(
+    name = "prepush_reader",
+    file = "bazel-cache",
+    variable = "` + prepushStandInBazelCache + `",
+)
+
+bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
+
+bun_install(
+    name = "prepush_node_modules",
+    bun = "@prepush_host_bun//:bun",
+    package_json = "//:package.json",
+)
+`
+
+// prepushNativeChecks is the native commit's checks/BUILD.bazel, of the name of the file's
+// repository.
+const prepushNativeChecks = `load(":defs.bzl", "prepush_check_test")
+
+# The check whose work is check-fast.sh. It needs the downloaded file and the installed
+# node_modules, so its preparation fetches both.
+prepush_check_test(
+    name = "fast",
+    data = [
+        "//:markers",
+        "@%s//file",
+        "@prepush_node_modules//:package.json",
+    ],
+)
+`
+
+// serveNative starts the rig's native sources and makes the native commit's files.
+func (r *prepushRig) serveNative(t *testing.T) *prepushNative {
 	t.Helper()
-	s := &prepushSources{tools: filepath.Join(r.root, "prepare-tools")}
-	if err := os.Mkdir(s.tools, 0o700); err != nil {
-		t.Fatal(err)
+	bazelisk, bazel := fixturegit.PinnedBazel(t)
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("the native cases' repository rule installs with bun, and the test's PATH holds none: %v", err)
 	}
-	for _, name := range []string{"go", "bun"} {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			t.Fatalf("the real check:prepare of (r1) to (r3) and (r5) runs %s, and the test's PATH holds none: %v", name, err)
-		}
-		if err := os.Symlink(path, filepath.Join(s.tools, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	tool := prepushTarGz(t, map[string]string{"bin/prepush-tool": "#!/bin/sh\necho prepush-tool ran\n"})
-	module := prepushZip(t, map[string]string{
-		"example.com/prepushdep@v1.0.0/go.mod": prepushModuleMod,
-		"example.com/prepushdep@v1.0.0/dep.go": "package prepushdep\n\n// Name is the module's name.\nconst Name = \"prepushdep\"\n",
-	})
+	n := &prepushNative{bun: bun}
+	dep := "the file a repository rule of the push step harness's native commit downloads\n"
+	digest := sha256.Sum256([]byte(dep))
+	n.sha256 = hex.EncodeToString(digest[:])
 	pkg := prepushTarGz(t, map[string]string{
 		"package/package.json": `{"name":"prepush-dep","version":"1.0.0","main":"index.js"}` + "\n",
 		"package/index.js":     "module.exports = 1;\n",
@@ -2424,121 +2759,120 @@ func (r *prepushRig) serveSources(t *testing.T) *prepushSources {
 	integrity := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
 	type route struct {
 		refused *atomic.Bool
-		body    func(host string) []byte
+		serve   func(w http.ResponseWriter, req *http.Request)
 	}
-	fixed := func(body []byte) func(string) []byte { return func(string) []byte { return body } }
+	fixed := func(body []byte) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }
+	}
 	routes := map[string]route{
-		"/tools/prepush-tool-1.0.0.tar.gz":          {&s.tool, fixed(tool)},
-		"/go/example.com/prepushdep/@v/list":        {&s.module, fixed([]byte("v1.0.0\n"))},
-		"/go/example.com/prepushdep/@v/v1.0.0.info": {&s.module, fixed([]byte(`{"Version":"v1.0.0","Time":"2026-12-07T00:00:00Z"}`))},
-		"/go/example.com/prepushdep/@v/v1.0.0.mod":  {&s.module, fixed([]byte(prepushModuleMod))},
-		"/go/example.com/prepushdep/@v/v1.0.0.zip":  {&s.module, fixed(module)},
-		"/npm/prepush-dep/-/prepush-dep-1.0.0.tgz":  {&s.pkg, fixed(pkg)},
-		"/npm/prepush-dep": {&s.pkg, func(host string) []byte {
-			return []byte(`{"name":"prepush-dep","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"prepush-dep","version":"1.0.0","main":"index.js",` +
-				`"dist":{"tarball":"http://` + host + `/npm/prepush-dep/-/prepush-dep-1.0.0.tgz","integrity":"` + integrity + `"}}}}`)
+		"/deps/prepush-dep.txt":                    {&n.dep, fixed([]byte(dep))},
+		"/npm/prepush-dep/-/prepush-dep-1.0.0.tgz": {&n.pkg, fixed(pkg)},
+		"/npm/prepush-dep": {&n.pkg, func(w http.ResponseWriter, req *http.Request) {
+			_, _ = w.Write([]byte(`{"name":"prepush-dep","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"prepush-dep","version":"1.0.0","main":"index.js",` +
+				`"dist":{"tarball":"http://` + req.Host + `/npm/prepush-dep/-/prepush-dep-1.0.0.tgz","integrity":"` + integrity + `"}}}}`))
 		}},
+	}
+	for _, tool := range []fixturegit.PinnedTool{bazelisk, bazel} {
+		path, ok := strings.CutPrefix(tool.Primary, "https://github.com/")
+		if !ok {
+			t.Fatalf("the primary of .github/ci-tools.yaml's row %s, %s, is no address of github.com, which CI_TOOLS_GITHUB_BASE replaces", tool.Row, tool.Primary)
+		}
+		file := tool.Path
+		routes["/github/"+path] = route{&n.tools, func(w http.ResponseWriter, req *http.Request) { http.ServeFile(w, req, file) }}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		served, ok := routes[req.URL.Path]
 		switch {
+		case strings.HasPrefix(req.URL.Path, "/ghcr/"):
+			http.Error(w, "the harness serves no ghcr mirror", http.StatusServiceUnavailable)
 		case !ok:
 			http.NotFound(w, req)
 		case served.refused.Load():
+			n.refused.Add(1)
 			http.Error(w, "the case refuses this source", http.StatusServiceUnavailable)
 		default:
-			_, _ = w.Write(served.body(req.Host))
+			served.serve(w, req)
 		}
 	}))
 	t.Cleanup(server.Close)
-	s.url = server.URL
-	s.files = s.prepare(t, r)
-	return s
-}
-
-// prepare is the commit's files: mise-prepare.toml as mise.toml, go.mod and package.json, and the
-// lockfiles `mise lock` and `bun install` write for them against the sources, in a scratch
-// directory of the rig's whose Bun cache no case reads.
-func (s *prepushSources) prepare(t *testing.T, r *prepushRig) map[string]string {
-	t.Helper()
-	tasks, err := os.ReadFile("testdata/prepush-standin/mise-prepare.toml")
-	if err != nil {
-		t.Fatal(err)
+	n.url = server.URL
+	n.files = maps.Clone(prepushNativeFiles)
+	for _, name := range slices.Concat(prepushConsumerFiles, prepushNativeHeadFiles) {
+		n.files[name] = prepushFile(t, filepath.Join(prepushRoot, name))
 	}
-	files := map[string]string{"mise.toml": string(tasks), "go.mod": prepushGoMod, "package.json": prepushPackage}
-	dir := filepath.Join(r.root, "prepare-lock")
-	s.write(t, dir, files)
-	run := r.setup.With(s.setupEnv(t, r, dir, filepath.Join(dir, "bun-cache"))...)
-	run.Run(dir, filepath.Join(r.mise, "mise"), "lock")
-	run.Run(dir, filepath.Join(s.tools, "bun"), "install")
-	for _, name := range []string{"mise.lock", "bun.lock"} {
-		read, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = string(read)
+	for _, name := range []string{"check-fast.sh", ".github/workflows/ci.yaml", ".github/workflows/lint.yaml", ".github/ci/configurations.json"} {
+		n.files[name] = prepushFile(t, filepath.Join("testdata/prepush-standin", prepushStandInFiles[name]))
 	}
-	return files
+	n.files["package.json"] = prepushPackage
+	n.files["bun.lock"] = n.lockfile(t, r)
+	return n
 }
 
-// fillBunCache fills cache with the package bun.lock holds, by one `bun install --frozen-lockfile`
-// while the registry answers, in a scratch directory of the rig's: (r5)'s user's cache.
-func (s *prepushSources) fillBunCache(t *testing.T, r *prepushRig, cache string) {
+// lockfile is the bun.lock that `bun install` writes for the native commit's package.json against
+// the registry, in a scratch directory of the rig's whose Bun cache no push reads.
+func (n *prepushNative) lockfile(t *testing.T, r *prepushRig) string {
 	t.Helper()
-	dir := filepath.Join(r.root, "bun-fill")
-	s.write(t, dir, map[string]string{"package.json": s.files["package.json"], "bun.lock": s.files["bun.lock"]})
-	r.setup.With(s.setupEnv(t, r, dir, cache)...).Run(dir, filepath.Join(s.tools, "bun"), "install", "--frozen-lockfile")
-}
-
-// write makes dir and writes files in it.
-func (s *prepushSources) write(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
+	dir := filepath.Join(r.root, "native-lock")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(prepushPackage), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.setup.With("PATH="+filepath.Dir(n.bun)+":/usr/bin:/bin", "BUN_CONFIG_REGISTRY="+n.url+"/npm/",
+		"BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "bun-cache")).Run(dir, n.bun, "install")
+	return prepushFile(t, filepath.Join(dir, "bun.lock"))
+}
+
+// tree is the native commit with files beside it, each a path in the tree to its content, and its
+// MODULE.bazel and checks/BUILD.bazel naming dep as the downloaded file's repository: two commits
+// of two names fetch the one file once each, the second time by its sha256 from Bazel's
+// repository cache where the first left it.
+func (n *prepushNative) tree(dep string, files map[string]string) map[string]*string {
+	tree := map[string]*string{}
+	for name, body := range n.files {
+		tree[name] = &body
+	}
+	module, checks := fmt.Sprintf(prepushNativeModule, dep, n.sha256, n.url), fmt.Sprintf(prepushNativeChecks, dep)
+	tree["MODULE.bazel"], tree["checks/BUILD.bazel"] = &module, &checks
 	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
+		tree[name] = &body
+	}
+	return tree
+}
+
+// pushing is a push of args to Q by a native commit: the tool rows' sources through the two seams
+// of .github/scripts/ci-tools.sh that fixture tests set, the registry, and the bun of the commit's
+// repository rule. It pushes to Q, not G: the GitHub stand-in's https_proxy would take every
+// address Bazel reads, the Bazel Central Registry's among them, to its own github.com.
+func (n *prepushNative) pushing(args []string) prepushPush {
+	return prepushPush{args: args, env: []string{
+		"CI_TOOLS_GITHUB_BASE=" + n.url + "/github", "CI_TOOLS_GHCR_BASE=" + n.url + "/ghcr",
+		"BUN_CONFIG_REGISTRY=" + n.url + "/npm/", prepushHarnessBun + "=" + n.bun,
+	}}
+}
+
+// checkNativeRuns holds res's runs of real Bazel's check to one run for each of commits, in order,
+// from repo, each of the commit's own private worktree (checkWorktrees): Bazel ran the check as a
+// test action from its runfiles, not from that worktree, with Bazel's own test environment, in
+// which no variable of the push's holds the push's value but the two the workflow's --test_env
+// words forward (the fixture's lint.yaml), so the native route hands a check no value of the
+// push's that its CI definition does not name. A test action of Bazel's carries none of the
+// runtime's git settings, which checkRuns holds where the stand-in Bazel hands a check the
+// environment bazel/prepush.sh started Bazel with.
+func (r *prepushRig) checkNativeRuns(t *testing.T, repo string, res prepushResult, commits ...string) {
+	t.Helper()
+	for i, run := range r.checkWorktrees(t, repo, res, commits) {
+		commit := commits[i]
+		if run.pwd == run.source {
+			t.Errorf("the run of %s ran in its worktree %s, want Bazel's runfiles of the check", commit, run.pwd)
+		}
+		for name, value := range run.env {
+			if pushed, carried := res.env[name]; carried && value == pushed && name != prepushStandInLog && name != prepushPushMark {
+				t.Errorf("the run of %s saw %s=%q as the push set it, which no --test_env word of the workflow forwards", commit, name, value)
+			}
 		}
 	}
-}
-
-// setupEnv is what the setup's mise and bun run with in dir: the sources' PATH and URLs, a mise
-// home of dir's own that trusts dir, and Bun's cache at bun.
-func (s *prepushSources) setupEnv(t *testing.T, r *prepushRig, dir, bun string) []string {
-	t.Helper()
-	mise := filepath.Join(dir, "mise-home")
-	if err := os.MkdirAll(mise, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	global := filepath.Join(mise, "config.toml")
-	if err := os.WriteFile(global, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return []string{
-		"PATH=" + s.tools + ":" + r.mise + ":/usr/bin:/bin",
-		"MISE_DATA_DIR=" + filepath.Join(mise, "data"), "MISE_CONFIG_DIR=" + filepath.Join(mise, "config"),
-		"MISE_CACHE_DIR=" + filepath.Join(mise, "cache"), "MISE_STATE_DIR=" + filepath.Join(mise, "state"),
-		"MISE_GLOBAL_CONFIG_FILE=" + global, "MISE_TRUSTED_CONFIG_PATHS=" + dir,
-		prepushStandInTools + "=" + s.url + "/tools",
-		"BUN_CONFIG_REGISTRY=" + s.url + "/npm/", "BUN_INSTALL_CACHE_DIR=" + bun,
-	}
-}
-
-// pushing is the push of args to G by a commit of the sources' files: what pushing to G carries,
-// the sources' tools on its PATH, and the sources' URLs, with Go's module and build caches under
-// cache, empty, and Bun's cache at bun. Go reads no checksum database, which knows nothing of
-// the test's module, no configuration file, and no toolchain but its own, and writes its module
-// cache writable, so the test's own directory can be removed.
-func (s *prepushSources) pushing(g *prepushGitHub, args []string, cache, bun string) prepushPush {
-	p := g.pushing(args,
-		prepushStandInTools+"="+s.url+"/tools",
-		"GOPROXY="+s.url+"/go", "GOSUMDB=off", "GOFLAGS=-modcacherw", "GOTOOLCHAIN=local", "GOENV=off",
-		"GOMODCACHE="+filepath.Join(cache, "go-mod"), "GOCACHE="+filepath.Join(cache, "go-build"), "GOPATH="+filepath.Join(cache, "go-path"),
-		"BUN_CONFIG_REGISTRY="+s.url+"/npm/", "BUN_INSTALL_CACHE_DIR="+bun,
-	)
-	p.path = append(p.path, s.tools)
-	return p
 }
 
 // prepushTarGz is a gzipped tarball of files, each a regular file whose mode is 0755 for a path
@@ -2569,26 +2903,6 @@ func prepushTarGz(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-// prepushZip is a zip of files, as a Go module proxy serves a module's zip.
-func prepushZip(t *testing.T, files map[string]string) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	archive := zip.NewWriter(&buf)
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		w, err := archive.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(files[name])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := archive.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
 // prepushBoundLine is the step's line for a commit the bound stopped, and prepushUnrunLine the
 // one for a commit the bound left unrun.
 func prepushBoundLine(commit string) string {
@@ -2611,32 +2925,39 @@ func endedWithin(t *testing.T, res prepushResult, limit time.Duration) {
 	}
 }
 
-// c-6618-recovery (r1) to (r4): a clean commit pushed to G reaches it within 250 s after the leak
+// c-6618-recovery (r1) to (r4): a clean commit reaches its destination within 250 s after the leak
 // check ends, the bound and 10 s for the transfer, when the step cannot finish, and the step says
-// why. (r1) mise's download of the tool the lockfile holds is refused, (r2) the Go module proxy,
-// and (r3) Bun's registry, each with an empty cache, so check:prepare does not finish and the
-// commit is incomplete, with the refused download's 503 and what it fetched in the output; and in
-// (r4) the stand-in sleeps 300 s under STALL, ending at once on SIGTERM or ignoring it, so the bound
+// why. (r1) to (r3) are native (prepushNative), each with an empty cache, and each refuses one
+// source of the commit's real preparation, so bazel/prepush.sh exits 3 and the commit is
+// incomplete, with the refused source and its 503 in the output and the refused source read: (r1)
+// the downloads of the head's tool rows, which the commit's setup-bazel bootstrap installs
+// bazelisk and Bazel from, (r2) the download of the file that Bazel's http_file fetches, and (r3)
+// the registry that the head's bun_install installs the check's node_modules from. In (r4) the
+// stand-in check sleeps 300 s under STALL, ending at once on SIGTERM or ignoring it, so the bound
 // stops the commit. In (r3) Bun prints its refusal on a line that begins `error:`, after which
 // `jj git push` 0.46 shows no more of what its git printed on a push that succeeded, the step's
 // own line among them: the case holds that the line and the step's line after it are shown, which
-// through jj fails until the image's jj shows that tail. Each case runs on a rig of its own,
-// beside the others.
+// through jj fails until the image's jj shows that tail. The native cases push to Q
+// (prepushNative.pushing), and (r4) to G. Each case runs on a rig of its own, beside the others.
 func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	cases := []struct {
 		name string
-		// refuse is the source of the real preparation the case refuses, none for (r4)'s stand-in.
-		refuse func(s *prepushSources) *atomic.Bool
+		// refuse is the source of the native preparation the case refuses, none for (r4)'s stand-in.
+		refuse func(n *prepushNative) *atomic.Bool
 		files  map[string]string
-		reason string
+		// reasons are what the output must hold, each on a line: the refused source and its 503.
+		reasons []string
 		// errorLine is whether the preparation prints a line that begins `error:`.
 		errorLine bool
 	}{
-		{name: "(r1) the tool download refused", refuse: func(s *prepushSources) *atomic.Bool { return &s.tool }, reason: "/tools/prepush-tool-1.0.0.tar.gz"},
-		{name: "(r2) the module proxy refused", refuse: func(s *prepushSources) *atomic.Bool { return &s.module }, reason: "example.com/prepushdep"},
-		{name: "(r3) the package registry refused", refuse: func(s *prepushSources) *atomic.Bool { return &s.pkg }, reason: "prepush-dep", errorLine: true},
+		{name: "(r1) the tool rows' downloads refused", refuse: func(n *prepushNative) *atomic.Bool { return &n.tools },
+			reasons: []string{`ci-tools: bazelisk(-aarch64)?: github-release did not serve the bytes`, `returned error: 503`, `prepush: INCOMPLETE: setup-bazel exited`}},
+		{name: "(r2) the repository rule's download refused", refuse: func(n *prepushNative) *atomic.Bool { return &n.dep },
+			reasons: []string{`/deps/prepush-dep\.txt.*503|503.*/deps/prepush-dep\.txt`}},
+		{name: "(r3) the package registry refused", refuse: func(n *prepushNative) *atomic.Bool { return &n.pkg },
+			reasons: []string{`prepush-dep.*503|503.*prepush-dep`}, errorLine: true},
 		{name: "(r4) a stand-in that ends at once on SIGTERM", files: map[string]string{"STALL": "x\n"}},
 		{name: "(r4) a stand-in that ignores SIGTERM", files: map[string]string{"STALL": "x\n", "IGNORETERM": "x\n"}},
 	}
@@ -2645,29 +2966,34 @@ func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				r := newPrepushRig(t, kit)
-				g := r.serveGitHub(t)
-				repo := r.gitHubRepo(t, g, "repo", true)
-				files, line := tc.files, ""
-				var s *prepushSources
+				var res prepushResult
+				var line string
 				if tc.refuse != nil {
-					s = r.serveSources(t)
-					files = s.files
-				}
-				commit := r.commit(t, repo, r.tree(files), "a clean commit", r.main[2])
-				r.branch(t, repo, "recovery", commit)
-				p := g.pushing(client.push("recovery"))
-				if s != nil {
-					tc.refuse(s).Store(true)
-					p = s.pushing(g, client.push("recovery"), filepath.Join(r.root, "caches"), filepath.Join(r.root, "bun-cache"))
-					line = "prepush " + commit + ": incomplete, check:prepare did not finish"
+					n := r.serveNative(t)
+					repo := r.repo(t, "repo", r.qURL, true)
+					commit := r.commit(t, repo, n.tree("prepush_dep", nil), "a clean commit", r.main[2])
+					r.branch(t, repo, "recovery", commit)
+					tc.refuse(n).Store(true)
+					res = r.push(t, repo, n.pushing(client.push("recovery")))
+					r.landed(t, res, r.q, "recovery", commit)
+					line = "prepush " + commit + ": incomplete"
+					if n.refused.Load() == 0 {
+						t.Errorf("the preparation read the refused source not once, want its refusal to be what left the commit incomplete")
+					}
 				} else {
+					g := r.serveGitHub(t)
+					repo := r.gitHubRepo(t, g, "repo", true)
+					commit := r.commit(t, repo, r.tree(tc.files), "a clean commit", r.main[2])
+					r.branch(t, repo, "recovery", commit)
+					res = r.push(t, repo, g.pushing(client.push("recovery")))
+					r.landed(t, res, g.path, "recovery", commit)
 					line = prepushBoundLine(commit)
 				}
-				res := r.push(t, repo, p)
-				r.landed(t, res, g.path, "recovery", commit)
 				saysLine(t, res, line)
-				if s != nil && !regexp.MustCompile(regexp.QuoteMeta(tc.reason)+`.*503|503.*`+regexp.QuoteMeta(tc.reason)).MatchString(res.out) {
-					t.Errorf("the push's output names no refused download of %s (503), the reason check:prepare did not finish", tc.reason)
+				for _, reason := range tc.reasons {
+					if !regexp.MustCompile(reason).MatchString(res.out) {
+						t.Errorf("the push's output holds no line that matches %q, the reason the preparation did not finish", reason)
+					}
 				}
 				if tc.errorLine {
 					errorAt := regexp.MustCompile(`(?m)^(git: )? ?error: .*503`).FindStringIndex(res.out)
@@ -2685,31 +3011,38 @@ func TestPushStepLetsAPushGoOnWhenItCannotFinish(t *testing.T) {
 	})
 }
 
-// c-6618-recovery (r5): a commit that holds FAIL is refused while Bun's registry refuses, since
-// the user's Bun cache, which one install filled while the registry answered, holds every package
-// check:prepare needs: check:prepare passes from the cache, and the refusal names the FAIL task.
+// c-6618-recovery (r5), native (prepushNative): a commit that holds FAIL is refused while every
+// source of its preparation refuses, since a push of a clean commit while they answered filled the
+// caches bazel/prepush.sh keeps in the role's home: the bootstrap's verified bazelisk and Bazel,
+// the downloaded file in Bazel's repository cache, which the FAIL commit's http_file reads by its
+// sha256 under a repository name the first commit did not use, and the installed node_modules in
+// the output base. The preparation then reads none of the refused sources, the check runs from the
+// FAIL commit's private worktree (checkNativeRuns), and the refusal names the commit and its
+// failing check.
 func TestPushStepRefusesAFailWhenPreparationReadsTheCache(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
-		g := r.serveGitHub(t)
-		s := r.serveSources(t)
-		bun := filepath.Join(r.root, "user-bun-cache")
-		s.fillBunCache(t, r, bun)
-		s.pkg.Store(true)
-		repo := r.gitHubRepo(t, g, "repo", true)
-		files := maps.Clone(s.files)
-		files["FAIL"] = "x\n"
-		fail := r.commit(t, repo, r.tree(files), "a commit that holds FAIL", r.main[2])
+		n := r.serveNative(t)
+		repo := r.repo(t, "repo", r.qURL, true)
+		warm := r.commit(t, repo, n.tree("prepush_dep_warm", nil), "a clean commit whose preparation fills the caches", r.main[2])
+		r.branch(t, repo, "r5-warm", warm)
+		res := r.push(t, repo, n.pushing(client.push("r5-warm")))
+		r.landed(t, res, r.q, "r5-warm", warm)
+		saysLine(t, res, "prepush "+warm+": pass")
+		n.tools.Store(true)
+		n.dep.Store(true)
+		n.pkg.Store(true)
+		fail := r.commit(t, repo, n.tree("prepush_dep", map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
 		r.branch(t, repo, "r5", fail)
-		before := r.refs(t, g.path)
-		res := r.push(t, repo, s.pushing(g, client.push("r5"), filepath.Join(r.root, "caches"), bun))
-		r.refusedAt(t, res, g.path, before, fail)
-		if !strings.Contains(res.out, "[check:fast] exited with status 1") {
-			t.Errorf("the push's output holds no line of mise's that names the failing task check:fast")
+		before := r.refs(t, r.q)
+		res = r.push(t, repo, n.pushing(client.push("r5")))
+		r.refusedFail(t, res, before, fail)
+		r.checkNativeRuns(t, repo, res, fail)
+		if refused := n.refused.Load(); refused != 0 {
+			t.Errorf("the preparation read its refused sources %d times, want it to read its caches alone", refused)
 		}
-		r.checkRuns(t, repo, res, fail)
 	})
 }
 
@@ -2736,7 +3069,8 @@ func TestPushStepKeepsAFailItHoldsAtTheBound(t *testing.T) {
 }
 
 // waitingTask is the process group of a stand-in run under log that waits for the test's signal
-// (SIGNALME), 0 for none yet: the group mise gave the task, which the run's "process" names.
+// (SIGNALME), 0 for none yet: the check's own group, which the Bazel that ran it gave it and the
+// run's "process" names.
 func waitingTask(log string) int {
 	index, err := os.ReadFile(filepath.Join(log, "runs"))
 	if err != nil {
@@ -2771,32 +3105,33 @@ func standInProcess(dir string) [3]int {
 }
 
 // signalsTheTask is what a case does while its push runs that sends sig, from this process, to
-// the process group of the stand-in task that waits for it (SIGNALME), once it waits.
+// the process group of the stand-in check that waits for it (SIGNALME), once it waits: the check,
+// not bazel/prepush.sh or its Bazel, as a check whose own process a signal ended.
 func signalsTheTask(sig syscall.Signal) func(t *testing.T, run *prepushRunning) {
 	return func(t *testing.T, run *prepushRunning) {
 		group := 0
 		if !run.waitFor(func() bool { group = waitingTask(run.standIn); return group > 0 }) {
-			t.Errorf("no stand-in task waited for the case's %s", sig)
+			t.Errorf("no stand-in check waited for the case's %s", sig)
 			return
 		}
 		if err := syscall.Kill(-group, sig); err != nil {
-			t.Errorf("send %s to the stand-in task's process group %d: %v", sig, group, err)
+			t.Errorf("send %s to the stand-in check's process group %d: %v", sig, group, err)
 		}
 	}
 }
 
-// c-6618-recovery (r7) to (r10): a check task that a signal ended, or that exited 143 or 124 by
-// itself, is a FAIL, as CI reports a step a signal ended or that exited non-zero, and none is read
-// as stopped by the bound: (r7) the stand-in task, after check:prepare finished, is ended by
-// SIGKILL from this process while mise runs on; (r8) it exits 143, and 124; (r9) it is ended by
-// SIGINT, on which mise's status 130 ends the run before its list; and (r10) of two check tasks
-// (mise-two-tasks.toml), one is ended by SIGKILL and the other exits 1. Each is refused, and in
-// (r7), (r8) and (r10) mise's list in the push's output names each failed task. A signal goes to
-// the task's process group, the one mise gave it, as a terminal's goes to its group.
+// c-6618-recovery (r7) to (r10): a check that a signal ended, or that exited 143 or 124 by itself,
+// is a FAIL, as CI reports a test a signal ended or that exited non-zero, and none is read as
+// stopped by the bound: (r7) the stand-in check is ended by SIGKILL from this process while
+// bazel/prepush.sh and its Bazel run on; (r8) it exits 143, and 124; (r9) it is ended by SIGINT;
+// and (r10) of two checks of one invocation (testdata/prepush-standin/two-checks.json as the
+// commit's graph), one is ended by SIGKILL and the other exits 1. Each is refused, and
+// bazel/prepush.sh's native verdict in the push's output names each failed check. A signal goes to
+// the check's process group, the one its Bazel gave it, as a terminal's goes to its group.
 func TestPushStepReadsAnEndedTaskAsAFail(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
-	twoTasks, err := os.ReadFile("testdata/prepush-standin/mise-two-tasks.toml")
+	twoChecks, err := os.ReadFile("testdata/prepush-standin/two-checks.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2804,13 +3139,13 @@ func TestPushStepReadsAnEndedTaskAsAFail(t *testing.T) {
 		name   string
 		files  map[string]string
 		signal syscall.Signal
-		listed []string
+		failed []string
 	}{
-		{"(r7) a task ended by SIGKILL", map[string]string{"SIGNALME": "x\n"}, syscall.SIGKILL, []string{"check:fast"}},
-		{"(r8) a task that exits 143", map[string]string{"EXIT": "143\n"}, 0, []string{"check:fast"}},
-		{"(r8) a task that exits 124", map[string]string{"EXIT": "124\n"}, 0, []string{"check:fast"}},
-		{"(r9) a task ended by SIGINT", map[string]string{"SIGNALME": "x\n"}, syscall.SIGINT, nil},
-		{"(r10) one task ended by SIGKILL and one that exits 1", map[string]string{"mise.toml": string(twoTasks), "SIGNALME": "x\n"}, syscall.SIGKILL, []string{"check:fast:signalled", "check:fast:fails"}},
+		{"(r7) a check ended by SIGKILL", map[string]string{"SIGNALME": "x\n"}, syscall.SIGKILL, []string{prepushCheckLabel}},
+		{"(r8) a check that exits 143", map[string]string{"EXIT": "143\n"}, 0, []string{prepushCheckLabel}},
+		{"(r8) a check that exits 124", map[string]string{"EXIT": "124\n"}, 0, []string{prepushCheckLabel}},
+		{"(r9) a check ended by SIGINT", map[string]string{"SIGNALME": "x\n"}, syscall.SIGINT, []string{prepushCheckLabel}},
+		{"(r10) one check ended by SIGKILL and one that exits 1", map[string]string{"standin/graph.json": string(twoChecks), "SIGNALME": "x\n"}, syscall.SIGKILL, []string{prepushCheckLabel, "//checks:fails"}},
 	}
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		for _, tc := range cases {
@@ -2819,7 +3154,7 @@ func TestPushStepReadsAnEndedTaskAsAFail(t *testing.T) {
 				r := newPrepushRig(t, kit)
 				g := r.serveGitHub(t)
 				repo := r.gitHubRepo(t, g, "repo", true)
-				commit := r.commit(t, repo, r.tree(tc.files), "a commit whose check task ends", r.main[2])
+				commit := r.commit(t, repo, r.tree(tc.files), "a commit whose check ends", r.main[2])
 				r.branch(t, repo, "ended", commit)
 				before := r.refs(t, g.path)
 				p := g.pushing(client.push("ended"))
@@ -2828,23 +3163,21 @@ func TestPushStepReadsAnEndedTaskAsAFail(t *testing.T) {
 				}
 				res := r.push(t, repo, p)
 				r.refusedAt(t, res, g.path, before, commit)
-				for _, task := range tc.listed {
-					if !regexp.MustCompile(`\[` + regexp.QuoteMeta(task) + `\] exited with status [0-9]+`).MatchString(res.out) {
-						t.Errorf("mise's list in the push's output names no failed task %s", task)
-					}
-				}
+				failedChecks(t, res, tc.failed...)
 				if strings.Contains(res.out, "240-second bound") {
-					t.Errorf("a check task that ended read as stopped by the bound")
+					t.Errorf("a check that ended read as stopped by the bound")
 				}
 			})
 		}
 	})
 }
 
-// c-6618-recovery (r12): a clean commit pushed while the git the step finds first on its path
-// (gitKit's) hangs in git merge-base, and once while it hangs in git rev-parse of the pushed
-// object, reaches G with the step's line that the bound stopped it, and every process of the step
-// is gone within 240 s after its first line (push).
+// c-6618-recovery (r12): a clean commit pushed while the git that the step and its bazel/prepush.sh
+// find first on their path (gitKit's) hangs in bazel/prepush.sh's git merge-base, and once while it
+// hangs in the step's git rev-parse of the pushed object, reaches G with the line of what stopped
+// it, and every process of the step is gone within 240 s after its first line (push). The merge
+// base is bazel/prepush.sh's to compute, under a timeout of its own, so that hang leaves the commit
+// incomplete with bazel/prepush.sh's reason; the peeling is the step's, under the work's bound.
 func TestPushStepBoundsItsOwnGit(t *testing.T) {
 	t.Parallel()
 	kit := gitKit(t)
@@ -2863,7 +3196,8 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 				res := r.push(t, repo, g.pushing(client.push("r12"), prepushHarnessGit+"="+tc.hang))
 				r.landed(t, res, g.path, "r12", clean)
 				if tc.hang == "merge-base" {
-					saysLine(t, res, prepushBoundLine(clean))
+					saysLine(t, res, "prepush "+clean+": incomplete")
+					says(t, res, "prepush: INCOMPLETE: merge-base preparation exited 124")
 				} else {
 					saysLine(t, res, "prepush: stopped by the 240-second bound before any commit started")
 				}
@@ -2873,37 +3207,39 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 	}
 }
 
-// prepushHandRun is R2's command run by hand in a repository beside a push, as a second run of
-// the step's own command (TestPushStepEndsEveryProcessOfTheSession): its own directory, the mise
-// state its worktree is under, the file whose being there lets its held stand-in end, and the
-// command, which exited once exited is closed.
+// prepushHandRun is R2's command, bazel/prepush.sh, run by hand in a repository beside a push, as a
+// second run of the command the step runs (TestPushStepEndsEveryProcessOfTheSession): its own
+// directory, the scratch parent its worktree is under, the file whose being there lets its held
+// stand-in end, and the command, which exited once exited is closed.
 type prepushHandRun struct {
-	dir, state, release string
-	command             *exec.Cmd
-	output              prepushOutput
-	exited              chan struct{}
-	err                 error
+	dir, scratch, release string
+	command               *exec.Cmd
+	output                prepushOutput
+	exited                chan struct{}
+	err                   error
 }
 
-// handRun starts R2's command in repo for commit, as the step's script runs it (prepush-check's
-// loop), with the environment of a push of kit, a mark of its own and a mise state of its own,
+// handRun starts R2's command in repo for commit, `bash bazel/prepush.sh <commit>
+// refs/remotes/origin/HEAD` with the commit's own bazel/prepush.sh, as the step runs it, with the
+// environment of a push of kit, a mark of its own, and a scratch parent and a cache of its own,
 // and returns once its stand-in run has started, so its worktree is there. The run's stand-in is
 // held (HOLD) until the test releases it.
 func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string) *prepushHandRun {
 	t.Helper()
 	dir := filepath.Join(r.root, "hand-run")
-	h := &prepushHandRun{dir: dir, state: filepath.Join(dir, "state"), release: filepath.Join(dir, "release"), exited: make(chan struct{})}
+	h := &prepushHandRun{dir: dir, scratch: filepath.Join(dir, "scratch"), release: filepath.Join(dir, "release"), exited: make(chan struct{})}
 	env := r.environment(t, kit, dir, prepushPush{})
-	base := r.git(t, repo, "merge-base", commit, "refs/remotes/origin/HEAD")
-	root, err := filepath.EvalSymlinks(repo)
-	if err != nil {
+	if err := os.MkdirAll(h.scratch, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h.command = exec.Command(filepath.Join(r.mise, "mise"), "run", "--at", commit,
-		"--at-setup", "mise run check:prepare && touch "+prepushQuote(filepath.Join(dir, "ready")), "--continue-on-error", "check:fast")
+	consumer := filepath.Join(dir, "prepush.sh")
+	if err := os.WriteFile(consumer, []byte(r.standIn["bazel/prepush.sh"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.command = exec.Command("bash", consumer, commit, "refs/remotes/origin/HEAD")
 	h.command.Dir = repo
-	h.command.Env = append(env, "MISE_AFFECTED_BASE="+base, "MISE_STATE_DIR="+h.state, "MISE_TRUSTED_CONFIG_PATHS="+root,
-		"MISE_TASK_CACHE=off", "MISE_JOBS="+strconv.Itoa(runtime.NumCPU()), prepushStandInRelease+"="+h.release)
+	h.command.Env = append(env, "PREPUSH_SCRATCH_PARENT="+h.scratch, "PREPUSH_CACHE="+filepath.Join(dir, "cache"),
+		prepushStandInRelease+"="+h.release)
 	h.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.command.Stdout, h.command.Stderr = prepushStream{&h.output, true}, prepushStream{&h.output, false}
 	h.command.WaitDelay = 10 * time.Second
@@ -2914,8 +3250,9 @@ func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string)
 		h.err = h.command.Wait()
 		close(h.exited)
 	}()
-	// A run the case did not let complete is killed with every process of its own: mise runs its
-	// task in a process group of its own, which a kill of the command's group does not reach.
+	// A run the case did not let complete is killed with every process of its own: bazel/prepush.sh
+	// runs Bazel in a process group of its own, and Bazel each check, which a kill of the command's
+	// group does not reach.
 	t.Cleanup(func() {
 		select {
 		case <-h.exited:
@@ -2942,26 +3279,28 @@ func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string)
 	}
 }
 
-// c-6618-recovery (r13): a commit whose stand-in check task starts a child that ignores SIGTERM
-// and then ends at once on SIGTERM itself, under STALL, so mise and the work's own child end
-// before that child does. The child, in the process group mise gave the task, is gone within 240
-// s after the step's first line (push), and git worktree list names no worktree mise made for the
-// push, while a second run of the same command, started by hand in the same repository before the
-// push and still running, keeps its worktree and completes. Once more with a git first on the
-// cleanup's path (gitKit's) that ignores SIGTERM in git worktree remove: every process is still
-// gone within 240 s, each git worktree remove of the cleanup has a timeout as its parent, and git
-// worktree list still names no worktree of the push's, since the cleanup also removes the
-// registration of each worktree git did not remove. And once with a task that deletes its
-// worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
-// stopped part way leaves the worktree, which git worktree remove refuses, beside two worktrees
-// the test added to the same repository for other runs: one intact and one also missing its .git
-// file. The push's TMPDIR is reached through a symbolic link, so git records a different, physical
-// path. Within 240 s the push's directory and registration are gone and no process of the push is
-// left, while the intact worktree's files and both other runs' registrations are unchanged. Two
-// reruns keep those registrations unchanged too: an rm first on the cleanup's path sleeps 60 s
-// when removing the push's directory, yet the step ends within 240 s and names the directory it
-// left; a date first on the path answers the exit trap with 239 s after the start, and an rm
-// records each start, so the trap must start no rm and print the same left-directory line.
+// c-6618-recovery (r13): a commit whose stand-in check starts a child that ignores SIGTERM and then
+// ends at once on SIGTERM itself, under STALL, so bazel/prepush.sh, its Bazel and the work's own
+// child end before that child does. The child, in the process group the check's Bazel gave the
+// check, which no kill of bazel/prepush.sh's reaches, is gone within 240 s after the step's first
+// line (push), and git worktree list names no worktree bazel/prepush.sh made for the push, while a
+// second run of the same command, started by hand in the same repository before the push and still
+// running, keeps its worktree and completes. Once more with a git first on the cleanup's path
+// (gitKit's) that ignores SIGTERM in git worktree remove: every process is still gone within 240
+// s, each git worktree remove of bazel/prepush.sh's cleanup and of the step's has a timeout as its
+// parent, and git worktree list still names no worktree of the push's, since the cleanup also
+// removes the registration of each worktree git did not remove. And once with a check that deletes
+// its worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
+// stopped part way leaves the worktree, which git worktree remove refuses, beside two worktrees the
+// test added to the same repository for other runs of bazel/prepush.sh: one intact and one also
+// missing its .git file. The push's TMPDIR is reached through a symbolic link, so git records a
+// different, physical path. Within 240 s the push's directory and registration are gone and no
+// process of the push is left, while the intact worktree's files and both other runs'
+// registrations are unchanged. Two reruns keep those registrations unchanged too: an rm first on
+// the cleanup's path sleeps 60 s when removing the push's directory, yet the step ends within 240 s
+// and names the directory it left; a date first on the path answers the exit trap with 239 s after
+// the start, and an rm records each start, so the trap must start no rm and print the same
+// left-directory line.
 func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	t.Parallel()
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
@@ -2972,12 +3311,12 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			r := newPrepushRig(t, kit)
 			g := r.serveGitHub(t)
 			repo := r.gitHubRepo(t, g, "repo", true)
-			commit := r.commit(t, repo, r.tree(stubborn), "a commit whose task leaves a child that ignores SIGTERM", r.main[2])
+			commit := r.commit(t, repo, r.tree(stubborn), "a commit whose check leaves a child that ignores SIGTERM", r.main[2])
 			held := r.commit(t, repo, r.tree(map[string]string{"HOLD": "x\n"}), "a commit the hand run holds", r.main[2])
 			r.branch(t, repo, "r13", commit)
 			hand := r.handRun(t, kit, repo, held)
 			p := g.pushing(client.push("r13"))
-			p.others = hand.state
+			p.others = hand.scratch
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "r13", commit)
 			saysLine(t, res, prepushBoundLine(commit))
@@ -2988,15 +3327,15 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				t.Errorf("the stand-in started no child that ignores SIGTERM: %v", err)
 			}
 			if process := standInProcess(res.runs[0].dir); process[1] == 0 || process[1] == process[2] {
-				t.Errorf("the stand-in task ran as pid, group and session %v, want a process group of its own that mise gave it", process)
+				t.Errorf("the stand-in check ran as pid, group and session %v, want a process group of its own that its Bazel gave it", process)
 			}
 			select {
 			case <-hand.exited:
 				t.Fatalf("the hand run ended (%v) before the test let it:\n%s", hand.err, hand.output.String())
 			default:
 			}
-			if worktrees := r.worktrees(t, repo); !slices.ContainsFunc(worktrees, func(w string) bool { return strings.HasPrefix(w, hand.state+"/") }) {
-				t.Errorf("git worktree list names %q after the push, want the hand run's worktree under %s still there", worktrees, hand.state)
+			if worktrees := r.worktrees(t, repo); !slices.ContainsFunc(worktrees, func(w string) bool { return strings.HasPrefix(w, hand.scratch+"/") }) {
+				t.Errorf("git worktree list names %q after the push, want the hand run's worktree under %s still there", worktrees, hand.scratch)
 			}
 			if err := os.WriteFile(hand.release, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -3021,7 +3360,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			r := newPrepushRig(t, kit)
 			g := r.serveGitHub(t)
 			repo := r.gitHubRepo(t, g, "repo", true)
-			commit := r.commit(t, repo, r.tree(stubborn), "a commit whose task leaves a child that ignores SIGTERM", r.main[2])
+			commit := r.commit(t, repo, r.tree(stubborn), "a commit whose check leaves a child that ignores SIGTERM", r.main[2])
 			r.branch(t, repo, "r13", commit)
 			calls := filepath.Join(r.root, "git-worktree-remove")
 			p := g.pushing(client.push("r13"), prepushHarnessGit+"=worktree-remove", prepushHarnessGitLog+"="+calls)
@@ -3046,36 +3385,39 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			r := newPrepushRig(t, kit)
 			g := r.serveGitHub(t)
 			repo := r.gitHubRepo(t, g, "repo", true)
-			commit := r.commit(t, repo, r.tree(map[string]string{"NOGITFILE": "x\n", "STALL": "x\n"}), "a commit whose task deletes its worktree's .git file and stalls", r.main[2])
+			commit := r.commit(t, repo, r.tree(map[string]string{"NOGITFILE": "x\n", "STALL": "x\n"}), "a commit whose check deletes its worktree's .git file and stalls", r.main[2])
 			r.branch(t, repo, "r13", commit)
-			// The concurrent worktree sits where mise puts another run's (handRun's), so a cleanup
-			// that went by mise's layout alone, and not by the push's own directory, would take it.
-			state := filepath.Join(r.root, "hand-run", "state")
-			concurrent := filepath.Join(state, "run-at", commit[:12]+"-concurrent", "repo")
+			// The concurrent worktree sits where bazel/prepush.sh puts another run's (handRun's), so a
+			// cleanup that went by the consumer's layout alone, and not by the push's own directory,
+			// would take it.
+			scratch := filepath.Join(r.root, "hand-run", "scratch")
+			concurrent := filepath.Join(scratch, "prepush.concurrent", "worktrees", "head")
 			r.git(t, repo, "worktree", "add", "--detach", concurrent, r.main[2])
 			// Another run's half-removed worktree must keep its registration too: a sweep of every
 			// registration whose .git file is gone would remove it along with the push's own.
-			halfRemoved := filepath.Join(state, "run-at", commit[:12]+"-half-removed", "repo")
+			halfRemoved := filepath.Join(scratch, "prepush.half-removed", "worktrees", "head")
 			r.git(t, repo, "worktree", "add", "--detach", halfRemoved, r.main[2])
 			if err := os.Remove(filepath.Join(halfRemoved, ".git")); err != nil {
 				t.Fatal(err)
 			}
-			// files is each file of the concurrent worktree by name, its .git file among them, and
-			// registration the given worktree's block of git worktree list --porcelain, "" for none.
+			// files is each file of the concurrent worktree by its path there, its .git file among
+			// them, and registration the given worktree's block of git worktree list --porcelain, ""
+			// for none.
 			files := func() (map[string][]byte, error) {
-				entries, err := os.ReadDir(concurrent)
-				if err != nil {
-					return nil, err
-				}
 				held := map[string][]byte{}
-				for _, entry := range entries {
-					body, err := os.ReadFile(filepath.Join(concurrent, entry.Name()))
-					if err != nil {
-						return nil, err
+				err := filepath.WalkDir(concurrent, func(path string, entry os.DirEntry, err error) error {
+					if err != nil || entry.IsDir() {
+						return err
 					}
-					held[entry.Name()] = body
-				}
-				return held, nil
+					body, err := os.ReadFile(path)
+					if err != nil {
+						return err
+					}
+					rel, err := filepath.Rel(concurrent, path)
+					held[rel] = body
+					return err
+				})
+				return held, err
 			}
 			registration := func(worktree string) string {
 				for block := range strings.SplitSeq(r.git(t, repo, "worktree", "list", "--porcelain"), "\n\n") {
@@ -3098,7 +3440,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				t.Fatalf("git worktree list names no other run's half-removed worktree %s after the test added it", halfRemoved)
 			}
 			p := g.pushing(client.push("r13"))
-			p.others = state
+			p.others = scratch
 			// The link is outside the push's directory and names its real TMPDIR, which push makes.
 			tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
 			link := filepath.Join(r.root, "push-tmp")
@@ -3156,14 +3498,14 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if len(res.runs) != 1 {
 				t.Fatalf("the stand-in ran %d times, want once", len(res.runs))
 			}
-			given := strings.TrimSuffix(res.runs[0].env["MISE_STATE_DIR"], "/state")
+			given := filepath.Dir(filepath.Dir(res.runs[0].env["PREPUSH_SCRATCH_PARENT"]))
 			physicalTMP, err := filepath.EvalSymlinks(res.tmp)
 			if err != nil {
 				t.Fatal(err)
 			}
 			physical := filepath.Join(physicalTMP, filepath.Base(given))
 			if res.env["TMPDIR"] != link || !strings.HasPrefix(given, link+"/") ||
-				given == physical || !strings.HasPrefix(res.runs[0].pwd, physical+"/state/run-at/") {
+				given == physical || !strings.HasPrefix(res.runs[0].pwd, physical+"/scratch/") {
 				t.Fatalf("the push used TMPDIR %q, directory %q and worktree %q, want the symbolic link %s distinct from the physical path %s", res.env["TMPDIR"], given, res.runs[0].pwd, link, physical)
 			}
 			if cleanup == "" {
@@ -3174,7 +3516,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 					t.Error("the push printed a left-directory line, want its directory gone")
 				}
 				if _, err := os.Stat(res.runs[0].pwd); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("the push's own --at worktree directory %s is there after the push (%v), want it gone", res.runs[0].pwd, err)
+					t.Errorf("the push's own worktree directory %s is there after the push (%v), want it gone", res.runs[0].pwd, err)
 				}
 			} else {
 				saysLine(t, res, "prepush: "+given+" is left, the bound came first")
@@ -3190,7 +3532,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			}
 			for _, worktree := range r.worktrees(t, repo) {
 				if strings.HasPrefix(worktree, physical+"/") || strings.HasPrefix(worktree, given+"/") {
-					t.Errorf("git worktree list names %s, the push's own --at worktree, after the push, want its registration gone", worktree)
+					t.Errorf("git worktree list names %s, the push's own worktree, after the push, want its registration gone", worktree)
 				}
 			}
 			if after, err := files(); err != nil || !maps.EqualFunc(after, held, bytes.Equal) {
@@ -3239,7 +3581,7 @@ func workShell(dir string) int {
 	return 0
 }
 
-// c-6618-recovery (r14): a commit whose stand-in check task fails is refused when this process
+// c-6618-recovery (r14): a commit whose stand-in check fails is refused when this process
 // sends SIGSTOP to the work's shell as soon as the step's FAIL line for that commit appears: the
 // step prints FAIL only once it has recorded it, so however the stopped work then ends, the push is
 // refused for it. A second ref, at a commit that holds STALL, keeps the work's shell in its loop
@@ -3468,21 +3810,25 @@ func TestPushStepPeelsATagToItsCommit(t *testing.T) {
 	})
 }
 
-// The state table's row of a commit with no merge base: a commit with no common history with the
-// ref runs with an empty MISE_AFFECTED_BASE, which each task reads as unset (checkRuns holds it to
-// the merge base the test computes, none, and the case to it being set and empty), and a FAIL in
-// such a commit still refuses the push.
+// The state table's row of a commit with no merge base, under the approved no-base semantics
+// (dispatch://INFRA-7803/comment/a45e6b74-c211-4f6d-b61c-3b0b0b307364): a commit with no common
+// history with the ref, whose default-branch ref is there, is no commit with no ref. Its checks still
+// run, with the no-base fact: bazel/prepush.sh names why there is no base, and hands its selection
+// and Bazel an empty BASE and that reason (checkRuns holds BASE to the merge base the test
+// computes, none, and the case to it being set and empty). The run is incomplete, so the push of a
+// clean commit goes on, and a FAIL in such a commit still refuses the push.
 func TestPushStepChecksACommitWithNoMergeBaseWithNoBase(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
 		r := newPrepushRig(t, kit)
 		repo := r.repo(t, "repo", r.qURL, true)
-		emptyBase := func(t *testing.T, res prepushResult) {
+		noBase := func(t *testing.T, res prepushResult) {
 			t.Helper()
+			says(t, res, "prepush: no B: ")
 			for _, run := range res.runs {
-				if base, set := run.env["MISE_AFFECTED_BASE"]; !set || base != "" {
-					t.Errorf("the run of a commit with no merge base had MISE_AFFECTED_BASE=%q (set %t), want it set and empty", base, set)
+				if base, set := run.env["BASE"]; !set || base != "" || run.env["NO_BASE_REASON"] == "" {
+					t.Errorf("the run of a commit with no merge base had BASE=%q (set %t) and NO_BASE_REASON=%q, want BASE set and empty, and a reason", base, set, run.env["NO_BASE_REASON"])
 				}
 			}
 		}
@@ -3491,9 +3837,9 @@ func TestPushStepChecksACommitWithNoMergeBaseWithNoBase(t *testing.T) {
 			r.branch(t, repo, "no-base", root)
 			res := r.push(t, repo, prepushPush{args: client.push("no-base")})
 			r.landed(t, res, r.q, "no-base", root)
-			saysLine(t, res, "prepush "+root+": pass")
+			saysLine(t, res, "prepush "+root+": incomplete")
 			r.checkRuns(t, repo, res, root)
-			emptyBase(t, res)
+			noBase(t, res)
 		})
 		t.Run("a commit that holds FAIL", func(t *testing.T) {
 			root := r.commit(t, repo, r.tree(map[string]string{"unrelated": "x\n", "FAIL": "x\n"}), "a failing commit with no common history")
@@ -3502,7 +3848,7 @@ func TestPushStepChecksACommitWithNoMergeBaseWithNoBase(t *testing.T) {
 			res := r.push(t, repo, prepushPush{args: client.push("no-base-fail")})
 			r.refusedFail(t, res, before, root)
 			r.checkRuns(t, repo, res, root)
-			emptyBase(t, res)
+			noBase(t, res)
 		})
 	})
 }

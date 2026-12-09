@@ -1,0 +1,9 @@
+{
+  "configurations": [
+    {
+      "name": "prepush-harness",
+      "command": "test",
+      "pattern_sets": [{ "from": "lint/lint", "patterns": ["//checks/..."], "quality": true }]
+    }
+  ]
+}

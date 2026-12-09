@@ -241,8 +241,10 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
-      - name: Ensure patch and jq are installed
-        run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
+      # internal/leakguard's push step harness records the programs a push starts with strace (its
+      # recorder cases), and fails without one; the runner image ships none.
+      - name: Ensure patch, jq and strace are installed
+        run: command -v patch >/dev/null && command -v jq >/dev/null && command -v strace >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq strace; }
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel

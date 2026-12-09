@@ -297,8 +297,9 @@ def bootstrap(with_diff):
     pins = b"\0".join((workspace / path).read_bytes()
                       for path in (".bazelversion", ".github/ci-tools.yaml"))
     tool_root = cache / "tools" / hashlib.sha256(pins).hexdigest() / f"{sys.platform}-{os.uname().machine}"
+    # The installer's own status reaches the report, so its reason is never rewritten as 1.
     shell = '''source "$1" || exit 1
-setup_bazel_install "$2" "$3" "$4" "$5" || exit 1
+setup_bazel_install "$2" "$3" "$4" "$5" || exit $?
 printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$6"
 '''
     exported = scratch / "bootstrap-env"

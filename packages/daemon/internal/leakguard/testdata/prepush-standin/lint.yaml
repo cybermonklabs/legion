@@ -1,0 +1,26 @@
+# The workflow of the fixture's one unit, lint/lint, which every commit the push step harness
+# (packages/daemon/internal/leakguard/prepush_step_test.go) pushes holds as
+# .github/workflows/lint.yaml: the checks of //checks/..., which the catalog (configurations.json)
+# marks quality. Its flags are for real Bazel, in the native cases: each check runs on this machine,
+# as no sandbox of Bazel's would let it write the run it records, with Bazel's fixed action PATH,
+# and with the two variables the harness's check needs forwarded, the stand-in's log and the
+# push's mark. The stand-in Bazel of the mechanism cases reads none of them.
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: lint/lint
+      BAZEL_TARGETS: //checks/...
+    steps:
+      - uses: ./.github/actions/setup-bazel
+      - uses: ./.github/actions/bazel-test
+        with:
+          job: lint
+          unit: lint
+          changes: ${{ inputs.ci-ok-changes }}
+          flags: --spawn_strategy=local --incompatible_strict_action_env --test_env=PREPUSH_STANDIN_LOG --test_env=PREPUSH_HARNESS_PUSH

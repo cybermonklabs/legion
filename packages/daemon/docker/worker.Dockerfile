@@ -1325,7 +1325,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # failure the day a base drops it. Do not delete it as redundant.
 # procps (pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
 # runs its work in a session of its own with setsid, reads that session's id with ps, and kills
-# every process left in the session with pkill -s, so no task outlives the step's bound. procps
+# every process left in the session with pkill -s, so no check outlives the step's bound. procps
 # comes into the image today only as a dependency of other packages (ucf's, which postgresql-common
 # needs, and dconf-service's), so it is named for util-linux's reason: a build failure, not a push
 # step that leaves its processes behind, the day those dependencies change.
@@ -2340,8 +2340,8 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
 # The push step beside the hook, root's in the same directory: for a push the leak check cleared
 # whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
-# git's update lines, and it runs `mise run --at <commit> … check:fast` once on each pushed commit
-# under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
+# git's update lines, and it runs each pushed commit's own `bazel/prepush.sh <commit> <ref>`, read
+# out of that commit, under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
