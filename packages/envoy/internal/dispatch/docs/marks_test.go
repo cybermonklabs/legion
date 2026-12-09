@@ -124,7 +124,7 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	service := New(Deps{
 		Store:                 database,
 		Events:                events.NewBroker(),
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		MarkWait:              300 * time.Millisecond,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
@@ -239,7 +239,7 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	service := New(Deps{
 		Store:                 database,
 		Events:                events.NewBroker(),
-		Settle:                time.Hour,
+		Settle:                stagedAhead,
 		MarkWait:              300 * time.Millisecond,
 		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})

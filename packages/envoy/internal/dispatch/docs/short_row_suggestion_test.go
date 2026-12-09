@@ -3,7 +3,6 @@ package docs
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -31,7 +30,7 @@ func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "| H1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| YQ | y |\n| C | D |\n")
 			shortenLiveRows(t, service, artifactID, 2, 3)
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "Q", pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
@@ -59,7 +58,7 @@ func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n")
 	shortenLiveRows(t, service, artifactID, 2)
 	for _, run := range []string{"QQ", "ZZ"} {
