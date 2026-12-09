@@ -6339,6 +6339,98 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
+// A return starts a new hold if an event made the cached count answer stale while the page was
+// away. The cached counts would put the Planner in Active; the held refetch puts it in Needs you.
+test("a return with stale cached session counts holds every row until the refetch answers", async () => {
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ queryClient, sessions: [] });
+
+  try {
+    const before = await screen.findByRole("region", { name: "Agents" });
+    expect(card(before, "Planner")).toHaveAttribute("data-agent-section", "active");
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
+    page.view.rerender(<></>);
+    page.getSessionAskCounts.mockReturnValue(held.promise);
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: sessionAskCountsQuery().queryKey,
+      });
+    });
+    // An inactive query is marked stale, not fetched until the page comes back.
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData<SessionAskCount[]>(sessionAskCountsQuery().queryKey)).toEqual(
+      []
+    );
+
+    page.view.rerender(
+      <MemoryRouter initialEntries={["/agents"]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2));
+    await tick(0);
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+    expect(document.querySelector("[data-agent-row]")).toBeNull();
+
+    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(groupCount(region, "needs-you")).toBe("(1)");
+  } finally {
+    page.view.unmount();
+    queryClient.clear();
+    realClock();
+    page.restore();
+  }
+});
+
+// With no event between visits and less than staleTime since the answer, a return uses the cached
+// counts without another fetch, so they cause no hold.
+test("a return within staleTime draws the rows without fetching the session counts again", async () => {
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const page = renderAgents({ queryClient });
+
+  try {
+    const before = await screen.findByRole("region", { name: "Agents" });
+    expect(card(before, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
+    page.view.rerender(<></>);
+    await tick(1_000);
+
+    page.view.rerender(
+      <MemoryRouter initialEntries={["/agents"]}>
+        <QueryClientProvider client={queryClient}>
+          <AuthGate />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(card(region, "Reviewer")).toHaveAttribute("data-agent-section", "idle");
+    expect(groupCount(region, "needs-you")).toBe("(1)");
+  } finally {
+    page.view.unmount();
+    queryClient.clear();
+    realClock();
+    page.restore();
+  }
+});
+
 // A grouping read that fails holds the list no longer: the rows are drawn as their own activity
 // groups them, no session is put in Needs you, and no heading draws a count taken from a read that
 // did not answer.

@@ -14,7 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -41,7 +41,6 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { useIsHuman } from "../../hooks/useIsHuman";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -70,6 +69,7 @@ import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/Targ
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -1340,16 +1340,16 @@ export const GROUPING_HOLD_MS = 2_000;
 const NO_NEEDS_YOU: NeedsYouBySession = new Map();
 
 /** Whether `read`, one of the reads that place a row in its group, has its first fetch since the
- *  page mounted out, retries included: a fetch with no answer is out (`isLoading`), and the read
- *  has neither answered nor failed for good on this mount (`isFetchedAfterMount`). A later fetch
- *  of a read that failed is also out with no answer, but TanStack keeps the count of that failure,
- *  so it is not a first fetch. A read the page does not ask, or one whose fetch the network has
- *  paused, is not fetching, so it is not out either. */
+ *  page mounted out, retries included: it is fetching (`isFetching`) and has neither answered nor
+ *  failed for good on this mount (`isFetchedAfterMount`). This includes the refetch of a cached
+ *  answer that a new mount starts. A later fetch after a failure on this mount is not a first
+ *  fetch: TanStack keeps the count of that failure. A read the page does not ask, or one whose
+ *  fetch the network has paused, is not fetching, so it is not out either. */
 function firstFetchOut(read: {
   readonly isFetchedAfterMount: boolean;
-  readonly isLoading: boolean;
+  readonly isFetching: boolean;
 }): boolean {
-  return read.isLoading && !read.isFetchedAfterMount;
+  return read.isFetching && !read.isFetchedAfterMount;
 }
 
 /**
@@ -1357,12 +1357,12 @@ function firstFetchOut(read: {
  * either of them has its first fetch out (`firstFetchOut`). A row drawn before their answers is
  * drawn in a group an answer can move it out of, and a press on it as it moves reaches no row. So
  * the list waits from the page's mount until no such fetch is out, or until `GROUPING_HOLD_MS` has
- * passed, whichever comes first. After that time the rows are drawn as they are after a read that
- * failed, and the answer can still move them when it comes. Once the hold ends, it does not start
- * again while the page stays mounted: a later fetch, or a paused fetch that goes on, would put the
- * loading state in place of rows that hold the reader's draft, selection or focus. The timer
- * starts at the mount, and is cleared when the hold ends, so a grouping that answered in time
- * causes no render when the time runs out.
+ * passed, whichever comes first. After that time the rows draw from the available answers, or as
+ * after a failed read when an answer is missing; an answer can still move them when it comes.
+ * Once the hold ends, it does not start again while the page stays mounted: a later fetch, or a
+ * paused fetch that goes on, would put the loading state in place of rows that hold the reader's
+ * draft, selection or focus. The timer starts at the mount, and is cleared when the hold ends,
+ * so a grouping that answered in time causes no render when the time runs out.
  */
 function useGroupingHold(out: boolean): boolean {
   const [ended, setEnded] = useState(!out);
@@ -1393,9 +1393,9 @@ export function AgentsPage(): ReactNode {
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
   // Each session's counts of the asks it wrote that the Inbox lists, and their issue keys: a
-  // count read of their own, with no ask row, asked only for a person, as `useSessionAskCounts`
-  // asks it. The page reads the read's state as well as its data (`firstFetchOut`).
-  const sessionCountsRead = useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman() });
+  // count read of their own, with no ask row, asked only for a person. The page reads the read's
+  // state as well as its data (`firstFetchOut`).
+  const sessionCountsRead = useSessionAskCounts();
   const sessionCounts = sessionCountsRead.data;
   // The pins are the person's, not this browser's (INFRA-812): the Agents page reads them from
   // the viewer's agent state and writes them to Dispatch, so a pin made here is in the rail and
@@ -1413,8 +1413,8 @@ export function AgentsPage(): ReactNode {
   // read failed). Every row pill is absent at zero, so none of them draws a number from such a read
   // either. The rows themselves wait, for a time, for both reads' first fetches
   // (`useGroupingHold`), so a row is first drawn in the group their answers put it in. After a read
-  // that failed, or once the time has run out, Active, Idle and Quiet still place each row by its
-  // own activity.
+  // that failed, or once the time has run out, a missing answer leaves Active, Idle and Quiet to
+  // place each row by its own activity.
   const groupingAnswered = sessionCounts !== undefined && agentStateRead.data !== undefined;
   const groupingHeld = useGroupingHold(
     firstFetchOut(sessionCountsRead) || firstFetchOut(agentStateRead)
