@@ -1,9 +1,7 @@
 kind: Fixed
 body: |-
-  A merge into another Legion issue's branch closes nothing and moves no phase.
-  The daemon tells the owning architect once, in a `pr-merged-into-base` notice, and the production check waits for the merge that carries the change to the default branch.
-  The retro task of such an issue, and of a closed issue, sends its findings to the tree's root architect.
-  The retro task of an open issue whose pull request merged sends an unmet requirement to `report_defect`.
+  The retro task of an issue whose pull request merged into another issue's branch sends its findings to the tree's root architect.
+  The retro task of every other open issue, beside its merge or after its pull request merged, sends an unmet requirement to `report_defect`.
   The recorded agent of an open parallel retro can report defects while its issue is in merging,
   held from merging, or verifying, including when another role's worker does the retro.
   A completed retro, a stale run or a different agent grants no such permission.
