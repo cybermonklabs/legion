@@ -11,6 +11,7 @@ The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scr
 The linked target is the runner for both tests in `internal/dispatch/legion/forced_order_quiet_test.go`:
 
 - `TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`.
+
 - `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted`.
 
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.

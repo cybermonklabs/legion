@@ -162,7 +162,7 @@ kept_file() { printf '%s\n' "$root/bazel/go/services-kept.txt"; }
 exceptions_file() { printf '%s\n' "$root/bazel/go/services-r10-exceptions.txt"; }
 # The content hash of the approved test-isolation spec version, which the program's APPROVED holds
 # and moved/'s exceptions file names on each line.
-approved=sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
+approved=sha256:e3510418e0797d42ad86c8856c30aeffea75e7261ba96ac68a5bf0fbf1b110cc
 # no_service <label> [<env JSON object>] [<env_inherit JSON list>]: a Postgres and NATS member
 # tagged no-test-services, a go_test_part as bazel/go/defs.bzl writes it: its env gives each
 # Postgres URL and each NATS URL a job runs empty unless the second argument (empty or absent for

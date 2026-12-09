@@ -237,7 +237,9 @@ Envoy's and the daemon's Go tests run their NATS servers in the test process, on
 A test that needs another release runs that release in the process too.
 It uses a relay that announces its version (`StartAnnouncing`), or a harness target of `packages/envoy/scripts` that builds the package against it (`forced-order.sh`).
 These tests need neither Docker nor a running nats-server.
-The two NATS image health checks in `packages/envoy/infra/core` and the smoke and host stacks are exceptions.
+Image-subject tests keep Docker in `no-sandbox` targets.
+These are the two NATS image health checks in `packages/envoy/infra/core`, the smoke and host stacks, and `//packages/envoy/internal/testpg:testpg_test`.
+They take no service URL from the job.
 Tests that need Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's).
 
 Under Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL 18.7 with pgvector and `pg_textsearch` 1.5.1 of `bazel/postgres`.
