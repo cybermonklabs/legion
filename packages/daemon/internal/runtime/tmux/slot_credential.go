@@ -201,7 +201,7 @@ func (r *Runtime) withPaneGHDefault(entry trackedProcess) (trackedProcess, error
 }
 
 // startedGHDefault reads the GH_CONFIG_DIR that panePairs supplied through tmux -e.
-// A start-tick check after the read binds the environment to the recorded incarnation.
+// A state and start-tick check after the read binds the environment to the live recorded process.
 // The value selects a directory, never a repository or an App.
 func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 	token := entry.locator.Claim
@@ -239,8 +239,18 @@ func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
 }
 
 func (r *Runtime) incarnationCurrent(inc incarnation) (bool, error) {
-	ticks, alive, err := r.startTicks(inc.pid)
-	return alive && ticks == inc.ticks, err
+	stat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", inc.pid))
+	if err != nil {
+		if processGone(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	ticks, state, err := parseProcStatStartTicks(string(stat))
+	if err != nil {
+		return false, err
+	}
+	return state != "Z" && ticks == inc.ticks, nil
 }
 
 // environValue scans NUL-delimited entries without splitting or copying the environment.

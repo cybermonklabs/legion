@@ -569,7 +569,7 @@ func TestAnAdoptedOwnerlessControllerNeedsNoCredential(t *testing.T) {
 }
 
 func TestAnAdoptedSlotProofRefusesMissingOrInvalidProcessMetadata(t *testing.T) {
-	for _, state := range []string{"missing variable", "empty variable", "empty environment", "duplicate variable", "foreign root", "nested owner", "root only", "missing owner directory", "environment read failure", "stat read failure", "malformed stat", "gone process", "reused pid", "reused pid with unreadable environment"} {
+	for _, state := range []string{"missing variable", "empty variable", "empty environment", "duplicate variable", "foreign root", "nested owner", "root only", "missing owner directory", "environment read failure", "stat read failure", "malformed stat", "gone process", "reused pid"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFakeServerRuntime(t, staticCredential, nil)
 			spec := f.spec(t, claim.RoleArchitect)
@@ -600,7 +600,7 @@ func TestAnAdoptedSlotProofRefusesMissingOrInvalidProcessMetadata(t *testing.T) 
 						return []byte("GH_CONFIG_DIR=" + root + "\x00"), nil
 					case "missing owner directory":
 						return []byte("GH_CONFIG_DIR=" + ghconfig.Dir(root, "unserved") + "\x00"), nil
-					case "environment read failure", "reused pid with unreadable environment":
+					case "environment read failure":
 						return nil, unreadable
 					case "gone process":
 						return nil, os.ErrNotExist
@@ -612,14 +612,14 @@ func TestAnAdoptedSlotProofRefusesMissingOrInvalidProcessMetadata(t *testing.T) 
 						return nil, unreadable
 					case "malformed stat":
 						return []byte("not a stat line"), nil
-					case "reused pid", "reused pid with unreadable environment":
+					case "reused pid":
 						return []byte("4242 (sh) " + strings.Replace(statTail, "1234567", "1234568", 1)), nil
 					}
 				}
 				return readProc(path)
 			}
 			err = f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role)
-			if state == "gone process" || state == "reused pid" || state == "reused pid with unreadable environment" {
+			if state == "gone process" || state == "reused pid" {
 				if !errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 					t.Fatalf("%s proof = %v, want pending", state, err)
 				}
@@ -634,7 +634,7 @@ func TestAnAdoptedSlotProofRefusesMissingOrInvalidProcessMetadata(t *testing.T) 
 }
 
 func TestAnAdoptedControllerChecksItsIncarnationAfterAnEnvironmentReadFailure(t *testing.T) {
-	for _, state := range []string{"current pid", "reused pid", "gone process"} {
+	for _, state := range []string{"current pid", "reused pid", "gone process", "exited process"} {
 		t.Run(state, func(t *testing.T) {
 			f := newFakeServerRuntime(t, staticCredential, nil)
 			spec := controllerSpec(t, "omp")
@@ -654,6 +654,8 @@ func TestAnAdoptedControllerChecksItsIncarnationAfterAnEnvironmentReadFailure(t 
 						return []byte("4242 (sh) " + strings.Replace(statTail, "1234567", "1234568", 1)), nil
 					case "gone process":
 						return nil, os.ErrNotExist
+					case "exited process":
+						return []byte("4242 (sh) " + strings.Replace(statTail, "S ", "Z ", 1)), nil
 					}
 				}
 				return readProc(path)

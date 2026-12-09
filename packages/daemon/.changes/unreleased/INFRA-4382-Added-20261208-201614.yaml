@@ -6,7 +6,7 @@ body: |-
 
     Sandbox and tmux runtimes gain serialized slot-credential writes and checks using their launch and refresh bundle writers.
     Tmux checks use each pane's launch directory, including the actual process directory after adoption.
-    Adopted tmux credential checks and controller writes report a stale process as pending even when its environment cannot be read.
+    Adopted tmux credential checks and controller writes report exited or replaced processes as pending, even with unreadable environments.
     The daemon calls no slot operations and binds no `runtime.ActsAs`.
     Launches and refreshes keep their App selection.
 
