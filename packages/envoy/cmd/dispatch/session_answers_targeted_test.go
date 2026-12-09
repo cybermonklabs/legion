@@ -301,7 +301,7 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 		"question": "Which database backs the queue?", "options": []map[string]string{{"label": "Postgres"}, {"label": "SQLite"}}, "actor": actor(targetedBuildSession),
 	}, http.StatusCreated))
 	head.call(t, http.MethodPost, "/api/v1/asks/"+ownAsk+"/answer", encodeJSON(t, map[string]any{
-		"selected": []string{"Postgres"}, "text": "Postgres, for the pool.",
+		"selected": []string{"Postgres"}, "text": "Postgres, for the pool.", "expected_edited_at": nil,
 	}), http.StatusOK)
 	add("the person's answer to the session's ask", ownAsk, "answer", "Postgres, for the pool.", false, "")
 
