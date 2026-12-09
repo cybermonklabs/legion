@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type Sleep, sleep } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { onlineManager, queryOptions, useQuery } from "@tanstack/react-query";
 import { act, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 
@@ -29,6 +29,7 @@ import {
   READ_SCOPE_QUIET_MS,
   readerOf,
   readInBackground,
+  watchReadGestures,
 } from "../../api/read-purpose";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -695,6 +696,130 @@ for (const entry of ["cold pointer entry", "joining a queued users read"] as con
     });
   });
 }
+
+// Offline, the same reach enables the people read, and the network pauses that read's first
+// fetch before its function runs or names a purpose. It is still the read the person reached for
+// once the network returns, after the reach's quiet wait has passed twice over: it goes out at
+// once as the person's, not as a background read waiting for a start that the budget never hands
+// out, while the page's own read still waits.
+test("read ownership: HandOnControl lists people through an interactive read on offline cold pointer entry once the network returns while admission stays shut", async () => {
+  await onFakeClock(async () => {
+    const sent: { path: string; read: string | null }[] = [];
+    const people = Promise.withResolvers<Response>();
+    let claims = 0;
+    const admission: ReadAdmission = {
+      admit: ({ signal }) => {
+        claims += 1;
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (input, init) => {
+          const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+          sent.push({ path: String(input), read });
+          return people.promise;
+        },
+        undefined,
+        undefined,
+        "initial",
+        admission
+      ),
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const ask = answeredAsk({
+      answer: null,
+      asked_of: "alice",
+      state: "open",
+      waiting_on_person: "alice",
+    });
+    // The page watches presses from before its provider mounts, as `main.tsx` does.
+    const stopWatching = watchReadGestures(client, window);
+    const { view } = renderCard(<AskHandOn ask={ask} assignee={null} />, client);
+    const page = within(document.body);
+    const user = userOnFakeClock();
+    const trigger = () => page.getByRole("button", { name: /^Hand this question to/ });
+    try {
+      // An earlier press's scope, closed by its quiet wait.
+      openInteractiveScope(client);
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      const target = client.getQueryCache().find({ exact: true, queryKey: usersQuery().queryKey });
+      if (target === undefined) throw new Error("the hand-on badge's people query is missing");
+      expect(target.state.data).toBeUndefined();
+      expect(target.state.fetchStatus).toBe("idle");
+      expect(target.promise).toBeUndefined();
+      expect(sent).toEqual([]);
+      // The page's own read asks for its start while the network is still up.
+      const asked = claims + 1;
+      act(() => {
+        readInBackground(client, () => {
+          void client.prefetchQuery(issueCoverageQuery("CORE-2"));
+        });
+      });
+      await onRealTurns(() => claims === asked, "the background read waiting for a start");
+      expect(sent).toEqual([]);
+
+      act(() => {
+        window.dispatchEvent(new Event("offline"));
+        onlineManager.setOnline(false);
+      });
+      await user.hover(trigger());
+      await tick(0);
+      // The reach enabled the query's own observer, whose first fetch names no purpose and waits
+      // for the network before its function runs.
+      const out = target.promise;
+      expect(out).toBeDefined();
+      expect(target.state.fetchStatus).toBe("paused");
+      expect(target.state.fetchMeta).toBeNull();
+      await tick(READ_SCOPE_QUIET_MS * 2 + 1);
+      expect(target.promise).toBe(out);
+      expect(target.state.fetchStatus).toBe("paused");
+      expect(sent).toEqual([]);
+      expect(claims).toBe(asked);
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        onlineManager.setOnline(true);
+      });
+      await tick(0);
+      expect(
+        sent,
+        "the offline reach's people read did not send as the person's once the network returned"
+      ).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+      expect(target.promise).toBe(out);
+      await user.click(trigger());
+      await act(async () => {
+        people.resolve(Response.json({ users: [{ login: "alice" }, { login: "bob" }] }));
+      });
+      await tick(100, 25);
+      expect(page.getByRole("option", { name: "bob" })).toBeInTheDocument();
+
+      // The list is kept for the session: it opens again from the cache with no further read,
+      // and the read nobody asked for stays the page's own.
+      await user.keyboard("{Escape}");
+      await tick(READ_SCOPE_QUIET_MS * 2);
+      await user.click(trigger());
+      expect(page.getByRole("option", { name: "bob" })).toBeInTheDocument();
+      expect(sent).toEqual([{ path: "/api/v1/users", read: "interactive" }]);
+      expect(client.getQueryState(issueCoverageQuery("CORE-2").queryKey)?.fetchStatus).toBe(
+        "fetching"
+      );
+    } finally {
+      await act(async () => {
+        stopWatching();
+        people.resolve(Response.json({ users: [] }));
+        view.unmount();
+        client.clear();
+        onlineManager.setOnline(true);
+      });
+    }
+  });
+});
 
 // The scheduler owes an event's refresh of an ask's source but holds it back for the minimum
 // interval since that source's last fetch began. Meanwhile the source is invalidated with no read
