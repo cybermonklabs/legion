@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "testnats_test",
     srcs = [
+        "container_test.go",
         "loopback_test.go",
         "nats_test.go",
         "own_server_test.go",
