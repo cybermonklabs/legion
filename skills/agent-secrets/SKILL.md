@@ -35,7 +35,9 @@ In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a 
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
-Slack's read methods go through `curl` under this client. Every post to Slack is a `slack_post` call, which holds the reply to one thread, to 4,000 characters and to one send.
+Slack's read methods go through `curl` under this client.
+Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
+Each call permits at most 4,000 characters and one send.
 
 ## The value never reaches your transcript
 

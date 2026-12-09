@@ -7175,6 +7175,28 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("slack_post posts a new channel message when the call names no thread", async () => {
+    const rig = await slackPostRig({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+    try {
+      const result = await rig.tool.execute("", {
+        channel: "C00000000",
+        text: "Filed as ACME-12.",
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toBe("posted 1700000000.000200 in C00000000");
+      expect(result.details).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
+      expect(rig.posts).toEqual([
+        {
+          authorization: "Bearer xoxb-granted",
+          body: { channel: "C00000000", text: "Filed as ACME-12." },
+        },
+      ]);
+    } finally {
+      rig.stop();
+    }
+  });
+
   test("slack_post surfaces Slack's refusal verbatim and posts once", async () => {
     const rig = await slackPostRig({ ok: false, error: "not_in_channel" });
     try {

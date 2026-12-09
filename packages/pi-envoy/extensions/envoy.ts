@@ -7990,12 +7990,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.slackPost: {
           const posted = await postSlackReply({
             channel: stringFor(parameters, "channel"),
-            threadTs: stringFor(parameters, "thread_ts"),
+            threadTs: optionalStringFor(parameters, "thread_ts"),
             text: stringFor(parameters, "text"),
           });
           return toolSuccess(
-            `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
-            { channel: posted.channel, thread_ts: posted.threadTs, ts: posted.ts }
+            posted.threadTs === undefined
+              ? `posted ${posted.ts} in ${posted.channel}`
+              : `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
+            {
+              channel: posted.channel,
+              ...(posted.threadTs === undefined ? {} : { thread_ts: posted.threadTs }),
+              ts: posted.ts,
+            }
           );
         }
       }
