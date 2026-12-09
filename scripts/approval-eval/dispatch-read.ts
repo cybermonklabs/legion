@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isAttachment } from "../../packages/contracts/src/http-status";
 import { CannotRunError, pool } from "./corpus-io";
 
 /**
@@ -13,7 +14,8 @@ import { CannotRunError, pool } from "./corpus-io";
  *
  * One retry policy covers every read: a transport error or a 5xx is tried again, four times, with
  * a growing wait, and a 4xx is thrown at once, since the route or the item is not there and
- * another try would not help.
+ * another try would not help. So is a 2xx attachment where `readJson` reads JSON
+ * (`DispatchStoredFileError`).
  */
 
 /** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
@@ -66,6 +68,18 @@ export class DispatchRefusedError extends CannotRunError {
     super(`GET ${path}: ${status} ${body}`);
     this.status = status;
     this.body = body;
+  }
+}
+
+/** A 2xx `readJson` was handed that is an attachment (`isAttachment`): a stored file's bytes, which
+ *  it never decodes, whatever they spell. Another try would get the same answer. */
+export class DispatchStoredFileError extends CannotRunError {
+  override readonly name = "DispatchStoredFileError";
+
+  constructor(path: string, status: number) {
+    super(
+      `GET ${path}: ${status} a stored file's bytes (Content-Disposition: attachment), not JSON`
+    );
   }
 }
 
@@ -171,10 +185,17 @@ export async function dispatchConfig(): Promise<DispatchConfig> {
 
 /**
  * GET one path of the Dispatch API and decode its JSON. `config` is read from the environment
- * when the caller hands none, which is what a single read does.
+ * when the caller hands none, which is what a single read does. An attachment is thrown as
+ * `DispatchStoredFileError` before its body is read.
  */
 export async function readJson<T>(path: string, config?: DispatchConfig): Promise<T> {
-  return (await read(path, config, (answer) => answer.json())) as T;
+  return (await read(path, config, async (answer) => {
+    if (isAttachment(answer.headers)) {
+      await answer.body?.cancel();
+      throw new DispatchStoredFileError(path, answer.status);
+    }
+    return answer.json();
+  })) as T;
 }
 
 /** GET one path of the Dispatch API and take its body as text, as a project file serves it. */
@@ -212,7 +233,9 @@ async function read<T>(
       if (answer.ok) return await body(answer);
       lastFailure = `${answer.status} ${(await answer.text()).slice(0, REFUSAL_BODY_CHARS)}`;
     } catch (error) {
-      if (error instanceof DispatchRefusedError) throw error;
+      if (error instanceof DispatchRefusedError || error instanceof DispatchStoredFileError) {
+        throw error;
+      }
       lastFailure = error instanceof Error ? error.message : String(error);
     }
     const wait = RETRY_WAITS[attempt];
