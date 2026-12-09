@@ -2451,7 +2451,7 @@ test("Agents first draw waits for grouping and keeps the first tick after it ans
 }) => {
   await seedAgents();
   const context = await asUser(browser, "alice");
-  const holds: PromiseWithResolvers<void>[] = [];
+  const holds: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   try {
     await context.addInitScript(() => {
       const history = new Set<string>();
@@ -2583,7 +2583,7 @@ test("Agents first draw still lists sessions when the grouping count read fails 
 }) => {
   await seedAgents();
   const context = await asUser(browser, "alice");
-  const holds: PromiseWithResolvers<void>[] = [];
+  const holds: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   try {
     await context.addInitScript(() => {
       new MutationObserver((_, observer) => {
