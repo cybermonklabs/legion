@@ -40,4 +40,4 @@ body: |-
     An explicit bash-tool `cwd` containing only slashes selects the session's directory as the command's starting directory.
 time: 2026-12-07T23:16:45Z
 custom:
-    Issue: INFRA-7234
+    Issue: pr7843
