@@ -1964,11 +1964,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
-// other-project-worker is no daemon's session. The table names each request that names no issue,
-// which this control cannot tell apart: the conversation file's upload to the caller's own session
-// among them. Its upload to the role of P's session, another session's conversation, is refused
-// 403 SESSION_SCOPE, which the control shows too.
+// experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
+// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session. The table names
+// each request that names no issue, which this control cannot tell apart: the conversation file's
+// upload to the caller's own session among them. Its upload to the role of P's session, another
+// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
