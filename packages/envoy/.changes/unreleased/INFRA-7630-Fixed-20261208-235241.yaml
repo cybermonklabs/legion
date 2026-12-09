@@ -1,12 +1,17 @@
 kind: Fixed
 body: |-
-  An edit that a browser sends just before its page closes is stored. A page that closes sends its
-  last frames and a close frame, then drops its connection without waiting for the server's
-  answer. When the document room wrote to that browser before it had read those frames, the write
-  failed, and ygo closed the connection and dropped the frames it had not read. Dispatch now pins
-  ygo at `cybermonklabs/ygo` `v1.55.1-legion.17`, in place of `v1.55.1-legion.8`: ygo stops
-  writing to a browser whose write failed, and reads on until that browser's close frame, the end
-  of the stream or 5 s after the failure, so the room applies and stores those edits.
+  An edit that a browser sends just before its page closes is now stored though the document room
+  writes to that page first and the write fails, if the room reads the edit within 5 s of the
+  failure. A page that closes sends its last frames and a close frame, then drops its connection
+  without waiting for the server's answer. When the room wrote to that browser before it had read
+  those frames, the write failed, and ygo closed the connection and dropped the frames it had not
+  read. Dispatch now pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.17`, in place of
+  `v1.55.1-legion.8`. After a failed write, ygo stops writing to that browser and drops the frames
+  queued for it. It reads on until the browser's close frame, the end of the stream or a read
+  deadline 5 s after the failure, then closes the connection. The room applies and stores a frame
+  it reads before that deadline. The deadline bounds reading, not storing: the read loop applies
+  each frame before it reads the next, and storing a frame or running Dispatch's update hook on it
+  can wait on a document lock, so a frame still unread when the deadline passes is lost, as before.
 time: 2026-12-08T23:52:41Z
 custom:
     Issue: INFRA-7630
