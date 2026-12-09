@@ -54,9 +54,7 @@
         "job": "shard",
         "pattern_sets": [
           {
-            "patterns": [
-              "//worker:image"
-            ],
+            "patterns": ["//worker:image"],
             "full_runs_only": true
           }
         ]
@@ -66,9 +64,7 @@
         "job": "browser",
         "pattern_sets": [
           {
-            "patterns": [
-              "//browser:test"
-            ]
+            "patterns": ["//browser:test"]
           }
         ]
       },
@@ -77,9 +73,7 @@
         "job": "lint",
         "pattern_sets": [
           {
-            "patterns": [
-              "//lint:test"
-            ]
+            "patterns": ["//lint:test"]
           }
         ]
       }

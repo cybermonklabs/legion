@@ -10,13 +10,17 @@
       "input_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "main_commit": "1111111111111111111111111111111111111111",
       "excluded_runs": [1, 2, 5],
-      "confirmation": {"at": "2026-12-09T00:00:00Z", "run": 4, "attempt": 1},
-      "failed": {"run": 1, "attempt": 1},
-      "passed": {"run": 2, "attempt": 1}
+      "confirmation": { "at": "2026-12-09T00:00:00Z", "run": 4, "attempt": 1 },
+      "failed": { "run": 1, "attempt": 1 },
+      "passed": { "run": 2, "attempt": 1 }
     }
   ],
   "confirmed_cases": [],
   "failing_on_main": [
-    {"target": "//pkg:y_test", "input_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "since_run": 3}
+    {
+      "target": "//pkg:y_test",
+      "input_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "since_run": 3
+    }
   ]
 }
