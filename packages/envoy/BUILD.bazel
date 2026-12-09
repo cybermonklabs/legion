@@ -377,6 +377,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/hubconf:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -432,6 +433,7 @@ filegroup(
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
+        "//packages/envoy/topology:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -761,6 +763,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/hubconf:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
         "//packages/envoy/internal/testnats/hooktest:context_files",
@@ -816,6 +819,7 @@ filegroup(
         "//packages/envoy/testpool:context_files",
         "//packages/envoy/tlstimeout:context_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:context_files",
+        "//packages/envoy/topology:context_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -1575,6 +1579,7 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/hubconf",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
@@ -1627,6 +1632,7 @@ go_srcs(
         "//packages/envoy/testpool",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topology",
     ],
 )
 
@@ -1937,6 +1943,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/hubconf:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
         "//packages/envoy/internal/testnats/hooktest:go_files",
@@ -1992,6 +1999,7 @@ filegroup(
         "//packages/envoy/testpool:go_files",
         "//packages/envoy/tlstimeout:go_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
+        "//packages/envoy/topology:go_files",
     ],
     visibility = ["//visibility:public"],
 )
