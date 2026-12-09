@@ -25,8 +25,8 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { Inbox } from "./Inbox";
 import { answersPage } from "./done-fixture";
+import { Inbox } from "./Inbox";
 
 /** The read mark every thread read of these files answers with. */
 export const AS_OF = "2026-10-12T02:00:00Z";

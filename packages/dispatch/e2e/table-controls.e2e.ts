@@ -4349,15 +4349,21 @@ test("a row a live update removes while it holds the focus hands the focus to no
     node.scrollTop = Math.round(node.scrollHeight / 2);
   });
   await settledScrollTop(listBox, WHEEL_STILL_FRAMES);
-  // Read after the box held still for three frames above, so the rows in sight are settled.
-  const picked = await listBox.evaluate((node) => {
-    const within = node.getBoundingClientRect();
-    const mid = [...node.querySelectorAll<HTMLElement>("[data-issue-row]")].find((row) => {
-      const box = row.getBoundingClientRect();
-      return box.top >= within.top + 40 && box.bottom <= within.bottom - 40;
+  // A still scroll position does not say the virtual rows have reached it. Pick a row only once
+  // the same interior-row predicate is present and its answer has settled.
+  const middleRow = () =>
+    listBox.evaluate((node) => {
+      const within = node.getBoundingClientRect();
+      const mid = [...node.querySelectorAll<HTMLElement>("[data-issue-row]")].find((row) => {
+        const box = row.getBoundingClientRect();
+        return box.top >= within.top + 40 && box.bottom <= within.bottom - 40;
+      });
+      return mid?.dataset.issueRow ?? null;
     });
-    return mid?.dataset.issueRow ?? null;
-  });
+  await expect
+    .poll(middleRow, { message: "no row sits wholly in the middle of the box" })
+    .not.toBeNull();
+  const picked = await settledValue("the issue table's middle row", middleRow);
   if (picked === null) throw new Error("no row sits wholly in the middle of the box");
   const pickedBox = listBox.getByRole("checkbox", { exact: true, name: `Select ${picked}` });
   const bar = control(main, CONTROL.selectionBar);

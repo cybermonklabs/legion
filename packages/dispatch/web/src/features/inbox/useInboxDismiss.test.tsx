@@ -15,8 +15,8 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
-import type { InboxShow } from "../refs/routes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
