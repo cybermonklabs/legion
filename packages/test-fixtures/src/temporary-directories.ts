@@ -213,7 +213,7 @@ export function cleanAncestor(directory: string, refuses: RegExp): string[] {
 }
 
 /** Characters Bun cannot load a module from when they occur literally in its path. */
-const MODULE_PATH_REFUSES = /\?/g;
+const MODULE_PATH_REFUSES = /[?\\]/g;
 
 /**
  * The root of the directories a test has Bun load a module from (an import, a `--preload`, a file
