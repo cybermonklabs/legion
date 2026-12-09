@@ -85,24 +85,28 @@ const alertRow = (page: Page) =>
   row(page, "Where should the endpoint's owner hear about failures?");
 /** The Inbox's count of what waits on the viewer: its Blocked on you control in the row of
  *  controls, found by its role and its accessible name, the words of the banner it replaced
- *  (`Blocked on you: 2 items, oldest 3m`). It reads `Blocked on you · 2`. */
-const blockedOnYou = (page: Page) =>
-  page.getByRole("button", { name: /^Blocked on you: \d+ items?\b/ });
-const openInDocument = (page: Page) =>
-  alertRow(page).getByRole("link", { name: "Open in document" });
+ *  (`Blocked on you: 2 items, oldest 3m`), which also carries the count the control draws. */
+const blockedOnYou = (page: Page, count = "\\d+") =>
+  page.getByRole("button", { name: new RegExp(`^Blocked on you: ${count} items?\\b`) });
+/** The next question's issue link, which opens the spec both questions are written in. */
+const specLink = (page: Page) =>
+  alertRow(page).getByRole("link", { name: `${ISSUE_KEY} ${ISSUE_TITLE}` });
+/** Below 1280 px, the frame's width included, the Inbox's short row only names its question:
+ *  the reading view the row opens in place of the list draws the question's spec, and its
+ *  decision block's card in it. */
+const readingView = (page: Page) => page.getByTestId("inbox-reading-view");
 const answeredBlock = (page: Page) => page.locator('[data-dispatch-ask-block="retry-limit"]');
 
 async function blockedOnYouCount(page: Page): Promise<number> {
-  return Number((await blockedOnYou(page).textContent())?.replace("Blocked on you · ", ""));
+  const name = await blockedOnYou(page).getAttribute("aria-label");
+  const count = Number(/^Blocked on you: (\d+)/.exec(name ?? "")?.[1]);
+  if (!Number.isInteger(count)) throw new Error(`answer-an-ask: no count in "${name}"`);
+  return count;
 }
 
-/** Where the pointer moves once the answer is sent: off the row, which the Inbox holds while the
- *  pointer rests on it. The mouse jumps to each resting spot, so it hovers nothing on the way;
- *  the drawn pointer still glides there. */
-const RESTING = { x: 900, y: 360 } as const;
-/** The spec page's left margin, level with where the Inbox's click left the pointer: nothing
- *  there takes a hover as the page scrolls under it. */
-const MARGIN = { x: 6, y: 380 } as const;
+/** The spec page's left margin, level with where the Inbox's click on the issue link left the
+ *  pointer: nothing there takes a hover as the page scrolls under it. */
+const MARGIN = { x: 6, y: 249 } as const;
 
 const answerAnAsk: Walkthrough<Seeded> = {
   title: "Answer an ask",
@@ -113,8 +117,8 @@ const answerAnAsk: Walkthrough<Seeded> = {
       narration: [
         { at: 0.4, text: "Your Inbox holds the questions agents are waiting on you to answer." },
         { at: "asker", text: "This one is the Planner's." },
-        { at: "pick", text: "Pick an option, and give your reason in a note." },
         { at: "ask-back", text: "Unclear? Ask back." },
+        { at: "pick", text: "Pick an option, and give your reason in a note." },
         { at: "answer", text: "Answer, and it leaves your Inbox." },
         { at: "open", text: `${ISSUE_KEY}'s spec keeps your answer.` },
         { at: "click", text: "Open it from here." },
@@ -122,62 +126,75 @@ const answerAnAsk: Walkthrough<Seeded> = {
       open: async (page) => {
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        // The payoff is the first frame: the count, the heading and the Planner's whole question.
+        // The payoff is the first frame: the count, the heading and the Planner's question.
         await expect(blockedOnYou(page)).toBeInViewport({ ratio: 1 });
         await expect(
-          retryRow(page).getByRole("button", { exact: true, name: "Answer" })
+          retryRow(page).getByText("How many times should a failed delivery be retried?")
         ).toBeInViewport({ ratio: 1 });
       },
       act: async (page, _seeded, cue) => {
         const countBefore = await blockedOnYouCount(page);
-        const card = retryRow(page);
         await linger(page, 1.5);
-        // The pointer moves to the question as the first line names it, and to its asker as the
-        // second does.
-        await pointTo(page, card.getByText("How many times should a failed delivery be retried?"));
+        // The pointer moves to the question as the first line names it, and its click opens the
+        // reading view on the question's spec.
+        const question = retryRow(page).getByText(
+          "How many times should a failed delivery be retried?"
+        );
+        await pointTo(page, question);
         await linger(page, 1.7);
-        await pointTo(page, card.getByText("Planner", { exact: true }));
+        await question.click();
+        const card = readingView(page).locator('[data-dispatch-ask-block="retry-limit"]');
+        await expect(card).toBeVisible();
+        // The pointer moves onto the spec's own scroll box, which scrolls under the wheel, and
+        // one visible scroll brings the question's card to its top.
+        const scroller = readingView(page).getByTestId("inbox-pane-scroller");
+        await pointTo(page, scroller);
+        const [view, box] = await Promise.all([scroller.boundingBox(), card.boundingBox()]);
+        if (view === null || box === null) throw new Error("the question's card is not rendered");
+        if (box.y > view.y + 8) await scrollBy(page, box.y - view.y - 8);
+        await pointTo(page, card.getByRole("button", { exact: true, name: "Planner" }));
         cue("asker");
         await linger(page, 1.45);
+        // Until an option is picked the card's action asks back in one press: the pointer rests
+        // on it as the line names it.
+        const askBack = card.getByRole("button", { exact: true, name: "Ask back" });
+        await pointTo(page, askBack);
+        cue("ask-back");
+        await linger(page, 2.3);
         const three = card.getByRole("radio", { name: /^Three times/ });
         await pointTo(page, three);
         cue("pick");
         await three.check();
+        // The pick turns the action into Answer, and the box into the answer's note.
+        const answer = card.getByRole("button", { exact: true, name: "Answer" });
+        await expect(answer).toBeVisible();
         const note = card.getByLabel("Your answer");
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });
-        // The line starts as the typing ends; the pointer opens the card's other actions and
-        // reaches their Ask back as it is named, the menu closes, and the pointer reaches Answer
-        // as the line ends. The next line names Answer as it is clicked.
-        cue("ask-back");
-        const more = card.getByRole("button", { exact: true, name: "More actions" });
-        await pointTo(page, more);
-        await more.click();
-        const menu = page.locator("[data-ask-menu]");
-        await pointTo(page, menu.getByRole("menuitem", { exact: true, name: "Ask back" }));
-        await linger(page, 1.25);
-        await page.keyboard.press("Escape");
-        await expect(menu).toHaveCount(0);
-        const answer = card.getByRole("button", { exact: true, name: "Answer" });
+        // The pointer reaches Answer as the typing ends, and the line names Answer as it is
+        // clicked.
         await pointTo(page, answer);
         cue("answer");
         await answer.click();
-        await page.mouse.move(RESTING.x, RESTING.y);
+        // The view moves on to the next question; the pointer takes it back to the list, where
+        // the question is gone and the Inbox's own count, one lower, is ringed.
+        await expect(answeredBlock(page)).toContainText("Answered by alice");
+        const back = page.getByRole("button", { name: "Back to the Inbox list" });
+        await pointTo(page, back);
+        await back.click();
         await expect(retryRow(page)).toHaveCount(0);
-        await expect(blockedOnYou(page)).toHaveText(`Blocked on you · ${countBefore - 1}`);
-        // The Inbox's own count, one lower, is ringed as the line says the ask left.
-        await linger(page, 0.9);
+        await expect(blockedOnYou(page, String(countBefore - 1))).toBeVisible();
         await ring(page, blockedOnYou(page));
-        await linger(page, 1.2);
-        // The ring moves to the next question's link, which opens the same spec, as its line
-        // names the spec; the pointer goes to the link as the next line says to open it, and the
-        // click ends the clip, so the next section opens on the loaded spec rather than on its
-        // loading skeleton.
+        await linger(page, 1.5);
+        // The ring moves to the next question's issue link, which opens the same spec, as its
+        // line names the spec; the pointer goes to the link as the next line says to open it, and
+        // the click ends the clip, so the next section opens on the loaded spec rather than on
+        // its loading skeleton.
         cue("open");
-        const open = openInDocument(page);
+        const open = specLink(page);
         await ring(page, open);
-        await linger(page, 2.5);
+        await linger(page, 2.8);
         cue("click");
         await pointTo(page, open);
         await linger(page, 0.6);
@@ -193,7 +210,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
       ],
       open: async (page, seeded) => {
         await page.goto("/");
-        await openInDocument(page).click();
+        await specLink(page).click();
         await page.waitForURL(new RegExp(`/issues/${seeded.webhooks}`));
         await expect(answeredBlock(page)).toContainText("Answered by alice");
         await linger(page, 0.6);
