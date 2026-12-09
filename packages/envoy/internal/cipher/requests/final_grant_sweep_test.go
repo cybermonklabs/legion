@@ -1,36 +1,13 @@
 package requests
 
 import (
-	"context"
-	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-// finalGrantLines is each record among records whose message is message, as its level and its
-// attributes' texts by key.
-func finalGrantLines(records []slog.Record, message string) []map[string]string {
-	var lines []map[string]string
-	for _, r := range records {
-		if r.Message != message {
-			continue
-		}
-		line := map[string]string{"level": r.Level.String()}
-		r.Attrs(func(a slog.Attr) bool {
-			line[a.Key] = a.Value.String()
-			return true
-		})
-		lines = append(lines, line)
-	}
-	return lines
-}
 
 // TestTheSweepRunsAFailedFinalGrantCheckAgain: a request whose two keys are both granted, but
 // whose final grant check at its last key's result met a stale group read, stays pending with both
@@ -70,12 +47,9 @@ func TestTheSweepRunsAFailedFinalGrantCheckAgain(t *testing.T) {
 			}
 			kept := keyState(t, m, r)
 
-			capture := &logtest.Recorder{}
+			capture := captureRecords(m)
 			var woken []wakeCall
-			sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
-				Interval: time.Hour, Log: slog.New(capture), Wake: func(_ context.Context, enrollmentID, requestID, state string) {
-					woken = append(woken, wakeCall{enrollmentID, requestID, state})
-				}}
+			sweeper := sweeperOf(t, m, &woken)
 			for range 2 {
 				sweeper.Tick(t.Context())
 			}
@@ -85,7 +59,7 @@ func TestTheSweepRunsAFailedFinalGrantCheckAgain(t *testing.T) {
 			if g, e, a := terminalCounts(t, m, r); g != 0 || e != 0 || a != 0 || len(woken) != 0 {
 				t.Fatalf("sweeps while the group is stale wrote grants/events/audits %d/%d/%d and woke %+v; want none", g, e, a, woken)
 			}
-			stale := finalGrantLines(capture.Records(), FinalGrantFailedMessage)
+			stale := linesOf(capture, FinalGrantFailedMessage)
 
 			switch ending {
 			case "granted":
@@ -122,11 +96,11 @@ func TestTheSweepRunsAFailedFinalGrantCheckAgain(t *testing.T) {
 			if !reflect.DeepEqual(stale, want) {
 				t.Fatalf("two sweeps while the group was stale logged %v; want the check's cause once: %v", stale, want)
 			}
-			if got := finalGrantLines(capture.Records(), FinalGrantFailedMessage); !reflect.DeepEqual(got, want) {
+			if got := linesOf(capture, FinalGrantFailedMessage); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the sweeps logged the check's failure as %v; want it once, before the request ended: %v", got, want)
 			}
 			ended := []map[string]string{{"level": "INFO", "record": *r.RecordID, "request": r.ID, "state": ending, "detail": s.Detail}}
-			if got := finalGrantLines(capture.Records(), FinalGrantEndedMessage); !reflect.DeepEqual(got, ended) {
+			if got := linesOf(capture, FinalGrantEndedMessage); !reflect.DeepEqual(got, ended) {
 				t.Fatalf("the sweeps logged %v; want the request's end once: %v", got, ended)
 			}
 		})

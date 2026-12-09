@@ -56,6 +56,7 @@ type KeyDecisionState struct {
 	ModelScopeDigest, ScopeDigest                                   string
 	ModelPolicyRevision, PolicyRevision                             *int64
 	HandoverReason, RevokedBy                                       string
+	Dismissed                                                       bool
 	Authority                                                       record.FrozenAuthority
 }
 
@@ -225,7 +226,7 @@ func (m *Machine) readKeyRequest(ctx context.Context, q keyQuerier, recordID str
 		return s, fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
 	}
 	rows, err := q.Query(ctx, `select name,decision,coalesce(key_approver,''),key_lifetime_seconds,coalesce(key_controller,''),coalesce(key_result,''),coalesce(model_attempt,''),coalesce(model_attempt_id::text,''),model_attempted_at,
-  coalesce(key_actor,''),coalesce(decision_record_id,''),key_decided_at,coalesce(judge_purpose,''),coalesce(judge_model,''),coalesce(judge_verdict,''),coalesce(judge_reason,''),coalesce(judge_error,''),coalesce(key_notify,''),handed_over_at,coalesce(handover_reason,''),key_revoked_at,coalesce(key_revoked_by,''),airlock_digest,airlock_kind,coalesce(target_account,''),target_repositories,github_app_field,github_app_read_only,coalesce(model_scope_digest,''),model_policy_revision,coalesce(key_scope_digest,''),key_policy_revision
+  coalesce(key_actor,''),coalesce(decision_record_id,''),key_decided_at,coalesce(judge_purpose,''),coalesce(judge_model,''),coalesce(judge_verdict,''),coalesce(judge_reason,''),coalesce(judge_error,''),coalesce(key_notify,''),handed_over_at,coalesce(handover_reason,''),key_revoked_at,coalesce(key_revoked_by,''),airlock_digest,airlock_kind,coalesce(target_account,''),target_repositories,github_app_field,github_app_read_only,coalesce(model_scope_digest,''),model_policy_revision,coalesce(key_scope_digest,''),key_policy_revision,key_dismissed_at is not null
   from request_secrets where request_id=$1 order by name collate "C"`, s.RequestID)
 	if err != nil {
 		return s, err
@@ -236,7 +237,7 @@ func (m *Machine) readKeyRequest(ctx context.Context, q keyQuerier, recordID str
 		var digest string
 		var raw []byte
 		var projected record.FrozenAuthority
-		if err := rows.Scan(&k.Name, &k.Decision, &k.Approver, &k.LifetimeSeconds, &k.Controller, &k.Result, &k.Attempt, &k.AttemptID, &k.AttemptedAt, &k.Actor, &k.RecordID, &k.DecidedAt, &k.Purpose, &k.Model, &k.Verdict, &k.Reason, &k.Error, &k.Notify, &k.HandedOverAt, &k.HandoverReason, &k.RevokedAt, &k.RevokedBy, &digest, &raw, &projected.Target.Account, &projected.Target.Repositories, &projected.GitHubAppField, &projected.GitHubAppReadOnly, &k.ModelScopeDigest, &k.ModelPolicyRevision, &k.ScopeDigest, &k.PolicyRevision); err != nil {
+		if err := rows.Scan(&k.Name, &k.Decision, &k.Approver, &k.LifetimeSeconds, &k.Controller, &k.Result, &k.Attempt, &k.AttemptID, &k.AttemptedAt, &k.Actor, &k.RecordID, &k.DecidedAt, &k.Purpose, &k.Model, &k.Verdict, &k.Reason, &k.Error, &k.Notify, &k.HandedOverAt, &k.HandoverReason, &k.RevokedAt, &k.RevokedBy, &digest, &raw, &projected.Target.Account, &projected.Target.Repositories, &projected.GitHubAppField, &projected.GitHubAppReadOnly, &k.ModelScopeDigest, &k.ModelPolicyRevision, &k.ScopeDigest, &k.PolicyRevision, &k.Dismissed); err != nil {
 			return s, err
 		}
 		i := len(s.Keys)

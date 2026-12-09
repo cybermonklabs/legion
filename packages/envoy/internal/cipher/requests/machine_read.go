@@ -3167,7 +3167,7 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 // A per-key grant whose request's record does not verify for this broker — signed for another
 // BROKER_PUBLIC_URL, after the public URL changed or when a second broker shares this database —
 // is left out of the list, logged once (GrantLeftOutMessage), and the list goes on, as
-// PendingForApprover leaves out such a record; returning its error instead answered 500 to the
+// PendingForApprover leaves out such a record; returning its error would answer 500 to the
 // key's owner and the session's operator, who could then list and revoke none of their grants.
 // A failed read of a grant's rows in the database still fails the list.
 func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]ApproverGrant, error) {

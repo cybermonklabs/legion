@@ -231,17 +231,11 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	if s.State != "pending" && !(p.State == "expired" && (s.State == "expired" || s.State == "cancelled")) {
 		return false, nil
 	}
-	var dismissed []string
-	if byState && p.State == "expired" {
-		if dismissed, err = m.dismissedKeys(ctx, s.RequestID); err != nil {
-			return false, err
-		}
-	}
 	p.Identifiers, p.Keys = nil, nil
 	set := m.Policy.Get()
 	var unanswered error
 	for _, k := range s.Keys {
-		if k.Result != "pending" || slices.Contains(dismissed, k.Name) || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
+		if k.Result != "pending" || byState && p.State == "expired" && k.Dismissed || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
 			continue
 		}
 		one := *p
@@ -270,16 +264,6 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 		return false, unanswered
 	}
 	return len(p.Keys) > 0, nil
-}
-
-// dismissedKeys is the names of request requestID's keys that a dismissal took off the lists
-// (Dismiss).
-func (m *Machine) dismissedKeys(ctx context.Context, requestID string) ([]string, error) {
-	rows, err := m.Store.Pool.Query(ctx, `select name from request_secrets where request_id=$1 and key_dismissed_at is not null`, requestID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func redactKeyParent(detail *RecordDetail, partial bool) {
