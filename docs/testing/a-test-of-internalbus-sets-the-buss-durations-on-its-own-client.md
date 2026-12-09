@@ -1,8 +1,8 @@
 # A test of `internal/bus` sets the bus's durations on its own client
 
-A test of `packages/envoy/internal/bus` waits out no duration of the bus whose timing it asserts.
+A test of `packages/envoy/internal/bus` waits out no duration of the bus's own code that it depends on, except `pause(bucketAppliedInterval)` below.
 
-Where a test asserts when a timer of the bus's own code fires, that timer runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
+Each timer of the bus's own code that a test depends on runs on a clock that the test gives its client (`clock.Clock`, which `clocktest` fakes), and the test moves that clock after the code has armed the timer.
 The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
 `WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
 The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.

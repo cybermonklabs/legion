@@ -598,13 +598,14 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 }
 
 // The keeper of a program with the default settings, one copy and no byte limit, on a stream that
-// has an id, sends no stream update over several passes, whatever the stream's copies and limit:
-// it never lowers either, and raises no bucket it names, at one copy as well. The watch is on the
-// keeper's own connection, made and flushed before keeperPasses moves its fake clock for the first
-// pass, so no route stands between its requests and the watch. The count is read after a marker
-// sent on that connection after the passes reaches the watch, after every update those passes
-// sent. The keeper of the start that raised the stream keeps its period on a fake clock nothing
-// moves, so it runs no pass and sends nothing the count could take for the default program's.
+// has an id, sends no stream update at startup or over several passes, whatever the stream's copies
+// and limit: it never lowers either, and raises no bucket it names, at one copy as well. The watch
+// and the default client connect to the same cluster member, with the watch flushed before the
+// client starts, so no cross-member route stands between startup or keeper-pass requests and the
+// watch. The count is read after a marker sent on the client's connection after the passes reaches
+// the watch, after every update startup and the passes sent. The keeper of the start that raised
+// the stream keeps its period on a fake clock nothing moves, so it runs no pass and sends nothing
+// the count could take for the default program's.
 func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	t.Parallel()
 	const marker = "envoy.keeper.test.marker"
@@ -612,8 +613,9 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake())
 	testnats.AwaitSettledStream(t, js, Stream)
 
-	client := startOnCluster(t, cluster, WithKeptBuckets("envoy_keeper_default"), keptOnFake())
-	watcher := client.Connection()
+	url := cluster.Servers[0].URL()
+	watcher := testnats.Connect(t, url)
+	t.Cleanup(watcher.Close)
 	updates, err := watcher.SubscribeSync("$JS.API.STREAM.UPDATE.>")
 	if err != nil {
 		t.Fatalf("watch stream updates: %v", err)
@@ -625,6 +627,12 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch: %v", err)
 	}
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithKeptBuckets("envoy_keeper_default"), keptOnFake())...)
+	if err != nil {
+		t.Fatalf("start the default client: %v", err)
+	}
+	t.Cleanup(client.Close)
+
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {
@@ -637,9 +645,9 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 		t.Fatalf("open a bucket at the default copies: %v", err)
 	}
 	keeperPasses(t, []*Client{client}, 6)
-	// The watch was flushed on the keeper's connection before its first fake-clock pass, so no
-	// route carries its requests to the watch. A marker sent on that connection after the passes
-	// reaches the watch after every update those passes sent.
+	// The watch was flushed before the client started on the same cluster member, so startup
+	// and keeper-pass updates reach it without a cross-member route. The marker on the client's
+	// connection reaches the watch after every update sent during startup and the passes.
 	if err := client.Connection().Publish(marker, nil); err != nil {
 		t.Fatalf("send the marker: %v", err)
 	}

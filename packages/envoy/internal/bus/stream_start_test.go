@@ -48,7 +48,9 @@ func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T)
 		var info *nats.StreamInfo
 		testwait.Until(t, "a read of the stream through "+started.member+" to answer with it", func() (error, bool) {
 			var err error
-			info, err = js.StreamInfo(Stream)
+			// pollWait bounds each unanswered read to RequestTimeout so this poll retries
+			// rather than waiting to the test's give-up on one read.
+			info, err = js.StreamInfo(Stream, pollWait(js)...)
 			return err, err == nil
 		})
 		ids[started.member] = info.Config.Metadata[StreamIDMetadataKey]
