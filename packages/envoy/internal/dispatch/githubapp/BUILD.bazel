@@ -21,9 +21,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -71,9 +71,9 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":githubapp"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",

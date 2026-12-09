@@ -49,7 +49,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -231,8 +231,8 @@ go_test(
     ],
     embed = [":store"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",

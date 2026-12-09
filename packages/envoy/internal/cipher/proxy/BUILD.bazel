@@ -29,6 +29,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -40,7 +41,6 @@ go_library(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/metrics",
@@ -97,6 +97,8 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":proxy"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
@@ -122,8 +124,6 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/logging",

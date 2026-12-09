@@ -15,8 +15,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/agentloop",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/serverwait",
         "@com_github_anthropics_anthropic_sdk_go//option",
@@ -51,8 +51,8 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":agentloop"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],

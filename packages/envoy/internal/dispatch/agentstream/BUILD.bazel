@@ -24,8 +24,8 @@ go_test(
     ],
     deps = [
         ":agentstream",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/testnats",

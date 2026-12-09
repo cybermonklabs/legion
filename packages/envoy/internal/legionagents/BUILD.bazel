@@ -14,8 +14,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/legionagents",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/listenerwire",
@@ -38,8 +38,8 @@ go_test(
     ],  # keep
     embed = [":legionagents"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/testnats",

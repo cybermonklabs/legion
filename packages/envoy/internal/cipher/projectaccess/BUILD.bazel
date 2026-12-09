@@ -10,11 +10,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
     ],
 )
@@ -31,11 +31,11 @@ go_test(
     ],
     embed = [":projectaccess"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",

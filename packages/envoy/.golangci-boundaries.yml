@@ -1304,7 +1304,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/textversions$
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - github.com/sjawhar/envoy/internal/contracts$
-            - github.com/sjawhar/envoy/internal/clock$
+            - github.com/sjawhar/envoy/clock$
             - github.com/sjawhar/envoy/internal/weborigin$
         dispatch-module-order-live:
           list-mode: lax
@@ -2340,6 +2340,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - pkg: github.com/sjawhar/envoy/ciphertest$
             - pkg: github.com/sjawhar/envoy/clitest$
+            - pkg: github.com/sjawhar/envoy/clock/clocktest$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
@@ -2357,7 +2358,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest$
-            - pkg: github.com/sjawhar/envoy/internal/clock/clocktest$
             - pkg: github.com/sjawhar/envoy/internal/cmdtest$
             - pkg: github.com/sjawhar/envoy/internal/cputest$
             - pkg: github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest$

@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/machine",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauth",
@@ -21,7 +22,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "@com_authelia_provider_oauth2//:oauth2",
@@ -45,6 +45,7 @@ go_test(
     ],
     embed = [":machine"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/google",
@@ -60,7 +61,6 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",

@@ -57,10 +57,10 @@ go_test(
     ],
     embed = [":store"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",

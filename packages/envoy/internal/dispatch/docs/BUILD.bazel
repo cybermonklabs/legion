@@ -108,7 +108,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
@@ -452,8 +452,8 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/asks",

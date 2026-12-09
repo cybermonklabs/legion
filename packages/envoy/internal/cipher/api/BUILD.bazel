@@ -34,6 +34,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/approval",
@@ -57,7 +58,6 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -176,6 +176,8 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -217,8 +219,6 @@ go_test(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

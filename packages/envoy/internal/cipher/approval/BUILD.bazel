@@ -17,6 +17,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/approval",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -25,7 +26,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
@@ -60,6 +60,8 @@ go_test(
     ],
     embed = [":approval"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -83,8 +85,6 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",

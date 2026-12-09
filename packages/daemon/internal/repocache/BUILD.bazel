@@ -11,12 +11,12 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
@@ -44,8 +44,6 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
@@ -55,5 +53,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )

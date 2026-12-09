@@ -32,7 +32,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
@@ -40,6 +39,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -95,8 +95,6 @@ go_test(
     embed = [":workspace"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -112,6 +110,8 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

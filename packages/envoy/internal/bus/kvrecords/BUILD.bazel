@@ -6,8 +6,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/bus/kvrecords",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus/signedrecord",
-        "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -25,8 +25,8 @@ go_test(
     ],
     embed = [":kvrecords"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus/signedrecord",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",

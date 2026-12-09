@@ -10,9 +10,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -34,13 +34,13 @@ go_test(
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock/clocktest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )

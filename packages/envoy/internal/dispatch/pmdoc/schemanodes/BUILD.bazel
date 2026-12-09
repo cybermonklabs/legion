@@ -10,7 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/pglisten",
@@ -27,7 +27,7 @@ go_test(
     ],
     embed = [":schemanodes"],
     deps = [
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/pmdoc",
