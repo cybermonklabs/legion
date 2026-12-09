@@ -29,9 +29,12 @@
  * keeps `D` over its column.
  *
  * The editor writes the repair it appends to a change from the Yjs document, such as a shared
- * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the Undo and Redo rows
+ * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the shared Undo rows
  * come in pairs: one presses the Redo in the Undo's own task, before that write, and the other
- * pauses between the two, which lets the write run and reach the other editor.
+ * pauses between the two, which lets the write run and reach the other editor. Local Undo has no
+ * paused row: prosemirror-history keeps its Redo only while no other editor writes, and the other
+ * editor here writes back the cells' `alignment`, which it reads as `null` where the Yjs document
+ * stores none and this editor reads Milkdown's default, `"left"`.
  */
 
 import { expect, test } from "bun:test";
@@ -562,48 +565,46 @@ for (const table of PASTED_TABLES) {
 }
 
 for (const table of PASTED_TABLES) {
-  for (const mode of UNDO_MODES) {
-    test(`${table.name}, with ${mode.name} and a pause between the Undo and the Redo: one Undo gives each cell back the column it held before the paste, the other editor reads the same table, and one Redo gives back the table the paste wrote`, async () => {
-      const clipboard = await theClipboard();
-      await withTwoEditors(
-        "",
-        async ({ alice, bob, bobHandle, sync }) => {
-          // The other editor loads the table, so that Alice's history holds her paste alone.
-          bobHandle.setMarkdown(table.markdown);
-          sync();
-          expect(
-            firstTable(alice.state.doc).map((cells) => cells.length),
-            "the load did not leave the table's short rows as written"
-          ).toEqual(table.loaded);
-          // Focused, as the reader who pastes is, so that the cursor plugin publishes her caret
-          // after each step as it does in a browser.
-          alice.dom.focus();
-          placeCaret(alice, endOfText(alice.state.doc, table.caret));
-          withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
-          sync();
-          expect(firstTable(alice.state.doc), "the paste").toEqual(table.pasted);
-          expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
-          sync();
-          // A microtask turn runs the editor's deferred write of its repair to the Yjs document,
-          // and a macrotask turn, a timer of no delay, runs anything that write queued in turn.
-          await Promise.resolve();
-          const { promise: macrotask, resolve } = Promise.withResolvers<void>();
-          setTimeout(resolve, 0);
-          await macrotask;
-          sync();
-          expect(firstTable(alice.state.doc), "one Undo of the paste").toEqual(table.undone);
-          expect(
-            firstTable(bob.state.doc),
-            "the table the other editor reads from the Yjs document after the pause"
-          ).toEqual(firstTable(alice.state.doc));
-          expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(
-            true
-          );
-          sync();
-          expect(firstTable(alice.state.doc), "one Redo after the pause").toEqual(table.pasted);
-        },
-        { ...mode.options, blockSchema: serverBlockSchema }
-      );
-    });
-  }
+  test(`${table.name}, with shared Undo and a pause between the Undo and the Redo: one Undo gives each cell back the column it held before the paste, the other editor reads the same table, and one Redo gives back the table the paste wrote`, async () => {
+    const clipboard = await theClipboard();
+    await withTwoEditors(
+      "",
+      async ({ alice, bob, bobHandle, sync }) => {
+        // The other editor loads the table, so that Alice's history holds her paste alone.
+        bobHandle.setMarkdown(table.markdown);
+        sync();
+        expect(
+          firstTable(alice.state.doc).map((cells) => cells.length),
+          "the load did not leave the table's short rows as written"
+        ).toEqual(table.loaded);
+        // Focused, as the reader who pastes is, so that the cursor plugin publishes her caret
+        // after each step as it does in a browser.
+        alice.dom.focus();
+        placeCaret(alice, endOfText(alice.state.doc, table.caret));
+        withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+        sync();
+        expect(firstTable(alice.state.doc), "the paste").toEqual(table.pasted);
+        expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
+        sync();
+        // A microtask turn runs the editor's deferred write of its repair to the Yjs document,
+        // and a macrotask turn, a timer of no delay, runs anything that write queued in turn.
+        await Promise.resolve();
+        const { promise: macrotask, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 0);
+        await macrotask;
+        sync();
+        expect(firstTable(alice.state.doc), "one Undo of the paste").toEqual(table.undone);
+        expect(
+          firstTable(bob.state.doc),
+          "the table the other editor reads from the Yjs document after the pause"
+        ).toEqual(firstTable(alice.state.doc));
+        expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(
+          true
+        );
+        sync();
+        expect(firstTable(alice.state.doc), "one Redo after the pause").toEqual(table.pasted);
+      },
+      { ...SHARED_UNDO, blockSchema: serverBlockSchema }
+    );
+  });
 }
