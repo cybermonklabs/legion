@@ -8,7 +8,15 @@ Each wrapped job's `# why:` lines point here, and `.github/scripts/database_cost
 Every CI job that runs a database-using Go package (`envoy-go`, `envoy-go-race`, `envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `broker-multiprocess`, `dispatch-memory`, `dispatch-multiprocess`, `dispatch-two-builds`, `daemon-go`, `step-models-chain` and `pi-legion`) runs its Go test binaries through `.github/scripts/go-cpu-exec.py`.
 The wrapper writes one JSON row for each binary: its package's directory, its pid, its wall seconds, its user and system CPU seconds and, for a test binary whose environment names a Postgres server, that server's checkpoint counters before and after the binary.
 
-Each job's workflow-level or job-level `env:` sets GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`.
+Under Bazel each job's tests run under `bazel test`, not `go test`, so a `GOFLAGS=-exec=...` entry reaches no test binary of theirs.
+Each `.github/actions/bazel-test` step of such a job names `.github/scripts/go-cpu-exec.py` in its `go-cpu-exec` input, and Bazel runs every test of that step under it (`--run_under=<wrapper> --bazel`).
+In that form the wrapper writes a row for each `rules_go` test executable alone, naming the package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the readers read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with no row.
+The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries them.
+The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, with `go tool test2json`, and writes one `*.jsonl` per target under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set.
+With `go-cpu-exec` set the action also gives each test `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`, since the test's own environment holds no `RUNNER_TEMP` for the wrapper to find it by.
+A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and its job uploads nothing.
+A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs write no nested row.
+The native jobs, `envoy-go`'s legs and `envoy-go-race-docs`, set GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` in the workflow-level `env:`.
 `pi-legion` sets no GOFLAGS: where `LABEL_TEXTS_EVENTS` is set, `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each daemon test binary through `go tool test2json` and the wrapper itself, and `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` sets that variable on a runner.
 `label-texts.sh` writes a batch's name to `$RUNNER_TEMP/label-texts-batches`, one line per batch, before each test binary it runs for that batch with `LABEL_TEXTS_EVENTS` set.
 The `pi-legion` job's step "See whether a label-texts run kept go test events" runs `.github/scripts/label-texts-kept.sh`, which decides from those markers alone whether the job checks and uploads the events.
@@ -16,7 +24,7 @@ With no batch marked it gives `kept=false`, and the job keeps nothing.
 With a batch marked and no `$RUNNER_TEMP/go-test-events` directory it fails the step, naming each marked batch, since that batch meant to keep events and the job lost them.
 With a batch marked and the directory there it gives `kept=true`, and the job's check and upload run.
 go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it.
-So that one line reaches every go test of those jobs, including those the skip counter runs (`packages/envoy/scripts/database-skips.sh`) and those the store-form count runs (`packages/envoy/scripts/backend-count.sh`), without changing their go test lines.
+So that one line reaches every go test of a native job, including those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), without changing their go test lines.
 The wrapper runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
 Its header says what it passes on and what a row holds.
 
@@ -53,15 +61,8 @@ Its figures describe the whole server between those readings, not the work one b
 It does not derive logical request counts by subtracting those coalesced counters.
 A statement with an unknown server remains a request-attribution gap, not an extra counter observation.
 
-The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
-It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run.
-It takes the value only whole, and only in a workflow's or a job's `env:`.
-It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
-Each wrapped job's gate in `.github/ci-gates/` reads the wrapper and `pg-counters`, so a change to either selects the jobs that run it.
-The grant is the job's, not the file's.
-`.github/workflows/ci.yaml` holds each job beside every other job, and a file that two jobs call runs its steps for each of them.
-In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
-Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
+The router selects a job by the inputs of the Bazel targets its `BAZEL_TARGETS` name, and `//.github/ci/jobs:<job>_steps` lists the files the job's steps read.
+Each wrapped job's list holds the wrapper, `pg-counters`' source, `pg-service-readings.py` and the two go-test-events actions, so a change to one of them runs the jobs that use it; `//packages/pi-legion:bun_test` holds the wrapper beside the suite's other data, since `label-texts.sh` runs it from the label's checkout.
 
 In the Go jobs of `.github/workflows/ci-job-envoy-go.yaml`, two steps around the tests print what the rows add up to.
 The other jobs that run the wrapper run neither, so their `cpu/` holds the rows alone:
@@ -78,7 +79,7 @@ The other jobs that run the wrapper run neither, so their `cpu/` holds the rows 
   (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
   be one more process there.
 
-- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), the step before the
   job's "Upload the go test events", runs `go-cpu-runner.py report`.
   It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
@@ -89,7 +90,7 @@ The other jobs that run the wrapper run neither, so their `cpu/` holds the rows 
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
+  The native `envoy-go` legs' step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran); the Bazel jobs' `*.jsonl` are the ones `bazel-test` writes for each target that ran.
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
@@ -113,7 +114,7 @@ Each wrapped job with a Postgres service, every job of the list above but `pi-le
 "Read the service's counters before the tests" runs right before the job's first test step, and "Read the service's counters after the tests" right after its last, under `if: always()`, so a failed or cancelled job is read too.
 Both run `.github/scripts/pg-service-readings.py`, which reads the servers the job's variables name with the wrapper's own reader and the job's `pg-counters`, and writes each reading whole to `$RUNNER_TEMP/go-test-events/pg-service/before.json` or `after.json`.
 That directory is the readings' own, so no reader takes them for go test events (`*.jsonl` at the artifact's top), a wrapper row (`cpu/*.json`) or a span file (`database-cost/*.jsonl`), and "Check the job kept go test events" still fails a job that kept no `*.jsonl`.
-Each such job's gate reads the script (`.github/scripts/ci_job_reads.py#service_readings`), so a change to it selects the jobs that run it.
+Each such job's `_steps` target lists the script (`//.github/ci/jobs:<job>_steps`), so a change to it selects the jobs that run it.
 Variables that name one server give one line, and a server a test starts itself is named by no variable of the job, so neither reading holds it.
 In dispatch-memory the two steps name the service at the address its tests reach it at (`.github/scripts/postgres-service-address.sh`); in dispatch-two-builds they run only where the Go step runs and bound it alone, since the browser steps run on the harness's own Postgres.
 In envoy-go-race-impossible they read both Postgres servers the job's tests run on.

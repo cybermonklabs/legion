@@ -1,9 +1,9 @@
 # The CPU time of each test binary
 
-Each `go test` and `go run` of the CI jobs that run a database-using Go package runs its binary through `.github/scripts/go-cpu-exec.py`, which the job's `GOFLAGS` names as go's `-exec`.
+Each `.github/actions/bazel-test` step of the CI jobs that run a database-using Go package passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`); a native `go test` or `go run` of such a job runs its binary through the wrapper as go's `-exec`, which the workflow's `GOFLAGS` names.
 On a runner, `pi-legion`'s `label-texts.sh` runs each of its test binaries through the wrapper itself.
 `.github/ci-notes/ci-database-cost.md`, "The CPU time of each envoy-go test binary", lists the jobs.
-The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it: one for each `rules_go` test executable under Bazel.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the Go jobs of `envoy-go` keep the runner's facts in `cpu/runner/`.
 An `envoy-go` job's artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 `go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`, and database cost spans in `database-cost/`.
@@ -22,7 +22,7 @@ A row is in one class, tested in this order:
 
 - `outside`: its `cwd` is outside the workspace;
 
-- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+- `list`: its arguments hold `-test.list`;
 
 - `run`: its binary does not end in `.test`: a program that `go run` started;
 
