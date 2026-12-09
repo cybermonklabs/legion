@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Replaced `ConsumerSpec.Now` with a narrowed `ConsumerSpec.Clock` interface
+  (`Now` and `WithTimeout`, defaulting to `clock.Real()`), moved `Lag`
+  and `DispatchPosition` timeout bounds onto the injected clock so the
+  consumer-lag and position tests run in parallel on `clocktest.Fake`, and
+  bounded intake test NATS and pool requests with `requestContext(t)`.
+time: 2026-12-09T08:13:48Z
+custom:
+  Issue: pr8384
