@@ -23,18 +23,17 @@ import (
 // before its answer was lost, so a caller that judges whether a call changed anything counts it
 // as unanswered, and a caller that retries sends it again on the connection once that connection
 // is back, rather than after a backoff: the failure says nothing about the request itself.
-// Client.requestConfirmed returns it (every session consumer call, the stream read behind them
-// and the stored-message reads), and so do its form for a connection no bus client owns
+// Client.requestConfirmed returns it (session consumer calls, the stream and stored-message reads,
+// and UpdateExistingConsumer), and so do its form for a connection no bus client owns
 // (RequestConfirmedOnConn: the operator's records copy, internal/bus/kvrecords, and the key list
 // of a KeyValue no client owns), Client.RequestCore (the send route's connection probe),
 // a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads), a
-// JetStream request RequestOnConnection makes (the STREAM.INFO of Client.TakeoverRecords and
-// Client.HandoverSuccessors), and every request the bus's own places wait for beside the watch of
-// a client's connection: each method of a legacy JetStream context the bus builds (namedRequests,
-// refusalReads) but the durable bind's Subscribe, on every context but the stream ensure's, whose
-// requests keep their own bounds (unwatchedJetStream), the role lane's forward
-// (Client.StartRequestStoredTo, PendingForward.Wait), each KeyValue call that waits on the server
-// (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState,
+// JetStream request RequestOnConnection makes, and every request the bus's own places wait for
+// beside the watch of a client's connection: each method of a legacy JetStream context the bus
+// builds (namedRequests, refusalReads) but the durable bind's Subscribe, on every context but the
+// stream ensure's, whose requests keep their own bounds (unwatchedJetStream), the role lane's
+// forward (Client.StartRequestStoredTo, PendingForward.Wait), each KeyValue call that waits on the
+// server (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState,
 // StoredKeys' pages and tooLarge's read of the stream), the open of a KeyValue's jetstream handle
 // (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop). Rooms.Request returns it too, at a
 // replacement or a close of its running client's connection alone: a drop and a reconnect in place

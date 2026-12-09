@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "census_lib",
+    srcs = [
+        "main.go",
+        "peakrss_linux.go",
+        "peakrss_other.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/measurebounds/census",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "census",
+    embed = [":census_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

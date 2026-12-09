@@ -104,6 +104,7 @@ func requireDeleted(t *testing.T, registry *SessionRegistry, sessionID string) {
 // and deletes it. Control: with Delete's read made without bus.BoundedOn, it waits out its bound
 // and the row fails.
 func TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const sessionID = "ses_delete_leader_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine"})
@@ -131,6 +132,7 @@ func TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testi
 // deletes it. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_first_read_lost"
 		instance  = "instance-stopping"
@@ -165,6 +167,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotA
 // instance. Control: with DeleteIf's read made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const sessionID = "ses_delete_if_leader_read_lost"
 	relay, conn, registry := relayedDeletes(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, sessionID,
 		SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "instance-live"})
@@ -198,6 +201,7 @@ func TestAConditionalDeleteLostWithItsConnectionAtItsLeaderReadFailsAtTheDropNot
 // it. Control: with DeleteIf's fenced delete made without bus.BoundedOn, it waits out its bound and
 // the row fails.
 func TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheDropNotAtItsBound(t *testing.T) {
+	// Not parallel: the reconnect must come within leaderReadLostBound/4 (2 s) and the answer within leaderReadLostBound/2 (4 s), wall-clock bounds.
 	const (
 		sessionID = "ses_delete_if_fenced_read_lost"
 		instance  = "instance-stopping"

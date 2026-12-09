@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -176,45 +175,6 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 			if err == nil && frame != nil {
 				return fmt.Errorf("%w: the replay answered %q through a withheld reply", errWrongAnswer, frame)
 			}
-			return err
-		})
-	})
-
-	// The control: the unbound form of the replay row, a hand-rolled request on the same withheld
-	// subject that waits for its reply with a context that has no deadline. It runs only with
-	// MEASUREBOUNDS_CONTROL set, and it must fail: it is still waiting when the row's wait ends.
-	t.Run("the unbound form, the control", func(t *testing.T) {
-		if os.Getenv("MEASUREBOUNDS_CONTROL") == "" {
-			t.Skip("the control runs only with MEASUREBOUNDS_CONTROL set")
-		}
-		const sessionID = "ses_withheld_unbound"
-		conn := testnats.Connect(t, testnats.URL(t))
-		t.Cleanup(conn.Close)
-		responder, err := conn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(m *nats.Msg) { _ = m.Respond([]byte("frame")) })
-		if err != nil {
-			t.Fatalf("subscribe the session: %v", err)
-		}
-		t.Cleanup(func() { _ = responder.Unsubscribe() })
-		if err := conn.Flush(); err != nil {
-			t.Fatalf("flush: %v", err)
-		}
-		hold := testnats.StartReplyHold(t, testnats.URL(t))
-		relay, err := nats.Connect(hold.URL())
-		if err != nil {
-			t.Fatalf("connect the relay through the hold: %v", err)
-		}
-		t.Cleanup(relay.Close)
-		held := hold.Hold(contracts.AgentStreamControlSubject(sessionID))
-		ended(t, "a request with no bound", 2*time.Second, held, func() error {
-			inbox := nats.NewInbox()
-			replies, err := relay.SubscribeSync(inbox)
-			if err != nil {
-				return err
-			}
-			if err := relay.PublishRequest(contracts.AgentStreamControlSubject(sessionID), inbox, []byte("replay")); err != nil {
-				return err
-			}
-			_, err = replies.NextMsgWithContext(context.Background())
 			return err
 		})
 	})

@@ -6,6 +6,8 @@ package delivery
 // subscription up rather than leaving a binding no other process can see.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -29,8 +31,10 @@ type takeOverAttempt struct {
 
 // newTakeOverProcess is one envoy-dispatch process's delivery intake over pool's database and
 // natsURL's server, with a lease pool and a NATS client of its own, as a second process has. It
-// is never run: the row calls attempt itself, so the two attempts' order is the row's and not
-// two tickers'.
+// starts nothing: a row that drives attempt itself, as
+// TestTwoProcessesPollingOneDurableNeverBothBindIt does, orders the two attempts itself rather
+// than leaving them to two tickers, and a row that wants the intake's own loop runs it
+// (startIntake, runNotingAttempts).
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
@@ -112,6 +116,70 @@ func requireOneBinder(t *testing.T, publisher *bus.Client, first, second *takeOv
 	info := awaitPushBound(t, publisher, "", "the durable the two processes polled is bound to neither of them")
 	if info.Config.DeliverSubject != bound[0] {
 		t.Fatalf("the durable delivers to %s, want the one binder's subject %s", info.Config.DeliverSubject, bound[0])
+	}
+}
+
+// A check can begin its lookup after the hold's loss deadline, before the run loop selects Lost.
+// It must return without waiting for NATS to reconnect or for another move of the hold's clock.
+func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	// newTakeOverProcess's client creates no stream: own it as the manual take-over fixture does.
+	intakeTestClient(t)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	process := newTakeOverProcess(t, pool, proxy.URL())
+	intake := process.intake
+	holdClock := fakeIntakeClock()
+	intake.holdClock = holdClock
+	leases := &cuttableLeases{pool: intake.leases}
+	intake.leases = leases
+	t.Cleanup(func() {
+		proxy.Restore()
+		leases.cut.Store(false)
+	})
+
+	// Drive the attempt and lookup ourselves, as the manual take-over fixture does, so the run
+	// loop cannot select Lost and clear the hold before this late lookup begins.
+	intake.attempt(ctx)
+	if intake.hold == nil || process.delivers() == "" {
+		t.Fatal("control: the process never took the durable under its hold")
+	}
+	info, err := intake.lookupDurable(ctx)
+	if err != nil {
+		t.Fatalf("control: read the durable while the hold and connection are live: %v", err)
+	}
+	if info.Config.DeliverSubject != process.delivers() {
+		t.Fatalf("control: the durable delivers to %s, want this process's subject %s",
+			info.Config.DeliverSubject, process.delivers())
+	}
+
+	leases.cut.Store(true)
+	proxy.Cut()
+	waitFor(t, func() bool { return !process.client.Connected() }, func() string {
+		return "the holder's client still reads connected after its link was cut"
+	})
+	deadline := loseHold(t, holdClock, intake)
+	// The caller must outlive Receive's GiveUpAt alarm.
+	lookup, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	returned := make(chan error, 1)
+	go func() {
+		_, err := intake.lookupDurable(lookup)
+		returned <- err
+	}()
+	err = testwait.Receive(t, "the late durable lookup to return at the lost hold, with NATS still cut and the hold clock unmoved", returned)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, bus.ErrReconnecting) {
+		t.Fatalf("the late durable lookup answered %v, want the hold's deadline ending its wait for the connection", err)
+	}
+	if err := lookup.Err(); err != nil {
+		t.Fatalf("control: the caller ended before the late lookup returned: %v", err)
+	}
+	if process.client.Connected() {
+		t.Fatal("control: the connection returned before the late lookup did")
+	}
+	if now := holdClock.Now(); !now.Equal(deadline) {
+		t.Fatalf("control: the hold clock moved to %s, want the loss deadline %s", now, deadline)
 	}
 }
 

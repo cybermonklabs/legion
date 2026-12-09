@@ -1,3 +1,7 @@
+//go:build linux && (amd64 || arm64)
+
+// These tests follow gcptest.GcloudChild's /proc fixture: Linux on amd64 or arm64.
+
 package main
 
 import (

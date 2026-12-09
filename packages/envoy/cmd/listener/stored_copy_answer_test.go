@@ -172,15 +172,20 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		now.advance(90 * time.Second)
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+		// The send is Dispatch's, from its own verified principal, the one caller whose send may
+		// carry source dispatch.
+		useDispatchPrincipal(d, rigDispatchPrincipal)
 		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
 		recorder := closeUnder(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
-			sendHandler(d, logging.New("test")).ServeHTTP(recorder, postJSON("/v1/messages/send", body))
+			request := postJSON("/v1/messages/send", body)
+			sendHandler(d, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		})
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), `"code":"maybe_stored"`) {
 			t.Fatalf("the send whose connection closed answered %d %s, want 503 maybe_stored", recorder.Code, recorder.Body.String())
 		}
 		retry := httptest.NewRecorder()
-		sendHandler(d, logging.New("test")).ServeHTTP(retry, postJSON("/v1/messages/send", body))
+		request := postJSON("/v1/messages/send", body)
+		sendHandler(d, logging.New("test")).ServeHTTP(retry, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		var answer ownCopyAnswer
 		if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil || retry.Code != http.StatusOK {
 			t.Fatalf("the send's retry answered %d %s (%v), want 200", retry.Code, retry.Body.String(), err)

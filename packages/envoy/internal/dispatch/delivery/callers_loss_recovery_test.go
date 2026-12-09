@@ -128,7 +128,7 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 		}},
 		{"heldDurable.takeOver's read of the durable", func(t *testing.T, r *takeOverLossRig) {
 			ctx := testwait.Context(t)
-			if !r.d.takeHold(ctx) {
+			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
 			r.lose(t, durableRead, func() { r.d.takeOver(ctx) })
@@ -140,7 +140,7 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 		}},
 		{"heldDurable.readStreamEnds", func(t *testing.T, r *takeOverLossRig) {
 			ctx := testwait.Context(t)
-			if !r.d.takeHold(ctx) {
+			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
 			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { r.d.takeOver(ctx) })

@@ -163,8 +163,8 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // ErrRequestLostWithConnection at once, unsent, and so does a pull started then: the wait for the
 // connection is the caller's (ConnectSessionConsumers says why). A request that fails while the
 // connection is still not connected fails as ErrReconnecting, `bus: NATS is reconnecting`. The
-// listener answers that error as a bus that did not answer (cmd/listener sessionDelivery.refused),
-// not as a consumer it could not make.
+// listener answers both that error and ErrRequestLostWithConnection as a bus that did not answer
+// (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
 type SessionConsumers struct {
 	client *Client
 	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,

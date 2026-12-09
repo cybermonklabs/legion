@@ -9,35 +9,39 @@ import { committed, json, type Tree } from "./committed-tree";
 
 // `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
 // repository each row commits: the census reads the tracked files through `git ls-files`, the
-// programs through TypeScript's parse of the project files, and the CI table through `python3`
-// importing `.github/scripts/ci_ts_programs.py`, so each row writes a stand-in of that table and
-// the few project and source files its claim needs, and reads the lines the census printed.
+// programs through TypeScript's parse of the project files, and the projects CI compiles through
+// the test targets of the two packages' BUILD.bazel files and the package scripts they run, so
+// each row writes stand-ins of those BUILD files and the few manifest, project and source files
+// its claim needs, and reads the lines the census printed.
 
 const script = fileURLToPath(new URL("../../scripts/check-programs.ts", import.meta.url));
 const scratch = temporaryDirectories("check-programs");
 
-/** A stand-in of `ci_ts_programs.py`: a `PROGRAMS` of the real one's shape, (filter, project,
- *  why), one entry for each pair. */
-function table(entries: readonly (readonly [string, string])[]): string {
-  const rows = entries.map(
-    ([filter, project]) =>
-      `    (${JSON.stringify(filter)}, ${JSON.stringify(project)}, "a stand-in"),\n`
-  );
-  return `PROGRAMS = [\n${rows.join("")}]\n`;
+/** A stand-in BUILD.bazel: each call of `calls`, one target each. */
+function build(...calls: string[]): string {
+  return `load("//bazel/bun:defs.bzl", "bun_script_test")\n\n${calls.join("\n")}`;
 }
 
-/** The CI table of `clean`, an entry of another gate among its own, which the census leaves out. */
-const cleanTable = [
-  ["contracts", "packages/contracts"],
-  ["dispatch_ui", "packages/dispatch/web/tsconfig.app.json"],
-  ["dispatch_ui", "packages/dispatch/e2e/tsconfig.json"],
-  ["dispatch_ui", "packages/proof-editor/tsconfig.check.json"],
-] as const;
+/** A `bun_script_test` target named `name`, with `attributes`, each a Starlark `key = value`. */
+function target(name: string, ...attributes: string[]): string {
+  const lines = [`name = ${JSON.stringify(name)}`, ...attributes, 'data = glob(["**"])'];
+  return `bun_script_test(\n${lines.map((line) => `    ${line},\n`).join("")})\n`;
+}
 
-/** A tree whose every tracked TypeScript file is a root of one program the CI table lists: a
- *  solution with two references, one of them to a directory, and the editor's check program
- *  named by its `typecheck` script. */
+/** The one target of each package's stand-in BUILD.bazel in `clean`: `bun run typecheck`. */
+const typecheckBuild = build(target("typecheck"));
+
+/** A tree whose every tracked TypeScript file is a root of one program CI compiles: a solution
+ *  with two references, one of them to a directory, which the package's typecheck target builds
+ *  with `tsc -b`, and the editor's check program named by its `typecheck` script, which the
+ *  editor's typecheck target runs. */
 const clean: Tree = {
+  "packages/dispatch/BUILD.bazel": typecheckBuild,
+  "packages/dispatch/package.json": json({
+    scripts: {
+      typecheck: "bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean && bunx tsc -b",
+    },
+  }),
   "packages/dispatch/tsconfig.json": json({
     files: [],
     references: [{ path: "./web/tsconfig.app.json" }, { path: "./e2e" }],
@@ -47,6 +51,7 @@ const clean: Tree = {
   "packages/dispatch/web/src/app.ts": "export const app = 1;\n",
   "packages/dispatch/web/src/view.tsx": "export const view = 1;\n",
   "packages/dispatch/e2e/walk.ts": "export const walk = 1;\n",
+  "packages/proof-editor/BUILD.bazel": typecheckBuild,
   "packages/proof-editor/package.json": json({
     scripts: {
       typecheck: "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit -p tsconfig.check.json",
@@ -54,7 +59,6 @@ const clean: Tree = {
   }),
   "packages/proof-editor/tsconfig.check.json": json({ include: ["src/**/*.ts"] }),
   "packages/proof-editor/src/editor.ts": "export const editor = 1;\n",
-  ".github/scripts/ci_ts_programs.py": table(cleanTable),
 };
 
 /** What the census prints of `clean`'s programs, in the order it reads them. */
@@ -150,13 +154,14 @@ test(
   rowLimit("short")
 );
 
+// The package's typecheck target names its own `tsc -b` and builds only the app's program.
 test(
-  "CP5: a program the CI table does not list fails",
+  "CP5: a program no CI target compiles fails",
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table(
-        cleanTable.filter(([, project]) => project !== "packages/dispatch/e2e/tsconfig.json")
+      "packages/dispatch/BUILD.bazel": build(
+        target("typecheck", 'command = ["bun", "x", "tsc", "-b", "web/tsconfig.app.json"]')
       ),
     };
     expect(await census(committed(scratch, tree))).toEqual({
@@ -164,31 +169,32 @@ test(
       lines: [
         ...cleanPrograms,
         counts(4, 4),
-        "a program the CI table does not list: packages/dispatch/e2e/tsconfig.json",
+        "a program no CI target compiles: packages/dispatch/e2e/tsconfig.json",
       ],
     });
   },
   rowLimit("short")
 );
 
-// The directory `packages/dispatch` names the solution, which is no program once it has
-// references.
+// A second target compiles the solution as a project of its own (`-p .`), which is no program once
+// it has references.
 test(
-  "CP6: a CI table entry that is no program fails",
+  "CP6: a project a CI target compiles that is no program fails",
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table([
-        ...cleanTable,
-        ["dispatch_ui", "packages/dispatch"],
-      ]),
+      "packages/dispatch/BUILD.bazel": build(
+        target("typecheck"),
+        target("typecheck_solution", 'command = ["bun", "x", "tsc", "--noEmit", "-p", "."]')
+      ),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
         counts(4, 4),
-        "a CI table entry that is no program: packages/dispatch (packages/dispatch/tsconfig.json)",
+        "a project a CI target compiles that is no program: packages/dispatch/tsconfig.json" +
+          " (//packages/dispatch:typecheck_solution)",
       ],
     });
   },
@@ -196,27 +202,29 @@ test(
 );
 
 test(
-  "CP7: a program the CI table lists twice fails",
+  "CP7: a program two CI targets compile fails",
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table([
-        ...cleanTable,
-        ["dispatch_ui", "packages/dispatch/web/tsconfig.app.json"],
-      ]),
+      "packages/proof-editor/BUILD.bazel": build(
+        target("typecheck"),
+        target("typecheck_again", 'script = "typecheck"')
+      ),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
         counts(4, 4),
-        "a CI table entry listed 2 times: packages/dispatch/web/tsconfig.app.json",
+        "a project the CI targets compile 2 times: packages/proof-editor/tsconfig.check.json" +
+          " (//packages/proof-editor:typecheck, //packages/proof-editor:typecheck_again)",
       ],
     });
   },
   rowLimit("short")
 );
 
+// The typecheck target's `tsc -b` builds the solution, so a reference added to it is compiled too.
 test(
   "CP8: a reference added to the solution is read as a program",
   async () => {
@@ -236,10 +244,6 @@ test(
       }),
       "packages/dispatch/web/tsconfig.test.json": json({ include: ["src/**/*.test.ts"] }),
       "packages/dispatch/web/src/app.test.ts": "export const appTest = 1;\n",
-      ".github/scripts/ci_ts_programs.py": table([
-        ...cleanTable,
-        ["dispatch_ui", "packages/dispatch/web/tsconfig.test.json"],
-      ]),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
@@ -256,7 +260,8 @@ test(
 );
 
 // Both trees hold the editor's `tsconfig.json` beside its `tsconfig.check.json`, so a census that
-// read one of them whatever the script names prints the wrong one in one of the two runs.
+// read one of them whatever the script names prints the wrong one in one of the two runs. The
+// editor's typecheck target runs the same script, so CI compiles the project it names.
 test(
   "CP9: the proof editor's program is the project its typecheck script names",
   async () => {
@@ -275,10 +280,6 @@ test(
     const unnamed = {
       ...named,
       "packages/proof-editor/package.json": json({ scripts: { typecheck: "bunx tsc --noEmit" } }),
-      ".github/scripts/ci_ts_programs.py": table([
-        ...cleanTable.filter(([, project]) => !project.startsWith("packages/proof-editor/")),
-        ["dispatch_ui", "packages/proof-editor"],
-      ]),
     };
     expect(await census(committed(scratch, unnamed))).toEqual({
       code: 0,
@@ -318,23 +319,22 @@ test(
   rowLimit("short")
 );
 
-// One `tsconfig.json` that includes every file, and a CI table that names it.
+// One `tsconfig.json` that includes every file, which the typecheck target's `tsc -b` builds.
 test(
   "CP11: a package tsconfig with no references is read as one program",
   async () => {
     const tree = {
       ...Object.fromEntries(
         Object.entries(clean).filter(
-          ([path]) => !path.startsWith("packages/dispatch/") || !path.endsWith(".json")
+          ([path]) =>
+            !path.startsWith("packages/dispatch/") ||
+            !path.endsWith(".json") ||
+            path === "packages/dispatch/package.json"
         )
       ),
       "packages/dispatch/tsconfig.json": json({
         include: ["web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts"],
       }),
-      ".github/scripts/ci_ts_programs.py": table([
-        ["dispatch_ui", "packages/dispatch/tsconfig.json"],
-        ["dispatch_ui", "packages/proof-editor/tsconfig.check.json"],
-      ]),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
@@ -369,10 +369,6 @@ test(
       "packages/dispatch/web/scripts/today.ts": "export const today = 1;\n",
       "packages/dispatch/web/vite.config.ts": "export default {};\n",
       "packages/dispatch/scripts/search.ts": "export const search = 1;\n",
-      ".github/scripts/ci_ts_programs.py": table([
-        ...cleanTable,
-        ["dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json"],
-      ]),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
@@ -416,22 +412,60 @@ test(
   rowLimit("short")
 );
 
+// The typecheck target names e2e's program by its directory.
 test(
-  "CP14: a directory entry in the CI table names its tsconfig.json",
+  "CP14: a directory a CI target's tsc names stands for its tsconfig.json",
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table(
-        cleanTable.map(([filter, project]) =>
-          project === "packages/dispatch/e2e/tsconfig.json"
-            ? [filter, "packages/dispatch/e2e"]
-            : [filter, project]
-        )
+      "packages/dispatch/BUILD.bazel": build(
+        target("typecheck", 'command = ["bun", "x", "tsc", "-b", "web/tsconfig.app.json", "e2e"]')
       ),
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
+    });
+  },
+  rowLimit("short")
+);
+
+// The census reads a target's script from a literal alone, so one it cannot read refuses the
+// census rather than leaving a step out.
+test(
+  "CP15: a CI target whose script is no literal is UNKNOWN and fails",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/dispatch/BUILD.bazel": build(target("typecheck", "script = _TYPECHECK")),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "UNKNOWN: the Bazel targets cannot be read: packages/dispatch/BUILD.bazel:" +
+          " bun_script_test's script is no literal: _TYPECHECK",
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP16: a package with no BUILD.bazel is UNKNOWN and fails",
+  async () => {
+    const tree = Object.fromEntries(
+      Object.entries(clean).filter(([path]) => path !== "packages/proof-editor/BUILD.bazel")
+    );
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms,
+        counts(4, 4),
+        "UNKNOWN: packages/proof-editor has no BUILD.bazel, so the census reads none of its CI targets",
+        "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
+      ],
     });
   },
   rowLimit("short")

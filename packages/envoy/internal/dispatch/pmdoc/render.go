@@ -40,6 +40,20 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
+	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
+	// written before any such line, so none starts at the markdown's first byte.
+	htmlLineAt int
+	// htmlLine is where the last line of inline HTML the inline run being written wrote starts
+	// where the line after it reads only after it: a line indentHTMLLine indented four columns in, or
+	// the last line of a value holding a line feed on the line a hard break opens (writeInlineHTML);
+	// 0 before any such line.
+	htmlLine int
+	// breakLineHTML is each html node of the tree being written that stands on the line a hard
+	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
+	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
+	// their later lines.
+	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
@@ -173,7 +187,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
-	doc = asWritten(doc)
+	written := asWritten(doc)
+	breakLineHTML := htmlOnBreakLines(doc, written)
+	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -182,14 +198,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -200,8 +216,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -772,19 +788,24 @@ func emptyCode(node *Node) bool {
 	return true
 }
 
-// codeBlockFence is a code block's fence: backticks, one more than the longest run of them in its
-// text and at least three - or, where its language holds a backtick, which a backtick fence's info
-// string cannot, tildes counted the same way.
+// codeBlockFence is a code block's fence: a run of its fence character (codeFenceChar), one longer
+// than the longest run of that character in its text and at least three long.
 func codeBlockFence(node *Node) string {
-	fence := byte('`')
-	if language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value(); strings.Contains(language, "`") {
-		fence = '~'
-	}
+	fence := codeFenceChar(attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value())
 	longest := 0
 	for _, child := range node.Children {
 		longest = max(longest, longestRun(child.Text, fence))
 	}
 	return strings.Repeat(string(fence), max(longest, 2)+1)
+}
+
+// codeFenceChar is the character of the fence of a code block in language: a backtick, or a tilde
+// where language holds a backtick, which a backtick fence's info string cannot hold.
+func codeFenceChar(language string) byte {
+	if strings.Contains(language, "`") {
+		return '~'
+	}
+	return '`'
 }
 
 func longestRun(text string, char byte) int {
