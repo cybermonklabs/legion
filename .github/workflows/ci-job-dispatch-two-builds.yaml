@@ -255,6 +255,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
@@ -273,6 +274,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: first-rollout
@@ -305,6 +307,7 @@ jobs:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
@@ -359,6 +362,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: browser
@@ -516,6 +520,7 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same

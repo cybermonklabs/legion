@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -141,7 +142,7 @@ func ciRepoRule(check CheckAttributes) string {
 // and the refusal of a result against a check CI proves come here; a document write's refusal
 // makes the three rules apart, before any check that reads the database (refuseCICheckText), and
 // reads the fourth afterwards (refuseCICheckBlocks).
-func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
@@ -155,7 +156,7 @@ func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, c
 // ciCheckRecorded reports whether a result is recorded against the check block blockID of the
 // document artifactID, read through q: the fourth rule of a check CI proves, the one the database
 // holds.
-func ciCheckRecorded(ctx context.Context, q Queryer, artifactID, blockID string) (bool, error) {
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	if _, pending := pendingArtifact(ctx, artifactID); pending {
 		// Only a UUID minted by this transaction is registered as pending. No result
 		// can name its check before that document and its first version are written.

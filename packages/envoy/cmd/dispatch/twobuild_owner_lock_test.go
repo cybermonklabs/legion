@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -81,11 +82,20 @@ func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T
 	}
 }
 
-// The application_name each build's connections carry, so the test tells their backends apart in
-// pg_stat_activity.
+// The application_name each build's connections carry, so the test tells their backends apart
+// in pg_stat_activity.
 const (
 	previousApplication = "dispatch-previous-build"
 	currentApplication  = "dispatch-current-build"
+)
+
+// previousWriters and currentWriters are the application_names a write of each build shows:
+// its connections' startup name or, inside an issue write's transaction under the test hooks,
+// api.IssuePatchApplicationName. Both builds' writes share that transaction-local name, so
+// raceAcrossBuilds tells them apart by send order and by excluding the first write's pid.
+var (
+	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
+	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
 )
 
 // ownerLockStatement matches a statement of a build at this tree's protocol that takes an owner
@@ -111,17 +121,17 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend whose connections carry application, and whose
-// current statement matches statement, to queue behind a lock holder holds (storetest.QueuedBehind),
-// and answers its process id and statement.
-func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, application string, statement *regexp.Regexp, within time.Duration) (uint32, string) {
+// queuedBackend waits up to within for a backend whose application_name is one of applications,
+// whose PID is not in except and whose current statement matches statement, to queue behind a
+// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
+func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(within)
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = $1 and `+lockwaittest.Waiting, application)
+			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +144,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			t.Fatal(err)
 		}
 		for _, candidate := range backends {
-			if !statement.MatchString(candidate.Query) {
+			if slices.Contains(except, candidate.PID) || !statement.MatchString(candidate.Query) {
 				continue
 			}
 			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
@@ -144,8 +154,8 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no backend of %s running a statement matching %s queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
-				application, statement, within, backends)
+			t.Fatalf("no backend of %v running a statement matching %s, excluding PIDs %v, queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
+				applications, statement, except, within, backends)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -217,9 +227,12 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 	firstAnswered := first.send()
-	firstPID, _ := queuedBackend(t, builds.database, holder, previousApplication, ownerLockStatement, 20*time.Second)
+	firstPID, _ := queuedBackend(t, builds.database, holder, previousWriters, ownerLockStatement, 20*time.Second)
 	secondAnswered := second.send()
-	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentApplication, ownerLockStatement, 20*time.Second)
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentWriters, ownerLockStatement, 20*time.Second, firstPID)
+	if secondPID == firstPID {
+		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
+	}
 	for _, queued := range []struct {
 		pid  uint32
 		name string

@@ -343,15 +343,6 @@ filegroup(
     ],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
-# refusals, holders in another PID namespace; no stack).
-# keep
-harness_test(
-    name = "common_test",
-    src = "common.test.sh",
-    data = [":common_scripts"],
-)
-
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): replay seed repair and stack PID
 # checks (fakes Postgres and readlink; no stack).
 # keep

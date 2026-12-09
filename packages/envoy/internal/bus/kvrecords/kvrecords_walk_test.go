@@ -192,8 +192,11 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		require.NoError(t, err)
 		first := createdTime()
 		require.NoError(t, js.DeleteStream(config.Name))
-		// The stream was the account's last, so the server can still be removing its streams
-		// directory when the create arrives (testnats.RecreateStream).
+		// The stream was its account's last, so the delete's own goroutine can still be removing
+		// the account's streams directory when the create comes: the test waits for that goroutine
+		// (testnats.AwaitStreamDeleteCleanups), and the create retries the server's store failure
+		// (testnats.RecreateStream).
+		testnats.AwaitStreamDeleteCleanups(t)
 		testnats.RecreateStream(t, js, config)
 		second := createdTime()
 		require.False(t, first.IsZero())

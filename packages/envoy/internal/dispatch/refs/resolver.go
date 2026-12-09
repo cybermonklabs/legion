@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -47,7 +48,7 @@ type ReferenceText struct {
 // were minted by this transaction and have no stored row. No question scope is invented:
 // the source has none yet, and its #ids resolve later against its pending document.
 // Database errors stay with their reading and are delivered by its normal resolver.
-func ReadReferences(ctx context.Context, q Queryer, writer model.Actor, origins text.Origins, texts []ReferenceText, freshAsks []string, pointers []text.Ref, artifactID, parent string) *ReferenceReads {
+func ReadReferences(ctx context.Context, q store.Queryer, writer model.Actor, origins text.Origins, texts []ReferenceText, freshAsks []string, pointers []text.Ref, artifactID, parent string) *ReferenceReads {
 	reader := NewReader(ctx, q, writer, "", "", origins)
 	var targets []Target
 	for _, body := range texts {
@@ -206,7 +207,7 @@ type Reader struct {
 	// ctx is the write's context, held because text.Resolver's methods take none: the reader
 	// lives for one write and is never stored.
 	ctx      context.Context
-	q        Queryer
+	q        store.Queryer
 	kind, id string
 	origins  text.Origins
 	// writer is the author of the source's text, whom its short ids resolve for (Items).
@@ -256,7 +257,7 @@ type prefixKey struct {
 // for the same person the write did. A source that records no author resolves for the zero actor,
 // which proves nobody and so sees no item reserved for its author. An ask's answer part is the one
 // text of a source that another person wrote, and it resolves for its answerer (writtenBy).
-func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
+func NewReader(ctx context.Context, q store.Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
 	return &Reader{ctx: ctx, q: q, writer: writer, kind: fromKind, id: fromID, origins: origins, source: &sourceReads{}}
 }
 
@@ -271,7 +272,7 @@ func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fro
 // The document is no more read here than ScopeOf is: both are read by Questions, for a body
 // that holds a `#` candidate and for no other, so a create whose text names no question block
 // sends neither query (PendingDocument).
-func NewReaderInScope(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins, document *PendingDocument) *Reader {
+func NewReaderInScope(ctx context.Context, q store.Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins, document *PendingDocument) *Reader {
 	reader := NewReader(ctx, q, writer, fromKind, fromID, origins)
 	reader.source.pending = document
 	return reader

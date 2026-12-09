@@ -207,7 +207,7 @@ type heldTie struct {
 // (TypedSources.Authors), and only that one, so a later write by another writer, the browser's
 // included, moves nothing of it, and a version several people wrote names nobody it cannot tell
 // introduced the block. A reading's authored_by follows the same rule.
-func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
+func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []model.ArtifactBlock, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
 	if tree == nil {
 		return TypedFacts{}, nil
 	}
@@ -432,7 +432,7 @@ func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 // namedAskRows is, of blocks, ask blocks of document artifactID, each whose row names the ask's
 // node, with that ask's id, read in one statement: the node an ask block's shaped hangs on
 // (TypedFacts.pairs). A block no row holds, or whose row names no node yet, is absent.
-func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
+func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return nil, nil
 	}
@@ -510,7 +510,7 @@ type DecisionIndexing struct {
 // holds, with the pointers at it (unindexedNodesLacking, retractGonePointers): no block row names
 // those nodes, so the upload's commit states them gone, which the reconciliation's first indexing
 // of the latest version (PlanBlocks, through unindexedNodesLacking too) would state only later.
-func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
+func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -586,7 +586,7 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 // another type (unheldTypedNodes). No block row names them, so no deleted block names them when a
 // later version drops one. A node the create placed in a block of the document, not in the
 // document itself, is not read.
-func unindexedNodesLacking(ctx context.Context, q Queryer, refKey string, supertags []string, blocks []model.ArtifactBlock) ([]string, error) {
+func unindexedNodesLacking(ctx context.Context, q store.Queryer, refKey string, supertags []string, blocks []model.ArtifactBlock) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = 'artifact' and t.to_id = $1 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
@@ -624,7 +624,7 @@ func unindexedNodesLacking(ctx context.Context, q Queryer, refKey string, supert
 // rows of those kinds index holds of blocks the version no longer holds as one of its own
 // (pairScope.holding), against index, with what each states appended to the pass's facts. Bare
 // facts whose index holds no such row plan nothing.
-func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
+func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
 	scope := facts.typedScope().holding(index)
 	if !facts.read && len(scope.blocks) == 0 {
 		return nil
@@ -645,7 +645,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q Queryer, index BlockI
 // d.blocks is set: the part_of of nodes held to only (planBlockParents), then the reconcile of the
 // rows of d.blocks' pairs within its scope (planBlockRefs), with what each states appended to the
 // pass's facts, and what the index holds once the share is written (heldAfter).
-func (d *DecisionIndexing) planShare(ctx context.Context, q Queryer, index BlockIndex, nodes []model.ArtifactBlock, fits []bool, askParents map[string]string, only map[string]struct{}, writer model.Actor) error {
+func (d *DecisionIndexing) planShare(ctx context.Context, q store.Queryer, index BlockIndex, nodes []model.ArtifactBlock, fits []bool, askParents map[string]string, only map[string]struct{}, writer model.Actor) error {
 	parents, placed, err := d.blocks.planBlockParents(ctx, q, index, nodes, fits, askParents, only, writer)
 	if err != nil {
 		return err
@@ -695,7 +695,7 @@ func (b BlockIndexing) heldAfter(index BlockIndex, links []indexedLink, placed m
 // states the tuple it projects. So the settlement of the spec's index (docs' indexOwedDocument)
 // finds each node written, each part_of asserted and each serves row held, and writes none of them
 // again. A version that holds none of these blocks plans nothing.
-func PlanCreatedBlocks(ctx context.Context, q Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, versionAt time.Time, blocks []model.ArtifactBlock, pointers []Pointer) (DecisionIndexing, error) {
+func PlanCreatedBlocks(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, versionAt time.Time, blocks []model.ArtifactBlock, pointers []Pointer) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	nodes, _, _ := uniqueBlocks(blocks)
 	fits, _ := blockFits(record.RefKey, nodes)
@@ -780,7 +780,7 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 // those decisions or an ask whose block the document holds. A node outside the document - the
 // reading of a copy of one of its asks on another document - is no node of it. The read is the
 // plan's, in its write's read phase.
-func unheldTypedNodes(ctx context.Context, q Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	rows, err := q.Query(ctx, `
 		with candidates as (
@@ -894,7 +894,7 @@ type OpenedAskTies struct {
 // ask.opened that records its ask names: an opened block held no shaped row before, since its
 // pairs had no ask's node to hang on, so each moved target is one its own pairs reach. Stated
 // answers what it states, held for those events.
-func PlanOpenedAskTies(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
+func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
 	plan := OpenedAskTies{held: index}
 	if !facts.read || len(opened) == 0 {
 		return plan, nil

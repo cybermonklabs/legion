@@ -29,19 +29,21 @@ var boardRankStatement = regexp.MustCompile(`pg_advisory_xact_lock\(hashtext\(`)
 // rankLaneOwnerFirst measures the running build's order, independently of its commit.
 // A PATCH stopped at the rank lock already holds the moved issue's owner lock only
 // when it takes owners first. The probe commits before the paired-move fixture starts.
-func rankLaneOwnerFirst(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, application, project, moved, after string) bool {
+// applications are the application_names the process's PATCH shows (previousWriters,
+// currentWriters).
+func rankLaneOwnerFirst(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, applications []string, project, moved, after string) bool {
 	t.Helper()
 	holder := rankLaneHolder(t, ctx, database)
 	if _, err := rankorder.Lock(ctx, holder, rankorder.Board(project)); err != nil {
 		t.Fatal(err)
 	}
 	answer := crossBuildWrite{process, http.MethodPatch, "/api/v1/issues/" + moved, fmt.Sprintf(`{"rank":{"after":%q}}`, after)}.send()
-	pid, _ := queuedBackend(t, database, holder, application, boardRankStatement, rankLaneWaitBound)
+	pid, _ := queuedBackend(t, database, holder, applications, boardRankStatement, rankLaneWaitBound)
 	if !rankLaneHasBoardLock(t, ctx, database, pid, project, false) {
 		t.Fatal("rank-order probe is not waiting on the board rank lock")
 	}
 	ownerFirst := rankLaneHasOwner(t, ctx, database, pid, store.IssueOwner(moved), true)
-	t.Logf("%s PATCH holds its issue owner lock before the board rank lock: %t", application, ownerFirst)
+	t.Logf("%v PATCH holds its issue owner lock before the board rank lock: %t", applications, ownerFirst)
 	releaseRankLaneHolder(t, ctx, holder)
 	if got := answerWithin(t, answer, answerBound, "rank-order probe"); got.status != http.StatusOK {
 		t.Fatalf("rank-order probe answered %s, want 200", got)
@@ -66,9 +68,11 @@ func releaseRankLaneHolder(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	}
 }
 
-// rankLaneWaiter finds a named process's advisory waiter behind a known backend.
-// Unlike queuedBackend, its blockers can be other requests rather than test transactions.
-func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, application, what string, answer <-chan httpAnswer, holders ...uint32) uint32 {
+// rankLaneWaiter finds an advisory waiter, of a backend whose application_name is one of
+// applications, behind a known backend. Unlike queuedBackend, its blockers can be other
+// requests rather than test transactions. A holder is never its own waiter: both builds'
+// PATCHes share api.IssuePatchApplicationName under the test hooks.
+func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, applications []string, what string, answer <-chan httpAnswer, holders ...uint32) uint32 {
 	t.Helper()
 	var waiter uint32
 	testwait.Eventually(t, what, func() bool {
@@ -78,7 +82,7 @@ func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, ap
 		default:
 		}
 		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and application_name = $1 and `+lockwaittest.WaitingOn("advisory"), application)
+			where datname = current_database() and application_name = any($1) and `+lockwaittest.WaitingOn("advisory"), applications)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,6 +95,9 @@ func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, ap
 			t.Fatal(err)
 		}
 		for _, pid := range pids {
+			if slices.Contains(holders, pid) {
+				continue
+			}
 			for _, holder := range holders {
 				if slices.Contains(blockers[pid], holder) {
 					waiter = pid
@@ -170,10 +177,10 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 	ctx := testwait.Context(t)
 	probeProject := uniqueProjectKey(t, "ORDER")
 	probe := seedRankLane(t, current, probeProject)
-	if !rankLaneOwnerFirst(t, ctx, database, current, currentApplication, probeProject, probe[0], probe[1]) {
+	if !rankLaneOwnerFirst(t, ctx, database, current, currentWriters, probeProject, probe[0], probe[1]) {
 		t.Fatal("current PATCH takes the rank lock before its issue owner lock")
 	}
-	ownerFirst := rankLaneOwnerFirst(t, ctx, database, previous, previousApplication, probeProject, probe[1], probe[0])
+	ownerFirst := rankLaneOwnerFirst(t, ctx, database, previous, previousWriters, probeProject, probe[1], probe[0])
 	project := uniqueProjectKey(t, "RANK")
 	keys := seedRankLane(t, current, project)
 	a, b, c, d := keys[0], keys[1], keys[2], keys[3]
@@ -187,7 +194,7 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 		t.Fatal(err)
 	}
 	first := crossBuildWrite{previous, http.MethodPatch, "/api/v1/issues/" + a, fmt.Sprintf(`{"rank":{"after":%q}}`, b)}.send()
-	oldPID, _ := queuedBackend(t, database, holder, previousApplication, ownerLockStatement, rankLaneWaitBound)
+	oldPID, _ := queuedBackend(t, database, holder, previousWriters, ownerLockStatement, rankLaneWaitBound)
 	if !rankLaneHasOwner(t, ctx, database, oldPID, store.IssueOwner(b), false) {
 		t.Fatalf("previous PATCH is not waiting on %s's owner lock", b)
 	}
@@ -195,7 +202,7 @@ func TestTwoRankMovesOfOneIssueOnEachBuildEndWholeWithNoDuplicateRank(t *testing
 		t.Errorf("previous PATCH holds the board rank lock while waiting on %s: %t, want %t from its lock-order probe", b, held, !ownerFirst)
 	}
 	second := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + b, fmt.Sprintf(`{"rank":{"after":%q}}`, d)}.send()
-	currentPID := rankLaneWaiter(t, ctx, database, currentApplication, "current PATCH to wait behind the previous PATCH or the test holder", second, oldPID, holder.Conn().PgConn().PID())
+	currentPID := rankLaneWaiter(t, ctx, database, currentWriters, "current PATCH to wait behind the previous PATCH or the test holder", second, oldPID, holder.Conn().PgConn().PID())
 	if ownerFirst && !rankLaneHasOwner(t, ctx, database, currentPID, store.IssueOwner(b), false) {
 		t.Errorf("current PATCH did not queue on %s's owner lock", b)
 	}
@@ -335,17 +342,17 @@ func rankLaneCreateBesideMark(t *testing.T, ctx context.Context, database *store
 		t.Fatal(err)
 	}
 	created := create.send()
-	createPID, _ := queuedBackend(t, database, holder, previousApplication, boardRankStatement, rankLaneWaitBound)
+	createPID, _ := queuedBackend(t, database, holder, []string{previousApplication}, boardRankStatement, rankLaneWaitBound)
 	if !rankLaneHasBoardLock(t, ctx, database, createPID, rankLaneProject, false) || !rankLaneHasOwner(t, ctx, database, createPID, store.ProjectOwner(rankLaneProject), true) {
 		t.Fatal("create did not hold the project owner lock while waiting on the board rank lock")
 	}
 	marked := mark.send()
-	markPID := rankLaneWaiter(t, ctx, database, currentApplication, "read mark to wait behind the create", marked, createPID)
+	markPID := rankLaneWaiter(t, ctx, database, []string{currentApplication}, "read mark to wait behind the create", marked, createPID)
 	if !rankLaneHasOwner(t, ctx, database, markPID, store.ProjectOwner(rankLaneProject), false) || !rankLaneHasOwner(t, ctx, database, markPID, store.IssueOwner(rankLaneMoved), true) {
 		t.Fatalf("read mark did not hold %s's owner lock while waiting on the project's", rankLaneMoved)
 	}
 	moved := move.send()
-	patchPID := rankLaneWaiter(t, ctx, database, currentApplication, "PATCH to wait behind the read mark", moved, markPID)
+	patchPID := rankLaneWaiter(t, ctx, database, currentWriters, "PATCH to wait behind the read mark", moved, markPID)
 	if !rankLaneHasOwner(t, ctx, database, patchPID, store.IssueOwner(rankLaneMoved), false) {
 		t.Fatalf("PATCH is not waiting on %s's owner lock", rankLaneMoved)
 	}
@@ -395,7 +402,7 @@ func rankLaneCreateAfterFirstRead(t *testing.T, ctx context.Context, database *s
 		t.Fatal(err)
 	}
 	moved := move.send()
-	patchPID, _ := queuedBackend(t, database, holder, currentApplication, ownerLockStatement, rankLaneWaitBound)
+	patchPID, _ := queuedBackend(t, database, holder, currentWriters, ownerLockStatement, rankLaneWaitBound)
 	if !rankLaneHasOwner(t, ctx, database, patchPID, store.IssueOwner(rankLaneMoved), false) || rankLaneHasOwner(t, ctx, database, patchPID, store.IssueOwner(rankLaneNew), true) {
 		t.Fatalf("PATCH did not queue on %s without locking %s", rankLaneMoved, rankLaneNew)
 	}
