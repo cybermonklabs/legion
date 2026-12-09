@@ -1700,3 +1700,23 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 		})
 	}
 }
+
+// A character reference can put a carriage return in text. An exchange keeps that character
+// and the literal delimiters beside it.
+func TestExchangeKeepsCarriageReturnText(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"after a hard break":      "a\\\n&#13;b\n",
+		"beside a delimiter pair": "a&#13; \\*!\\*\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Children[0].Attrs.BlockID = Some("p")
+			roundTripExchange(t, name, doc)
+		})
+	}
+}

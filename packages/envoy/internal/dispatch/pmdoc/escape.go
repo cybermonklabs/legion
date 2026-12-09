@@ -83,10 +83,10 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Before whitespace written as a reference, a backslash would escape its `&`; before a
-		// line ending it would be a hard break.
+		// Keep a backslash literal before punctuation or reference-written whitespace.
+		// Before a line feed it would otherwise form a hard break.
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\n' ||
+			offset+1 < len(value) && (value[offset+1] == '\n' || value[offset+1] == '\r') ||
 			offset+1 == len(value) && context.followed ||
 			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
 				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
@@ -128,6 +128,9 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return context.schemeColons && urlSchemeColon(value, offset)
 	case '@':
 		return context.ats
+	case '\r':
+		// A raw carriage return ends a line. Its reference preserves the character.
+		return true
 	case ' ', '\t':
 		// The parser trims whitespace that begins a line of a textblock's text, ends one before a
 		// line ending (where two spaces are a hard break) or ends the textblock, and a delimiter
@@ -154,7 +157,7 @@ func escaped(char rune) string {
 	switch char {
 	case '&':
 		return "&amp;"
-	case ' ', '\t':
+	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)

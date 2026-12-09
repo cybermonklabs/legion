@@ -11,13 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// RendererVersion numbers what this build writes of a document: its rendering (Render,
-// RenderWithBlockOffsets) and the token a read answers beside it (EncodeTokenJSON). A stored
-// rendering is served in place of rendering the document again only while the version that stored
-// it was written by a build standing at this number (docs' TextWithToken), so a change to either
-// raises it and every stored rendering made before it is rendered again. The golden
-// testdata/renderer-version.json holds it beside a hash of the corpus's renderings and one of the
-// corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
+// RendererVersion numbers this build's document rendering (Render, RenderWithBlockOffsets) and
+// its read token (EncodeTokenJSON), so a change to either raises it. The current-text reader
+// (docs' TextWithToken) reuses a stored rendering only while its renderer version matches.
+// Otherwise it answers this build's rendering, which the room may already cache. This stamp does
+// not rewrite numbered historical versions.
+// The golden testdata/renderer-version.json holds this number, the corpus rendering hash and the
+// corpus token hash. TestRendererVersionGoldenHoldsTheCorpus checks all three.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
 // change to what the renderer writes of a document the corpus already held raises it, and a change
@@ -28,7 +28,13 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+//
+// Version 5 writes a carriage return in a text node outside code as `&#13;`. A preceding literal
+// backslash is doubled. Earlier current-text renderings can hold a physical line ending instead,
+// so this build does not reuse them. The added testdata/corpus/carriage-return-references.md
+// alone moves the corpus hashes. The number moves too, since stored documents can hold text
+// carriage returns that the old corpus did not cover.
+const RendererVersion = 5
 
 type renderer struct {
 	b                bytes.Buffer

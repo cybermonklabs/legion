@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Preserve decoded carriage returns in text nodes outside code through canonical Markdown and
+  structural exchanges. Write them as `&#13;` and double a preceding literal backslash.
+  This keeps neighboring literal backslashes and delimiters unchanged.
+  Renderer version 5 prevents current-text reads from reusing another renderer's stored rendering.
+time: 2026-12-09T07:22:49Z
+custom:
+  Issue: INFRA-8072

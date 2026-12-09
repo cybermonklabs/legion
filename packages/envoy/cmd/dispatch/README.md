@@ -2763,6 +2763,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   settlement writes no version of it and leaves an approval to carry over to a build that reads it; and the excerpt reconciliation leaves its mentions owed.
   A renderer change (the markdown a tree renders as) and a reference-grammar change (what a body's references parse as) are reader-first too:
   a build whose renderer writes an unchanged document differently writes no new version of it, and a rewrite of a body keeps the reference edges to node kinds this build does not know.
+  The writer preserves a carriage return in a text node outside code as `&#13;`.
+  It doubles a literal backslash before that reference.
+  Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
+  Renderer version 5 (`pmdoc.RendererVersion`) invalidates current-text renderings stored by other renderer versions.
+  Current-text reads use this build's rendering, which the room may already cache.
+  Numbered historical versions retain their stored bytes.
+
+  `ParseForWrite` and `ParseInline` still normalize physical CRLF and lone CR before character references decode.
+  Exchange code and front matter bodies keep their original bytes.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):
