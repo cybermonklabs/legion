@@ -196,6 +196,7 @@ for (const { bottom, name, thread, width } of [
       await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS - 1);
       await expect(previews).toHaveCount(0);
       await expect(send).toBeEnabled();
+      // The clock is paused before preview, so this exact box supplies the native press coordinates.
       const beforePress = await send.boundingBox();
       if (beforePress === null) throw new Error("expected a visible Send before the native press");
       await page.mouse.move(
