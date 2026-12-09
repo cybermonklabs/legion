@@ -87,8 +87,8 @@ Two decisions stay with people:
   ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
   approval at the new version and the gate reopens. The gate is on by default; a deployment can
   turn it off.
-- **The merge.** The merger reads the pull request and merges it itself, at the head it read and
-  under a message it writes. The repository's own rules decide
+- **The merge.** The merger reads the pull request and merges it itself, at the head it read.
+  The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays
   theirs; the coordinator submits no merge and turns auto-merge on nowhere.
 
@@ -152,9 +152,8 @@ business.
    plan's last step passes, the retrospective and the merger start together, and the merger waits
    for no retrospective. An issue whose run started before the retrospective moved beside the
    merge is the exception: it runs its retrospective first, and its merge follows. The merger
-   reads the pull request and merges it itself, at the head it read, under a message it writes
-   rather than GitHub's default; it lands under the repository's own rules. The merge closes
-   nothing by itself: the issue waits for its checks, with the status Testing.
+   reads the pull request and merges it itself, at the head it read, under the repository's own rules.
+   The merge closes nothing by itself: the issue waits for its checks, with the status Testing.
 7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
    drives the change in production and records what it observed, as results of the issue's checks
    and on the pull request. The first read of the issue's checks after the merge starts the first
