@@ -37,10 +37,9 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, pressKey, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
-  clipboardOfCells,
   endOfText,
   pasteHtml,
   pastePlainText,

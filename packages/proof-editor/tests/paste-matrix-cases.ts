@@ -18,41 +18,42 @@ import type { Clipboard } from "./paste";
  */
 
 export type PasteTarget =
-  /** The caret collapsed after the first occurrence of this text (`openWithCaret(..., "end")`). */
+  /** The caret collapsed after the first occurrence of this text. */
   | { readonly caretAfter: string }
+  /** The first occurrence of this text selected. */
   | { readonly selectText: string }
-  /** Every cell of the rectangle between the cells reading these two texts; one cell when both
-   *  name it, which the e2e row selects by dragging out of the cell and back into it. */
+  /** Every cell of the rectangle between the cells reading these two texts, selected as a cell
+   *  selection; one cell when both name it. */
   | { readonly cells: readonly [string, string] }
   /** Nothing selected and nothing pasted: the case asserts what the seeded markdown alone
    *  stores and draws. */
   | { readonly noPaste: true };
 
 export interface PasteCase {
-  /** The e2e row's own name, so a reviewer finds the row this case replaces. */
+  /** The name the case's test runs under. */
   readonly name: string;
-  /** The markdown the editor is seeded with: the e2e row's issue spec. */
+  /** The markdown the editor is seeded with. */
   readonly spec: string;
   /** Where the caret or the cell selection sits when the clipboard arrives. */
   readonly target: PasteTarget;
-  /** The clipboard pasted, or, with `copyCells`, the cells copied out of the editor itself. */
+  /** The clipboard pasted, its `text/html` and its `text/plain`, or, with `copyCells`, the cells
+   *  copied out of the editor itself. */
   readonly clipboard?: Clipboard;
-  /** Copy the cells of this rectangle out of the editor first and paste that copy: the e2e row's
-   *  `copy(page)`, ProseMirror's own clipboard HTML with its `data-pm-slice`. */
+  /** Copy the cells of this rectangle out of the editor first, by a real `copy` event, and paste
+   *  that copy: ProseMirror's own clipboard HTML with its `data-pm-slice`. */
   readonly copyCells?: readonly [string, string];
-  /** The markdown the e2e row asserted the server stored, verbatim; the editor's own writer
-   *  spells that same document differently, so paste-matrix.test.ts compares through its
-   *  normaliser. */
+  /** The markdown the document service stores for the document the case leaves in the editor, as
+   *  its writer (the engine) spells it. The editor's own writer spells that same document
+   *  differently, so paste-matrix.test.ts compares through its writer normaliser, and compares
+   *  each column's alignment with the one this markdown's delimiter row names. */
   readonly stored: string;
-  /** How many hard breaks the document must then hold: the editor-side reading of the row's own
-   *  count of `[data-type="hardbreak"]` elements. */
+  /** How many hard breaks (`hardbreak` nodes) the document must then hold. */
   readonly hardBreaks?: number;
-  /** The cells the editor must draw, row by row: the editor-side reading of a row that read them
-   *  out of the DOM. */
+  /** The text of each cell the editor must then hold, row by row. */
   readonly rows?: readonly (readonly string[])[];
 }
 
-/** The same wording the e2e file's own `targetName` gives a row. */
+/** How a case's name says where its target is. */
 function targetName(target: PasteTarget): string {
   if ("caretAfter" in target) return `at the caret after "${target.caretAfter}"`;
   if ("selectText" in target) return `over the selected "${target.selectText}"`;
@@ -112,9 +113,7 @@ for (const [cell, quote, pasted, stored] of [
     "| alpha one | beta two |\n| --- | --- |\n| gamma three | deltaMore words. four |\n",
   ],
 ] as const) {
-  // The e2e row also read the issue's open asks back as empty. That claim is the server's
-  // indexer's, not the editor's, and the stored markdown here is what it rests on: the pasted
-  // ask is the cell's text, not an ask.
+  // A pasted ask is the cell's text, not an ask: the stored markdown holds no ask block.
   cases.push({
     clipboard: { html: "", text: pasted },
     name: `${JSON.stringify(pasted)} pasted as plain text into ${cell} stays in that cell`,
@@ -239,7 +238,8 @@ cases.push({
 // way a spreadsheet's copy pastes, header row included, whose cells must be header cells. A grid
 // paste that throws inside prosemirror-tables there leaves the browser pasting the text into the
 // last cell by itself.
-// The gesture is the browser's: both rows select the same four cells, so both read the same here.
+// A reader selects the four cells by a drag or by a shift-click, and both gestures make the one
+// cell selection each case makes here.
 for (const how of ["drag", "shift-click"] as const) {
   cases.push({
     clipboard: { html: "", text: "H1\tH2\nB1\tB2" },
@@ -451,8 +451,8 @@ cases.push({
 
 // Cells copied inside the editor paste back as the same cells, at a caret in another row's cell
 // and onto a selection of that row's cells. The copy is ProseMirror's own clipboard HTML, a table
-// marked with data-pm-slice. Parsed at the caret, that gained an empty leading row, and the paste
-// blanked the target row, or appended the copied one below it.
+// marked with data-pm-slice. ProseMirror's parse of that HTML at the caret gains an empty leading
+// row, and a paste of that slice would blank the target row or append the copied one below it.
 const threeRows =
   "| alpha one | beta two |\n| --- | --- |\n| gamma three | delta four |\n| eps five | zeta six |\n";
 for (const target of [
@@ -572,8 +572,8 @@ for (const [row, clipboard, header, body] of [
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
   const rows = tableRows(header, body);
-  // The e2e row keeps the half only Go answers for - that Go reads the stored markdown back as
-  // the same table - and this is its editor-side half: what the editor stored.
+  // Each case holds what the editor stores for the pasted table; whether Go reads that markdown
+  // back as the same table is the document service's to check, not this file's.
   for (const [context, spec, stored] of [
     ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#32;end.\n`],
     [
@@ -594,7 +594,7 @@ for (const [row, clipboard, header, body] of [
       spec,
       stored,
       target: { caretAfter: "Intro" },
-      // The hang this row exists for: without the prosemirror-tables patch fixTables runs forever
+      // The hang this case exists for: without the prosemirror-tables patch fixTables runs forever
       // on a cell-less header row, inside appendTransaction and synchronously, so the case never
       // returns. Bun cannot interrupt it, so `bun test` reports nothing, neither its `--timeout`
       // nor the row-deadline preload ends it, and the whole `proof-editor` step hangs until the
@@ -604,13 +604,12 @@ for (const [row, clipboard, header, body] of [
 }
 
 // A `|` after an even run of backslashes ends a table cell, and one after an odd run is the cell's
-// text, to Go as to the browser editor: `| a \\| b |` is the cells `a \` and `b`, and `| a \| b |`
-// the one cell `a | b`, which Go pads to the header's width with an empty cell, as the editor
+// text, to Go as to the editor: `| a \\| b |` is the cells `a \` and `b`, and `| a \| b |` the
+// one cell `a | b`, which Go pads to the header's width with an empty cell, as the editor
 // writes it. Go stores a document written through the API as it reads it, so a Go that read the
 // even run as the cell's text would store, and the editor show, the one cell `a \| b` in its place.
-// The e2e row keeps Go's half; this is the editor's: the cells it draws, and the markdown it
-// writes for them. That row asserted its cells rather than the stored bytes, so `stored` here is
-// the table those same cells make, the only case whose `stored` the e2e file did not spell out.
+// This case holds the editor's reading: the cells it draws (`rows`), and in `stored` the table
+// those cells make, as the document service's writer spells it.
 cases.push({
   name: "a pipe after two backslashes ends a table cell in the editor",
   // A load keeps a short row as written until the reader's first edit of the table

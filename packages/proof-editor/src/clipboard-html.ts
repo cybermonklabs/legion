@@ -1,4 +1,10 @@
-import { DOMParser, type Fragment, type Schema } from "@milkdown/kit/prose/model";
+import {
+  DOMParser,
+  type Fragment,
+  type Schema,
+  type TagParseRule,
+} from "@milkdown/kit/prose/model";
+import { tableNodeTypes } from "@milkdown/kit/prose/tables";
 import {
   type DefaultTreeAdapterTypes,
   defaultTreeAdapter,
@@ -186,19 +192,22 @@ export interface CopiedCell {
   content: Fragment;
 }
 
-/** The `alignment` that the parse rule of the schema's cell or header cell type for `cell`'s tag
- *  reads off it, so that the table schema's own `getFromDOM` is the one reader; null where that
- *  rule reads none. */
-function cellAlignment(cell: HTMLElement, schema: Schema): unknown {
-  for (const type of Object.values(schema.nodes)) {
-    const role = type.spec.tableRole;
-    if (role !== "cell" && role !== "header_cell") continue;
-    for (const rule of type.spec.parseDOM ?? []) {
-      if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
-      const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
-      if (attrs === false) continue;
-      return attrs?.alignment ?? null;
-    }
+/** The parse rules of the schema's header cell and cell types, in the order the editor's schema
+ *  lists the two types, which a copied cell's alignment is read with, so that the table schema's
+ *  own `getFromDOM` is the one reader. */
+function cellParseRules(schema: Schema): readonly TagParseRule[] {
+  const { cell, header_cell } = tableNodeTypes(schema);
+  return [header_cell, cell].flatMap((type) => type.spec.parseDOM ?? []);
+}
+
+/** The `alignment` that the first of `rules` to take `cell` reads off it, a rule whose tag `cell`
+ *  matches and whose `getAttrs` does not refuse it; null where that rule reads none. */
+function cellAlignment(cell: HTMLElement, rules: readonly TagParseRule[]): unknown {
+  for (const rule of rules) {
+    if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
+    const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
+    if (attrs === false) continue;
+    return attrs?.alignment ?? null;
   }
   return null;
 }
@@ -209,9 +218,10 @@ export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | n
   const rows = inertCells(html);
   if (rows === null) return null;
   const parser = DOMParser.fromSchema(schema);
+  const rules = cellParseRules(schema);
   return rows.map((cells) =>
     cells.map((cell) => ({
-      alignment: cellAlignment(cell, schema),
+      alignment: cellAlignment(cell, rules),
       content: parser.parseSlice(cell).content,
     }))
   );

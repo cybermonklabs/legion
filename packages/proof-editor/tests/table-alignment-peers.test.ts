@@ -22,7 +22,6 @@
  */
 
 import { expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorState } from "@milkdown/kit/prose/state";
 import type { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -30,13 +29,17 @@ import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
 import { endOfTask } from "../src/progressive-build";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
-import { pressKey, typeText } from "./marks-editor";
+import { clipboardOfCells, pressKey, typeText } from "./marks-editor";
 import {
-  clipboardOfCells,
+  type Clipboard,
+  cellAlignments,
   delimiterCells,
   endOfText,
+  NOT_STORED,
   pasteHtml,
   placeCaret,
+  storedAlignments,
+  storedCells,
   tableRows,
   withDomGlobals,
 } from "./paste";
@@ -71,6 +74,14 @@ const SHORT_ROWS: TableFixture = {
 /** The table whose cells `1` to `6` the clipboard holds. */
 const COPIED_TABLE = "| p | q |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
 
+/** The clipboard a reader's copy of the cells `1` to `6` of `COPIED_TABLE` writes
+ *  (`clipboardOfCells`), made once. */
+let copied: Required<Clipboard> | undefined;
+async function theClipboard(): Promise<Required<Clipboard>> {
+  copied ??= await clipboardOfCells(COPIED_TABLE, "1", "6");
+  return copied;
+}
+
 /** `SHORT_ROWS` after a paste of the clipboard with the caret at the end of `x`, and after one
  *  Undo of that paste (tests/table-short-row-paste.test.ts). */
 const PASTED = [header("h1", "h2"), row("1", "2"), row("3", "4"), row("5", "6")];
@@ -88,9 +99,6 @@ const ROOM = { awareness: true, blockSchema: serverBlockSchema, undo: "local" } 
 
 /** The word each editor types into a cell. */
 const WORD = "word";
-
-/** What `storedAlignments` reads for a cell whose element stores no `alignment`. */
-const NOT_STORED = "not stored";
 
 /** The value the document service stores for a column with no alignment (`live("none")`,
  *  packages/envoy/internal/dispatch/pmdoc/attrs.go). */
@@ -117,45 +125,6 @@ const ROLES = [
   { loader: "Bob", reader: "Alice" },
   { loader: "Alice", reader: "Bob" },
 ] as const;
-
-/** Each table of `doc`, as the alignment each cell of each of its rows holds. */
-function cellAlignments(doc: ProseMirrorNode): unknown[][][] {
-  const tables: unknown[][][] = [];
-  doc.forEach((block) => {
-    if (block.type.spec.tableRole !== "table") return;
-    tables.push(
-      block.children.map((tableRow) => tableRow.children.map((cell) => cell.attrs.alignment))
-    );
-  });
-  return tables;
-}
-
-/** The elements among `parent`'s children: a table's rows, or a row's cells. */
-function elementsOf(parent: Y.XmlElement): Y.XmlElement[] {
-  return parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
-}
-
-/** Each table of the shared document, as the element of each cell of each of its rows. */
-function storedCells(ydoc: Y.Doc): Y.XmlElement[][][] {
-  return ydoc
-    .getXmlFragment("prosemirror")
-    .toArray()
-    .filter(
-      (block): block is Y.XmlElement => block instanceof Y.XmlElement && block.nodeName === "table"
-    )
-    .map((table) => elementsOf(table).map(elementsOf));
-}
-
-/** Each table of the shared document, as the `alignment` each cell of each of its rows stores. */
-function storedAlignments(ydoc: Y.Doc): unknown[][][] {
-  return storedCells(ydoc).map((rows) =>
-    rows.map((cells) =>
-      cells.map((cell) =>
-        cell.hasAttribute("alignment") ? cell.getAttribute("alignment") : NOT_STORED
-      )
-    )
-  );
-}
 
 /** Counts the updates `ydoc` emits for changes its own editor made, which are the updates the
  *  relay did not apply to it. */
@@ -288,7 +257,7 @@ for (const { loader, reader } of ROLES) {
   }
 
   test(`${reader} pastes into a table with short rows that ${loader} loaded by setMarkdown and undoes the paste: two selections of ${loader}'s write nothing to Yjs and leave ${reader}'s Redo whole`, async () => {
-    const clipboard = await clipboardOfCells(COPIED_TABLE, "1", "6");
+    const clipboard = await theClipboard();
     await withTwoEditors(
       "",
       async (room) => {

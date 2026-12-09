@@ -3,21 +3,21 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import * as Y from "yjs";
 import { inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, withMarksEditor } from "./marks-editor";
 import {
+  cellAlignments,
   cellHolding,
   cellPositions,
-  clipboardOfCells,
   delimiterCells,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
+  storedAlignments,
   tableRows,
   withHTMLElementGlobal,
 } from "./paste";
@@ -180,36 +180,6 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
   );
 });
 
-/** Each row of the first table of `view`'s document, as the alignment each of its cells holds. */
-function alignmentRows(view: EditorView): unknown[][] {
-  const rows: unknown[][] = [];
-  view.state.doc.descendants((node) => {
-    if (!node.type.name.endsWith("_row")) return true;
-    rows.push(node.children.map((cell) => cell.attrs.alignment));
-    return false;
-  });
-  return rows;
-}
-
-/** What `storedAlignmentRows` reads for a cell whose element stores no `alignment`. */
-const NOT_STORED = "not stored";
-
-/** Each row of the first table of the shared document, as the `alignment` each of its cells
- *  stores. */
-function storedAlignmentRows(ydoc: Y.Doc): unknown[][] {
-  const elements = (parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] =>
-    parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
-  const table = elements(ydoc.getXmlFragment("prosemirror")).find(
-    (block) => block.nodeName === "table"
-  );
-  if (table === undefined) throw new Error("the shared document holds no table");
-  return elements(table).map((row) =>
-    elements(row).map((cell) =>
-      cell.hasAttribute("alignment") ? cell.getAttribute("alignment") : NOT_STORED
-    )
-  );
-}
-
 /** A table whose columns align left, centre, right and nowhere, each header cell named for its
  *  column. */
 const ALIGNED_TABLE =
@@ -240,7 +210,7 @@ for (const [index, [header, pasted]] of (
       // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
       const aligned: unknown[] = ["left", "center", "right", null];
       aligned[index] = pasted;
-      expect(alignmentRows(view)).toEqual([aligned, aligned]);
+      expect(cellAlignments(view.state.doc)[0]).toEqual([aligned, aligned]);
       expect(delimiterCells(handle.getMarkdown())).toEqual([":---", ":---:", "---:", "---"]);
       expect(handle.getMarkdown()).toBe(markdown);
     });
@@ -258,7 +228,7 @@ test("a header cell copied from another page keeps the alignment its style sets"
     );
 
     expect(tableRows(view.state.doc)).toEqual([["table_header:A"], ["table_cell:body"]]);
-    expect(alignmentRows(view)).toEqual([["center"], ["center"]]);
+    expect(cellAlignments(view.state.doc)[0]).toEqual([["center"], ["center"]]);
     expect(delimiterCells(handle.getMarkdown())).toEqual([":---:"]);
   });
 });
@@ -283,8 +253,8 @@ test('a grid paste that adds a column writes "none" in each cell of it and leave
         ["left", "right", "none"],
         ["left", "right", "none"],
       ];
-      expect(alignmentRows(view)).toEqual(aligned);
-      expect(storedAlignmentRows(ydoc)).toEqual(aligned);
+      expect(cellAlignments(view.state.doc)[0]).toEqual(aligned);
+      expect(storedAlignments(ydoc)[0]).toEqual(aligned);
       expect(delimiterCells(handle.getMarkdown())).toEqual([":---", "---:", "---"]);
     }
   );

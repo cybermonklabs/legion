@@ -84,18 +84,25 @@ function storedAlignment(attrs: Attrs): Attrs {
   return attrs.alignment === null ? { ...attrs, alignment: "none" } : attrs;
 }
 
-/** `fragment` with each table cell in it written as a pasted cell is (`storedAlignment`). */
+/** `fragment` with each table cell in it written as a pasted cell is (`storedAlignment`), with
+ *  the cell's own content as it is. A node in which no cell changes is kept, `fragment` itself
+ *  included; a leaf or a textblock holds no cell. */
 function withStoredAlignments(fragment: Fragment): Fragment {
-  const children: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
+  let children: ProseMirrorNode[] | null = null;
+  for (let index = 0; index < fragment.childCount; index++) {
+    const node = fragment.child(index);
+    let stored = node;
     const role = node.type.spec.tableRole;
     if (role === "cell" || role === "header_cell") {
-      children.push(node.type.create(storedAlignment(node.attrs), node.content, node.marks));
-    } else {
-      children.push(node.isLeaf ? node : node.copy(withStoredAlignments(node.content)));
+      const attrs = storedAlignment(node.attrs);
+      if (attrs !== node.attrs) stored = node.type.create(attrs, node.content, node.marks);
+    } else if (!node.isLeaf && !node.isTextblock) {
+      stored = node.copy(withStoredAlignments(node.content));
     }
-  });
-  return Fragment.from(children);
+    if (children === null && stored !== node) children = fragment.content.slice(0, index);
+    children?.push(stored);
+  }
+  return children === null ? fragment : Fragment.from(children);
 }
 
 /** `tr` with each cell of the rows and columns it added to the table at `tableStart`, which
@@ -210,7 +217,11 @@ function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean
 function pasteKeepingIsolating(view: EditorView, slice: Slice, schema: Schema): boolean {
   if (splitsIsolatingAncestor(view.state, slice)) return pasteFlattened(view, slice, schema);
   const { content, openEnd, openStart } = slice;
-  return dispatchPasteSlice(view, new Slice(withStoredAlignments(content), openStart, openEnd));
+  const stored = withStoredAlignments(content);
+  return dispatchPasteSlice(
+    view,
+    stored === content ? slice : new Slice(stored, openStart, openEnd)
+  );
 }
 
 /** The type a node of `type` is filled with first. Every table row and cell of the schema has one,
@@ -245,7 +256,7 @@ function gridCells(rows: ProseMirrorNode[]): __Area | null {
   return __pastedCells(new Slice(Fragment.from(rows), 0, 0));
 }
 
-function fitCell(cellType: NodeType, slice: Slice, attrs: Attrs | null): ProseMirrorNode {
+function fitCell(cellType: NodeType, slice: Slice, attrs?: Attrs): ProseMirrorNode {
   const cell = cellType.createAndFill(attrs);
   if (!cell) throw new Error(`a ${cellType.name} node cannot be filled`);
   return new Transform(cell).replace(0, cell.content.size, slice).doc;
@@ -306,7 +317,7 @@ function copiedCells(html: string, schema: Schema): __Area | null {
 
 function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
   const { cell, row } = tableNodeTypes(schema);
-  const cells = textLines(slice.content).map((line) => fitCell(cell, new Slice(line, 0, 0), null));
+  const cells = textLines(slice.content).map((line) => fitCell(cell, new Slice(line, 0, 0)));
   return cells.length === 0 ? null : gridCells([row.create(null, cells)]);
 }
 
@@ -334,7 +345,7 @@ function pasteIntoTable(
       __pastedCells(slice) ?? {
         width: 1,
         height: 1,
-        rows: [Fragment.from(fitCell(tableNodeTypes(schema).cell, slice, null))],
+        rows: [Fragment.from(fitCell(tableNodeTypes(schema).cell, slice))],
       };
     insertPastedCells(
       view,

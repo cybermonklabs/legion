@@ -6,18 +6,25 @@ import { withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   cellPositions,
+  copySelection,
   pasteClipboard,
   placeCaret,
   selectCells,
   withDomGlobals,
+  withoutDelimiterPadding,
 } from "./paste";
 import { type PasteCase, type PasteTarget, pasteCases } from "./paste-matrix-cases";
 
 /**
- * The clipboard matrix that used to run in a browser, against a server and Postgres, once per row
- * (INFRA-1415): the same clipboards, the same carets and cell selections, and the same expected
- * markdown, verbatim in paste-matrix-cases.ts. Only the rows whose claim is the server's - Go's
- * reading back of what the editor stored, and the reload - stayed in the browser.
+ * The clipboard matrix of paste-matrix-cases.ts, pasted in the editor Dispatch runs. Each case
+ * seeds the editor with its `spec`, puts the caret or the cell selection where its `target` says,
+ * and pastes its `clipboard`, or the clipboard the editor's own copy of its `copyCells` writes.
+ * It then compares the markdown the editor writes with the case's `stored`, the markdown the
+ * document service stores for that document, through the writer normaliser
+ * (`withoutWriterStyle`); and each column's alignment as the editor holds it, where "none" and
+ * `null` both read as aligned nowhere, with the alignment the document service reads off the
+ * delimiter rows of `stored` (`columnAlignments` against `storedAlignments`). `stored` is each
+ * case's expected markdown as written in paste-matrix-cases.ts: no server runs here.
  *
  * The editor is the one Dispatch runs, with the document service's own block schema, so a pasted
  * `:::ask` or a seeded `:::callout` is the typed block it is there.
@@ -89,19 +96,10 @@ function selectTarget(view: EditorView, target: PasteTarget): void {
   }
 }
 
-/**
- * Copies the cells of that rectangle the way the e2e row's `copy(page)` does: a real `copy` event
- * on the editor's own DOM, which prosemirror-view's copy handler answers by writing its clipboard
- * serialization - the table HTML carrying `data-pm-slice` - into the event's `DataTransfer`.
- */
+/** Copies the cells of the rectangle between the cells reading `cells` (`copySelection`). */
 function copyOfCells(view: EditorView, cells: readonly [string, string]): Clipboard {
   selectCells(view, cellAt(view, cells[0]), cellAt(view, cells[1]));
-  const window = domWindow();
-  const Transfer = window.DataTransfer as new () => { getData(type: string): string };
-  const Clip = window.ClipboardEvent as new (type: string, init: Record<string, unknown>) => Event;
-  const clipboardData = new Transfer();
-  view.dom.dispatchEvent(new Clip("copy", { bubbles: true, cancelable: true, clipboardData }));
-  return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
+  return copySelection(view);
 }
 
 function drawnRows(view: EditorView): string[][] {
@@ -115,7 +113,7 @@ function drawnRows(view: EditorView): string[][] {
 }
 
 /** The hard breaks in the document: `hardbreak` is Milkdown's name for ProseMirror's
- *  `hard_break`, and the e2e counted them as `[data-type="hardbreak"]` elements. */
+ *  `hard_break`. */
 function hardBreakCount(view: EditorView): number {
   let breaks = 0;
   view.state.doc.descendants((node) => {
@@ -174,18 +172,11 @@ function isDelimiterRow(
   );
 }
 
-/** A delimiter cell without the padding its writer gave it: `:----------` and `:---` are the
- *  same column, aligned left. The colons stay, because they are the column's alignment. */
-function withoutDelimiterPadding(cell: string): string {
-  const written = cell.trim();
-  return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
-}
-
 /**
- * Two writers wrote the markdown this file compares: the editor's own serializer wrote what
- * `getMarkdown` answers, and the engine wrote what the e2e row read back out of the server, from
- * the same document. They spell the same document differently, and only in these ways, each of
- * which this collapses so that nothing else can hide behind it:
+ * Two writers spell the markdown this file compares: the editor's own serializer writes what
+ * `getMarkdown` answers, and the engine, the document service's writer, spells each case's
+ * `stored` for the same document. They spell the same document differently, and only in these
+ * ways, each of which this collapses so that nothing else can hide behind it:
  *
  * - a table row's cells are padded to a common width, the delimiter row's cells included, so the
  *   same left-aligned column is `| :---------- |` to the editor and `| :--- |` to the engine;
@@ -193,7 +184,7 @@ function withoutDelimiterPadding(cell: string): string {
  * - a space that has to be escaped is `&#x20;` to the editor and `&#32;` to the engine;
  * - a bullet is `*` to the editor and `-` to the engine;
  * - the paragraph after a table inside a list item is written after a blank line by the engine
- *   and on the next line by the editor (LEGION-290, the e2e row that stayed in the browser);
+ *   and on the next line by the editor;
  * - an attribute with an empty value is `title` to the editor and `title=""` to the engine.
  *
  * A delimiter cell keeps its colons, so a column's alignment is compared rather than collapsed:
