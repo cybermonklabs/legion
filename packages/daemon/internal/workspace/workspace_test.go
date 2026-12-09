@@ -108,6 +108,12 @@ type recordingRunner struct {
 	timeout time.Duration
 	// tools are the git and jj the production runner starts: testTools', or a test's own.
 	tools map[string]string
+	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
+	// in place of the one provisioning gave it, which Calls still records: a case about the
+	// checkout's bound gives the rest what remains of the test binary's deadline, so a loaded
+	// machine slowing one of them past timeout fails nothing, while Timeout still reports timeout
+	// as the budget provisioning hands out.
+	othersBound time.Duration
 
 	mu           sync.Mutex
 	commands     []Command
@@ -146,6 +152,9 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 
 	actual := command
 	actual.Argv = append([]string(nil), command.Argv...)
+	if r.othersBound > 0 && !isCheckout(actual.Argv) {
+		actual.Timeout = r.othersBound
+	}
 	// A Jujutsu clone reaches the fixture remote directly through the runner's rewritten argument.
 	if isClone(actual.Argv) {
 		actual.Argv[3] = r.remote
@@ -810,6 +819,55 @@ func TestRemoveForgetsTheWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(workspace.Dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("workspace remains after Remove: %v", err)
+	}
+}
+
+// Remove abandons the closing workspace's own commits by their ids, not by a ref named with one:
+// jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the closing
+// workspace's working copy is a commit C no bookmark holds, another workspace of the shared clone
+// stands on a commit W under its own bookmark, and a bookmark or a tag named with C's id is on W.
+// Remove abandons C, and the other workspace's bookmark and working copy stay on W.
+func TestRemoveAbandonsItsOwnCommitsNotARefNamedWithOne(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			otherRequest := provisionRequest(t)
+			otherRequest.Issue = "WIDGETS-41"
+			other, err := Provision(context.Background(), run, otherRequest)
+			if err != nil {
+				t.Fatalf("provision the other workspace: %v", err)
+			}
+			request := otherRequest
+			request.Issue = "WIDGETS-42"
+			closing, err := Provision(context.Background(), run, request)
+			if err != nil {
+				t.Fatalf("provision: %v", err)
+			}
+			runSetup(t, other.Dir, "jj", "commit", "-m", "the other workspace's work")
+			runSetup(t, other.Dir, "jj", "bookmark", "set", other.Bookmark, "-r", "@-")
+			kept := commitOf(t, other.Dir, "@-")
+			runSetup(t, closing.Dir, "jj", "new", "-m", "the closing workspace's own work")
+			own := commitOf(t, closing.Dir, "@")
+			runSetup(t, closing.Clone, "jj", ref, "set", own, "-r", kept, "-R", closing.Clone)
+			if got := commitOf(t, closing.Clone, own); got != kept {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", own, got, ref, kept)
+			}
+
+			if err := Remove(context.Background(), run, closing, nil); err != nil {
+				t.Fatalf("remove: %v", err)
+			}
+			if at := commitOf(t, other.Clone, `bookmarks(exact:"`+other.Bookmark+`")`); at != kept {
+				t.Errorf("the other workspace's bookmark %s is at %q, want its commit %s", other.Bookmark, at, kept)
+			}
+			if parent := commitOf(t, other.Dir, "@-"); parent != kept {
+				t.Errorf("the other workspace's @- is %s, want its commit %s", parent, kept)
+			}
+			if hidden := strings.TrimSpace(runSetup(t, other.Clone, "jj", "log", "-r", "commit_id("+own+")", "--no-graph", "-T", "hidden", "--ignore-working-copy")); hidden != "true" {
+				t.Errorf("the closing workspace's own commit %s reads hidden %q, want true: Remove abandons it", own, hidden)
+			}
+		})
 	}
 }
 

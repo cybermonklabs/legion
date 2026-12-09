@@ -80,6 +80,7 @@ func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
 // even under a full cap. The approved work's next start can be claimed, but no new work takes
 // a slot. An old-head approval and an owner's sign-off without a review restore nothing.
 func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
+	t.Parallel()
 	t.Run("the approval keeps the slot, and a send-back runs on it before any pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)
@@ -232,8 +233,10 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			heldWithNoSlot(t, pool, work)
 			holders := slots(t, pool)
 
+			// The completion comes from the claim that runs the step, the only one the step-worker
+			// fence takes (intake.StepWorkerFence).
 			accepted(t, pool, "implementation-complete", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-				Generation: 1, Claim: "claim-" + work, Commit: "head-42", Summary: "implemented",
+				Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
 			standsIn(t, pool, work, phase.Accepting, "the implementer handed work to its owner, not a reviewer")
 			heldWithNoSlot(t, pool, work)

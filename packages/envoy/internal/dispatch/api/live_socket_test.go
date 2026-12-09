@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,6 +55,22 @@ func newLiveSocketRig(t *testing.T, options testServerOptions, listen func(net.L
 	t.Cleanup(httpServer.Close)
 	host := strings.TrimPrefix(httpServer.URL, "http://")
 	return &liveSocketRig{handler: handler, database: database, served: served, host: host, url: "ws://" + host + "/ws/live", stop: stop}
+}
+
+// hubOnClock gives the socket rig a hubRig over Register's own hub, on the same fake the server
+// runs on. Call it before the first dial or Subscribe: the hub starts no goroutine before its first
+// Subscribe, so setting its clock and observer here races with no hub work. The registered server's
+// cleanup waits out the hub and relay, so it leaves the returned rig's stop nil.
+func (rig *liveSocketRig) hubOnClock(fake *clocktest.Fake) *hubRig {
+	clock := &fakeHubClock{on: fake, fake: fake}
+	hub := &hubRig{
+		handler: rig.handler, database: rig.database, deps: rig.served.deps,
+		hub: rig.served.deliveryHub, relay: rig.served.eventRelay,
+		hubStore: rig.served.deps.Store, clock: clock,
+	}
+	hub.hub.clock = clock
+	hub.observeHub()
+	return hub
 }
 
 // deliverySubscribe is a page's subscribe frame for a delivery view, as a socket test sends it.
@@ -284,10 +301,11 @@ type socketArrival struct {
 }
 
 // arrival sends the next message but a heartbeat, or the socket's end, on a channel, for a wait
-// whose bound is not a clock (eventFeedFrame). It takes from frames on a goroutine of its own
-// until it has sent, so the caller takes from frames again only once it has received; the channel
-// is buffered, so the goroutine leaves even when nobody receives, at the latest when the test's
-// cleanup closes the socket.
+// the caller bounds itself: by the event log's horizon (eventFeedFrame) or by a deadline on the
+// wall clock (endedAsBy). It takes from frames on a goroutine of its own until it has sent, so the
+// caller takes from frames again only once it has received; the channel is buffered, so the
+// goroutine leaves even when nobody receives, at the latest when the test's cleanup closes the
+// socket.
 func (c *socketClient) arrival() <-chan socketArrival { return c.arrivalOf(false) }
 
 // arrivalOf is arrival, sending a heartbeat on too when heartbeats is set (take).
@@ -724,17 +742,25 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// The delivery hub runs on the server's clock (register's hubClockOf), a fake here that stands
-// still until the row moves it, so the merge's recompute, due viewQuiet after the change marks the
-// view, comes when the row moves the clock there once the hub has armed it, not when the wall clock
-// reaches it. The moments the row seeds are read off that fake, the hub's present.
+// A delivery subscribe answers the GET route's snapshot, and a merge after it reaches the page as
+// a delta that lands on the GET route's body, even when the initial event feed arrives after the
+// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
+// feed mark can postpone the recompute past it. The hub shares the server's fake through
+// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	hubClock := clocktest.New(now)
-	rig := newLiveSocketRig(t, testServerOptions{clock: hubClock}, nil)
+	fake := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
+	hub := rig.hubOnClock(fake)
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, now.Add(-3*time.Hour)))
+	// The held write's id stands above every event committed before it, and a horizon already
+	// proven through those events is not held back (events.Horizon's record), so the hold alone may
+	// not stop the relay's first cursor. An event committed above the held id does: the issue's, so
+	// the hub's initial feed waits for the release.
+	release := holdEventWrite(t, rig.database)
+	createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 
 	client := rig.dial(t, asUser("alice"))
 	client.send(t, deliverySubscribe("t", timelineRange(now.Add(-48*time.Hour), now, "")))
@@ -744,14 +770,17 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
 
-	// A merge after the snapshot reaches the page as a delta that lands on the GET route's body. The
-	// change marks the view dirty at the clock's present, and the hub's worker arms its recompute
-	// viewQuiet on; whatever else marked the view since the snapshot marked it at that same present,
-	// so the recompute the move runs reads the merge.
 	upsertPR(t, rig.database, hubPR(2, now.Add(-2*time.Hour)))
-	recompute := now.Add(viewQuiet)
-	hubClock.AwaitArmedAt(t, "the timeline's recompute after the merge", recompute)
-	hubClock.Set(recompute)
+	head, err := delivery.ChangesHead(t.Context(), rig.database.Pool)
+	if err != nil {
+		t.Fatalf("read the newest delivery change after the merge: %v", err)
+	}
+	hub.waitChangeCursor(t, head.Seq)
+	if hub.count(0, noteIs("events seeded")) != 0 {
+		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
+	}
+	release()
+	hub.passQuiet(t)
 	delta := client.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)
@@ -1388,4 +1417,55 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	if data := client.take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {
 		t.Fatalf("an idle socket's first frame = %s, want {\"type\":\"heartbeat\"} alone", data)
 	}
+}
+
+func TestLiveHeartbeatReportsOnlyMatchingPongs(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	pings := clocktest.New(start)
+	deadlines := clocktest.New(start)
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, nil)
+	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	tags := make(chan string, 1)
+	client.conn.SetPingHandler(func(tag string) error {
+		tags <- tag
+		return nil
+	})
+	client.read()
+	interval := rig.served.deps.StreamHeartbeat
+	tick := func(at time.Time, want string) string {
+		t.Helper()
+		pings.AwaitArmedAt(t, "the next heartbeat", at)
+		pings.Set(at)
+		tag := testwait.Receive(t, "the socket's control ping", tags)
+		if data := client.take(t, "the heartbeat next to the ping"); string(data) != want {
+			t.Fatalf("heartbeat = %s, want %s", data, want)
+		}
+		return tag
+	}
+	pong := func(tag string, elapsed time.Duration) {
+		t.Helper()
+		pings.Advance(elapsed)
+		deadlines.Advance(time.Millisecond)
+		if err := client.conn.WriteControl(gws.PongMessage, []byte(tag), time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		deadlines.AwaitArmedAt(t, "the pong renewed the read deadline", deadlines.Now().Add(2*interval))
+	}
+
+	const noSample = `{"type":"heartbeat"}`
+	const sampled = `{"type":"heartbeat","round_trip_ms":0.125}`
+	firstAt := start.Add(interval)
+	first := tick(firstAt, noSample)
+	pings.AwaitArmedAt(t, "the heartbeat after the first ping", firstAt.Add(interval))
+	pong("unsolicited", 50*time.Microsecond)
+	pong(first, 75*time.Microsecond)
+	secondAt := firstAt.Add(interval)
+	second := tick(secondAt, sampled)
+	if second == first {
+		t.Fatal("the second ping repeated the first ping's payload")
+	}
+	pings.AwaitArmedAt(t, "the heartbeat after the second ping", secondAt.Add(interval))
+	pong(first, time.Millisecond) // This is a late duplicate, not a reply to the second ping.
+	tick(secondAt.Add(interval), sampled)
 }

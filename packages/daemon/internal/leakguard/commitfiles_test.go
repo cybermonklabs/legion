@@ -18,8 +18,8 @@ import (
 // pushOf is a repository whose base the destination holds on its main, the base writing the
 // files held, and head, the commit the push adds, on that base, which makes edit's change to the
 // working tree, where edit is not nil, and then writes the files added, each path to its content.
-// head has the one parent, base: a merge is read from its combined diff (diffTree) and is no
-// fixture of this file. It answers too the URL the push is made to, the destination's path
+// head has the one parent, base: a merge's fixtures are mergefiles_test.go's (mergePushOf,
+// octopusRepo). It answers too the URL the push is made to, the destination's path
 // (destinationAt).
 func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T, repo string)) (repo, base, head, destination string) {
 	t.Helper()
@@ -536,10 +536,11 @@ func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
 
 // A record of a file names the file: a path's record carries the path as its Path, and a line's
 // record the path and the line of the commit's file it stands at, counted from 1, as its
-// FirstLine. The identities and the message come first, then the records of paths, then the
-// records of lines, each in path order and a file's lines in the file's order, and a blank line is
-// no record. Of a commit that changes a binary file beside a rename, the rename alone adds lines,
-// and a submodule adds its path alone: it has no blob of this repository's to read a line from.
+// FirstLine. The identities and the message come first, then each file's records in path order,
+// the record of its path, where it adds or renames the file, before its lines in the file's order,
+// and a blank line is no record. Of a commit that changes a binary file beside a rename, the rename
+// alone adds lines, and a submodule adds its path alone: it has no blob of this repository's to
+// read a line from.
 func TestAFilesRecordsCarryItsPath(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
@@ -594,9 +595,9 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 			name:   "a commit of one parent",
 			commit: edit,
 			want: []Record{
-				file("new.md"),
 				line("README.md", "the second", 2),
 				line("README.md", "five", 5),
+				file("new.md"),
 				line("new.md", "first", 1),
 				line("new.md", "third", 3),
 			},
