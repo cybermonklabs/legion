@@ -63,8 +63,6 @@ Its head shows "Approved vN" for the reviewed version, or "Changes requested".
 A later document review does not change that result.
 Only an approved choice has a green tick.
 Other recorded choices use the ink.
-The byline of a settled card owns who asked and when; bare records keep their own asker and creation time.
-The record still names who answered or resolved it and when, even if that action shares the creation time.
 
 An untitled agent reads as "An agent" in the card's author and waiting-on lines.
 An approval mark keeps its state when this build does not know the gate step's name.

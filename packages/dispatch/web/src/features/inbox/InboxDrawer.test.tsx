@@ -307,6 +307,8 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");
@@ -379,6 +381,8 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, drawer, "ask-a");
     const card = await within(drawer).findByTestId("ask-ask-a");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
 
@@ -429,6 +433,8 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one whose card this row reads (`drawerRow`).
+    await drawerRow(user, drawer, "ask-a");
     const card = await within(drawer).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");

@@ -734,10 +734,14 @@ test.each(["read completes", "read deadline expires"] as const)(
       let send: HTMLButtonElement | undefined;
       let notifications: HeldNotifications | undefined;
       // Each commit of the composer: what Reply says, and whether its box is held. Reply itself is
-      // `aria-disabled` once the landing empties the box, which refuses it.
+      // `aria-disabled` once the landing empties the box, which refuses it. Reply stands in the
+      // thread's control line outside its form and names it, so the form is found as
+      // `formOwnsControl` finds it.
       const commits = recordCommits<null>(() => {
         if (send?.isConnected !== true) return "";
-        const held = send.closest("form")?.querySelector("textarea")?.readOnly === true;
+        const form =
+          send.closest("form") ?? document.getElementById(send.getAttribute("form") ?? "");
+        const held = form?.querySelector("textarea")?.readOnly === true;
         return `${send.textContent ?? ""}${held ? ", held" : ""}`;
       });
       const { askRead, reads, threadRead, view } = renderInboxReply(

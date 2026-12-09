@@ -1071,10 +1071,13 @@ export function AskBody({
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-      // or Enter in an option, still reaches it then (`refusing`).
+      // or Enter in an option, still reaches it then (`refusing`). Nor does one while a pasted
+      // picture uploads: every send of this form waits for the upload, or the answer goes
+      // without the picture, and Enter in an option asks for this submit itself
+      // (`AskOptionRow`), past the card key's own wait for it.
       onSubmit={(event) => {
         const press = answerPress.take(event);
-        if (refusing) {
+        if (refusing || uploading) {
           event.preventDefault();
         } else if (menu.askingBack) {
           event.preventDefault();

@@ -514,7 +514,11 @@ test("a load of the old Replies address times the Inbox's Reply rows from the lo
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
+      // The desktop window draws the Inbox's columns, which pick the first row into the address
+      // (`?item=`), so the address is read by the parts the redirect writes.
+      const address = new URL(location.href);
+      expect(address.pathname).toBe("/");
+      expect(address.searchParams.get("type")).toBe("reply");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

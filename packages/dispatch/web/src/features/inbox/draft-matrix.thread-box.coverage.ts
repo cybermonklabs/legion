@@ -523,6 +523,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
   ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
+  // A row's selected look (`InboxRowShell`'s `selected`: `aria-current` and the muted fill) is
+  // the reading column's or reading view's open row, never a drawer row's: it draws, ends or
+  // moves no box.
+  ...answers("InboxRowShell | ThreadRowCard | form | <li className>", { reason: REASONS[13] }),
+  ...answers("InboxRowShell | - | form | (selected) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || tightPage) ? …", { reason: REASONS[16] }),
   ...answers("InboxBody | - | form | (tightPage) ? …", { reason: REASONS[16] }),
@@ -596,10 +601,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "cards") return …', { reason: REASONS[13] }),
-  ...answers("InboxBody | - | form | if (keysOnShownRow) return …", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | (mode === "list" || mode === "cards") ? …', {
-    reason: REASONS[13],
-  }),
+  ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
   // draws nothing, so no box moves with it. Where no row is open, the Dismissed view's window
@@ -615,6 +617,10 @@ export const coverage: readonly CoverageEntry[] = [
   // The names' effect keeps the open row named past its press's own name until the selection is
   // handed on from it (`openRowTaken`), for that hand-off alone: it draws nothing either.
   ...answers("InboxBody | - | form | (taken) ? …", { reason: REASONS[13] }),
+  ...answers(
+    'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
+    { reason: REASONS[13] }
+  ),
   ...answers("InboxBody | - | form | if (phonePage) return …", { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list" && row?.kind === "thread") return …', {
     reason: REASONS[13],

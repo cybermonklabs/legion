@@ -245,9 +245,15 @@ test("a selection that starts inside a reference's words copies the whole refere
   try {
     await waitFor(() => expect(view.container.textContent).toBe(`See ${CITATION} first.`));
     const link = view.container.querySelector(`a[data-dispatch-ref="${COMMENT}"]`);
-    const words = link?.firstChild;
-    if (!(words instanceof Text) || words.data !== CITATION) {
-      throw new Error("The citation is not one run of words inside its link.");
+    if (link === null) throw new Error("The body draws no link for the citation.");
+    // The "·" run is its own no-break span (CR-21, the design's: no line starts or ends with "·").
+    const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+    let words = walker.nextNode();
+    while (words !== null && !(words instanceof Text && words.data.startsWith("CORE-1 · "))) {
+      words = walker.nextNode();
+    }
+    if (!(words instanceof Text)) {
+      throw new Error('The link draws no words that start with "CORE-1 · ".');
     }
     const range = document.createRange();
     range.setStart(words, "CORE-1 · ".length);

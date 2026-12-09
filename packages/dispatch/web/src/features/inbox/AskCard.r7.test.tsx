@@ -102,6 +102,15 @@ function card(id = "ask-1") {
   return within(screen.getByTestId(`ask-${id}`));
 }
 
+/** The words of the card's status regions but the head's copy status ("Reference copy status",
+ *  `AskFrameHead`), which the card draws at all times to say what `y` copied. */
+function rewriteStatuses(id = "ask-1"): string[] {
+  return card(id)
+    .queryAllByRole("status")
+    .filter((node) => node.getAttribute("aria-label") !== "Reference copy status")
+    .map((node) => node.textContent ?? "");
+}
+
 /** Opens the card's menu and answers its groups: each the labels and keys of its items. */
 async function menuGroups(user: UserEvent): Promise<{ key: string | null; label: string }[][]> {
   await user.click(screen.getByRole("button", { name: "More actions" }));
@@ -282,7 +291,7 @@ test("an approval request's menu is shorter: it is not rewritten and cannot be d
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
-    await screen.findByRole("radio", { name: "Approve" });
+    await screen.findByRole("button", { name: "Approve" });
     expect(await menuGroups(user)).toEqual([
       [
         { key: "b", label: "Ask back" },
@@ -357,7 +366,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt);
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     // The rewrite's `ask.edited` refreshes the ask's read, which carries the rewrite in place.
     rerender(
@@ -405,7 +414,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
   const rewriteAsk = spyOn(api, "rewriteAsk");
   const { rerender, view } = renderCard(keyedCard(ask));
   try {
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).toHaveAttribute("aria-disabled", "true");
@@ -425,7 +434,7 @@ test("a read that carries a running rewrite shows Rewriting…", async () => {
       })
     );
     expect(await card().findByRole("button", { name: "Rewritten" })).toBeTruthy();
-    expect(card().queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses()).toEqual([]);
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -458,7 +467,7 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
     await waitFor(() => expect(rewriteAsk).toHaveBeenCalledWith(ask.id, keyedAttempt));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();
@@ -491,16 +500,16 @@ test("the card drawn for the next ask shows nothing of a Rewrite of the one befo
     await card().findByRole("radio", { name: /^Ship/ });
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
-    expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses()).toEqual(["Rewriting…"]));
 
     rerender(keyedCard(next));
-    expect(card(next.id).queryByRole("status")).not.toBeInTheDocument();
+    expect(rewriteStatuses(next.id)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "More actions" }));
     const rewrite = await screen.findByRole("menuitem", { name: "Rewrite" });
     expect(rewrite).not.toHaveAttribute("aria-disabled", "true");
     await user.click(rewrite);
     await waitFor(() => expect(rewriteAsk).toHaveBeenLastCalledWith(next.id, keyedAttempt));
-    expect((await card(next.id).findByRole("status")).textContent).toBe("Rewriting…");
+    await waitFor(() => expect(rewriteStatuses(next.id)).toEqual(["Rewriting…"]));
   } finally {
     view.unmount();
     rewriteAsk.mockRestore();

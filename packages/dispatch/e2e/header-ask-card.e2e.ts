@@ -2722,12 +2722,10 @@ test("row 22: a settled ask names its state once and draws one body @phone", asy
         await expect(reason, `${named}: its reason`).toContainText(card.reason);
         const drawn = await typeOf(reason, `${named}: its reason`);
         expect(drawn.size, `${named}: the reason is the body's size`).toBe(openType.size);
-        const byline = settledCard.locator("[data-ask-byline]").first();
-        await expect(byline, `${named}: when the question was asked`).toContainText(
-          new RegExp(`${ASK_LINE_WORDS.asked}\\s+\\S`)
-        );
-        await expect(byline.locator("time"), `${named}: the creation time`).toBeVisible();
-        const sentence = settledCard.locator("[data-ask-record-meta]").first();
+        const sentence = settledCard
+          .locator("p")
+          .filter({ hasText: new RegExp(`^${ASK_RECORD_WORDS.asked} `) })
+          .first();
         await expect(sentence, `${named}: the sentence that names who settled it`).toBeVisible();
         expect(
           (await sentence.textContent()) ?? "",
@@ -4359,22 +4357,16 @@ interface FieldContext {
 }
 
 /** The record a settled ask draws where its answer stood, read in `root`: the option picked,
- *  marked; when it was asked in the byline; "Answered by ‹who› ‹t›"; and Change answer. */
+ *  marked; "Asked ‹t› · Answered by ‹who› ‹t›"; and Change answer. */
 async function settledRecordWords(root: Locator, named: string): Promise<void> {
   await soft(
     root.locator('[data-selected="true"]', { hasText: OPTIONS[0] }).first(),
     `${named}: the option picked, marked`
   ).toContainText("✓");
-  const byline = root.locator("[data-ask-byline]");
-  await soft(byline, `${named}: "asked ‹t›" in the byline`).toContainText(
-    new RegExp(`${ASK_LINE_WORDS.asked}\\s+\\S`)
-  );
-  await soft(byline.locator("time"), `${named}: the creation time, once`).toBeVisible();
-  const meta = root.locator("[data-ask-record-meta]");
-  await soft(meta, `${named}: "Answered by ‹who› ‹t›"`).toContainText(
-    new RegExp(`^${ASK_RECORD_WORDS.answered_by} \\S`)
-  );
-  await soft(meta.locator("time"), `${named}: when it was answered`).toBeVisible();
+  await soft(
+    root.getByText(/Asked .+ · Answered by /).first(),
+    `${named}: "Asked ‹t› · Answered by ‹who› ‹t›"`
+  ).toBeVisible();
   await soft(
     root.getByRole("button", { exact: true, name: ASK_RECORD_WORDS.change_answer }),
     `${named}: Change answer`

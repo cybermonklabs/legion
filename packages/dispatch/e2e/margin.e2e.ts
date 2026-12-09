@@ -728,8 +728,9 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await expect(bobCard).toContainText("Answered by alice");
     await expect(bobCard).toContainText("Because it is precise.");
     const timestamps = bobCard.locator("time");
-    await expect(timestamps).toHaveCount(2);
-    // The count of two above waited for both of the card's timestamps, so one read lists them.
+    await expect(timestamps).toHaveCount(3);
+    // The count of three above waited for the card's three timestamps - the byline's asked age,
+    // and the record's Asked and its Answered - so one read lists them.
     for (const timestamp of await timestamps.all()) {
       await expect(timestamp).toHaveAttribute("datetime", /.+/);
     }
