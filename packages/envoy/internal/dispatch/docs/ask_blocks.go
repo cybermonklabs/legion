@@ -552,7 +552,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		withheld++
 	}
 	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", withheld, "answers", len(r.inStep), "reason", err)
+		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
 	r.inStep = nil
@@ -1050,7 +1050,7 @@ func (s *Service) reconcileAskBlocks(
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
+					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true

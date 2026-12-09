@@ -82,7 +82,11 @@ Every patch changes each build its package publishes: `lib/` and `dev/lib/` for 
 CI's frozen install (`bun install --frozen-lockfile`) applies every hunk to both builds, and fails if either has drifted from what its hunk expects.
 Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so the rows above hold that one; Vite resolves the `development` export condition, which is `dev/lib/`; both read `y-prosemirror`'s `src/`, its `import` condition.
 
-`tests/patched-dependencies.test.ts` holds the patches to the lockfile and to this page: `every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version `bun.lock` no longer resolves, a patch Bun would apply to nothing, and `every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for an editor or parser patch the table above leaves out, or a test file it names that does not exist.
+`tests/patched-dependencies.test.ts` checks the patch keys against the lockfile and this page.
+`every patchedDependencies key in root package.json resolves in bun.lock packages` fails for a key whose version the lockfile does not resolve.
+`every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows` fails for a missing editor or parser patch.
+It also checks that each named local `tests/….test.ts` file exists.
+It does not check the repository-root Playwright paths.
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
 

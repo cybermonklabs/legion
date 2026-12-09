@@ -33,7 +33,8 @@ func TestEveryClusterMemberTakesTheConfigItIsGiven(t *testing.T) {
 }
 
 // A three-copy stream takes a publish once every member routes its subjects, takes another after
-// its first leader stops, and catches that member up when it restarts on its own store and URLs.
+// its first leader stops and every running member routes them again, and catches that member up
+// when it restarts on its own store and URLs.
 func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
@@ -61,6 +62,15 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 	cluster.Servers[leader].Stop(t)
 	cluster.AwaitReady(t)
 	AwaitStreamLeader(t, js, "THREE", cluster.Name(leader))
+	// Only a stream's leader subscribes to its subjects, so the stopped leader's interest went
+	// with it. A member answers a stream info once its Raft node leads the stream's group
+	// (isStreamLeader, nats-server's server/jetstream_cluster.go), which is what AwaitStreamLeader
+	// reads, and subscribes only later, when its monitorStream goroutine takes that leader change
+	// (processStreamLeaderChange, then setLeader and subscribeToStream in server/stream.go). The
+	// interest then reaches the other running member over the routes. A publish before either is
+	// answered no responders, which nats.go retries twice, 250 ms apart, and then gives as
+	// `nats: no response from stream`, as for the first publish before the create's interest.
+	cluster.AwaitStream(t, "THREE", "three.after")
 	ack, err := js.Publish("three.after", []byte("after"))
 	if err != nil {
 		t.Fatalf("publish with member %s stopped: %v", cluster.Name(leader), err)

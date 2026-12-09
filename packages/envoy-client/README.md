@@ -2089,10 +2089,8 @@ words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds wor
 member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
 test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
 for no member.
-It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server
-leaves out, so that the readers already deployed can read its answers.
-The test lists those four keys and fails once `AbsentFields` names one of them, until that key
-leaves the list.
+It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
+The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
@@ -2113,6 +2111,13 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2253,7 +2258,7 @@ requests.
 
 The proxy sends two kinds of request, and refuses every other one:
 
-- a GET whose path starts with `/api/`
+- a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
