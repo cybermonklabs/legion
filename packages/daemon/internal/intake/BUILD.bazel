@@ -17,6 +17,7 @@ go_library(
         "reads.go",
         "replay.go",
         "settle.go",
+        "stage_timing.go",
         "status_change.go",
         "statuses.go",
     ],
@@ -24,6 +25,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
@@ -101,6 +103,7 @@ go_test(
         "replay_external_test.go",
         "replay_test.go",
         "resolved_decode_test.go",
+        "stage_timing_test.go",
         "status_change_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
@@ -108,6 +111,7 @@ go_test(
         "wake_retry_test.go",
         "wake_test.go",
         "withdrawn_decode_test.go",
+        "write_id_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
@@ -117,7 +121,7 @@ go_test(
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
     embed = [":intake"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -126,6 +130,8 @@ go_test(
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghrepo",

@@ -24,7 +24,6 @@ go_test(
     ],
     embed = [":deliveryrank"],
     deps = [
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
