@@ -2349,6 +2349,8 @@ readonly -a openapi_documents=(
 # openapi_snapshot TREE DOCUMENT OUT [COMMIT]: read the complete committed snapshot layout, not
 # a served route response or a stale ignored aggregate. Old trees keep DOCUMENT itself; new
 # trees keep its per-entry directory. A historical tree is read from that commit alone.
+# The reference tree supplies the assembler even when the executing checkout predates it.
+# Reject empty snapshots before a caller can flatten them into an empty search.
 openapi_snapshot() {
   local tree="$1" document="$2" out="$3" commit="${4:-}" listed snapshot
   if [[ -n "$commit" ]]; then
@@ -2357,6 +2359,8 @@ openapi_snapshot() {
     if [[ -n "$listed" ]]; then
       git -C "$tree" show "${commit}:${document}" >"$out" 2>"$work/openapi-error" ||
         fixture_fail "read ${document} at ${commit}" "$(<"$work/openapi-error")"
+      [[ -s "$out" ]] ||
+        fixture_fail "read ${document} at ${commit}" "empty snapshot"
       return
     fi
     require_commands tar
@@ -2371,13 +2375,15 @@ openapi_snapshot() {
     bun -e '
       const { openAPISource } = await import(process.argv[1]);
       process.stdout.write(openAPISource(process.argv[2]));
-    ' "$repo_root/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
+    ' "$head_tree/packages/contracts/scripts/openapi-files.ts" "$tree/$document" \
       >"$out" 2>"$work/openapi-error" ||
       fixture_fail "assemble ${document} in ${tree}" "$(<"$work/openapi-error")"
   else
     cat "$tree/$document" >"$out" 2>"$work/openapi-error" ||
       fixture_fail "read ${document} in ${tree}" "$(<"$work/openapi-error")"
   fi
+  [[ -s "$out" ]] ||
+    fixture_fail "read ${document} in ${tree}" "empty snapshot"
 }
 
 # The scope units R4 and R13 free (plan.md, "The four kinds of requirement", R12's row): each must
