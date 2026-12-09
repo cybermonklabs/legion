@@ -18,18 +18,16 @@
 #
 #   go test -json -count=1 -tags testhooks [-race] [-skip PATTERN] -timeout D PACKAGE...
 #
-# and reads that report. `-tags testhooks` is the module's base tag, which every go test of it in
-# CI passes, so a test file that names a test hook compiles here as it does in the steps around
-# this one; its go list and go test -list read the packages under it too. `--var NAME` names a
-# variable the packages need, and repeats; with none it is BROKER_TEST_DATABASE_URL. When a named
-# variable is unset or empty it prints `database_skips=UNKNOWN` naming it and exits 1, and runs no
-# test. `--race` adds -race.
+# and reads that report. `-tags testhooks` is the module's base tag, so a test file that names a
+# test hook compiles here as it does in the tagged CI steps around this one. Its go list calls
+# read the packages under that tag too. `--var NAME` names a variable the packages need, and
+# repeats; with none it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it
+# prints `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
 # the harness's test timeout does).
-# `--skip PATTERN` is go test's -skip, which leaves tests out of the run. No CI step passes it:
-# the envoy-go jobs run the module's tests as Bazel targets and count their skips with --report.
+# `--skip PATTERN` is go test's -skip, which leaves tests out of the run.
 # go test reports nothing for a test -skip leaves out, so it is neither run nor counted as a skip
 # here.
 # `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less

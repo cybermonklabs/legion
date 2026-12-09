@@ -26,16 +26,18 @@
 #                              needs an AUDITED_GO_SCRIPTS reading its SHA-256 still matches, and
 #                              each reading's commands meet the rule. Production step targets must exist
 #                              and stay untagged; production test names agree with their pass
-#                              check and name top-level tests compiled without testhooks, and
-#                              both lists hold each top-level test of the module's !testhooks
-#                              _test.go files, whose packages the production run must list.
+#                              check and name top-level tests compiled without testhooks. Both lists
+#                              hold REQUIRED_PRODUCTION_TESTS in their recorded packages and each
+#                              top-level test of the module's !testhooks _test.go files, whose
+#                              packages the production run must list.
 #                              Both OpenAPI steps hold their directory and complete script.
 #   envoy-build-tags           The envoy tag rule of every-job-has-a-class alone, without Bazel.
 #                              Inline controls refuse missing tags, tagged production entries,
 #                              stale production and hook-launcher entries, production name drift,
-#                              names absent from the untagged packages, and a !testhooks test
-#                              absent from either list or outside the run's packages, incomplete
-#                              OpenAPI steps, unread or changed scripts and untagged readings.
+#                              names absent from the untagged packages, and a required production
+#                              or !testhooks test absent from either list or outside the run's
+#                              packages, incomplete OpenAPI steps, unread or changed scripts
+#                              and untagged readings.
 #   every-step-file-declared   For each such job, each local action its steps use, each tracked
 #                              file its run: steps
 #                              run or read (resolving relative paths against the step's
@@ -389,6 +391,29 @@ PRODUCTION_STEP_TARGETS = frozenset({
     "//packages/envoy:go_vet_production",
     "//packages/envoy:production_tests",
 })
+# These production-path tests compile with and without testhooks, so the !testhooks scan below
+# cannot keep them in the run and pass-check lists. Keep this inventory independent of both lists,
+# with each name's package so a declaration in another package cannot stand in for it.
+REQUIRED_PRODUCTION_TESTS = {
+    Path("packages/envoy/internal/dispatch/api"): frozenset({
+        "TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+        "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+        "TestTheTestModelHeaderIsRefusedWithoutTheTestHooks",
+        "TestThePublicDocumentsHoldNoTestHook",
+    }),
+    Path("packages/envoy/internal/dispatch/docs"): frozenset({
+        "TestARolledBackWriteIsNoAuthorOfTheNextVersion",
+        "TestFailedLiveWritesReloadTheDurableDocument",
+        "TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened",
+    }),
+    Path("packages/envoy/internal/dispatch/embedqueue"): frozenset({
+        "TestTheCountsLoopRecountsAtLeastEveryElevenMinutes",
+    }),
+    Path("packages/envoy/internal/session"): frozenset({
+        "TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+        "TestPutClearingGapDecidesFromEachPassRecord",
+    }),
+}
 PRODUCTION_OPENAPI_STEP = (
     ".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build",
     "Check the OpenAPI document is generated from the route table")
@@ -427,7 +452,7 @@ class AuditedScript(NamedTuple):
 # timeout and package values are written as the script spells them: they change no base tag.
 AUDITED_GO_SCRIPTS = {
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
-        "710ae7d02f2ecabce6f145364143efed49b11490ff91535175195d74d0f85167",
+        "93e342ac36c0c197a628571ebd03309261dd6a3083426c95823e91966e926f85",
         (("packages/envoy", 'go test -json -count=1 -tags testhooks "${race[@]}" "${skip[@]}" '
           '-timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}"'),),
         'cd "$(dirname "$0")/.." moves into packages/envoy; build=(-tags testhooks) is the only '
@@ -933,17 +958,30 @@ def no_hooks_tests(module, base):
                   for name in no_hooks_test_names(source.read_text(), base))
 
 
-def production_name_problems(run_names, passed_names, declared, no_hooks, packages):
-    """The run's names against the pass check's and the declared names of the listed packages;
-    each (package, file, name) of no_hooks must be in both lists and its package in packages."""
+def production_name_problems(run_names, passed_names, declared, no_hooks, packages, required):
+    """The run and pass lists against declarations keyed by package; every required name and
+    (package, file, name) of no_hooks must be in both lists and its package in packages."""
     found = []
     for name in sorted(run_names - passed_names):
         found.append(f"production pass-check is missing {name} from production_tests -run")
     for name in sorted(passed_names - run_names):
         found.append(f"production pass-check has extra {name}, absent from production_tests -run")
-    for name in sorted((run_names | passed_names) - declared):
+    declared_names = {name for names in declared.values() for name in names}
+    for name in sorted((run_names | passed_names) - declared_names):
         found.append(f"production_tests: {name} is no top-level Go test "
                      "in an untagged _test.go file of its listed packages")
+    for package, names in sorted(required.items()):
+        for name in sorted(names):
+            if package not in packages:
+                found.append(f"production_tests: required {name} is in package {package}, "
+                             "which is not among production_tests' packages")
+            elif name not in declared.get(package, set()):
+                found.append(f"production_tests: required {name} is no top-level Go test "
+                             f"in an untagged _test.go file of package {package}")
+            if name not in run_names:
+                found.append(f"production_tests -run is missing {name} required in package {package}")
+            if name not in passed_names:
+                found.append(f"production pass-check is missing {name} required in package {package}")
     for package, source, name in no_hooks:
         where = f"{name} of !testhooks file {source}"
         if package not in packages:
@@ -982,18 +1020,21 @@ def production_test_problems(steps):
                     seen = True
     if not seen:
         return [f'{workflow}: step "{step_name}" has no --arg names list']
-    declared, packages = set(), set()
+    declared, packages = {}, set()
     module = module_dir(directory)
     base = go_build_tags.BASE_TAGS[module]
     for argument in command:
         if argument.startswith("./"):
-            packages.add(Path(directory, argument))
-            for source in sorted(Path(directory, argument).glob("*_test.go")):
-                declared.update(production_test_names(source.read_text(), base))
+            package = Path(directory, argument)
+            packages.add(package)
+            package_declared = declared.setdefault(package, set())
+            for source in sorted(package.glob("*_test.go")):
+                package_declared.update(production_test_names(source.read_text(), base))
     # The tagged units compile no !testhooks file, so each test of one runs here or nowhere.
     no_hooks = no_hooks_tests(module, base)
     return [f'{path}: target {label}; {workflow}: step "{step_name}": {problem}'
-            for problem in production_name_problems(run_names, passed_names, declared, no_hooks, packages)]
+            for problem in production_name_problems(run_names, passed_names, declared, no_hooks, packages,
+                                                    REQUIRED_PRODUCTION_TESTS)]
 
 
 def envoy_build_tags():
@@ -1198,20 +1239,21 @@ def envoy_build_tags():
     declaration = "func TestProduction(t *testing.T) {}\n"
     declared = production_test_names("//go:build !testhooks\n\n" + declaration, "testhooks")
     package = Path("packages/envoy/cmd/dispatch")
+    declarations = {package: declared}
     nohooks_file = package / "production_build_test.go"
     listed = [(package, nohooks_file, "TestProduction")]
-    if declared != {"TestProduction"} or production_name_problems(declared, declared, declared, listed, {package}):
+    if declared != {"TestProduction"} or production_name_problems(declared, declared, declarations, listed, {package}, {}):
         problems.append("production names control: a declared !testhooks test was refused")
     for run, passed, want in [
         ({"TestProduction"}, set(), "missing TestProduction"),
         (set(), {"TestProduction"}, "extra TestProduction"),
         ({"TestGone"}, {"TestGone"}, "TestGone is no top-level"),
     ]:
-        if not any(want in p for p in production_name_problems(run, passed, declared, [], {package})):
+        if not any(want in p for p in production_name_problems(run, passed, declarations, [], {package}, {})):
             problems.append(f"production names negative control: {want} was accepted")
     # A test added to a !testhooks file and listed nowhere, while both lists still agree.
-    unlisted = production_name_problems(declared, declared, declared,
-                                        [(package, nohooks_file, "TestUnlisted")], {package})
+    unlisted = production_name_problems(declared, declared, declarations,
+                                        [(package, nohooks_file, "TestUnlisted")], {package}, {})
     for where in ("production_tests -run", "production pass-check"):
         if not any(f"{where} is missing TestUnlisted of !testhooks file {nohooks_file}" in p for p in unlisted):
             problems.append(f"production names negative control: a !testhooks test absent from {where} "
@@ -1219,8 +1261,37 @@ def envoy_build_tags():
     outside = Path("packages/envoy/internal/dispatch/routes")
     elsewhere = [(outside, outside / "router_nohooks_test.go", "TestProduction")]
     if not any(f"in package {outside}, which is not among" in p
-               for p in production_name_problems(declared, declared, declared, elsewhere, {package})):
+               for p in production_name_problems(declared, declared, declarations, elsewhere, {package}, {})):
         problems.append("production names negative control: a !testhooks test outside the run's packages was accepted")
+    # The independent inventory keeps an original test even when neither list names it.
+    required = REQUIRED_PRODUCTION_TESTS
+    required_names = {name for names in required.values() for name in names}
+    required_packages = set(required)
+    required_declared = {package: set(names) for package, names in required.items()}
+    if production_name_problems(required_names, required_names, required_declared, [], required_packages, required):
+        problems.append("production names control: the required tests in their declared packages were refused")
+    original_package = Path("packages/envoy/internal/dispatch/docs")
+    original_name = "TestARolledBackWriteIsNoAuthorOfTheNextVersion"
+    omitted = required_names - {original_name}
+    for run, passed in ((omitted, required_names), (required_names, omitted), (omitted, omitted)):
+        refused = production_name_problems(run, passed, required_declared, [], required_packages, required)
+        for where, names in (("production_tests -run", run), ("production pass-check", passed)):
+            if original_name not in names and not any(
+                    f"{where} is missing {original_name} required in package {original_package}" in p for p in refused):
+                problems.append(f"production names negative control: the original test absent from {where} "
+                                "was accepted, or refused without its name and package")
+    refused = production_name_problems(required_names, required_names, required_declared, [],
+                                       required_packages - {original_package}, required)
+    if not any(f"{original_name} is in package {original_package}, which is not among" in p for p in refused):
+        problems.append("production names negative control: an omitted required package was accepted, "
+                        "or refused without its test and package")
+    moved = copy.deepcopy(required_declared)
+    moved[original_package].remove(original_name)
+    moved[outside] = {original_name}
+    refused = production_name_problems(required_names, required_names, moved, [], required_packages | {outside}, required)
+    if not any(f"required {original_name} is no top-level Go test "
+               f"in an untagged _test.go file of package {original_package}" in p for p in refused):
+        problems.append("production names negative control: a required declaration in another package was accepted")
     for constraint in ("!testhooks", "linux && ! testhooks", "(!testhooks) || windows"):
         if no_hooks_test_names(f"//go:build {constraint}\n\n{declaration}", "testhooks") != {"TestProduction"}:
             problems.append(f"production names control: a //go:build {constraint} test was not read as !testhooks")
@@ -1236,7 +1307,7 @@ def envoy_build_tags():
         scanned = [(package, nohooks_file, name) for name in names]
         if names != {"TestUnlisted"} or not any(
                 "-run is missing TestUnlisted" in p
-                for p in production_name_problems(declared, declared, declared, scanned, {package})):
+                for p in production_name_problems(declared, declared, declarations, scanned, {package}, {})):
             problems.append(f"production names negative control: the !testhooks test {form!r} was skipped")
     for imports, form, name in [
         ('import "testing"', "func Test(other *testing.T) {}", "Test"),
@@ -1249,7 +1320,7 @@ def envoy_build_tags():
         text = f"//go:build !testhooks\n\npackage main\n\n{imports}\n\n{form}\n"
         names = no_hooks_test_names(text, "testhooks")
         scanned = [(package, nohooks_file, test) for test in names]
-        refused = production_name_problems(declared, declared, declared, scanned, {package})
+        refused = production_name_problems(declared, declared, declarations, scanned, {package}, {})
         if names != {name} or production_test_names(text, "testhooks") != {name} or not all(
                 any(f"{where} is missing {name} of !testhooks file" in p for p in refused)
                 for where in ("production_tests -run", "production pass-check")):
