@@ -530,6 +530,32 @@ kill_held() {
   return "$status"
 }
 
+# stop_walked WHO DIR WALK NAME… is a sweep of a run's processes: it runs WALK DIR, a walk that
+# prints `PID START` for each process of the run under DIR (procs_naming), and ends each process it
+# printed, with everything under it, through kill_held DIR NAME…, whatever the walk's status. A walk
+# that could not read every process still prints each process it named (procs_naming goes on past
+# a read it could not make), and the sweep ends each of them, so a process the walk could not read
+# leaves no other of the run running; the sweep then says so, as WHO, and fails with 2. It fails
+# with 2 too where kill_held did: a process's check could not read it (kill_held names it and
+# leaves it running), or a tree's processes could not all be read. The run's sweep
+# (stop_marked_processes) and the skill-scenario rig's stop_env_processes are each one call of it,
+# so the sweep and its messages are written once.
+stop_walked() {
+  local who=$1 dir=$2 walk=$3 pairs walked=0 ended=0
+  shift 3
+  pairs=$("$walk" "$dir") || walked=$?
+  [ -z "$pairs" ] || kill_held "$dir" "$@" <<<"$pairs" || ended=$?
+  if [ "$walked" != 0 ]; then
+    if [ -z "$pairs" ]; then
+      echo "$who: stopped no process of the run under $dir, since none could be named" >&2
+    else
+      echo "$who: not every process under $dir could be read, so the sweep ended only the processes of the run its walk named, and another may still be running" >&2
+    fi
+    return 2
+  fi
+  return "$ended"
+}
+
 # stop_tree PID [PARENT] stops PID and every process under it. A watcher is a loop whose kubectl, jq
 # or sleep outlives the loop when only the loop is stopped; the loop is frozen first, so it starts
 # nothing new while its children go. PID is signalled only while its parent is PARENT (default this
@@ -822,10 +848,10 @@ bounds_shown() {
 # inside an exec is still named. One inside an exec is waited for up to procs_naming_hold_seconds
 # (300), and one whose bounds move under each read is read again up to the walk's bound,
 # procs_naming_exec_seconds (10). Past the hold, and past the bound for one grep matched,
-# procs_naming says so and fails with 2; past the bound, one grep did not match is judged as an
-# unreadable environment is (naming_may_carry), passed where it cannot carry the run's mark, and
-# otherwise named in the walk's complaint, the walk failing with 2. Where the kernel places a new
-# stack where the old one was (address space randomization off), an exec that began and ended
+# procs_naming says so and goes on to the next process; past the bound, one grep did not match is
+# judged as an unreadable environment is (naming_may_carry), passed where it cannot carry the run's
+# mark, and otherwise named in the walk's complaint. Where the kernel places a new stack where the
+# old one was (address space randomization off), an exec that began and ended
 # between two reads of the bounds is not seen. xargs exits 123 both for a batch whose command exits
 # 1 and for one whose command exits 2, and grep exits 1 for no match in its batch, as most batches
 # of a busy machine have, and 2 for an error. So each batch runs grep under a sh of its own (batch
@@ -835,16 +861,22 @@ bounds_shown() {
 # that signal, which xargs reads as 125. A grep's complaint about an environment this user may not
 # read or whose process ended during the walk is no error (proc_walk_complaint), this user's judged
 # as above. Any other complaint, and any other status, xargs's own (a batch it could not start, a
-# grep a signal ended, 125), like a proc root that lists no process at all (an empty tmpfs where
-# /proc should be, or one whose pid entries this user cannot see), make procs_naming print why and
-# fail with 2, so no caller reads an unread machine as one with nothing left. So does a shell in a
-# pid namespace below the one /proc shows (its own NSpid, read from /proc/self, names more than one
-# pid: a shell that `nsenter --pid` put in a namespace without mounting its /proc): there $$ is its
-# pid in its own namespace, which /proc numbers as another process, and every read the walk makes of
-# this shell and its line of parents would read that other process.
+# grep a signal ended, 125), make procs_naming print why, and it still reads whole each environment
+# grep did match. Each failure it meets once grep has run, like one past the hold or the bound, an
+# unread environment that may carry the run's mark and a line of parents it could not read to its
+# end, is said where it is met: the walk goes on, prints every process it named, and then fails
+# with 2 (incomplete), so no caller reads an unread machine as one with nothing left, and a sweep
+# (stop_walked) still ends each process the walk did name. A proc root that lists no process at all
+# (an empty tmpfs where /proc should be, or one whose pid entries this user cannot see), or no
+# environment this user may read, makes procs_naming print why and fail with 2 at once, having read
+# nothing. So does a shell in a pid namespace below the one /proc shows (its own NSpid, read from
+# /proc/self, names more than one pid: a shell that `nsenter --pid` put in a namespace without
+# mounting its /proc): there $$ is its pid in its own namespace, which /proc numbers as another
+# process, and every read the walk makes of this shell and its line of parents would read that
+# other process.
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline=
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete=
   # $0 is the batch's name and "$@" the patterns (-e PATTERN pairs) and the batch's entries. grep's
   # matches go out on fd 3, the walk's own output, and its complaints on stderr. Around grep the
   # batch reads the bound where each entry's environment starts (env_start, field 50 of its stat;
@@ -963,9 +995,11 @@ exit 2'
     done <"$err"
   fi
   rm -rf -- "${err%/said}"
+  # The environments grep did match are read all the same (below), so the walk still prints each
+  # process it named before it fails with 2.
   if [ -n "$complaint" ]; then
-    echo "procs_naming: xargs exited $status reading $proc/<pid>/environ: $complaint, so the processes naming $dir were not read" >&2
-    return 2
+    echo "procs_naming: xargs exited $status reading $proc/<pid>/environ: $complaint, so not every process naming $dir was read" >&2
+    incomplete=1
   fi
   # A process grep matched, and one whose read by grep may have fallen inside an exec (its
   # environment's bound read 0 or moved around grep), is read whole (names_dir) between two reads
@@ -980,13 +1014,14 @@ exit 2'
   # walks, and a process held there every time) it is waited for, every 10 ms, whatever the walk's
   # bound and whatever its lineage: every exec ends, and a process a loaded machine holds inside one
   # (one stayed 10.8 s, its exec window held open) is no process that cannot be read. Only one
-  # held inside one exec for procs_naming_hold_seconds (300) makes the walk print why and fail with
-  # 2, never pass. Bounds set and equal after that (`empty`) end the reads: no mark is in an
+  # held inside one exec for procs_naming_hold_seconds (300) makes the walk say so and go on to the
+  # next, never pass. Bounds set and equal after that (`empty`) end the reads: no mark is in an
   # environment of no variable. Where the kernel shows no bounds (bounds_shown), each read decides
   # as it comes. A process whose execs come faster than a read (its bounds moved during each) is
   # read again up to procs_naming_exec_seconds (10) for every such process together. Past it, one
   # grep did not match is judged as an unreadable environment is (naming_may_carry), and one that
-  # cannot carry the run's mark is passed; for any other the walk prints why and fails with 2. One
+  # cannot carry the run's mark is passed; for any other the walk says so and goes on to the next.
+  # That one, like one past the hold, fails the walk with 2 once the rest is read (incomplete). One
   # the kernel keeps from this user (it cannot be opened, as a process of this user in another user
   # namespace's environment cannot; its stat then shows the bounds as 0 as well) is no exec: it goes
   # to the judgment of this user's unreadable environments below, once. A process listed twice is
@@ -1017,8 +1052,9 @@ exit 2'
         exec)
           hold=${hold:-$((SECONDS + hold_seconds))}
           [ "$SECONDS" -lt "$hold" ] || {
-            echo "procs_naming: process $pid stayed inside one exec for $hold_seconds s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
-            return 2
+            echo "procs_naming: process $pid stayed inside one exec for $hold_seconds s, so whether it carries the run's mark was not checked and not every process naming $dir was read" >&2
+            incomplete=1
+            break
           }
           sleep 0.01
           continue
@@ -1035,16 +1071,18 @@ exit 2'
             }
             break
           fi
+          [ "$again" != gone ] || break
           ;;
       esac
       deadline=${deadline:-$((SECONDS + exec_seconds))}
       [ "$SECONDS" -lt "$deadline" ] || {
         if [ -z "${grepped[$pid]:-}" ]; then
-          naming_lineage || return 2
+          naming_lineage || { incomplete=1; break; }
           naming_may_carry "$pid" || break
         fi
-        echo "procs_naming: process $pid gave no read of its environment within one exec for $exec_seconds s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
-        return 2
+        echo "procs_naming: process $pid gave no read of its environment within one exec for $exec_seconds s, so whether it carries the run's mark was not checked and not every process naming $dir was read" >&2
+        incomplete=1
+        break
       }
       sleep 0.01
     done
@@ -1055,11 +1093,12 @@ exit 2'
       naming_may_carry "$pid" || continue
       comm=
       { read -r comm <"/proc/$pid/comm"; } 2>/dev/null || :
-      echo "procs_naming: process $pid (${comm//[[:cntrl:]]/ }) is this user's, started after this shell, and its environment cannot be read, so it may carry the run's mark and the processes naming $dir were not checked" >&2
+      echo "procs_naming: process $pid (${comm//[[:cntrl:]]/ }) is this user's, started after this shell, and its environment cannot be read, so it may carry the run's mark and not every process naming $dir was checked" >&2
       unread=1
     done
     [ -z "$unread" ] || return 2
   fi
+  [ -z "$incomplete" ] || return 2
 }
 
 # naming_lineage, run inside procs_naming with its locals, reads once what the judgment of whether
@@ -1072,9 +1111,12 @@ exit 2'
 # that ended and was reaped during the read or whose pid another process took, would take a reaper
 # above the cut for a stranger and pass a process of the run (unread_may_carry). Such a line, like a
 # shell whose start it cannot read, makes it print why and fail, so the walk is then no answer.
+# The first call's status is kept in lineage, and every later call answers it: a later call that
+# answered 0 would let naming_may_carry judge by a line it never read to its end, and pass a
+# process that may carry the run's mark.
 naming_lineage() {
-  [ -z "$lineage" ] || return 0
-  lineage=1
+  [ -z "$lineage" ] || return "$lineage"
+  lineage=0
   shell=$(proc_start "$$")
   [ -n "$shell" ] || lost="this shell $$"
   if [ "${LEGION_E2E_SUBREAPER:-}" != "$$ $shell" ]; then
@@ -1093,7 +1135,8 @@ naming_lineage() {
     done
   fi
   [ -z "$lost" ] || {
-    echo "procs_naming: this shell's line of parents could not be read to its end, at $lost, which ended or whose pid another process took, so this user's processes whose environment could not be read were not checked and the processes naming $dir were not read" >&2
+    lineage=2
+    echo "procs_naming: this shell's line of parents could not be read to its end, at $lost, which ended or whose pid another process took, so this user's processes whose environment could not be read were not checked and not every process naming $dir was read" >&2
     return 2
   }
 }
@@ -1126,8 +1169,9 @@ run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
 # run whose scratch directory is DIR (run_marks, procs_naming). It fails with 2, saying why, when
-# the walk could not read the machine's processes, and when the caller has not marked its run:
-# DIR is empty, or LEGION_E2E_RUN in its own environment is not DIR.
+# the walk could not read every process of the machine, once it has printed each process it did
+# name, and, printing none, when the caller has not marked its run: DIR is empty, or
+# LEGION_E2E_RUN in its own environment is not DIR.
 marked_processes() {
   [ -n "$1" ] || {
     echo "marked_processes: no run directory given, so no process of a run was named" >&2
@@ -1144,26 +1188,14 @@ marked_processes() {
 # everything under each, and no other: each is stopped only through freeze_if, while it is the
 # process the walk read and still carries the run's mark, and then ended with its tree
 # (kill_frozen), so a child that cleared its environment goes with the process that started it.
-# A pid the kernel gave to another process since gets no signal. A walk that could not read every
-# process (marked_processes' 2) still prints the processes of the run it named, and the sweep ends
-# each of them, so a process the walk could not read leaves no other running; the sweep then says so
-# and fails with 2. It also fails with 2 after its signals when a process's tree below it could not
-# be read (proc_children), and, naming it and leaving it running, when a process's check could not
-# read its mark (held_names_dir, a read within one exec, as kill_held's).
-stop_marked_processes() {
-  local dir=$1 pairs walked=0 ended=0
-  pairs=$(marked_processes "$dir") || walked=$?
-  [ -z "$pairs" ] || kill_held "$dir" "${run_marks[@]}" <<<"$pairs" || ended=$?
-  if [ "$walked" != 0 ]; then
-    if [ -z "$pairs" ]; then
-      echo "stop_marked_processes: stopped no process of the run under $dir, since none could be named" >&2
-    else
-      echo "stop_marked_processes: not every process under $dir could be read, so the sweep ended only the processes of the run its walk named, and another may still be running" >&2
-    fi
-    return 2
-  fi
-  return "$ended"
-}
+# A pid the kernel gave to another process since gets no signal. It is the sweep (stop_walked) of
+# marked_processes DIR: a walk that could not read every process still prints the processes of the
+# run it named, and the sweep ends each of them, so a process the walk could not read leaves no
+# other running; the sweep then says so and fails with 2. It also fails with 2 after its signals
+# when a process's tree below it could not be read (proc_children), and, naming it and leaving it
+# running, when a process's check could not read its mark (held_names_dir, a read within one exec,
+# as kill_held's).
+stop_marked_processes() { stop_walked stop_marked_processes "$1" marked_processes "${run_marks[@]}"; }
 
 # proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,
 # session, start time and command line, in the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`,

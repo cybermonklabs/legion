@@ -40,7 +40,9 @@ afterEach(() => {
 
 // The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
 // two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
-// and prints one line a walk: its name, its exit status, and the last line it wrote on stderr.
+// each a one-line definition (stop_walked, which stop_env_processes runs, comes with the
+// lib/process-tree.sh that lib/rig.sh sources), and prints one line a walk: its name, its exit
+// status, and the last line it wrote on stderr.
 // `fail` is a driver's, here one that prints and returns, so refuse_leftovers' report reaches the
 // line. The two port walks ask for PORT, a port this test listens on (heldPort), so the socket is
 // found in /proc/net/tcp and each walk goes on to the processes it must read; a port nothing
@@ -55,7 +57,7 @@ fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 . "$root/scripts/e2e/lib/leftovers.sh"
-eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/,/^}/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
+eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
 walk() {
   local name=$1 status=0 said
   shift
