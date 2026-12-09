@@ -3,8 +3,10 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { CONTROL, NARROW_BELOW } from "./control-names";
 import { armHandOff, pressMadeIn } from "./focus-place";
 
-/** Reports widths below NARROW_BELOW and whether an armed bar press or viewport resize caused
- *  the narrowing. A box resize alone grants no permission (see `components/focus-place.ts`). */
+/** Reports widths below NARROW_BELOW and whether an armed bar press or a viewport resize caused
+ *  the narrowing, where a box resize alone grants no permission. It tells a viewport resize from a
+ *  box resize as `lossCaused` in `features/agent-view/workspace-focus.ts` does, under the rule of
+ *  `components/focus-place.ts`. */
 export function useNarrowBar(
   ref: RefObject<HTMLElement | null>
 ): readonly [boolean, RefObject<boolean>] {
@@ -64,7 +66,8 @@ export function useNarrowBar(
 }
 
 /** Arms the containing bar before a reader-owned column fold or initial action landing can move
- *  its focused control into More. Focus outside a bar arms nothing (see `components/focus-place.ts`). */
+ *  its focused control into More (`ControlRow`'s doc). Focus outside a bar arms nothing under
+ *  `components/focus-place.ts`'s rule. */
 export function armBarFor(focused: Element | null): void {
   const bar = focused?.closest(`[data-control="${CONTROL.controlRow}"]`) ?? null;
   if (focused !== null && bar !== null) armHandOff(focused, bar);

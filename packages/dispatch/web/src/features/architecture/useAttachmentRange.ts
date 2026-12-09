@@ -17,9 +17,11 @@ function isMeasurable(rect: DOMRectReadOnly): boolean {
 }
 
 /**
- * Retains measured room before an accepted row removal that owes no focus landing can clamp
- * scroll. Measures the natural-height child without clearing the floor to preserve the place
- * required by `components/focus-place.ts`.
+ * Holds the list's measured room from just before an accepted unsolicited row removal that owes
+ * no focus landing, so the removal clamps no scroll (point 6 of "Layout", `web/src/AGENTS.md`,
+ * under the no-scroll rule of `components/focus-place.ts`). It measures the natural-height child
+ * without clearing the floor, and releases the room once every current offset stays in range
+ * without it, by `useFootInset`'s `standsInRoom` arithmetic.
  */
 export function useAttachmentRange(list: string) {
   const { key: entry } = useHistoryEntry();

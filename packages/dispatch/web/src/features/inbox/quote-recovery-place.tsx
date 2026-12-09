@@ -92,7 +92,7 @@ export function useQuoteRecovery({
       const opening = retry.current ?? toggle.current;
       const turn = opening?.closest("[data-turn], [data-ask-card]") ?? opening?.parentElement;
       let source = document.activeElement;
-      let retried: Element | undefined;
+      let retriedSource: Element | undefined;
       let touch: { readonly watch: AbortController; ended: boolean } | undefined;
       const endTouch = () => {
         touch?.watch.abort();
@@ -103,7 +103,7 @@ export function useQuoteRecovery({
       const lost = () =>
         source !== null &&
         source !== document.body &&
-        source !== retried &&
+        source !== retriedSource &&
         !causedByReader(source) &&
         (focusLost() ||
           !source.isConnected ||
@@ -166,7 +166,7 @@ export function useQuoteRecovery({
           endTouch();
           // Retry's own removal belongs to this read, even when Safari focuses no button.
           source = retry.current;
-          retried = source ?? undefined;
+          retriedSource = source ?? undefined;
         },
         take: () => {
           // A touch only continues the landing once its native click activates this Retry.
