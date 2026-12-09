@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { createHash } from "node:crypto"
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
@@ -30,12 +31,14 @@ import {
 import { FakeNats } from "./channel-session-harness"
 // The reader and stream under test: this checkout's, or those of the checkout that
 // CODEX_KIND_BASELINE_ROOT names (./codex-kinds-host).
-import { startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
+import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
 
 const SESSION = "codex-conversation-kinds"
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
 const FRAMES = join(FIXTURES, "conversation-kinds.frames.json")
-const lines = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
+const ROLLOUT = join(FIXTURES, "rollout-kinds.jsonl")
+const rolloutBytes = readFileSync(ROLLOUT)
+const lines = rolloutBytes.toString("utf8").trimEnd().split("\n")
 const rollout = lines.map((raw) => JSON.parse(raw))
 
 type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
@@ -397,10 +400,70 @@ beforeAll(async () => {
   )
 })
 
+const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
+/** This checkout: the test's, its fixtures' and its expected rows'. */
+const CHECKOUT = realpathSync(join(import.meta.dir, "..", "..", ".."))
+
+/** The file `CODEX_KIND_FRAME_EVIDENCE` names for the evidence of what the host under test
+ *  publishes, or undefined where it names none. It is refused before the hosts start unless it is
+ *  a new file, named by its absolute path, in a directory outside this checkout and the host's:
+ *  the run writes it once and overwrites nothing, so no fixture can take another host's frames. */
+function evidenceFile(): string | undefined {
+  const file = process.env[FRAME_EVIDENCE]
+  if (file === undefined) return undefined
+  if (!isAbsolute(file))
+    throw new Error(`${FRAME_EVIDENCE} is ${JSON.stringify(file)}, not an absolute path`)
+  if (existsSync(file))
+    throw new Error(`${FRAME_EVIDENCE} is ${file}, which exists: the run overwrites no file`)
+  if (!existsSync(dirname(file)))
+    throw new Error(`${FRAME_EVIDENCE} is ${file}, whose directory does not exist`)
+  const directory = realpathSync(dirname(file))
+  for (const checkout of new Set([CHECKOUT, producer.root]))
+    if (directory === checkout || directory.startsWith(`${checkout}${sep}`))
+      throw new Error(
+        `${FRAME_EVIDENCE} is ${file}, inside the checkout ${checkout}: write the evidence outside every checkout`,
+      )
+  return file
+}
+
+/** A committed fixture of this checkout: its path from the checkout's root and the SHA-256 of
+ *  its bytes. */
+function fixtureDigest(file: string, bytes: Buffer): { file: string; sha256: string } {
+  return {
+    file: relative(CHECKOUT, file),
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }
+}
+
+/** Writes to `file`, private to its owner, what the host under test published for the committed
+ *  rollout, each as the host sent it: every frame the live host published while a viewer watched
+ *  (`live`) and the restarted host's answer to the viewer's replay request (`replay`). Beside them
+ *  are the host that sent them (`producer`), the rollout it read and the committed frames this
+ *  test holds it to (`committedFrames`), whose rows the browser case expects when it is handed
+ *  the file (`CODEX_BROWSER_HOST_FRAMES`, packages/dispatch/e2e/agent-codex-kinds.e2e.ts). */
+function writeEvidence(
+  file: string,
+  published: readonly AgentStreamFrame[],
+  replay: AgentStreamReplay,
+): void {
+  const evidence = {
+    producer,
+    rollout: fixtureDigest(ROLLOUT, rolloutBytes),
+    committedFrames: fixtureDigest(FRAMES, readFileSync(FRAMES)),
+    live: published,
+    replay,
+  }
+  writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", mode: 0o600 })
+  process.stderr.write(
+    `codex-conversation-kinds: wrote what ${producer.root}'s host published to ${file}\n`,
+  )
+}
+
 let live: AgentStreamFrame[]
 let perLine: RowFrame[][]
 let restarted: AgentStreamReplay
 beforeAll(async () => {
+  const evidence = evidenceFile()
   const host = await viewer()
   const restart = await viewer(1_800_000_000_000)
   try {
@@ -434,6 +497,8 @@ beforeAll(async () => {
     restarted = JSON.parse(new TextDecoder().decode(reply.data))
     if (process.env["UPDATE_CODEX_FRAMES"] === "1")
       writeFileSync(FRAMES, `${JSON.stringify(live, null, 2)}\n`)
+    // Before any case reads them, so a host that fails cases still leaves what it published.
+    if (evidence !== undefined) writeEvidence(evidence, live, restarted)
   } finally {
     host.stream.stop()
     restart.stream.stop()

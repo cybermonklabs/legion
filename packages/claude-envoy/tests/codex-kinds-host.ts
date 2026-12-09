@@ -31,6 +31,9 @@
  *
  * `UPDATE_CODEX_FRAMES=1` beside `CODEX_KIND_BASELINE_ROOT` is refused, since it would write that
  * checkout's frames over this checkout's fixture.
+ *
+ * `producer` names the host under test, for the evidence `CODEX_KIND_FRAME_EVIDENCE` writes of
+ * what it published: its checkout, its reader and, for a chosen checkout, the modules it loads.
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
@@ -60,9 +63,21 @@ type StartStream = (options: CodexKindsStreamOptions) => CodexKindsStream
 /** A reader of one session's rollout, handed what that session's inbox kept. */
 type Reader = (deliveries: CodexDeliveries) => (raw: string) => readonly CodexKindsEvent[]
 
+/** Which checkout's host this is. */
+interface CodexKindsProducer {
+  /** The real path of the checkout whose reader and stream these are. */
+  readonly root: string
+  /** The reader's export: `transcriptEvents` for a reader that takes no inbox. */
+  readonly reader: "transcriptReader" | "transcriptEvents"
+  /** Each module the host loads, from the checkout's root, where `CODEX_KIND_BASELINE_ROOT` chose
+   *  the checkout; null for this checkout's own host, whose imports are not walked. */
+  readonly modules: readonly string[] | null
+}
+
 interface CodexKindsHost {
   readonly startCodexAgentStream: StartStream
   readonly transcriptReader: Reader
+  readonly producer: CodexKindsProducer
 }
 
 /** This checkout's host. Imported only here, and only when no other checkout is chosen: a static
@@ -73,6 +88,11 @@ async function thisCheckout(): Promise<CodexKindsHost> {
   return {
     startCodexAgentStream: stream.startCodexAgentStream,
     transcriptReader: transcript.transcriptReader,
+    producer: {
+      root: realpathSync(join(import.meta.dir, "..", "..", "..")),
+      reader: "transcriptReader",
+      modules: null,
+    },
   }
 }
 
@@ -126,7 +146,11 @@ function place(file: string): string {
 
 /** The checkout's reader: its own where it takes the session's inbox (`transcriptReader`), else
  *  each line read alone (`transcriptEvents`), as that checkout's server read its rollout. */
-function readerOf(checkout: string, loaded: unknown, file: string): readonly [string, Reader] {
+function readerOf(
+  checkout: string,
+  loaded: unknown,
+  file: string,
+): readonly [CodexKindsProducer["reader"], Reader] {
   const reader = exported(loaded, "transcriptReader")
   if (reader !== undefined) return ["transcriptReader", reader as Reader]
   const events = exported(loaded, "transcriptEvents")
@@ -174,7 +198,11 @@ async function checkoutAt(root: string): Promise<CodexKindsHost> {
   process.stderr.write(
     `codex-conversation-kinds: the Codex host under test is ${checkout}'s, its reader ${readerName}, ${modules.length} modules, all loaded from under it:\n${listed.join("")}`,
   )
-  return { startCodexAgentStream: start as StartStream, transcriptReader: reader }
+  return {
+    startCodexAgentStream: start as StartStream,
+    transcriptReader: reader,
+    producer: { root: checkout, reader: readerName, modules },
+  }
 }
 
 const root = process.env[BASELINE_ROOT]
@@ -184,3 +212,5 @@ const host = root === undefined ? await thisCheckout() : await checkoutAt(root)
 export const startCodexAgentStream = host.startCodexAgentStream
 /** A reader of a session's rollout by the host under test, handed what the session's inbox kept. */
 export const transcriptReader = host.transcriptReader
+/** Which checkout's host is under test, and how it reads a rollout. */
+export const producer = host.producer
