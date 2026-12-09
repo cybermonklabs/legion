@@ -29,8 +29,8 @@ type RecordedWork struct {
 }
 
 // ReadWork is the recorded work of the raw directory dir, read under the manifest the caller
-// holds it by: the daemon's log, each issue's Dispatch events and each pull request, read as
-// Build reads them, through the reader's own trace of them. Two callers read it before the
+// holds it by: the daemon's log, carried physical phases, each issue's Dispatch events and each
+// pull request, through Build's trace reader. Two callers read it before the
 // directory's manifest names its files as they stand, where it holds one at all: a collection,
 // when its git phase starts, of the directory it writes, where those files stand whole on disk
 // and nothing of the git phase is written yet; and GitWants (collect.GitWants), of the raw
@@ -42,7 +42,7 @@ type RecordedWork struct {
 // as Build refuses such a directory: a reading that cannot place the window's parts stands
 // under the wrong rule, and the stretches it would give are not the window's.
 func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
-	data, err := readWorkDir(dir)
+	data, err := readWorkDir(dir, manifest)
 	if err != nil {
 		return RecordedWork{}, fmt.Errorf("raw.ReadWork: %w", err)
 	}
@@ -54,7 +54,7 @@ func ReadWork(dir string, manifest RawManifest) (RecordedWork, error) {
 	if err != nil {
 		return RecordedWork{}, fmt.Errorf("raw.ReadWork: %w", err)
 	}
-	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.events)
+	trace := buildTrace(manifest, parts, data.logLines, data.carriedGates, data.carriedSlots, data.carriedPhases, data.events)
 	renames := renamedRepositories(manifest.Renamed, folds)
 	trace.canonicalRepos(renames)
 	return recordedWork(manifest.Project, &trace, renames, headRefs(data)), nil
@@ -139,17 +139,18 @@ func headRefs(data *rawDirData) map[PullKey]string {
 }
 
 // readWorkDir reads from dir the files the recorded work rests on, as readRawDir reads them:
-// the daemon's log, each issue's Dispatch events and each pull request. It checks no digest: a
+// the daemon's log, carried physical phases, each issue's Dispatch events and each pull request.
+// It checks no digest: a
 // collection writes the manifest that gives them last, so the directory either caller reads
 // (ReadWork) holds none of its files as they stand — none at all while a collection writes it,
 // or a finished collection's, which a resume carrying the directory on writes again — and each
 // file under its own name is one a collection renamed into place whole.
-func readWorkDir(dir string) (*rawDirData, error) {
+func readWorkDir(dir string, manifest RawManifest) (*rawDirData, error) {
 	present, err := listRawInputFiles(dir)
 	if err != nil {
 		return nil, fmt.Errorf("walk %s: %w", dir, err)
 	}
-	data := &rawDirData{events: make(map[string][]readEvent), repos: make(map[string]*rawRepoData)}
+	data := &rawDirData{manifest: manifest, events: make(map[string][]readEvent), repos: make(map[string]*rawRepoData)}
 	for _, name := range present {
 		if !workFile(name) {
 			continue
@@ -164,7 +165,7 @@ func readWorkDir(dir string) (*rawDirData, error) {
 // workFile says whether the file of the raw directory named name is one the recorded work
 // rests on.
 func workFile(name string) bool {
-	if name == RawLogFile {
+	if name == RawLogFile || name == RawCarriedPhasesFile {
 		return true
 	}
 	parts := strings.Split(name, "/")

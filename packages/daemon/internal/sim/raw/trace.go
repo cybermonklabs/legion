@@ -256,7 +256,7 @@ type traceBuilder struct {
 // one trace, in the order of time. rawEvents is the trace's to take: the events of each issue
 // are merged into one list and the issue's own list is released as it is merged, so that the
 // events of a window of any size are held once and not twice.
-func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, rawEvents map[string][]readEvent) traceResult {
+func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogLine, slots []carriedSlot, phases []PhaseChanged, rawEvents map[string][]readEvent) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
 
 	held := make(map[string]bool)
@@ -327,7 +327,13 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		}
 	}
 
+	seeded := len(phases) == 0
 	for i, j := 0, 0; i < len(events) || j < len(filteredLines); {
+		if !seeded && (i == len(events) || events[i].event.At.After(start)) &&
+			(j == len(filteredLines) || !filteredLines[j].Head().Time.Before(start)) {
+			b.seedCarriedPhases(phases)
+			seeded = true
+		}
 		if i < len(events) && (j == len(filteredLines) || !events[i].event.At.After(filteredLines[j].Head().Time)) {
 			b.onEvent(events[i])
 			i++
@@ -335,6 +341,9 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines, carried []LogL
 		}
 		b.onLine(filteredLines[j])
 		j++
+	}
+	if !seeded {
+		b.seedCarriedPhases(phases)
 	}
 	b.seedCarriedSlots(slots)
 	b.finish()
@@ -2133,7 +2142,9 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 		}) || slices.ContainsFunc(iss.gates, func(gate window.GateEvent) bool {
 			return daemonGate(gate) && inside(gate.At) && (first.IsZero() || gate.At.Before(first))
 		})
-		if !queued && !activity || !first.IsZero() && !first.After(entry.At) {
+		// Established initial work supplies the fixed reach anchor; no earlier design
+		// activity can turn it into an unknown within-reach start.
+		if !queued && !activity || !first.IsZero() && !first.After(maxTime(entry.At, b.t.start)) {
 			continue
 		}
 		lifecycleEnd := until

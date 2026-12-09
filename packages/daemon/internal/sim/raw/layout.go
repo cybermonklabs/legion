@@ -17,6 +17,7 @@ const RawFormat = 1
 //	  log.jsonl                                daemon structured log lines, one JSON object per line (ParseLogLine)
 //	  carried/gates.jsonl                      (optional) pre-reach gate lines and their gathered source digests (SourcedLine)
 //	  carried/slots.jsonl                      (optional) outstanding pre-reach grants, selected per issue (CarriedSlotLine)
+//	  carried/phases.jsonl                     (optional) generation-fenced pre-reach physical phases (SourcedLine)
 //	  launcher/log.jsonl                       (optional) issue pod launcher lines, one per line (ParseLauncherEntry)
 //	  events/<KEY>.jsonl                       each issue's Dispatch events, oldest first, one per line (ParseDispatchEvent)
 //	  settings/events.jsonl                    (optional) project settings events from Dispatch (ParseSettingsEvent)

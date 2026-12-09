@@ -54,21 +54,27 @@ mkdir -p "$TMPDIR/window" && cd "$TMPDIR/window"
 
 The collection reads the daemon's lines from local files, one JSON object a line or one JSON array a file, gzipped or not.
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
-Include the earlier gate history and slot grants and releases of issues that already exist when the reach begins.
+Include the earlier gate history, physical phase observations, lifecycle exits, and slot grants and releases of issues that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
 A root's generation starts at a `todo` that is its first status and at each `todo` written over a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
 For each issue, it also keeps the latest pre-reach slot grant with no later pre-reach release, in recorded time order.
 Canonical slot lines and the grants and releases of each admission pass count; candidates passed over do not.
 It writes the selected issue keys with each original grant payload and its complete gathered-source digest in `carried/slots.jsonl`, storing a shared pass payload once.
+For each issue, `carried/phases.jsonl` keeps the latest authoritative physical phase before the reach in the applicable generation.
+A later leave, linger, readmission, hold release or generation boundary fences an older observation.
+Equal-time observations keep their stable gathered order, and duplicate copies do not move the state again.
 The carried records are JSONL objects with `sourceSha256` and `line`; a slot record also has an `issues` list selecting the surviving grants.
 `line` is the original JSON object, or a JSON string of its exact bytes when a multiline payload needs quoting to keep the record on one line.
-`collect.json` names both carried files when present, and `raw.json` checks their digests.
+`collect.json` names each carried file when present, and `raw.json` checks its digest.
 The reader seeds a carried slot at `From - Before`, with `Before=true`, after ordinary inputs have identified its issue.
 A grant of an admission pass keeps the kind the pass gave it.
 A canonical `slot taken` line carries no kind: its kind comes from an earlier line that the carry does not keep.
 A grant whose issue is absent becomes an unreadable input with its identity, not an invented issue.
-No other work before the reach enters the window, and neither carry changes caps, parts, boots, down spans or kept-message types.
+The reader seeds a physical phase once at `From - Before`, before ordinary log lines, without replaying its transition or creating a ready mark.
+`build` and the collector's work reader use the same phase state and stretch ends.
+The work reader still excludes slot carry.
+No other work before the reach enters the window, and no carry changes caps, parts, boots, down spans or kept-message types.
 
 
 The daemon's own lines:
@@ -436,6 +442,7 @@ A resume adds its commit to `collectors` only where another commit wrote the dir
 The list names only the commits that ran a collection of the directory, not the commits between them in the collector's history.
 A resume may be given a clone the run before it was not, since the clones are the operator's to give and what was read with none is read again; one given no clone of a repository the directory was collected with is refused, because the readings that clone gave are ones it cannot make again.
 A resume with `--refresh-logs` may be given other files of the gathered lines and other manifests of them, as "Add the pod lines the gathered lines lacked" below says.
+A resume recomputes physical phase carry from the gathered files and the retained generation boundaries, even when an earlier phase carry exists.
 A directory whose collection finished, which holds `raw.json`, is carried on as well: every file of it is whole, so the resume sends neither GitHub nor Dispatch a request for one of them, and it reads again what git failed to give, each repository a clone is given for now and each repository whose git file names a commit the clone holds now, writing `raw.json` again as it ends.
 For Dispatch, a finished directory's `raw.json.Files` inventory proves the completed events-file set, which the resume reuses and verifies against its recorded digests.
 With first-read metadata, a plain resume retries missing issues and issues with zero kept events.
@@ -497,15 +504,20 @@ A refresh that breaks one of these rules is refused, naming the lines or the iss
 The refresh writes `carried/gates.jsonl` again from the gate facts it holds and those the files given hold, under the generation rule of step 1.
 A line it holds that the rule keeps stays as its bytes stand, and a registration that the rule of an earlier collector left out comes back where a file given holds it.
 It recomputes `carried/slots.jsonl` from the supplied gathered files under the slot rule of step 1; a later pre-reach release cancels an older grant even when its file is read first.
+It also recomputes `carried/phases.jsonl` from the supplied gathered files under the physical-phase and generation rules of step 1.
 Each retained payload keeps its exact bytes and the digest of the complete source file.
 An existing carried file remains owned and manifested even if recomputation leaves it empty.
-Those facts change no git want, so cached git verdicts remain valid.
-The reader uses them only to seed gates and slot holdings, without changing caps, parts, boots, down spans, last-line observations or kept-message types.
+Physical phase carry can change stretch ends and therefore git wants, which are collected again.
+Cached git verdicts remain valid for their commit pairs, but new wants may require new reads or merges.
+The reader seeds gates, slot holdings and physical phases without changing caps, parts, boots, down spans, last-line observations or kept-message types.
 
 
 The launcher's lines are written again from the files given.
-The provider's record, every answer of Dispatch and GitHub and every verdict of git stay as the directory holds them: the refresh sends no request for an answer the directory holds and makes no merge whose verdict it holds, and its `--provider`, its window and every other flag must be the run's own.
-No pod line moves the end of a stretch of an issue's recorded work, so a window whose log holds no read of a merge state keeps the reads the reader builds at those ends, and the heads its git phase merged.
+The provider's record and every answer of Dispatch and GitHub stay as the directory holds them: the refresh sends no request for an answer the directory holds, and its `--provider`, its window and every other flag must be the run's own.
+Every git verdict remains valid for its commit pair and is reused.
+Corrected stretch ends can require additional heads or merges.
+Pod lines alone move no stretch end.
+Changes to physical phase carry can change the reads built at those ends and the heads the git phase merges.
 A refresh needs the directory's `collect.json`, a whole `log.jsonl`, and a completed Dispatch input set, recorded either in `raw.json` or in the completion record of `collect-issues.jsonl` if the collection stopped later in GitHub or git.
 Every recorded Dispatch input must still be whole: a refresh sends no issue, listing or event request, even for an issue whose first read was missing or kept no events.
 It writes `collect.json` with the paths given now only once the files given hold, so a resume after it names those paths.
@@ -977,6 +989,9 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
+  The collection carries the latest authoritative pre-reach physical phase within its generation, fenced by later lifecycle exits and readmission.
+  Both readers seed this initial state at the reach without replaying historical work.
+  A role turn alone supplies no workflow start.
   The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
   A piece whose length a model gives runs that length less the part the record ran.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.

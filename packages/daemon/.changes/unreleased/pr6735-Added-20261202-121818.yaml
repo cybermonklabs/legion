@@ -10,10 +10,15 @@ body: |-
     credential comes from the secrets broker runs it with no token file; with `--resume` it
     carries on a collection that stopped and sends no request again for a file it already wrote, and
     with `--refresh-logs` beside it reads the gathered logs again for the pod starts and teardowns
-    they lacked, the earlier gate history and outstanding pre-reach slot grants, keeping every other
-    line of `log.jsonl` and every answer and git verdict it holds. Slot carry preserves each grant's
-    payload bytes and source digest, and the kind an admission pass gave it; it seeds only issues
-    that ordinary inputs identify, and changes no caps, parts, boots or git wants. `build` writes
+    they lacked, the earlier gate history, outstanding pre-reach slot grants and generation-fenced
+    physical phases, keeping every other line of `log.jsonl` and every answer and git verdict it
+    holds. Slot carry preserves each grant's payload bytes and source digest, and the kind an
+    admission pass gave it; it seeds only issues that ordinary inputs identify. Physical phase
+    carry preserves its source bytes and digest, fences later exits and readmissions, and seeds
+    initial work once at the reach without replaying moves or ready marks. Both work readers share
+    that state. A resume or refresh recomputes it and collects git wants again, since corrected
+    phases can change stretch ends; cached verdicts remain valid for their commit pairs. No carry
+    changes caps, parts or boots. `build` writes
     the window file, and `score` reads each measure from the record with no simulation. `run`
     runs the window under rules named as
     `main+cap=150+p0bound=20`, and `rules` lists every rule with the parameters it takes. `fit` and

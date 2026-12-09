@@ -130,10 +130,10 @@ type Config struct {
 	// Out is the raw directory the collection is written to, which must be missing or empty
 	// unless Resume is set.
 	Out string
-	// Resume carries on the collection the output directory holds: every file of it that is
-	// whole is reused, and no request is sent for what one of them holds (resume.go); the queue
-	// settings of each base branch, which no read of git rests on, are read again. A collection
-	// that finished is carried on too, and reads again what git failed to give, each merge a
+	// Resume carries on the collection the output directory holds: whole remote answers and git
+	// verdicts are reused (resume.go), while physical phase carry is recomputed from gathered
+	// files. The queue settings of each base branch, which no read of git rests on, are read again.
+	// A collection that finished is carried on too, and reads again what git failed to give, each merge a
 	// collection that made none left or a smaller cap than this one's left (Merges), each
 	// repository a clone is given for now and each commit a clone holds now that none held
 	// then; a directory whose marker is another collection's is refused.
@@ -144,7 +144,8 @@ type Config struct {
 	// and corrects pod starts, teardowns and UID-specific replacement or absence observations.
 	// Every other in-reach log line stays where it stands, byte for byte. Files whose other
 	// lines differ, or whose pod lines change the issues named, are refused before any write.
-	// Pre-reach gate facts and outstanding slot grants are carried separately and change no git want.
+	// Pre-reach gates, slots and generation-fenced physical phases are carried separately.
+	// Phase carry can change stretch ends, so the git phase reads its wants again.
 	// The provider's record, every answer of Dispatch and GitHub and every git verdict the
 	// directory holds are kept as any resume keeps them. It needs Resume, and a directory this
 	// collector marked whose log is whole.
@@ -330,6 +331,9 @@ type collection struct {
 	gatheredGates bool
 	slots         map[string]carriedSlotMove
 	gatheredSlots bool
+	phases        map[string]carriedPhaseMove
+	phaseExits    map[string]carriedPhaseMove
+	phaseOrder    uint64
 	issues        map[string]*issueFacts
 	// work is what the record this collection has written makes of the work the window holds:
 	// the issue each pull request is of, and the end of each stretch of each issue's recorded
@@ -464,6 +468,9 @@ func (c *collection) read(ctx context.Context) error {
 		return err
 	}
 	if err := c.writeCarriedSlots(); err != nil {
+		return err
+	}
+	if err := c.writeCarriedPhases(); err != nil {
 		return err
 	}
 	return c.readGitHub(ctx)

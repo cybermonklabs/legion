@@ -64,18 +64,11 @@ func (c *collection) readLogs() error {
 	if c.cfg.RefreshLogs {
 		return c.refreshLogs()
 	}
-	var digests gatheredDigests
-	// The manifests say what each gathered file must hash to, so they are read for the files
-	// this collection still has to gather and for no others.
-	gathers := !c.takes(raw.RawLogFile) || !c.takes(raw.RawCarriedGatesFile) || !c.takes(raw.RawCarriedSlotsFile) ||
-		(len(c.cfg.LauncherLogs) > 0 && !c.takes(raw.RawLauncherFile)) ||
-		(c.cfg.Provider != "" && !c.takes(raw.RawProviderFile))
-	if gathers {
-		held, err := readManifests(c.cfg.Manifests)
-		if err != nil {
-			return err
-		}
-		digests = held
+	// Phase carry is recomputed on every resume as well as refresh: an older carry is no
+	// substitute for native lifecycle fences in the gathered files.
+	digests, err := readManifests(c.cfg.Manifests)
+	if err != nil {
+		return err
 	}
 	if err := c.readDaemonLogs(digests); err != nil {
 		return err
@@ -87,17 +80,14 @@ func (c *collection) readLogs() error {
 }
 
 // readDaemonLogs writes the daemon's lines of the inputs' reach, in time order, each once, and
-// keeps what they name. A resume takes each carried file where the directory holds it, and reads
-// the gathered files again for any missing pre-reach carry: a collection that stopped between
-// writing the log and its carried files left those facts in no file of the directory.
+// keeps what they name. A resume reuses gate and slot carries where present, recovers missing
+// carries, and always recomputes physical phase state and its lifecycle fences from gathered files.
 func (c *collection) readDaemonLogs(digests gatheredDigests) error {
-	carried := true
 	for _, name := range []string{raw.RawCarriedGatesFile, raw.RawCarriedSlotsFile} {
-		_, held, err := c.reuse(name)
+		_, _, err := c.reuse(name)
 		if err != nil {
 			return err
 		}
-		carried = carried && held
 	}
 	if lines, reused, err := c.reuseLines(raw.RawLogFile); err != nil {
 		return err
@@ -111,9 +101,6 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 			if parsed != nil {
 				c.lines.keep(parsed)
 			}
-		}
-		if carried {
-			return nil
 		}
 		return c.eachDaemonLine(digests, nil)
 	}
@@ -142,7 +129,7 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // operator gathered, each file held to its manifest, in the order the files give them and each
 // once, the first copy of a line standing for every other: its bytes, which keep copies to hold
 // them past the call, the line it reads as, and its identity (lineIdentity). Pre-reach gate facts
-// and outstanding slot grants go to their separate carried files. A nil keep gathers those alone.
+// and slot and physical-phase state go to their separate carried files. A nil keep gathers those alone.
 func (c *collection) eachDaemonLine(digests gatheredDigests,
 	keep func(line []byte, parsed raw.LogLine, identity [sha256.Size]byte),
 ) error {
@@ -184,6 +171,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 					if err := c.carrySlots(line, parsed, &sum); err != nil {
 						return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 					}
+				}
+				if err := c.carryPhase(line, parsed, &sum); err != nil {
+					return fmt.Errorf("collect: %s line %d: %w", file, at, err)
 				}
 				return nil
 			}

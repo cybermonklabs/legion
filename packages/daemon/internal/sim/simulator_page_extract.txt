@@ -156,6 +156,9 @@ to: No total-runtime KPI is added.
 
 - **6.** The issues in flight at the window's start enter in their recorded state.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
+  The collection carries the latest authoritative pre-reach physical phase within its generation, fenced by later lifecycle exits and readmission.
+  Both readers seed this initial state at the reach without replaying historical work.
+  A role turn alone supplies no workflow start.
   The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
   A piece whose length a model gives runs that length less the part the record ran.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.

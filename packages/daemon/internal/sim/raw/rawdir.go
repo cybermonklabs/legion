@@ -50,15 +50,16 @@ func (r *rawRepoData) ensureMaps() {
 }
 
 type rawDirData struct {
-	manifest     RawManifest
-	logLines     []LogLine
-	carriedGates []LogLine
-	carriedSlots []carriedSlot
-	launcher     []LauncherLine
-	events       map[string][]readEvent
-	settings     []SettingsEvent
-	provider     []ProviderMinute
-	repos        map[string]*rawRepoData
+	manifest      RawManifest
+	logLines      []LogLine
+	carriedGates  []LogLine
+	carriedSlots  []carriedSlot
+	carriedPhases []PhaseChanged
+	launcher      []LauncherLine
+	events        map[string][]readEvent
+	settings      []SettingsEvent
+	provider      []ProviderMinute
+	repos         map[string]*rawRepoData
 }
 
 func (d *rawDirData) repo(name string) *rawRepoData {
@@ -477,6 +478,24 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 					issue: issue, kind: kind, at: parsed.Head().Time, sourceSHA256: held.SourceSHA256,
 				})
 			}
+			return nil
+		})
+	case RawCarriedPhasesFile:
+		reach := d.manifest.From.Add(-time.Duration(d.manifest.Before))
+		seen := map[string]bool{}
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
+			_, phase, err := ParseCarriedPhaseLine(line)
+			if err != nil {
+				return fmt.Errorf("line %d: %w", lineNo, err)
+			}
+			if !phase.Time.Before(reach) {
+				return fmt.Errorf("line %d: carried phase is not before log reach %s", lineNo, reach)
+			}
+			if seen[phase.Issue] {
+				return fmt.Errorf("line %d: carried phase repeats issue %s", lineNo, phase.Issue)
+			}
+			seen[phase.Issue] = true
+			d.carriedPhases = append(d.carriedPhases, phase)
 			return nil
 		})
 	case RawLauncherFile:
