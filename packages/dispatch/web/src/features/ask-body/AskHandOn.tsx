@@ -41,7 +41,7 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  * row whose hand-on is out or refused. The card itself hands its ask on from its menu
  * (`useAskCardMenu`'s Hand this question to…, which opens `PeoplePicker`).
  *
- * The badge is the server's own answer (`waiting_on_person`: whoever the ask was handed to,
+ * The badge is the server's own answer (`waiting_on_person`: the explicit recipient,
  * else the assignee of its issue, else the default assignee of its project, which every project
  * names), and it is the trigger of the shared list's single pick (`MultiSelect`), whose text box
  * narrows the people as the reader types: a pick of somebody else is the hand-on, in one step,
