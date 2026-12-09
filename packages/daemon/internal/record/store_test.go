@@ -1249,12 +1249,12 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
-// A production check is one record per closed issue, every field read back as written — the role
+// A production check is one record per issue and opening, every field read back as written — the role
 // that works it, the wake it named, the look id of its current look with the look and the check
 // instance that id was made for, the generation it opened in, and the closes that still owe a
 // judgement, in order, among them — with its null columns (the wake times, the close, the outcome,
-// the look id's and the generation) absent until written; it is keyed by its issue, so a second
-// write of the same issue replaces the first. The open lists leave a closed check out,
+// the look id's and the generation) absent until written; it is keyed by its issue and opening,
+// so a second write of the same check replaces the first. The open lists leave a closed check out,
 // OpenProductionChecksOfTree those of other trees too, and both order by the open.
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
 	ctx := context.Background()
