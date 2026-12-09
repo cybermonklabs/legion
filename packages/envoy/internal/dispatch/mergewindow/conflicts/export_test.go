@@ -113,13 +113,25 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-// DeadlineMargin is deadlineMargin: how long before a forward-merge request's deadline the worker
-// writes its response.
-const DeadlineMargin = deadlineMargin
+// SetDeadlineMargin makes the worker answer a forward-merge request margin before its deadline
+// until t ends. A test that calls it stays serial: deadlineMargin is the package's.
+// The test registers its pair-work cleanup after this call, so the work ends before the margin is restored.
+func SetDeadlineMargin(t testing.TB, margin time.Duration) {
+	t.Helper()
+	old := deadlineMargin
+	deadlineMargin = margin
+	t.Cleanup(func() { deadlineMargin = old })
+}
 
-// GitWaitDelay is gitWaitDelay: how long a git command takes at most to return once its context
-// has ended.
-const GitWaitDelay = gitWaitDelay
+// SetGitWaitDelay bounds a git command's wait for output after its context ends or it exits by
+// delay until t ends. A test that calls it stays serial: gitWaitDelay is the package's.
+// The test registers its pair-work cleanup after this call, so the work ends before the delay is restored.
+func SetGitWaitDelay(t testing.TB, delay time.Duration) {
+	t.Helper()
+	old := gitWaitDelay
+	gitWaitDelay = delay
+	t.Cleanup(func() { gitWaitDelay = old })
+}
 
 // WaitForwardMerges waits for the pair work of every forward-merge request with a deadline that h,
 // a handler NewHandler made, has answered to end, the work that ran on after its response among

@@ -89,8 +89,9 @@ var remergePause func(merge string)
 // store's read lock, which keeps a base move and a maintenance pass's third stage, and then every
 // question, waiting. Once the delay has run, os/exec closes those pipes, whether or not that
 // process still runs, and execute returns what it read; a git that had exited with success then
-// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short.
-const gitWaitDelay = 10 * time.Second
+// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short. A serial test
+// shortens it through export_test.go's SetGitWaitDelay.
+var gitWaitDelay = 10 * time.Second
 
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
 // <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the

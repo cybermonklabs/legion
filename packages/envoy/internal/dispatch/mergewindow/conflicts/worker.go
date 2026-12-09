@@ -46,8 +46,9 @@ const (
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
 // deadlineMargin is how long before a forward-merge request's deadline the worker writes its
-// response: the time the response has to reach a caller whose call ends at that deadline.
-const deadlineMargin = 5 * time.Second
+// response: the time the response has to reach a caller whose call ends at that deadline. A serial
+// test shortens it through export_test.go's SetDeadlineMargin.
+var deadlineMargin = 5 * time.Second
 
 // Verdict is one question's answer.
 type Verdict string
