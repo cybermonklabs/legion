@@ -23,6 +23,16 @@ An explicit omission at a cut has an empty snapshot that keeps that cut and show
 Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
 the shared answer cache.
 
+## Turn-end stale-ask reminder
+
+`src/stale-asks.ts` (`@legion/envoy-client/stale-asks`) decides the turn-end reminder of a session's old open asks for the three host adapters, the Envoy plugins of Oh My Pi, Claude Code and Codex CLI: each reads its session's open asks (`GET /api/v1/asks/open?author_session=<id>`) when a main agent's turn ends, and `evaluateStaleAsks` answers whether to continue that turn once, with what prompt, and what the session's ledger holds next.
+It makes no request and reads no clock: the host passes the snapshot, the ledger and its time.
+An open ask is old at 24 hours (`DEFAULT_STALE_ASK_SECONDS`); `ENVOY_STALE_ASK_HOURS` sets that age in hours, at least one second once floored, `0` turns the check off, and an unset, empty or unreadable value reads as the default (`staleAskThresholdSeconds`).
+An old ask is due unless a reminder named it less than that same span before the snapshot's `as_of` (the host's time where `as_of` is unreadable), so one left open because its facts still hold is named again one span later and not at every turn's end.
+The prompt lists the due asks and then the session's other open asks, each oldest first, with its age, kind, whom it waits on, owner, question head, id and link, and ends with the instructions for the cases its due asks are in: a question (check its facts, rewrite it with `dispatch edit-ask`, close it with `dispatch resolve-ask` or leave it open), an approval request (which Dispatch refuses to reword, so its instructions never name that command, and which `dispatch request-approval` hands back), a person's reply (answered in the ask's thread first), and an approval request a newer version moved (handed back by `dispatch request-approval`, never by a reply); a Codex prompt adds how to run those commands through the `envoy` MCP server's `dispatch` tool.
+It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
+Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
@@ -384,26 +394,28 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
 (`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
-step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
-command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
-first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
-the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
-558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
+target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
+`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
+session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
+the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
+natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
 `LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory before
-its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
-started that way, so run them as the job does: link the two first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
-longer under load than the guard leaves it.
+regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+step before its Bazel step, which passes the variable to each target it runs
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+that builds the two itself can take longer under load than the guard leaves it.
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
-a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
+a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
@@ -415,7 +427,7 @@ role its session holds on the issue, not the role the call names, and what the C
 and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
 anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
 writing to that server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+`test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the
 real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
 (one run of the CLI as the session a row names, with its exit status and both streams),
 `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
@@ -436,6 +448,10 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
+
+The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
+Its driver and candidate checkouts are pinned separately.
+[`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
 
 ## The listener's relay socket
 
