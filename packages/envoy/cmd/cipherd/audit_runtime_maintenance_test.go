@@ -580,11 +580,8 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	// The consumers read a period the broker's own mark tick has closed before the audit table's
 	// lock below is taken: PostgreSQL logs an ACCESS EXCLUSIVE lock for standbys, which gives the
 	// lock's transaction an id, so a mark written after the lock could close nothing until it ends.
-	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
-	until, err := time.Parse(time.RFC3339, period.Get("until"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	until := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {until.Format(time.RFC3339)}, "limit": {"1"}}
 	awaitGrantLogPeriodClosed(t, dsn, until)
 	var requestID string
 	if err := db.QueryRow(ctx, "select id::text from requests where enrollment_id=$1 limit 1", pod.enrollmentID).Scan(&requestID); err != nil {

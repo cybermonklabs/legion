@@ -234,11 +234,22 @@ It writes a mark and then prunes at once and every 10 seconds of the broker's ti
 Each tick is bounded by half its interval, so a tick held on a lock or a dead connection gives back its election and its connection before the next tick is due.
 A step that fails is tried again at the next tick and never sooner: its first failure is one WARN line and its next success one INFO line.
 The tick runs through the drain, while the pod still answers pages, and stops when serving ends, before the store closes; it adds no setting.
-`GET /v1/grant-log` answers a period only once `AuditPeriodClosed` proves it closed, and refuses any other `400 PERIOD_NOT_CLOSED`: the one-hour settle time is gone.
+`GET /v1/grant-log` answers a period only once `AuditPeriodClosed` proves it closed, that is once every transaction that could still write a row of the period has ended, and refuses any other `400 PERIOD_NOT_CLOSED`.
 The page reads that closure in a statement of its own once it holds its page-build place and before its read, so the page bound covers every work connection a page takes, the closure read's included, and pages beyond the bound leave the audit exporter's connections alone.
 While every transaction takes at most 10 seconds, a period closes within about 30 seconds of its end.
 The tick, the prune and the closure read need SELECT, INSERT and DELETE on `audit_marks`; a serving role receives them only from the canonical rights policy, and no migration of this release grants them.
-A broker whose login neither owns the table nor holds those rights logs each failed tick at WARN and answers every grant-log page `500 INTERNAL`.
+A broker whose login neither owns the table nor holds those rights logs the first failure of each step at WARN, once, with no repeat until that step succeeds again, and answers every grant-log page `500 INTERNAL`.
+
+Each process carries the verified caller account beside its configured policy entry.
+Its grant-log page bucket is keyed by that account's provider kind and address, not the shared policy name: five pages a second, burst twenty, one take per page or event-part page.
+Only configured accounts get buckets; the route does not yet consult this bucket while its canonical refusal is unavailable.
+The existing address bucket and page-build bound keep their refusals.
+`GET /v1/grant-log` counts each answer when the handler writes its status, with no database call, and writes an INFO JSON `broker: grant-log minute` record (`format=grant-log-minute/v1`) after every UTC minute and once after a clean API drain; a `HEAD` of the route, which the GET pattern also serves, counts nothing.
+These records alone go to standard output through the broker's CloudHandler and placeholder mask; other broker logs remain on standard error.
+Each record carries a fresh process `incarnation`, the host name as `pod` (`os.Hostname`, the pod name in Kubernetes), UTC `started_at` and `minute`, the build release as `commit`, a gapless `sequence` from 1, `clean_stop`, `accounts` and running `total_answers`.
+`accounts` is a JSON array with one object for each configured verified account keyed in that minute, sorted by `kind` and then `account`, so equal counts write the same bytes; a minute that keyed none writes `[]`.
+Each object holds `kind`, `account`, `pages`, `refused_429`, `other`, `pages_total`, `refused_429_total` and `other_total`; an unverified or unconfigured answer adds only to `total_answers`.
+No token, policy alias, source address, requested period, query or caller text is retained in the counter or its records.
 
 `envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
 row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:

@@ -5,7 +5,8 @@ body: |
   changes no audit row or frozen fact. Every broker process now writes a mark and prunes at start
   and every 10 seconds, and `GET /v1/grant-log` answers a period only once a committed mark later
   than its end proves every transaction that could write it ended, in place of the one-hour rule;
-  otherwise it answers `PERIOD_NOT_CLOSED`, and a failed tick is one WARN line until it recovers.
+  otherwise it answers `PERIOD_NOT_CLOSED`. Each tick step (mark, prune) logs one WARN line at its
+  first failure and one INFO line once it succeeds again.
   Partition-retention proofs compare generation, timestamp and row ID together, so repeated
   numeric IDs cannot hide a missing or changed retained tuple.
   The isolated partition oracle selects its reviewed stage before catalog inspection, requires the
@@ -31,6 +32,11 @@ body: |
   its materialized page by the distances of the id's high and low 32 bits through one btree_gist
   GiST index on (at, id, id >> 32, id & 4294967295), which two new migrations create: inside
   btree_gist the plain id distance is float8 and misorders ids above 2^53.
+  The broker preserves each API caller's verified principal and has a bounded, independent
+  grant-log bucket per configured principal (five pages a second, burst twenty), not yet consulted
+  by the route while its canonical refusal is unavailable. Each process writes credential-free
+  counts of `GET /v1/grant-log` answers per minute, with running totals, as INFO JSON on stdout
+  after each UTC minute and once after a clean API drain; a HEAD of the route counts nothing.
 time: 2026-12-08T14:23:17Z
 custom:
   Issue: pr8071

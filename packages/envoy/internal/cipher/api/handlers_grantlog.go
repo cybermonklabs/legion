@@ -20,6 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// grantLogPath is the grant-log route's pattern, whose GET answers handle counts in the minute
+// records (GrantLogMinutes). Its row in routes() spells the pattern itself (routes_table.go),
+// since the broker's generated reference reads those rows as source.
+const grantLogPath = "/v1/grant-log"
+
 const (
 	// grantLogLimit is both the page a caller that names no size gets and the largest page the
 	// broker answers, which is the store's own page (store.MaxGrantLogPage), so the store
@@ -198,15 +203,15 @@ type grantLogResponse struct {
 // from a bigserial, which hands it out when the row is inserted and not when its transaction
 // commits, so a row with a lower id can become visible after one with a higher id: a reader paging
 // by id could pass that row's id before the row was there, and never answer it at all. A period is
-// closed once a committed mark of the active audit generation later than its end has an id no
-// greater than the snapshot horizon (store.AuditPeriodClosed): every transaction that could still
-// write a row of the period has then ended. Every broker process writes such a mark every 10
+// closed once a committed mark of the active audit generation later than its end has a transaction
+// id no greater than the snapshot horizon (store.AuditPeriodClosed): every transaction that could
+// still write a row of the period has then ended. Every broker process writes such a mark every 10
 // seconds (store.AuditMarker), so a period closes within about 30 seconds of its end. The closure
-// is read once every argument has been read and the page holds its place, in one short statement
-// of its own on the store's work pool before the page's read (store.ReadGrantLog), so no page
-// transaction holds the generation registry's lock, and the place bounds every work connection a
-// page takes, the closure read's included. An error of that read is 500 INTERNAL, never a closed
-// period.
+// is read once every argument has been read and the page holds its place, in one short autocommit
+// statement of its own on the store's work pool, which has completed, holding no transaction or
+// lock open, before the page's own read (store.ReadGrantLog) starts. The place bounds every work
+// connection a page takes, the closure read's included. An error of that read is 500 INTERNAL,
+// never a closed period.
 //
 // It logs nothing per row. Nothing per row, because the broker already wrote one
 // store.GrantLogMessage line for each decision as it made it, so a line here would say the same
@@ -229,6 +234,14 @@ type grantLogResponse struct {
 // (takeGrantLogPage), and counted in cipher_grant_log_pages_refused_total;
 // cipher_grant_log_pages_building reads the places taken now. A page of a period that has not
 // closed is refused once it holds a place, so it may first wait for one and be refused 429.
+//
+// Each GET answer is counted when its status is written, without a database call, in this
+// process's grant-log minute record (GrantLogMinutes); a HEAD answer, which the mux serves through
+// the same row, is not (handle). Configured verified principals have independent counts even when
+// they share a policy name; an answer with no configured verified principal adds only to
+// total_answers. The per-principal page bucket is five pages a second, burst twenty
+// (grantLogAccountPages), but is not yet consulted by this route while its canonical refusal
+// is unavailable. The address bucket and the page-build bound keep their existing refusals.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")
@@ -263,9 +276,8 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	// reaches it through the machine the broker already wires rather than through a dependency
 	// of its own.
 	//
-	// The closure read is a statement of its own inside the page's place, before the page's read,
-	// so the bound covers its work connection too and no page transaction holds the generation
-	// registry's lock.
+	// The closure read is a statement of its own inside the page's place, completed before the
+	// page's read starts, so the bound covers its work connection too.
 	closed, err := store.AuditPeriodClosed(r.Context(), s.deps.Machine.Store, until)
 	if err != nil {
 		writeInternal(w, "read whether the grant-log period has closed", err)

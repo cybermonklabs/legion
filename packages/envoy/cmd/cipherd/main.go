@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -166,7 +167,9 @@ func oauthSecretReadTimeout(cfg config.Config) time.Duration {
 const clientCheckInterval = time.Hour
 
 func main() {
-	// The broker's logging (setUpLogging): every line of slog and the log package, masked.
+	// The broker's logging (setUpLogging): every line of the default slog logger and the log
+	// package, masked, on stderr. The grant-log minute records alone get a logger of their own on
+	// stdout, with a handler and mask of the same kind (grantLogMinutes).
 	setUpLogging(os.Stderr)
 	// A subcommand is read before flag.Parse, and serves nothing: it is the whole of what this
 	// process does. Reading it here is what makes an older image refuse `broker end-sessions`
@@ -752,6 +755,13 @@ func main() {
 	// identityboot.Open configured with that kind's NATS audience and refused a start without one
 	// (boot.natsAudiences). A broker that runs no auth service holds none.
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
+	// The broker has no configured pod name; Kubernetes sets the process hostname to it.
+	podName, err := os.Hostname()
+	fatal(err)
+	// Minute records alone go to stdout, through the broker's JSON handler and placeholder
+	// mask. The default logger and every other broker line remain on stderr.
+	grantLogMinutes := api.NewGrantLogMinutes(cfg.APIAccounts, podName, buildRelease(), nil,
+		slog.New(logging.NewCloudHandler(logmask.Writer(os.Stdout))))
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
@@ -783,6 +793,7 @@ func main() {
 		// The grant-log page bound's refusals and the pages it builds now, on the one registry.
 		GrantLogPages:     api.NewGrantLogPageSeries(registry),
 		GrantLogPageBound: cfg.AuditTestGrantLogPageBound,
+		GrantLogMinutes:   grantLogMinutes,
 	}
 	// A pod whose proxy holds no intermediate it may sign with is not ready: it would fail every
 	// bound host's handshake.
@@ -906,6 +917,9 @@ func main() {
 	// period only once a mark proves it closed. It runs through the drain, while this pod still
 	// answers pages, and ends with serving, before the store closes.
 	go newAuditMarker(cfg, st).Run(serving)
+	// The answer counter runs through the drain too. stop writes its final line only after
+	// srv.Shutdown has drained every API answer.
+	go grantLogMinutes.Run(serving)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
@@ -990,7 +1004,8 @@ func main() {
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
 		EndServing: started.EndServing, CloseStore: st.Close,
-		Log: slog.Default(),
+		StopGrantLogMinutes: grantLogMinutes.Stop,
+		Log:                 slog.Default(),
 	})
 }
 
@@ -1237,7 +1252,7 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 // 10 s where no test sets BROKER_TEST_SECOND, and ten of its units where one does, as the
 // sweeper's interval scales with it.
 func auditMarkInterval(cfg config.Config) time.Duration {
-	return time.Duration(store.AuditMarkInterval/time.Second) * cfg.TimeUnit()
+	return store.AuditMarkInterval / time.Second * cfg.TimeUnit()
 }
 
 // newAuditMarker is the broker's period mark tick (store.AuditMarker), every auditMarkInterval.

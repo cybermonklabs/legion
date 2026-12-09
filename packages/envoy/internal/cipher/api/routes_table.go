@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
@@ -35,6 +36,9 @@ type caller struct {
 	// authenticated the request: its name, which a handler that acts logs, and the powers that
 	// name carries, which authenticate checks against the route's before the handler runs.
 	account Account
+	// principal is the verified identity beside that configured entry. Per-principal grant-log
+	// state keys by both its provider kind and address, never by the shared policy name.
+	principal identity.Account
 	// service is the login the ServiceAccount token that authenticated the request made,
 	// machine.Service.VerifyServiceToken's own answer: the service that account logs in as,
 	// the account whose token it presented, and the pod that token was bound to, empty for one

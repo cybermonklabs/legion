@@ -87,8 +87,8 @@ func PruneAuditMarks(ctx context.Context, st *Store) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// AuditPeriodClosed reads closure in one short autocommit statement on st.WorkPool, to be called
-// before the page's transaction begins. In that statement's snapshot, some committed mark of the
+// AuditPeriodClosed reads closure in one short autocommit statement on st.WorkPool, which ends
+// before the page's read (ReadGrantLog) starts. In that statement's snapshot, some committed mark of the
 // active generation must have marked_at > until and marker_xid <= the snapshot's xmin. The active
 // generation is read from audit_generations, not the protected registry, and neither the time nor
 // the generation is cached. Copied predecessor marks cannot prove closure after rotation. No

@@ -1,7 +1,9 @@
 // packages/envoy/cmd/cipherd/logs.go
-// The broker's own logging: the one handler every line of slog and the log package goes through,
-// the placeholder mask under it, and the loggers of the AWS SDK, grpc and OpenTelemetry, each of
-// which writes to stderr with a logger of its own unless it is given one.
+// The broker's own logging: the one stderr handler the default slog logger and the log package
+// go through, the placeholder mask under it, and the loggers of the AWS SDK, grpc and
+// OpenTelemetry, each of which writes to stderr with a logger of its own unless it is given one.
+// The grant-log minute records alone go to stdout, through a logger main builds for them with a
+// handler and mask of the same kind (api.NewGrantLogMinutes).
 package main
 
 import (
@@ -22,8 +24,8 @@ import (
 )
 
 // setUpLogging is the first thing main does, so a subcommand that opens the store logs the same
-// shape as the server. Every line slog and the log package write is one JSON object on stderr,
-// which Cloud Logging reads as an entry with its own severity, message and fields
+// shape as the server. Every line the default slog logger and the log package write is one JSON
+// object on stderr, which Cloud Logging reads as an entry with its own severity, message and fields
 // (logging.NewCloudHandler), written through the placeholder mask (logmask.Writer), which masks
 // the bytes the handler writes: the message, every key and group name, and every value in the
 // form the handler wrote it. The log package writes through the same handler (logmask.SetDefault):
@@ -32,7 +34,8 @@ import (
 // written as a fixed phrase and its first line cut as a call line's fields are. grpc and
 // OpenTelemetry keep loggers of their own on stderr, which write past all of that, so both are
 // pointed at the default logger too (grpcLog, and logr's slog handler): grpc's before any gRPC
-// call, as grpclog asks.
+// call, as grpclog asks. The one logger it does not set up is the grant-log minute records', which
+// main builds on stdout with a handler and mask of the same kind.
 func setUpLogging(stderr io.Writer) {
 	logmask.SetDefault(logging.NewCloudHandler(logmask.Writer(stderr)))
 	grpclog.SetLoggerV2(grpcLog{})

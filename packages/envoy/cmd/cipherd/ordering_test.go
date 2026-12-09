@@ -22,6 +22,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -722,5 +723,38 @@ func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
 	order := ran.order()
 	if len(order) == 0 || order[len(order)-1] != theServingEnded {
 		t.Fatalf("the stop ran %s; want both shutdowns before %s", &ran, theServingEnded)
+	}
+}
+
+// TestStopWritesTheGrantLogMinuteOnlyAfterTheAPIDrains holds the stop record after the last
+// API answer, and emits none when Shutdown returned with requests still running.
+func TestStopWritesTheGrantLogMinuteOnlyAfterTheAPIDrains(t *testing.T) {
+	t.Parallel()
+	for _, shutdownErr := range []error{nil, context.DeadlineExceeded} {
+		t.Run(fmt.Sprint(shutdownErr), func(t *testing.T) {
+			drained, written, closed := false, false, false
+			stop(t.Context(), brokerStop{
+				Draining: func(bool) {},
+				Shutdown: func(context.Context) error {
+					if written {
+						t.Error("the stop minute was written before the last API answer")
+					}
+					drained = shutdownErr == nil
+					return shutdownErr
+				},
+				EndServing: func() {},
+				StopGrantLogMinutes: func() {
+					if !drained || closed {
+						t.Error("the stop minute was not between the API drain and process cleanup")
+					}
+					written = true
+				},
+				CloseStore: func() { closed = true },
+				Log:        orderingLog(),
+			})
+			if written != (shutdownErr == nil) || !closed {
+				t.Fatalf("stop record written=%t, store closed=%t, shutdown error=%v", written, closed, shutdownErr)
+			}
+		})
 	}
 }

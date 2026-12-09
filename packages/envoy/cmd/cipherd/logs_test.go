@@ -56,8 +56,8 @@ func isolateAWS(t *testing.T) {
 }
 
 // TestTheBrokersLogMasksWhatALibraryWrites: the broker's own logging (setUpLogging), which main
-// sets up first, is what every line of slog, the log package, the AWS SDK, grpc and
-// OpenTelemetry goes through, one subtest for each route, each reading the lines written while
+// sets up first, is what every line of the default slog logger, the log package, the AWS SDK, grpc
+// and OpenTelemetry goes through, one subtest for each route, each reading the lines written while
 // it ran. A placeholder written through any of them is written masked, in a value, a key and a
 // group's name alike; a line of the log package is a library's (logmask.StandardLog): the bytes it
 // quotes from a peer hidden, its first line cut to 256 bytes with no date before it, and the rest
