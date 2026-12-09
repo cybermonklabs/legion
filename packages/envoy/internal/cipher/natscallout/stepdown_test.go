@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,26 +36,71 @@ const (
 // stream's or consumer's group acts on it, and success follows StepDown, not the election
 // (nats-server v2.15.1, jsStreamLeaderStepDownRequest and jsConsumerLeaderStepDownRequest). A
 // member that counts the meta group or the stream's or consumer's group as having no leader
-// answers error 503/10008, which fails the row, so each send first waits for a named leader and
-// an online, current replica. A member that knows the group has a leader and is not that leader
-// answers nothing. A request sent across a leader change can draw no answer and is sent again.
+// answers error 503/10008, which fails the row immediately, so each send first waits for a
+// settled three-copy group (not merely one online, current replica). That reported-state check
+// does not guarantee that no replica is leaderless, that no election happens between the read and
+// the send, or that error 503/10008 cannot occur. A member that knows the group has a leader and
+// is not that leader answers nothing. A request sent across a leader change can draw no answer and
+// is sent again.
 const stepDownWait = 5 * time.Second
 
 // consumerInfoWait bounds one stream or consumer info read in stepsDown's shared election loop.
-// A member that still counts the gone leader can answer nothing (jsConsumerInfoRequest), so the
-// loop reads again. This short bound guards one read, not the whole election: a settled group
+// A member that still counts the gone leader can answer nothing (jsStreamInfoRequest and
+// jsConsumerInfoRequest), so the loop reads again. This 250 ms per-read limit is separate from the
+// settled three-copy group predicate and guards one read, not the whole election: a settled group
 // answers within a few milliseconds, and each unanswered read costs the whole bound. testnats
 // keeps its longer bound for its own reads (readWait).
 const consumerInfoWait = 250 * time.Millisecond
 
+// stepDownGroupSettled matches testnats's settled predicate for a three-copy group (a named leader
+// with LeaderSince set, two replicas, and every replica current and online), with an additional
+// nil guard on each replica entry. Choosing a preferred member and bounding each info read by
+// consumerInfoWait (250 ms) stay separate from this predicate.
+func stepDownGroupSettled(group *nats.ClusterInfo) bool {
+	return group != nil && group.Leader != "" && group.LeaderSince != nil && len(group.Replicas) == 2 &&
+		!slices.ContainsFunc(group.Replicas, func(peer *nats.PeerInfo) bool {
+			return peer == nil || !peer.Current || peer.Offline
+		})
+}
+
+// describeStepDownGroup formats group with the leader, LeaderSince, and every replica's name,
+// current, offline, active, and lag fields so a give-up names any copy that was not settled.
+func describeStepDownGroup(group *nats.ClusterInfo) string {
+	peers := make([]string, 0, len(group.Replicas))
+	for _, peer := range group.Replicas {
+		if peer == nil {
+			peers = append(peers, "a nil peer")
+			continue
+		}
+		peers = append(peers, fmt.Sprintf("%s current=%t offline=%t active=%s lag=%d",
+			peer.Name, peer.Current, peer.Offline, peer.Active, peer.Lag))
+	}
+	since := "none"
+	if group.LeaderSince != nil {
+		since = group.LeaderSince.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("%d copies reported, leader %q since %s, replicas [%s]",
+		testnats.Copies(group), group.Leader, since, strings.Join(peers, "; "))
+}
+
 // stepsDown sends subject as client and waits for a completed election on a different member.
-// Unlike the deployment command's empty body, the fixture prefers an online, current replica;
-// the subject-based permission checks stay unchanged. In nats-server v2.15.1, Current reflects
-// the leader's replication view (raft.Peers), not the follower's local catch-up state, which can
-// make processAppendEntry ignore a transfer. A completed same-member election is recorded and
-// sent again; success without a newer LeaderSince only waits. Readiness, sends and elections
-// share one give-up and its history. A timeout or the exact already-leader or not-leader answer
-// reads the group again before another send. Permission refusals and every other error fail.
+// Before each send, inside this single testwait.Until loop, it waits for a settled three-copy
+// group (not merely one online, current replica); separately, it guards against nil replica
+// entries, selects a preferred member distinct from the leader from those replicas, and bounds
+// each info read by consumerInfoWait (250 ms). Unlike the deployment command's empty body, the
+// fixture supplies that preferred body; subject-based permission checks stay unchanged. In
+// nats-server v2.15.1, Current is the leader's reported replication-progress view (raft.Peers),
+// populated through success-response and catch-up-response paths; it proves neither a current-term
+// live acknowledgement nor the follower's local apply/catch-up state, which can still let
+// processAppendEntry ignore a transfer. The restored settled predicate does not guarantee that no
+// replica is leaderless, that no election occurs between the read and the send, or that error
+// 503/10008 cannot occur, and preferred selection does not prevent every ignored transfer. The
+// completed-election check and resend repair the cause: a completed same-member election is
+// recorded, waits for a settled three-copy group again, and sends again; success without a newer
+// LeaderSince only waits. Readiness, sends and elections share one give-up and its history, with
+// per-replica diagnostics in the last read. A timeout or the exact already-leader (10005) or
+// not-leader (10041) answer reads the group again before another send. Permission refusals, error
+// 503/10008, and every other error fail immediately.
 func stepsDown(t *testing.T, client *operatorConn, subject string, info func() (*nats.ClusterInfo, error)) {
 	t.Helper()
 	refusals := []string{
@@ -79,7 +126,7 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, info func() (
 			state.LastRead = "the server reported no cluster for it"
 			return state, false
 		}
-		state.LastRead = fmt.Sprintf("leader %q, LeaderSince %v", group.Leader, group.LeaderSince)
+		state.LastRead = describeStepDownGroup(group)
 		if waitingForElection {
 			if group.Leader == "" || group.LeaderSince == nil || !group.LeaderSince.After(electionSentAt) {
 				state.LastRead += "; waiting for the answered send's completed election"
@@ -92,22 +139,23 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, info func() (
 				t.Logf("%s: %s; the leader moved to a different member", subject, elected)
 				return state, true
 			}
-			t.Logf("%s: %s; the same member won, so wait for a current preferred replica and send again", subject, elected)
+			t.Logf("%s: %s; the same member won, so wait for a settled three-copy group and send again", subject, elected)
 			waitingForElection = false
 			return state, false
 		}
-		if group.Leader == "" {
+		if !stepDownGroupSettled(group) {
+			state.LastRead += "; waiting for a settled three-copy group"
 			return state, false
 		}
 		var preferred string
 		for _, peer := range group.Replicas {
-			if !peer.Offline && peer.Current && peer.Name != "" && peer.Name != group.Leader {
+			if peer.Name != "" && peer.Name != group.Leader {
 				preferred = peer.Name
 				break
 			}
 		}
 		if preferred == "" {
-			state.LastRead += "; waiting for an online, current replica on another member"
+			state.LastRead += "; waiting for a preferred replica on another member"
 			return state, false
 		}
 		body := encoded(t, map[string]any{"placement": map[string]string{"preferred": preferred}})
@@ -164,10 +212,12 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, info func() (
 // (natscred.Service), with its inbox prefix set to natsgrant.JSReadInbox, is admitted as
 // jsread/<account> (/connz of its own member), and its stream's leader step-down gets no answer
 // and is refused by the server, by name, before any step-down is sent. The step-down connection's
-// rows: the stream's leader step-down and the consumer's leader step-down each prefer an online,
-// current replica in the request body, unlike the deployment command's empty body. Subject-based
+// rows: the stream's leader step-down and the consumer's leader step-down each wait for a settled
+// three-copy group (not merely one online, current replica) before sending, and supply a preferred
+// replica in the request body rather than the deployment command's empty body. Subject-based
 // permission checks stay unchanged. Each row requires an answered success and a later completed
-// election on a different member; a completed same-member election is sent again. A publish to a
+// election on a different member; a completed same-member election waits for a settled three-copy
+// group again and is sent again. A publish to a
 // notifications.> subject is refused by the server, by name; requests for the stream's and
 // consumer's info get no answer and are refused, by name. The control is the same cluster with the
 // stepdown entry left out of BROKER_NATS_SERVICES: its replica closed and a
