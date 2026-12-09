@@ -607,16 +607,16 @@ export async function recoverOnAttempt(
  *  one action on the attempt's owner (`recoverOnAttempt`). A step whose attempt another path holds
  *  waits its turn without holding up the pass: the pass goes on to the next attempt and returns,
  *  `queued` hears of the step, and the step reads the attempt's state when its turn comes. A step
- *  leaves alone an attempt that is no longer reserved, or whose handoff a frame accepted here
- *  still owns. Once an attempt's unaccepted path is settled no pass asks for its recovery again:
- *  its native write, once seen, is confirmed directly. An attempt a Stop withdrew is never handed
- *  to the host, also where Dispatch finds no acceptance of it and the unaccepted path's accept
- *  answers. One whose withdrawal's answer is owed (`stopAnswerOwed`) is finished
- *  (`finishWithdrawal`), from the unaccepted path's accept where Dispatch holds no acceptance of
- *  it or that path is settled. One whose answer is not owed yet waits for a later step. Only a
- *  final refusal, of the recovery or of the unaccepted path's accept, retires a reservation;
- *  configuration, persistence, confirmation and handoff failures leave it recoverable. Every
- *  failure of a step goes to `warn`. */
+ *  leaves alone an attempt that is no longer reserved, whose handoff a frame accepted here still
+ *  owns, or that the host still holds unwritten (`hostHolds`). Once an attempt's unaccepted path
+ *  is settled no pass asks for its recovery again: its native write, once seen, is confirmed
+ *  directly. An attempt a Stop withdrew is never handed to the host, also where Dispatch finds no
+ *  acceptance of it and the unaccepted path's accept answers. One whose withdrawal's answer is
+ *  owed (`stopAnswerOwed`) is finished (`finishWithdrawal`), from the unaccepted path's accept
+ *  where Dispatch holds no acceptance of it or that path is settled. One whose answer is not owed
+ *  yet waits for a later step. Only a final refusal, of the recovery or of the unaccepted path's
+ *  accept, retires a reservation; configuration, persistence, confirmation and handoff failures
+ *  leave it recoverable. Every failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -634,6 +634,11 @@ export async function recoverReservations(options: {
   /** Whether a live command holds this attempt. Read only inside its owned recovery step, so a
    *  command that started while the step waited is left to its running frame too. */
   readonly commandRunning: (key: string) => boolean;
+  /** Whether the host still holds the attempt's Send, which this process handed it and the host
+   *  has not written yet, so the Send's native write confirms it and the step asks
+   *  Dispatch nothing. Read only inside its owned recovery step, as `commandRunning` is. A host
+   *  that gives none holds no Send this way. */
+  readonly hostHolds?: (key: string) => boolean;
   readonly warn: (messageId: string, error: unknown) => void;
   /** Hears of each step that waits behind another action on its attempt. */
   readonly queued?: (step: QueuedRecovery) => void;
@@ -676,10 +681,12 @@ async function recoveryStep(
 ): Promise<void> {
   const { state, actorId, dispatch, withdrawals } = options;
   const withdrawn = (): boolean => isWithdrawn(withdrawals, key);
-  // Another path may have settled the attempt, or accepted it for a frame still on its way.
+  // Another path may have settled the attempt, or accepted it for a frame still on its way, or
+  // the host may hold it unwritten from an earlier handoff, whose native write confirms it.
   if (
     (frameHandoffs.has(key) && !withdrawn()) ||
     options.commandRunning(key) ||
+    options.hostHolds?.(key) === true ||
     !state.receiptAttempts().includes(key)
   )
     return;

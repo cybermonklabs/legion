@@ -1251,7 +1251,7 @@ What that gives, with each job's 90th percentile in minutes:
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
   40 minutes), and attempt-orders (`attempt_orders`; legs 1.4 to 2.0 at 16 shares of the earlier,
-  smaller covers; 47 shares now, not yet measured);
+  smaller covers; 23 shares now, not yet measured);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -2561,12 +2561,12 @@ the daily run runs it whole with every other job
 The job shares ci-job-pi-shared.yaml (#two-jobs-that-call-one-file) and runs on ubuntu-24.04-arm.
 No leg installs Oh My Pi or Claude Code, since the drivers stand in for each host process.
 
-The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 17/3/24 host shards.
-The workflow declares two Bazel units of 47 physical shares each.
-`attempt-orders/orders[47]`, the fixed pass, holds those 44 targets, the three
-`bun_test_models_<host>` targets and the `_steps` target: 48 labels.
-`attempt-orders/orders-new-seed[47]`, the daily second pass, holds the 44 order targets and
-`_steps`: 45 labels.
+The packages' `bun_test_orders_<host>_<index>` targets hold the immutable 10/1/9 host shards.
+The workflow declares two Bazel units of 23 physical shares each.
+`attempt-orders/orders[23]`, the fixed pass, holds those 20 targets, the three
+`bun_test_models_<host>` targets and the `_steps` target: 24 labels.
+`attempt-orders/orders-new-seed[23]`, the daily second pass, holds the 20 order targets and
+`_steps`: 21 labels.
 The job's matrix is the fixed pass's list of shares that have targets, and each share runs the
 fixed pass's step and, on the daily run, the new-seed pass's step.
 The selector sorts a unit's reached labels as strings and splits them into contiguous runs of
@@ -2575,11 +2575,10 @@ labels when it has fewer (`bazel/bazel-select.sh#share`).
 On a whole run the fixed pass's first share takes two labels, `_steps`, which sorts first, and the
 label after it, and each other share takes one; a run that reaches fewer labels gives each share
 one at most, so no share runs two heavy targets.
-The daily pass's 45 labels give its first 45 shares one each, `_steps` alone on the first, and its
+The daily pass's 21 labels give its first 21 shares one each, `_steps` alone on the first, and its
 other two shares take none, so they run the fixed pass alone.
-The labels sort as strings (`bun_test_orders_claude_10` before `bun_test_orders_claude_2`), a run
-that reaches fewer labels splits only those, and the two passes split different lists, so the
-target a share runs is not fixed.
+The labels sort as strings, a run that reaches fewer labels splits only those, and the two passes
+split different lists, so the target a share runs is not fixed.
 Display names say `share`, since the selector assigns the reached target labels, while each
 order target fixes its host and `ATTEMPT_ORDERS_SHARD` and each model target fixes its host.
 The units have separate BEP artifacts, test logs and JUnit reports, so the new-seed pass cannot
@@ -2593,17 +2592,27 @@ reading an earlier result; the fixed pass keeps Bazel's input-keyed test-result 
 
 A leg's `timeout-minutes` is 10, the most any leg may take, and each Bazel target execution is
 bounded at 480 s (`--test_timeout=480`).
-The shard counts, 17 for Claude Code, 3 for Codex and 24 for Oh My Pi, are the order targets'
-denominators.
-They are provisional: no CI run has yet finished every target at these counts, and the leg times
-of the first that does set the final counts, the fewest shards that keep every target under
-480 s and every leg under 10 minutes.
-They rest on runs outside CI, in Jobs of the cluster's builds namespace at seed 2471, on covers of
-303,921 Claude Code, 23,245 Codex and 72,261 Oh My Pi orders: each of 24 Claude Code, 8 Codex and
-64 Oh My Pi shards passed, in 139 to 290 s, 129 to 197 s and 63 to 168 s a shard (4,827 s, 1,278 s
-and 5,905 s in all), and the three model targets passed in 283.8 s (Claude Code), 23.8 s (Codex)
-and 70.2 s (Oh My Pi).
-No margin under CI's 480 s bound follows from those Job times.
+The order targets' denominators are 10 for Claude Code, 1 for Codex and 9 for Oh My Pi.
+They scale the slowest earlier CI target toward 360 s, leaving approximately 120 s under the
+480 s guard; the projection does not guarantee the next run's time.
+CI run 48396934250 at 66ac5b92 ran every target at those counts, 17, 3 and 24, and all 48 passed
+under seed 2471, none read from a cache: Bazel's time of a target was 93.945 to 211.787 s for
+Claude Code's 17 (2,815.047 s in all), 75.979 to 110.290 s for Codex's 3 (293.176 s in all) and
+58.807 to 126.107 s for Oh My Pi's 24 (2,546.652 s in all); the model targets took 155.942 s
+(Claude Code), 11.864 s (Codex) and 38.051 s (Oh My Pi), and `_steps` 0.668 s.
+Scaling the slowest measured shard by the change in each host's share gives
+211.787 × 17 / 10 = 360.038 s for Claude Code, 110.290 × 3 / 1 = 330.870 s for Codex and
+126.107 × 24 / 9 = 336.285 s for Oh My Pi: projections, not times measured at these counts.
+Claude Code's projection rounds to 360 s; rounding is not a tolerance for the measured bound.
+The first CI run at these counts checks them: a host whose target takes more than 360 s gets
+one more shard, and the new split is checked again.
+
+The counts 17, 3 and 24 rested on runs outside CI, in Jobs of the cluster's builds namespace at
+seed 2471, on covers of 303,921 Claude Code, 23,245 Codex and 72,261 Oh My Pi orders: each of 24
+Claude Code, 8 Codex and 64 Oh My Pi shards passed, in 139 to 290 s, 129 to 197 s and 63 to 168 s
+a shard (4,827 s, 1,278 s and 5,905 s in all), and the three model targets passed in 283.8 s
+(Claude Code), 23.8 s (Codex) and 70.2 s (Oh My Pi).
+No margin under CI's 480 s bound followed from those Job times.
 CI run 48348607109 at f53c2ad6 ran the same covers at 2, 1 and 3 shards: five of its six targets
 reached the 480 s bound, and the sixth its leg's 10 minutes.
 

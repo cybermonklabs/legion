@@ -2134,6 +2134,172 @@ test("a positive receipt lost after frame settlement recovers on restart without
   }
 })
 
+// A Send this server queued is Codex's to write, and its row's receipt confirms it: a heartbeat
+// before Codex writes it asks Dispatch nothing. Once the row came, the Send is written, and a
+// heartbeat recovers it until its receipt posts: the next heartbeat in the same server posts a
+// receipt that failed, and once it posted no heartbeat asks anything more.
+test("a heartbeat asks Dispatch nothing of a Send this Codex server queued until Codex writes it, and recovers it once when the write's receipt fails", async () => {
+  const file = userTurnStateFile(directory, "queued-then-receipt-failed")
+  const body = "queued words"
+  const requests: string[] = []
+  const replies: DeliveryReplyArgs[] = []
+  let failReceipt = true
+  let deliveries = 0
+  const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
+  const stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
+  const state = userTurnState(file, await readUserTurnState(file))
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return answer
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return answer
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          if (failReceipt) throw new Error("receipt HTTP failure")
+          return { ...answer, write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    nativeAdmission: { ready: () => true, held: () => false },
+    deliver: async () => {
+      deliveries++
+    },
+    expect: stream.expect,
+    wasWritten: (id) => stream.hasWritten(id),
+    reply: async (_delivery, result) => {
+      replies.push(result)
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  try {
+    const prepared = await router.prepare(
+      frame("steer", body),
+      () => undefined,
+      () => undefined,
+    )
+    await prepared?.handoff()
+    expect(deliveries).toBe(1)
+    await router.recover()
+    expect(requests).toEqual(["accept"])
+    // Codex writes the Send: its marked row reaches the live view, and the receipt it posts fails.
+    stream.event({
+      kind: "native-user",
+      id: "native-row",
+      at: 1,
+      text: dispatchPrompt(MESSAGE, body),
+    })
+    await until("the row's write receipt to fail", () => requests.includes("written"))
+    await state.idle()
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    failReceipt = false
+    await router.recover()
+    expect(requests).toEqual(["accept", "written", "recover", "written"])
+    expect(state.receiptAttempts()).toEqual([])
+    await router.recover()
+    expect(requests).toHaveLength(4)
+    expect(deliveries).toBe(1)
+    expect(replies).toEqual([])
+  } finally {
+    stream.stop()
+  }
+})
+
+// Codex's row of the Send reaches the live view, which records the row's message at once and then
+// saves that record. The write's receipt is queued on the attempt's owner at the row, so a
+// heartbeat that comes while the save is still on its way waits behind the receipt and asks
+// Dispatch nothing, and the receipt posts once when the save ends.
+test("a heartbeat while a Codex Send's native row is being saved waits behind its write receipt and asks Dispatch nothing", async () => {
+  const file = userTurnStateFile(directory, "row-save-then-heartbeat")
+  const key = `${MESSAGE}#1`
+  const body = "queued words"
+  const requests: string[] = []
+  let deliveries = 0
+  const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
+  const stream = startCodexAgentStream({ connection: fakeConnection().connection, sessionId: "s1" })
+  const state = userTurnState(file, await readUserTurnState(file))
+  const recording = Promise.withResolvers<void>()
+  const saving = Promise.withResolvers<void>()
+  // The real record of a row's message, whose returned save the test holds once it has ended.
+  const held: UserTurnState = {
+    ...state,
+    delivered: (row, messageId) => {
+      const saved = state.delivered(row, messageId)
+      recording.resolve()
+      return saved.then(() => saving.promise)
+    },
+  }
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state: held,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return answer
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return answer
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...answer, write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    nativeAdmission: { ready: () => true, held: () => false },
+    deliver: async () => {
+      deliveries++
+    },
+    expect: stream.expect,
+    wasWritten: (id) => stream.hasWritten(id),
+    reply: async () => {
+      throw new Error("a queued Send needs no reply")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  try {
+    const prepared = await router.prepare(
+      frame("steer", body),
+      () => undefined,
+      () => undefined,
+    )
+    await prepared?.handoff()
+    stream.event({
+      kind: "native-user",
+      id: "native-row",
+      at: 1,
+      text: dispatchPrompt(MESSAGE, body),
+    })
+    await recording.promise
+    await router.recover()
+    expect(requests).toEqual(["accept"])
+    saving.resolve()
+    await until("the Send's write receipt", () => state.receiptConfirmed(key))
+    // The heartbeat's step, queued behind the receipt, has ended.
+    await actOnAttempt(key, () => undefined)
+    expect(requests).toEqual(["accept", "written"])
+    await router.recover()
+    expect(requests).toEqual(["accept", "written"])
+    expect(deliveries).toBe(1)
+  } finally {
+    saving.resolve()
+    stream.stop()
+  }
+})
+
 for (const capability of ["missing", "disabled", "untrusted", "unknown"] as const) {
   for (const reserved of [false, true]) {
     test(`Codex ${capability} admission explicitly refuses a ${reserved ? "reserved" : "fresh"} Send without accept or queue`, async () => {
@@ -2283,8 +2449,9 @@ for (const evidence of ["recorded write", "transcript row"] as const) {
 // Codex holds a Send its frame queued until it takes the Send into a turn, and the plugin's hook
 // can become unavailable meanwhile. A recovery pass, and a frame of another event of the attempt,
 // then neither refuse the Send nor queue it again: Codex writes it, and Dispatch receives its
-// write receipt once. Codex's hold is this server's own queue call, or the hook's admission claim
-// of a live Codex, which is all a router that restarted can read of it.
+// write receipt once. Codex's hold is this server's own queue call, of which the pass asks
+// Dispatch nothing, or the hook's admission claim of a live Codex, which is all a router that
+// restarted can read of it: its pass recovers the Send and expects its row.
 for (const path of [
   "a recovery pass",
   "a frame of another event",
@@ -2377,7 +2544,9 @@ for (const path of [
       })
       await until("the Send's write receipt", () => requests.includes("written"))
       await state.idle()
-      expect(requests).toEqual(["accept", "recover", "written"])
+      expect(requests).toEqual(
+        path === "a recovery pass" ? ["accept", "written"] : ["accept", "recover", "written"],
+      )
       expect(replies).toEqual([])
       expect(deliveries).toBe(1)
       expect(state.receiptAttempts()).toEqual([])

@@ -90,13 +90,14 @@ describe("Codex attempt-order regressions", () => {
     ],
     [
       PLAIN,
-      "a native write after the frame's handoff, while a recovery pass's /recover is open, is confirmed once that pass's step ends",
+      "a recovery pass after the frame's handoff asks Dispatch nothing, and a native write while a redelivered frame's /recover is open is confirmed once that frame's step ends",
       [
         "frame@0.1",
         "accept(0/accept/1)",
         "answer(0/accept/1)",
         "handoff-complete@0.1",
         "pass@0.1",
+        "redeliver@0.1",
         "write@0.1",
       ],
     ],
@@ -139,6 +140,36 @@ describe("Codex attempt-order regressions", () => {
       }
     })
   }
+})
+
+// The window of the served proof's `shared-before-bound` case (scripts/e2e/docs/
+// envoy-session-recovery.md): the restarted process's first pass queues the Send, its redelivered
+// frame recovers the attempt and expects the row, and a heartbeat comes before Codex writes the
+// Send. That heartbeat asks Dispatch nothing, the row posts the one write receipt, and no
+// heartbeat of settlement asks anything more.
+test("a heartbeat after a restarted process's pass queued the Send and its redelivered frame recovered it asks Dispatch nothing before the native row, which posts the one write receipt", async () => {
+  const order = labelledOrder(PLAIN, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "restart@0.1",
+    "pass@1.1",
+    "recover(1/recover/1)",
+    "handoff-complete@1.1",
+    "redeliver@1.1",
+    "recover(1/recover/2)",
+    "pass@1.2",
+    "write@1.1",
+  ])
+  const driver = await CodexOrderDriver.start(PLAIN, directory)
+  try {
+    await runOrder(order, driver)
+  } catch (error) {
+    throw new Error(`${messageFor(error)}\nDispatch received ${driver.posted()}`, {
+      cause: error,
+    })
+  }
+  expect(driver.posted()).toBe("0/accept; 1/recover; 1/recover; 1/written")
+  expect(driver.nativeInputs).toEqual([driver.dispatch.body])
 })
 
 test("the oracle rejects a second native write even when it lost its Dispatch marker", async () => {

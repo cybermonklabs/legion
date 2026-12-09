@@ -268,6 +268,7 @@ const claudeOrderTests = "packages/claude-envoy/tests/attempt-orders-claude.test
 const claudeRestoreTests = "packages/claude-envoy/tests/restored-native-writes.test.ts";
 const channelTests = "packages/claude-envoy/tests/envoy-channel-server.test.ts";
 const codexTests = "packages/claude-envoy/tests/codex-session.test.ts";
+const codexOrderTests = "packages/claude-envoy/tests/attempt-orders-codex.test.ts";
 const piTests = "packages/pi-envoy/extensions/envoy.test.ts";
 const piOrderTests = "packages/pi-envoy/extensions/attempt-orders-pi.test.ts";
 const piReceiptTests = "packages/pi-envoy/src/native-write-receipts.test.ts";
@@ -1980,6 +1981,11 @@ function act(
   // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
   // withdrawn attempt asks Dispatch.
   if (attempt.frameHolds || attempt.commandAnswered || attempt.confirmed) return false;
+  // A Codex pass asks nothing of a plain Send this process queued to Codex while Codex has not
+  // written it: its native row confirms it (`recoverReservations`' `hostHolds`). A written Send
+  // is asked of still, and a restarted process holds nothing it queued (`restartAttempt`).
+  if (variant.host === "codex" && entry === "pass" && attempt.ready && !attempt.written)
+    return false;
   if (variant.host === "pi") {
     // Oh My Pi's frame reads its saved withdrawal before it asks anything: while the Stop's
     // answer is not owed, the frame settles with no request.
@@ -3234,7 +3240,7 @@ const effects: Record<OrderEvent, string> = {
   frame: "Reserve the initial frame before asking Dispatch for acceptance; show no card.",
   redeliver:
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
-  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer.",
+  pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer. A Codex pass asks nothing of a Send this process queued to Codex until Codex writes it.",
   restart:
     "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
@@ -3460,6 +3466,40 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "The second frame preserves Codex's saved unwritten hold despite unavailable admission: no refusal or second queue, and the native write is eventually confirmed.",
     codePaths: ["codex-user-turns.ts prepare"],
     tests: [
+      {
+        file: codexTests,
+        title: `\${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`,
+      },
+    ],
+  },
+  {
+    key: "codex-held-unwritten/heartbeat",
+    state: "codex-held-unwritten",
+    event: "heartbeat",
+    hosts: codex,
+    outcome:
+      "A heartbeat while Codex holds the Send this server queued, unwritten, asks Dispatch nothing, also after a redelivered frame recovered the attempt: no `/recover`, second queue or reply. The Send's native row queues its one write receipt on the attempt's owner before the row's record is saved, so a heartbeat during that save waits behind the receipt and asks nothing; a heartbeat after that receipt failed recovers the written Send and posts it again. A restarted server queued nothing, so its first pass recovers a Send a live Codex claimed and expects its row.",
+    codePaths: [
+      "recoverReservations (`hostHolds`)",
+      "codex-user-turns.ts recover",
+      "codex-user-turns.ts handoff (`confirmWrite`)",
+    ],
+    tests: [
+      {
+        file: codexOrderTests,
+        title:
+          "a heartbeat after a restarted process's pass queued the Send and its redelivered frame recovered it asks Dispatch nothing before the native row, which posts the one write receipt",
+      },
+      {
+        file: codexTests,
+        title:
+          "a heartbeat asks Dispatch nothing of a Send this Codex server queued until Codex writes it, and recovers it once when the write's receipt fails",
+      },
+      {
+        file: codexTests,
+        title:
+          "a heartbeat while a Codex Send's native row is being saved waits behind its write receipt and asks Dispatch nothing",
+      },
       {
         file: codexTests,
         title: `\${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`,

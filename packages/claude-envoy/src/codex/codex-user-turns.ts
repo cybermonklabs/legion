@@ -95,7 +95,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { log, state, warn } = options
   /** The attempts this server queued to Codex: a queue can be repeated after a restart, but need
    *  not be flooded within this server's lifetime. The handoff reads it as its action on the
-   *  attempt. Bounded as `UserTurnState.queuedAtHost`'s record is. */
+   *  attempt, and so does a recovery pass's step, which asks Dispatch nothing of such a Send
+   *  until Codex writes it. Bounded as `UserTurnState.queuedAtHost`'s record is. */
   const submitted = new Set<string>()
   let recovering: Promise<void> | undefined
 
@@ -199,7 +200,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
    *  The confirmation of the Send's native write posts its receipt as one action on the
    *  attempt's owner: a write Codex makes while another action holds the attempt, a recovery
    *  pass's step that waits for its queue call or `/recover` answer among them, is confirmed once
-   *  that action ends. Its native evidence, the row's Dispatch message, is recorded at once. */
+   *  that action ends. Its native evidence, the row's Dispatch message, is recorded at once, and
+   *  the action is queued at the row, before that record's save ends, so a pass that comes
+   *  during the save waits behind the receipt rather than asking Dispatch to recover the Send. */
   const handoff = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "legacy" | "unwritten" }>,
     check: () => void,
@@ -236,9 +239,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         ? { receipt: "legacy" }
         : {
             receipt: "unwritten",
-            confirmWrite: async (row) => {
-              await state.delivered(row, turn.messageId)
-              await actOnAttempt(key, () => state.settleNativeWrite(key, accepted.confirmWrite))
+            confirmWrite: (row) => {
+              const recorded = state.delivered(row, turn.messageId)
+              void recorded.catch(() => undefined)
+              return actOnAttempt(key, async () => {
+                await recorded
+                await state.settleNativeWrite(key, accepted.confirmWrite)
+              })
             },
           },
     )
@@ -300,6 +307,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       // Codex runs no `/` Send, so no command of an attempt is ever running: a recorded command
       // is answered with Codex's refusal instead.
       commandRunning: () => false,
+      // A Send this server queued to Codex and Codex has not written is Codex's to write, and its
+      // row's receipt (`expect`) confirms it, so no pass asks Dispatch about it meanwhile. A
+      // written Send whose receipt has not posted is recovered, and a restarted server, which
+      // queued nothing, still recovers a Send a live Codex claimed, so that its pass expects the
+      // Send's row.
+      hostHolds: (key) => submitted.has(key) && !hostWrote(key),
       recovery: {
         kind: "handoff",
         async handoff(accepted) {
