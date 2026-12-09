@@ -1054,6 +1054,28 @@ func (tree searchPlanTree) describe(nodes []int) string {
 	return strings.Join(lines, "\n")
 }
 
+// inExactSortOf reports whether the node at sits in the exact sort of the binary walk named name
+// (searchMeaningShortWalk): in the branch of the Append nearest above it whose other branch reads
+// the walk's rescored windows, name_rescored, which is how the two branches of name_candidates
+// stand in a plan, the CTE being inlined. A node under another Append, or in the rescored branch
+// itself, is not.
+func (tree searchPlanTree) inExactSortOf(at int, name string) bool {
+	rescored := func(root int) bool {
+		return slices.ContainsFunc(explaintest.Subtree(tree.nodes, root), func(node int) bool {
+			return tree.nodes[node].Type == "CTE Scan" && tree.nodes[node].CTE == name+"_rescored"
+		})
+	}
+	for branch, above := at, tree.nodes[at].Parent; above >= 0; branch, above = above, tree.nodes[above].Parent {
+		if tree.nodes[above].Type != "Append" {
+			continue
+		}
+		return !rescored(branch) && slices.ContainsFunc(tree.children[above], func(other int) bool {
+			return other != branch && rescored(other)
+		})
+	}
+	return false
+}
+
 // meaningStatementPair is one of the meaning statements R2 changes the document arm of: this
 // build's text and main's at 497581c7 (search_oracle_test.go), with the arguments each side's
 // caller binds over documentSearchFixture: the related-item check's statements take one list on
@@ -1191,7 +1213,16 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // table the statements read grows with the data but projects, so the reads allowed without an
 // index condition are three: an HNSW Index Scan, which orders by a distance and takes no
 // condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword
-// arm's match or the capped count's; and a whole read of projects.
+// arm's match or the capped count's; and a whole read of projects. One more is allowed in the
+// joined statement alone (meaningJoined) and in one place of it: a Seq Scan of comments in the
+// exact sort of the comment windows' binary walk (inExactSortOf "meaning_comment"). That sort runs
+// only where the walk came back short of its pool (searchMeaningShortWalk), and under a joined
+// scope it reaches the windows from the comments the scope's filters keep, by the windows' owner
+// key (searchMeaningCommentByOwnerKey): an author's filter has no index, so it reads comments
+// once, where the other way, from the windows by the comment's id, probes a comment for every
+// window of the kind. The statement still runs within its bound
+// (TestEverySearchStatementRunsInsideItsBoundedTransaction), and its plan holds that sort to the
+// arm's joins (TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics).
 //
 // Each of them runs after the bm25 read of its search (readBM25),
 // which is held beside it: its plan, with its values written into its text as readBM25 sends it,
@@ -1227,8 +1258,9 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	// requireKeyed holds every read of a growing table in plan to an index condition, but for the
-	// reads the comment above allows without one; bm25 allows the bm25 read's ordered scans too.
-	requireKeyed := func(t *testing.T, name, mode string, plan json.RawMessage, bm25 bool) searchPlanTree {
+	// reads the comment above allows without one; bm25 allows the bm25 read's ordered scans too,
+	// and joined the joined statement's read of comments in its comment exact sort.
+	requireKeyed := func(t *testing.T, name, mode string, plan json.RawMessage, bm25, joined bool) searchPlanTree {
 		t.Helper()
 		tree := newSearchPlanTree(t, plan)
 		unkeyed := 0
@@ -1247,6 +1279,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			case node.Type == "Index Scan" && method == "hnsw" && (strings.Contains(node.OrderBy, "<=>") || strings.Contains(node.OrderBy, "<~>")):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):
+			case joined && node.Type == "Seq Scan" && relation == "comments" && tree.inExactSortOf(at, "meaning_comment"):
 			default:
 				t.Errorf("%s, %s plan: %s reads %s with no index condition (under %q)",
 					name, mode, node, relation, node.Subplan)
@@ -1274,11 +1307,11 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
 			t.Run(name, func(t *testing.T) {
 				read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
-				requireKeyed(t, name+", its bm25 read", "with values", read, true)
+				requireKeyed(t, name+", its bm25 read", "with values", read, true, false)
 				requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
-					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
+					tree := requireKeyed(t, name, plan.mode, plan.plan, false, field.name == searchMeaningJoinedField)
 					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
 					if !meaning {
 						continue

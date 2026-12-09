@@ -1927,13 +1927,14 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 // graph holds the comment windows alone, so the arm's walk spends nothing on another kind's
 // vectors, and a walk the filters cut short takes the exact fallback rather than answering fewer
 // windows. That fallback reads the same windows by the float arm's joins under a joined scope
-// (searchMeaningCommentJoinedSource), and by the walk's own source under the others, for the
-// reason the document arm's does (searchMeaningDocumentArm). It joins each window to its comment
-// by the comment's id, as the float arm does, and not by the window's owner key as the document
-// arm's does: the owner key reaches the windows from the comments, which a filter with no index of
-// its own, an author's, reads whole, where the id reaches each comment through its primary key
-// (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex). Over the float graph a joined
-// scope takes searchMeaningCommentArmJoined.
+// (searchMeaningCommentJoinedSource), each window joined to its comment by its owner key
+// (searchMeaningCommentByOwnerKey), and by the walk's own source under the others, for the reason
+// the document arm's does (searchMeaningDocumentArm). Under a joined scope the planner then reads
+// comments once, for the few the filters keep, an author's filter having no index, and reaches
+// their windows through embeddings_window_owner: the one read of a growing table with no index
+// condition that TestEverySearchStatementReadsEachGrowingTableThroughAnIndex allows the joined
+// statement, where a join by the comment's id would probe a comment for every window of the
+// kind. Over the float graph a joined scope takes searchMeaningCommentArmJoined.
 func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
 	if scope.joined() && walk == meaningWalkFloat {
 		return searchMeaningCommentArmJoined(scope, window, seen)
@@ -1947,7 +1948,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
 	}
 	exact := source
 	if scope.joined() {
-		exact = searchMeaningCommentJoinedSource(scope, window, seen)
+		exact = searchMeaningCommentJoinedSource(scope, window, seen, searchMeaningCommentByOwnerKey)
 	}
 	return searchMeaningBinaryWindowCandidates("meaning_comment", columns, source, exact) + searchMeaningCommentProjection(window)
 }
@@ -2022,22 +2023,32 @@ const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 // author, date range, or visibility from consuming the candidate budget.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return searchMeaningFloatWindowCandidates("meaning_comment", `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at`, searchMeaningCommentJoinedSource(scope, window, seen)) +
+         coalesce(i.updated_at, c.created_at) as updated_at`, searchMeaningCommentJoinedSource(scope, window, seen, "c.id = "+windowItemUUID)) +
 		searchMeaningCommentJoinedProjection
 }
 
 // searchMeaningCommentJoinedSource is a comment arm's source with each window's comment and its
-// owner joined (searchMeaningCommentOwnerJoins): the windows of comments the acting person may see
-// under the scope's project predicate and q's three filters, which the float joined arm reads and a
-// short binary walk's exact sort reads under a joined scope.
-func searchMeaningCommentJoinedSource(scope meaningProjectScope, window searchWindow, seen int) string {
+// owner joined (searchMeaningCommentOwnerJoins), each window to its comment by comment: the
+// windows of comments the acting person may see under the scope's project predicate and q's three
+// filters, which the float joined arm reads, by `c.id = windowItemUUID`, and a short binary walk's
+// exact sort reads under a joined scope, by searchMeaningCommentByOwnerKey.
+func searchMeaningCommentJoinedSource(scope meaningProjectScope, window searchWindow, seen int, comment string) string {
 	return `
     from embeddings e
-    join comments c on c.id = ` + windowItemUUID + searchMeaningCommentOwnerJoins + `
+    join comments c on ` + comment + searchMeaningCommentOwnerJoins + `
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) + searchMeaningCommentFilters(window)
 }
+
+// searchMeaningCommentByOwnerKey joins a comment window to its comment by the window's owner key,
+// `split_part(e.id, '#', 1)`, which embeddings_window_owner indexes with the kind (migration
+// 20261102233630), so the planner can read the windows of the few comments a joined scope's
+// filters keep through that index rather than every window of the kind. A comment's windows are
+// written under the owner key comment/<id> (refs.ItemKind.WindowOwnerKey), so it holds the rows
+// `c.id = windowItemUUID` holds: a comment's id reads as text in the one canonical form, the only
+// form store.CanonicalUUID reads as a uuid.
+const searchMeaningCommentByOwnerKey = `split_part(e.id, '#', 1) = 'comment/' || c.id::text`
 
 // searchMeaningCommentJoinedProjection is the comment arm over the candidates of
 // searchMeaningCommentArmJoined, which carry their comment's columns: each comment at its nearest
