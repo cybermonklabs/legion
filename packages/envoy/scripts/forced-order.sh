@@ -104,9 +104,10 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
-# a workspace that does not use it, or a workspace with a replace (whose relative path would mean
-# something else in the copy), is refused: either would build with other module versions than CI's
-# build of the module.
+# a workspace that does not use it, or a workspace that replaces a module with a directory (whose
+# relative path would mean something else in the copy), is refused: either would build with other
+# module versions than CI's build of the module. A replace with a module version (the root
+# go.work's gorilla/websocket hold) names the same module wherever the copy is, so it is copied.
 workspace="$(go env GOWORK)"
 uses=()
 in_workspace=""
@@ -120,9 +121,10 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
   done <"$work/uses"
   [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
-  replaces="$(jq '(.Replace // []) | length' "$work/workspace.json")" ||
+  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
     die "jq could not read the replaces of $workspace"
-  [ "$replaces" = 0 ] || die "$workspace holds $replaces replace(s), which the copy of it cannot carry"
+  [ "$path_replaces" = 0 ] ||
+    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
 
 # The copy every go command of this script reads and may write in place of the repository's own
@@ -248,7 +250,6 @@ fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 

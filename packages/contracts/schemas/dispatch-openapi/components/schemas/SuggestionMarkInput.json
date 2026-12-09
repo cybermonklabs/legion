@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "mark_id": {
+      "type": "string"
+    },
+    "quote": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "mark_id",
+    "quote"
+  ],
+  "type": "object"
+}

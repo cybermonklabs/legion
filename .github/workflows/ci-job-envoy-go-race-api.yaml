@@ -2,10 +2,16 @@ name: CI job envoy-go-race-api
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-api` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
+# own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
+# runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -30,27 +36,29 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The Dispatch API's tests run in three legs, all at the same time, each over the group of the
-  # package's tests .github/go-legs/packages/envoy/internal/dispatch/api.yaml gives it;
-  # .github/scripts/go_legs.py prints that group as an anchored -run before the package. A test
-  # in two groups fails every leg; a test in none runs in the group go_legs.py places it in, the
-  # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
+  # The Dispatch API's tests run in three legs, all at the same time, each over the targets of the
+  # package's test groups (packages/envoy/internal/dispatch/api/test_groups.bzl, one go_test_part a
+  # group, the package's own api_test the rest), so a test added later lands in api_test with no
+  # edit (.github/ci-notes/ci-job-envoy-go-race-api.md says how the groups were cut, and
+  # .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
-    name: envoy-go-race-api (leg ${{ matrix.leg }})
+    name: envoy-go-race-api (share ${{ matrix.leg }})
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
-    # The step's --timeout 70m must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race
-    # binaries, then the step's own 70 minutes and the connections report's own 1, which is 77,
-    # and 82 in leg 2 with its PostgreSQL client install's own 5, under the job's 90. 70 minutes is
-    # twice the longest measured run: the package took 32.6 minutes under the race detector on a
-    # dev box, and this job took 32 minutes 48 seconds, past the 30 minutes it had.
+        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
+    # The step's --test_timeout=4200, 70 minutes, must fire before the runner cancels the job, so
+    # a hung test prints the dump that names it: about 1 minute of setup, up to 5 minutes to
+    # compile the race binaries, then the step's own 70 minutes and the connections report's own
+    # 1, which is 77, and 82 in the leg that runs api_group2_test, with its PostgreSQL client
+    # install's own 5, under the job's 90. 70 minutes is twice the longest measured run: the
+    # package took 32.6 minutes under the race detector on a dev box, and this job took 32
+    # minutes 48 seconds, past the 30 minutes it had.
     timeout-minutes: 90
     services:
       postgres:
@@ -76,6 +84,12 @@ jobs:
       # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
       # variable they never run under the race detector.
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-go-race-api/legs[3]
+      BAZEL_TARGETS: >-
+        //packages/envoy/internal/dispatch/api:api_group1_test
+        //packages/envoy/internal/dispatch/api:api_group2_test
+        //packages/envoy/internal/dispatch/api:api_test
+        //.github/ci/jobs:envoy-go-race-api_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,6 +125,20 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-race-api
+          export-go-env: 'true'
+      - name: List the leg's targets
+        id: leg
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-race-api
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          list-only: 'true'
       # internal/dispatch/api's TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce dumps a
       # database of the service with pg_dump -Fc and restores it with pg_restore, and fails where
       # neither PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the service's
@@ -118,20 +146,22 @@ jobs:
       # (packages/envoy/deploy/scripts/autodeploy.sh). The service is PostgreSQL 18 (the pgvector
       # row of .github/ci-images.yaml), and the runner image's own client is older: PATH gives
       # pg_dump 16 after postgresql-client-18 installs, since postgresql-common's pg_wrapper,
-      # which /usr/bin/pg_dump is, runs the image's own client 16. So this
-      # installs postgresql-client-18 from apt.postgresql.org as daemon-go's leg 4 step installs
-      # postgresql-18 (.github/workflows/ci-job-daemon-go.yaml): it holds apt.postgresql.org's
-      # signing key to the SHA-256 the worker image pins, read from
+      # which /usr/bin/pg_dump is, runs the image's own client 16. So this installs
+      # postgresql-client-18 from apt.postgresql.org as daemon-go-race-rest's step for its unit
+      # daemon-go/race installs postgresql-18 (.github/workflows/ci-job-daemon-go.yaml): it holds
+      # apt.postgresql.org's signing key to the SHA-256 the worker image pins, read from
       # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
       # that key signs, and writes the source list itself. The test takes the two from
       # /usr/lib/postgresql/18/bin where PATH's are older (requireR3RestoreTools), so the check
       # that the pg_dump and pg_restore there each print 18 is the step's verdict that the test
-      # runs those; the step sets nothing a later step inherits. It runs in leg 2 alone, the leg
-      # whose group of .github/go-legs/packages/envoy/internal/dispatch/api.yaml holds the test
-      # (`.github/scripts/ci_job_reads.py#RACE_API_RESTORE_LEG` holds the two to each other), and
-      # its 5-minute bound holds the key's fetch, the update and the install.
+      # runs those; the step sets nothing a later step inherits. The test is api_group2_test's,
+      # whose group of packages/envoy/internal/dispatch/api/test_groups.bzl (GROUPS[1]) holds it
+      # beside the comment that names this step there. The first job deals the reached targets
+      # out to the legs, so which leg runs that target depends on the change: the step runs where
+      # the list above holds it, the one leg whose tests need the client. Its 5-minute bound holds
+      # the key's fetch, the update and the install.
       - name: Install the PostgreSQL 18 client (the API's restore test)
-        if: matrix.leg == 2
+        if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/internal/dispatch/api:api_group2_test')
         timeout-minutes: 5
         run: |
           dockerfile=packages/daemon/docker/worker.Dockerfile
@@ -168,26 +198,18 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # go test counts a skipped test as a pass and, without -v, prints nothing for it, so the
-      # package runs through packages/envoy/scripts/database-skips.sh, which runs it with -json
-      # and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for
-      # this package (measurements and replays that need a database, a corpus or a variable no CI
-      # run sets, and a subprocess helper), prints database_skips=UNKNOWN and runs nothing when either
-      # database variable above is unset, and on a failed run prints the failed tests' output, a
-      # timed-out binary's goroutine dump among it.
-      # Each leg runs the group of this package's tests .github/go-legs.yaml gives its number,
-      # piped from .github/scripts/go_legs.py into the counter's go test as `-run=^(Name|...)$`
-      # before the package: the names are anchored, so a test whose name begins with another's
-      # runs in one leg only, and each test's subtests run with it. go_legs.py lists the
-      # package's tests under this step's own -race first: a test in two groups fails the step,
-      # and a test in none is placed with a warning. `set -o pipefail` fails the step when
-      # go_legs.py refuses, and `xargs -r` runs nothing on the empty output that leaves, where a
-      # plain xargs would run the counter once with no package, its whole default table.
+      # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
+      # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
+      # the job envoy-go-race-api-database-skips below counts the database skips in them.
       - name: Race-test the Dispatch API
-        run: |
-          set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-api ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m
-        working-directory: packages/envoy
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-race-api
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=4200
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
@@ -205,14 +227,53 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
+      - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        uses: ./.github/actions/go-test-events-upload
+        uses: ./.github/actions/ci-ok-report
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: envoy-go-race-api
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
 
+  # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
+  envoy-go-race-api-database-skips:
+    name: envoy-go-race-api (legs' database skips)
+    needs: envoy-go-race-api-legs
+    runs-on: ubuntu-24.04
+    # 5 minutes: setup-go (8 s); setup-bazel, held to the 2 minutes the changes job gives the same
+    # setup (bazelisk, Bazel and the repository cache); and a bazel query of one target and a
+    # test2json pass over its log for each api target of the legs' BEP artifacts (0.6 to 1.5 MB
+    # each).
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      - name: Set up Bazel
+        timeout-minutes: 2
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+
+      - name: Download the legs' Bazel test logs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: bazel-bep-envoy-go-race-api-legs-*
+          path: ${{ runner.temp }}/bep-legs
+
+      - name: Count database skips of the Dispatch API
+        run: packages/envoy/scripts/database-skips-targets.py "$RUNNER_TEMP/bep-legs" internal/dispatch/api
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

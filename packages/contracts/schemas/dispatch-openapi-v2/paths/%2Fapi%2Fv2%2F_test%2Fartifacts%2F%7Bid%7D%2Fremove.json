@@ -1,0 +1,45 @@
+{
+  "post": {
+    "description": "Test hook: remove an artifact of an issue that the test itself made - a document it wrote in, or a file or picture it uploaded - through the removal DELETE /api/v1/artifacts/{id} runs, without its untouched checks (the person scope): the same locks, the rows cleared, the artifact's graph node stated gone, artifact.removed appended on the issue and the editor rooms closed, and besides, for a document written in, each of its block nodes stated gone, keeping the supertag it holds, and each link and each copied_from out of those blocks retracted under the same event. It answers 204 and leaves no row behind; the issue's spec and a document that plays a role are 409 ARTIFACT_NOT_UNTOUCHED, a project's document is 400 ARTIFACT_PROJECT_DOCUMENT, an artifact of an agent's conversation 400 ARTIFACT_AGENT_OWNED, a closed issue's 409 ISSUE_CLOSED, and an id nothing carries 404 ARTIFACT_NOT_FOUND.",
+    "operationId": "postApiV2TestArtifactsByIdRemove",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-test-hook": true,
+    "x-write-scope": "project"
+  }
+}
