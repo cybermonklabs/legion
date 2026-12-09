@@ -1074,6 +1074,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status transfer through a class getter fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; class HeadWords { status: IssueStatus; constructor(status: IssueStatus) { this.status = status; } get text(): string { return statusLabel(this.status); } } export function Head({status}: {status: IssueStatus}) { return <span>{new HeadWords(status).text}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status transfer through a method of a nested object field fails",
     file: "features/consumer/Consumer.tsx",
     source:
