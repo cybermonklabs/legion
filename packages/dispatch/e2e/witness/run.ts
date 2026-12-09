@@ -556,9 +556,15 @@ async function settle(driving: Driving, what: string): Promise<void> {
     .toBe(true);
 }
 
-/** A page's admission on its current connection, its access and its tree, where it has one. */
-async function readPage(driving: Driving, page: DocumentPage): Promise<PageRead> {
-  const admission = await awaitAdmission(page.wire, remaining(driving, 60_000));
+/** A page's admission on its current connection, its access and its tree, where it has one.
+ *  After a reload, `replaced` is the connection the page held before it, which is never read as
+ *  the reloaded page's (`awaitAdmission`). */
+async function readPage(
+  driving: Driving,
+  page: DocumentPage,
+  replaced?: string
+): Promise<PageRead> {
+  const admission = await awaitAdmission(page.wire, remaining(driving, 60_000), replaced);
   const access = await pageAccess(page.page);
   const readable = admission.closed === undefined && admission.synced;
   try {
@@ -848,10 +854,11 @@ async function observe(driving: Driving): Promise<void> {
 
   for (const [writer, page] of driving.pages) {
     const pendingBefore = await pendingRows(page.page, driving.artifactId);
+    const replaced = page.wire.current();
     page.wire.markReload();
     page.wire.expectNavigation();
     await page.page.reload();
-    const read = await readPage(driving, page);
+    const read = await readPage(driving, page, replaced);
     const pendingAfter = await pendingRows(page.page, driving.artifactId);
     record.reloaded.pages[writer] = { ...read, pendingAfter, pendingBefore };
   }
@@ -999,25 +1006,29 @@ export async function runWitness(
     seededAt: startedAt,
   };
   try {
-    await drive(driving);
-  } catch (error) {
-    record.errors.push(describe(error));
+    try {
+      await drive(driving);
+    } catch (error) {
+      record.errors.push(describe(error));
+    } finally {
+      await driving.gate?.close();
+    }
+    await collectLogs(driving);
+    const credentials = [e2eAgentToken];
+    const probeContexts = [...driving.probes.values()].map((probe) => probe.context);
+    const signedIn = [...driving.contexts, ...probeContexts];
+    for (const context of signedIn) {
+      const cookies = await context.cookies().catch(() => []);
+      credentials.push(...cookies.map((cookie) => cookie.value));
+    }
+    const written = await writeWitnessRecord(testInfo, record, credentials);
+    if (written.record.errors.length > 0) throw new WitnessError(written.record);
+    return written.record;
   } finally {
-    await driving.gate?.close();
+    // Every page, reader and probe the run opened, whether or not its record was written.
+    await Promise.allSettled([
+      ...driving.contexts.map((context) => context.close()),
+      ...[...driving.probes.values()].map((probe) => probe.close()),
+    ]);
   }
-  await collectLogs(driving);
-  const credentials = [e2eAgentToken];
-  const probeContexts = [...driving.probes.values()].map((probe) => probe.context);
-  const signedIn = [...driving.contexts, ...probeContexts];
-  for (const context of signedIn) {
-    const cookies = await context.cookies().catch(() => []);
-    credentials.push(...cookies.map((cookie) => cookie.value));
-  }
-  const written = await writeWitnessRecord(testInfo, record, credentials);
-  await Promise.allSettled([
-    ...driving.contexts.map((context) => context.close()),
-    ...[...driving.probes.values()].map((probe) => probe.close()),
-  ]);
-  if (written.record.errors.length > 0) throw new WitnessError(written.record);
-  return written.record;
 }

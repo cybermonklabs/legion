@@ -83,8 +83,10 @@ type searchTaskOriginRecord struct {
 }
 
 // This is a capture mode, like TestSearchReadSplitScript, not a golden updater for the
-// implementation under development. Overlay this file and its testdata on the pinned main
-// checkout, with no producer changes. The ordinary headline/tag tests remain separate.
+// implementation under development. This file reads the producer's SearchCut, which the pinned
+// main does not have: repeating the pinned-main capture overlays the original capture harness
+// retained with the capture Job, with no producer changes (testdata/search_task_origins/README.md).
+// The ordinary headline/tag tests remain separate.
 func TestCaptureSearchTaskOriginBaseline(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv("DISPATCH_SEARCH_ORIGINS_CAPTURE")
@@ -266,8 +268,10 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 			}
 		}
 		if record.SourceUnknown {
+			// The header names each member as asof.AbsentFields writes it, * for every result.
+			absent := absentPointers(record.AbsentFields)
 			if _, held := hit["snippet"]; held || len(record.SnippetTree) != 0 ||
-				!strings.Contains(record.AbsentFields, "/snippet") || !strings.Contains(record.AbsentFields, "/snippet_tree") {
+				!slices.Contains(absent, "/results/*/snippet") || !slices.Contains(absent, "/results/*/snippet_tree") {
 				t.Fatalf("%s: unknown wording was not omitted and named absent: %s", fixture.Name, answer.Body.String())
 			}
 		} else {

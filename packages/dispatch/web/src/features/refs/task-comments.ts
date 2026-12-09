@@ -42,11 +42,20 @@ export const WHOLE_TEXT: TaskCommentScope = Object.freeze({ kind: "whole" });
 /** The scope of a cut whose producer named no comment to hide. */
 export const EMPTY_CUT: TaskCommentScope = Object.freeze({ kind: "cut", eligible: [] });
 
-/** The scope of a cut that hides the comments `eligible` names: `EMPTY_CUT` where it names none.
- *  A caller keeps the value it gets for as long as `eligible` holds, since a drawing redraws on a
- *  new scope. */
+/** Each list of ordinals `cutScope` was handed, with the scope it answered for it. */
+const cutScopes = new WeakMap<readonly number[], TaskCommentScope>();
+
+/** The scope of a cut that hides the comments `eligible` names: `EMPTY_CUT` where it names none,
+ *  and otherwise one value for each list, since a drawing redraws on a new scope: a row drawn
+ *  again from the same answer, whose list is the same array, keeps its drawing. */
 export function cutScope(eligible: readonly number[]): TaskCommentScope {
-  return eligible.length === 0 ? EMPTY_CUT : { kind: "cut", eligible };
+  if (eligible.length === 0) return EMPTY_CUT;
+  let scope = cutScopes.get(eligible);
+  if (scope === undefined) {
+    scope = { kind: "cut", eligible };
+    cutScopes.set(eligible, scope);
+  }
+  return scope;
 }
 
 /** Whether `node` is an `html` node whose value is exactly the comment. */

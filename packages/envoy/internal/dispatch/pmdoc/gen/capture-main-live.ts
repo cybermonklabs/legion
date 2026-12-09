@@ -14,7 +14,7 @@
 // editor over that checkout's block schema (pmdoc's schema/blocks.json), and it is removed again
 // however the run ends. Each reading is written beside the SHA-256 of the text it read, so that
 // gen.ts takes it only while the fixture's text is the same.
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type * as LivePaste from "../../../../../proof-editor/tests/live-paste.ts";
 import { parseScriptArgs } from "./args.ts";
@@ -51,10 +51,6 @@ const inputs = taskFormInputs(testdata);
 const own = join(import.meta.dir, "../../../../../proof-editor/tests/live-paste.ts");
 const copy = join(checkout, "packages/proof-editor/tests/live-paste.ts");
 const blocks = join(checkout, "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json");
-if (existsSync(copy)) {
-  console.error(`${copy} is there already, and ${MAIN} holds no such file: remove it first`);
-  process.exit(2);
-}
 
 let copied = false;
 const cleanUp = () => {
@@ -72,7 +68,15 @@ const interrupted = () => {
 process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
 let refused = 0;
 try {
-  copyFileSync(own, copy);
+  // The copy is exclusive, so a file that is there already, however it came, is refused and
+  // left as it is: only the file this run made is removed.
+  try {
+    copyFileSync(own, copy, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    console.error(`${copy} is there already, and ${MAIN} holds no such file: remove it first`);
+    process.exit(2);
+  }
   copied = true;
   console.error(`copied ${own} to ${copy} for this run`);
   // The copy's path is the checkout's, known only at run time, and importing it from there is what

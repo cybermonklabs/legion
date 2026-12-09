@@ -10,9 +10,11 @@
  *  the source commit, the harness commit, each process's serving commit, the Job and the command;
  *  then a table of each case, topology and order with its verdict and what it lost or duplicated;
  *  then each record whole. A document that would pass 1 MiB is split by its records' first child
- *  type, the block an item case leaves first in its item, and failing that by case. A record that
- *  met an error reads `error`, never a verdict, and the tool exits 1 when any record did. It
- *  prints each document it wrote, one path a line. */
+ *  type, the block an item case leaves first in its item; a part still past it by case; and a case
+ *  still past it into numbered parts of whole records, in the documents' order. A record whose
+ *  document of its own would pass the bound is refused, naming it, and no document is written. A
+ *  record that met an error reads `error`, never a verdict, and the tool exits 1 when any record
+ *  did. It prints each document it wrote, one path a line. */
 
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +22,8 @@ import { parseArgs } from "node:util";
 
 import type { WitnessRecord } from "./record";
 
-/** The largest document the tool writes, in bytes. */
-const DOCUMENT_LIMIT = 1024 * 1024;
+/** The largest document the tool writes, in bytes, its final newline counted. */
+export const DOCUMENT_LIMIT = 1024 * 1024;
 
 /** The document each class's records go in. */
 const classDocuments: Readonly<Record<WitnessRecord["case"]["className"], string>> = {
@@ -115,18 +117,23 @@ export function recordHeading(record: WitnessRecord): string {
   );
 }
 
-/** One document of `records`, titled `name`. */
+/** The order of a document's records: by case, then topology, then order, then start. */
+function recordOrder(a: WitnessRecord, b: WitnessRecord): number {
+  return (
+    a.case.id.localeCompare(b.case.id) ||
+    a.topology.processes - b.topology.processes ||
+    a.order.id.localeCompare(b.order.id) ||
+    a.startedAt - b.startedAt
+  );
+}
+
+/** One document of `records`, titled `name`, its text ending in the newline it is written with. */
 function documentOf(
   name: string,
   records: readonly WitnessRecord[],
   header: ReportHeader
 ): WitnessDocument {
-  const ordered = [...records].sort(
-    (a, b) =>
-      a.case.id.localeCompare(b.case.id) ||
-      a.topology.processes - b.topology.processes ||
-      a.order.id.localeCompare(b.order.id)
-  );
+  const ordered = [...records].sort(recordOrder);
   const lines = [
     `# ${name}`,
     "",
@@ -151,37 +158,109 @@ function documentOf(
       "",
     ]),
   ];
-  return { name: `${name}.md`, text: lines.join("\n") };
+  return { name: `${name}.md`, text: `${lines.join("\n")}\n` };
 }
 
-/** The documents of `records`, a document past `DOCUMENT_LIMIT` split by first child type, then
- *  by case. */
+/** Whether `document`, as written, is within `DOCUMENT_LIMIT`. */
+function fits(document: WitnessDocument): boolean {
+  return Buffer.byteLength(document.text) <= DOCUMENT_LIMIT;
+}
+
+/** `records` by `key`, in the order of their keys. */
+function groupedBy(
+  records: readonly WitnessRecord[],
+  key: (record: WitnessRecord) => string
+): [string, WitnessRecord[]][] {
+  const groups = new Map<string, WitnessRecord[]>();
+  for (const record of records) {
+    const name = key(record);
+    groups.set(name, [...(groups.get(name) ?? []), record]);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b));
+}
+
+/** What a part past `DOCUMENT_LIMIT` is split by, in turn: its records' first child type, the
+ *  block an item case leaves first in its item (the case itself for a case that names none), then
+ *  its records' case. */
+const SPLITS: readonly ((record: WitnessRecord) => string)[] = [
+  (record) => record.case.block ?? record.case.id,
+  (record) => record.case.id,
+];
+
+/** The documents of `records` under `name`: one where it fits, else the parts of the first of
+ *  `splits` that parts them, each named after its key and split in turn by the rest, and past the
+ *  last numbered parts of whole records (`numberedParts`). */
+function fittedDocuments(
+  name: string,
+  records: readonly WitnessRecord[],
+  header: ReportHeader,
+  splits: readonly ((record: WitnessRecord) => string)[]
+): WitnessDocument[] {
+  const whole = documentOf(name, records, header);
+  if (fits(whole)) return [whole];
+  for (const [index, split] of splits.entries()) {
+    const parts = groupedBy(records, split);
+    if (parts.length === 1) continue;
+    const rest = splits.slice(index + 1);
+    return parts.flatMap(([part, held]) => fittedDocuments(`${name}-${part}`, held, header, rest));
+  }
+  return numberedParts(name, records, header);
+}
+
+/** `records` in parts `<name>-1`, `<name>-2` and on, in their order, each holding as many whole
+ *  records as fit. A record is never cut: one whose part of its own would pass `DOCUMENT_LIMIT` is
+ *  refused. */
+function numberedParts(
+  name: string,
+  records: readonly WitnessRecord[],
+  header: ReportHeader
+): WitnessDocument[] {
+  const documents: WitnessDocument[] = [];
+  let part: { readonly records: WitnessRecord[]; readonly document: WitnessDocument } | undefined;
+  for (const record of [...records].sort(recordOrder)) {
+    const held = [...(part?.records ?? []), record];
+    const grown = documentOf(`${name}-${documents.length + 1}`, held, header);
+    if (fits(grown)) {
+      part = { document: grown, records: held };
+      continue;
+    }
+    if (part !== undefined) documents.push(part.document);
+    const alone =
+      part === undefined ? grown : documentOf(`${name}-${documents.length + 1}`, [record], header);
+    if (!fits(alone)) {
+      throw new Error(
+        `the record of ${record.case.id} ${record.order.id}, ${topologyText(record)}, is ` +
+          `${Buffer.byteLength(alone.text)} bytes in a document of its own, past the ` +
+          `${DOCUMENT_LIMIT}-byte bound of a report document, which holds a record whole`
+      );
+    }
+    part = { document: alone, records: [record] };
+  }
+  if (part !== undefined) documents.push(part.document);
+  return documents;
+}
+
+/** The documents of `records`: one for each class and one for the runs across two builds, a
+ *  document past `DOCUMENT_LIMIT` split by first child type, then by case, then into numbered
+ *  parts. Throws where a record cannot fit a document of its own. Filenames that coincide after
+ *  splitting take a numeric suffix, so no document is written over another. */
 export function witnessDocuments(
   records: readonly WitnessRecord[],
   header: ReportHeader
 ): WitnessDocument[] {
-  const groups = new Map<string, WitnessRecord[]>();
-  for (const record of records) {
-    const name = acrossBuilds(record) ? CROSS_BUILD : classDocuments[record.case.className];
-    groups.set(name, [...(groups.get(name) ?? []), record]);
-  }
-  const documents: WitnessDocument[] = [];
-  for (const [name, group] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    const whole = documentOf(name, group, header);
-    if (Buffer.byteLength(whole.text) <= DOCUMENT_LIMIT) {
-      documents.push(whole);
-      continue;
+  const groups = groupedBy(records, (record) =>
+    acrossBuilds(record) ? CROSS_BUILD : classDocuments[record.case.className]
+  );
+  const documents = groups.flatMap(([name, group]) => fittedDocuments(name, group, header, SPLITS));
+  const names = new Set<string>();
+  return documents.map((document) => {
+    let name = document.name;
+    for (let suffix = 2; names.has(name); suffix += 1) {
+      name = `${document.name.slice(0, -3)}-${suffix}.md`;
     }
-    const parts = new Map<string, WitnessRecord[]>();
-    for (const record of group) {
-      const part = record.case.block ?? record.case.id;
-      parts.set(part, [...(parts.get(part) ?? []), record]);
-    }
-    for (const [part, partRecords] of [...parts].sort(([a], [b]) => a.localeCompare(b))) {
-      documents.push(documentOf(`${name}-${part}`, partRecords, header));
-    }
-  }
-  return documents;
+    names.add(name);
+    return name === document.name ? document : { ...document, name };
+  });
 }
 
 /** Every record file under `directory`, at any depth, once. Playwright copies each attached file
@@ -219,10 +298,12 @@ if (import.meta.main) {
     console.error(`no witness record under ${records}`);
     process.exit(1);
   }
+  // Every document is made before the first is written, so a refused record leaves none behind.
+  const documents = witnessDocuments(witnessed, { command, job });
   mkdirSync(out, { recursive: true });
-  for (const document of witnessDocuments(witnessed, { command, job })) {
+  for (const document of documents) {
     const path = join(out, document.name);
-    writeFileSync(path, `${document.text}\n`);
+    writeFileSync(path, document.text);
     console.log(path);
   }
   const failed = witnessed.filter((record) => verdictOf(record) === "error");

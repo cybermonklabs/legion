@@ -103,10 +103,14 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	project := uniqueProjectKey(t, "TPL")
 	current.createProject(t, project, "Late task progress")
 	key, artifact := current.createIssueIn(t, project, "A late captured-main count", "- [ ] ordinary task\n")
-	// A completed round after creation proves the head ran on this ordinary issue, whether its
-	// boot ran before or after the request. Health alone is not that barrier.
-	initial := taskProgressState(t, current)
-	first := awaitTaskProgressMaintenance(t, current, initial.Rounds)
+	// A maintenance round completed after the boot round, both observed after creation, proves the
+	// head ran on this ordinary issue, whether its boot ran before or after the request. The boot
+	// round is not maintenance, so the barrier waits for it first. Health alone is not that barrier.
+	booted := testwait.Until(t, "the head's boot reconciliation to finish", func() (docs.TaskProgressWorkerState, bool) {
+		state := taskProgressState(t, current)
+		return state, state.BootDone
+	})
+	first := awaitTaskProgressMaintenance(t, current, booted.Rounds)
 	if first.Wakes || first.Maintenance != "2s" {
 		t.Fatalf("the head reports %+v, want event hints suppressed and a 2s maintenance tick", first)
 	}

@@ -8364,8 +8364,8 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}/_test/block-cut` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  Take `{"block_id": "<id>", "excerpt": "<cut>", "text": "<text>", "text_gone": true}` and set, with no event and no version, the cut a reference read shows for that block of the document's latest indexed version to `excerpt` byte for byte; with `text`, the block's text the cut was made from, write it as the block's latest recorded text and its SHA-256 as the block's `text_sha256`; with `text_gone`, delete every text recorded of the block.
-  `200 {"block_id": "<id>", "text_sha256": "<hex>"}`, `404 TARGET_NOT_FOUND` (`BLOCK_NOT_FOUND` at `/api/v2`) for a block the document's index holds no row of, and `400 INVALID_BODY` for a body with no `block_id` or no `excerpt`, or with `text` beside `text_gone`; a refusal stores nothing.
+  Take `{"block_id": "<id>", "excerpt": "<cut>"}`, `{"block_id": "<id>", "excerpt": "<cut>", "text": "<text>"}` or `{"block_id": "<id>", "excerpt": "<cut>", "text_gone": true}` and set, with no event and no version, the cut a reference read shows for that block of the document's latest indexed version to `excerpt` byte for byte; with `text`, the block's text the cut was made from, write it in place of the block's latest recorded text and its SHA-256 as the block's `text_sha256`; with `text_gone`, delete every text recorded of the block.
+  `200 {"block_id": "<id>", "text_sha256": "<hex>"}`, `404 TARGET_NOT_FOUND` (`BLOCK_NOT_FOUND` at `/api/v2`) for a block the document's index holds no row of, and `400 INVALID_BODY` for a body with no `block_id` or no `excerpt`, or with `text` beside `text_gone`, and for a `text` where no text of the block is recorded, as after `text_gone`; a refusal stores nothing.
   A fixture writer: a cut that is no prefix of its block's text, and a block with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment answers all the same.
   Not mounted otherwise.
 

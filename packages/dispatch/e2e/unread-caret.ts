@@ -189,7 +189,7 @@ export async function keepDocumentView(page: Page, label = "Document editor"): P
       });
       if (kept.value === true) return;
     }
-    throw new Error("no selectionchange listener of the page is the document editor's");
+    throw new Error(`no selectionchange listener of the page belongs to the editor labelled ${label}`);
   } finally {
     await cdp.detach();
   }

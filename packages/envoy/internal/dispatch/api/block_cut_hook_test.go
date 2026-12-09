@@ -86,7 +86,8 @@ func TestTheBlockCutHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 // artifact that is a file and no document is 400 NOT_DOCUMENT; a block_id the document's index
 // holds no row of is 404, TARGET_NOT_FOUND at /api/v1 and BLOCK_NOT_FOUND at /api/v2
 // (apicode.BlockNotFound); and a body with no block_id, one with no excerpt and one with text
-// beside text_gone are 400 INVALID_BODY.
+// beside text_gone are 400 INVALID_BODY (a text for a block whose texts are gone is refused too:
+// TestTheBlockCutHookRefusesATextOnceTheBlocksTextsAreGone).
 func TestTheBlockCutHookRefusesWhatItCannotWrite(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
@@ -169,5 +170,35 @@ func TestTheBlockCutHookWritesACutWithItsTextOrItsLoss(t *testing.T) {
 	want = storedBlockCut{excerpt: cut, sum: second.sum}
 	if held := readBlockCut(t, database, document.ID, blocks[1]); answer != (blockCutAnswer{BlockID: blocks[1], TextSHA256: second.sum}) || held != want {
 		t.Fatalf("a cut with its text gone: the hook answered %+v and the block holds %+v, want its sum %s and %+v", answer, held, second.sum, want)
+	}
+}
+
+// A text replaces the text a block's latest recorded version holds, so once text_gone has deleted
+// every text recorded of the block, a text has none to replace: at both paths the hook refuses it
+// 400 INVALID_BODY, and the block keeps the cut, the sum and the empty record text_gone left it,
+// rather than taking the text's sum for a text no row records.
+func TestTheBlockCutHookRefusesATextOnceTheBlocksTextsAreGone(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	document, blocks := blockCutDocument(t, handler, "HOOK")
+	paths := blockCutPaths(document.ID)
+	const cut = "- [x] <!-- -->"
+	gone := dispatchRequest(t, handler, http.MethodPost, paths[0], map[string]any{"block_id": blocks[0], "excerpt": cut, "text_gone": true}, "alice")
+	if gone.Code != http.StatusOK {
+		t.Fatalf("text_gone answered %d %s, want 200", gone.Code, gone.Body.String())
+	}
+	before := readBlockCut(t, database, document.ID, blocks[0])
+	if before.texts != 0 || before.excerpt != cut || before.sum == "" {
+		t.Fatalf("after text_gone the block holds %+v, want the cut, its sum and no text", before)
+	}
+	for _, path := range paths {
+		body := map[string]any{"block_id": blocks[0], "excerpt": "- [ ] <!-- -->", "text": taskFormTask}
+		answer := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		if answer.Code != http.StatusBadRequest || decodeBody[refusedAnswer](t, answer).Code != "INVALID_BODY" {
+			t.Fatalf("a text after text_gone: POST %s answered %d %s, want 400 INVALID_BODY", path, answer.Code, answer.Body.String())
+		}
+		if after := readBlockCut(t, database, document.ID, blocks[0]); after != before {
+			t.Fatalf("a refused text at %s left the block holding %+v, want %+v as text_gone left it", path, after, before)
+		}
 	}
 }

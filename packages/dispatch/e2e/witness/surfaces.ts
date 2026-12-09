@@ -279,7 +279,8 @@ export interface DocumentPage {
 
 /** Opens issue `issueKey`'s spec as `login` in a fresh context pinned to `process`, its socket on
  *  a wire named `label`, installed before the first navigation. A fresh context holds no
- *  IndexedDB, so the page restores no pending edit. */
+ *  IndexedDB, so the page restores no pending edit. A context whose page could not be opened is
+ *  closed before the failure is thrown. */
 export async function openDocumentPage(
   browser: Browser,
   options: {
@@ -290,13 +291,18 @@ export async function openDocumentPage(
   }
 ): Promise<DocumentPage> {
   const context = await browser.newContext();
-  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: options.process }]);
-  await signIn(context, options.login);
-  const page = await context.newPage();
-  const wire = await installDocWire(page, options.label);
-  wire.expectNavigation();
-  await page.goto(`/issues/${options.issueKey}/spec`);
-  return { context, label: options.label, page, process: options.process, wire };
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: options.process }]);
+    await signIn(context, options.login);
+    const page = await context.newPage();
+    const wire = await installDocWire(page, options.label);
+    wire.expectNavigation();
+    await page.goto(`/issues/${options.issueKey}/spec`);
+    return { context, label: options.label, page, process: options.process, wire };
+  } catch (error) {
+    await context.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** How the server answered a page's current connection: the scope it granted, whether it sent
@@ -335,18 +341,26 @@ export function admissionOf(wire: DocWire): Admission {
 }
 
 /** Waits, within `timeoutMs`, until the server has admitted `wire`'s current connection and sent
- *  it the room's state, or closed it; answers how it answered. */
-export async function awaitAdmission(wire: DocWire, timeoutMs: number): Promise<Admission> {
+ *  it the room's state, or closed it; answers how it answered. `replaced` is the connection the
+ *  page held before a reload, which stays `current` until the reloaded page opens its own: the
+ *  wait answers only for a connection other than it, a refused one included. */
+export async function awaitAdmission(
+  wire: DocWire,
+  timeoutMs: number,
+  replaced?: string
+): Promise<Admission> {
+  const after = replaced === undefined ? "" : ` on a connection after ${replaced}`;
   await expect
     .poll(
       () => {
         const admission = admissionOf(wire);
+        if (replaced !== undefined && admission.connection === replaced) return false;
         const admitted = admission.scope !== undefined && admission.synced;
         return admitted || admission.closed !== undefined;
       },
       {
         intervals: [50, 100, 250, 500],
-        message: `the server answered ${wire.page}'s document socket`,
+        message: `the server answered ${wire.page}'s document socket${after}`,
         timeout: timeoutMs,
       }
     )

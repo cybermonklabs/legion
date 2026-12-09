@@ -417,15 +417,22 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
+# data: the block schema the web app imports, the fixture table, the display corpus
+# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it, and the
+# task form's near set, live readings and paste changes, which web/src/__tests__/pmdoc-fixtures.ts
+# reads beside the table.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
         "testdata/corpus-display/**",
-    ]) + ["testdata/fixtures.json"],
+    ]) + [
+        "testdata/fixtures.json",
+        "testdata/task-form-live.json",
+        "testdata/task-form-near.json",
+        "testdata/task-form-paste.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

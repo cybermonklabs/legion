@@ -135,14 +135,30 @@ function frameOf(document: string, type: number, fields: (encoder: Encoder) => v
 }
 
 /** Opens a probe of `artifactId`'s room on `process`, signed in as `login`. It answers once the
- *  page has opened the socket; `synced()` says when the room's state has arrived. */
+ *  page has opened the socket; `synced()` says when the room's state has arrived. A context whose
+ *  probe could not be opened is closed before the failure is thrown. */
 export async function openRoomProbe(
   browser: Browser,
   process: DispatchProcess,
   artifactId: string,
   login: string
 ): Promise<RoomProbe> {
-  const context: BrowserContext = await browser.newContext();
+  const context = await browser.newContext();
+  try {
+    return await probeIn(context, process, artifactId, login);
+  } catch (error) {
+    await context.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** The probe `openRoomProbe` answers, opened in `context`, which the probe's `close` closes. */
+async function probeIn(
+  context: BrowserContext,
+  process: DispatchProcess,
+  artifactId: string,
+  login: string
+): Promise<RoomProbe> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
   const page = await context.newPage();

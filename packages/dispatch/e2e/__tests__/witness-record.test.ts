@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { witnessCases } from "../witness/cases";
+import { type OrderId, witnessCases } from "../witness/cases";
 import {
   emptyRecord,
   missingFields,
@@ -12,12 +12,13 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "../witness/record";
-import { recordFiles } from "../witness/report";
+import { DOCUMENT_LIMIT, recordFiles, recordHeading, witnessDocuments } from "../witness/report";
 
 // The witness record (e2e/witness/record.ts) against the plan's "Witness record" table: every
 // field of the table is written out here, and a record missing any of them, or a key a field must
 // hold, is named; a record that misses one is still written and attached, with the miss as its
-// error; and no credential value a run names reaches the file.
+// error; and no credential value a run names reaches the file. The report (e2e/witness/report.ts)
+// writes no document past its bound, cuts no record, and refuses one that no document can hold.
 
 const FIELDS = [
   "case",
@@ -127,4 +128,84 @@ test("the report reads a row's record once, not again in Playwright's copy of th
   mkdirSync(attachments, { recursive: true });
   copyFileSync(written.path, join(attachments, "witness-record-0123abcd.json"));
   expect(recordFiles(join(directory, "attached"))).toEqual([written.path]);
+});
+
+const header = { command: "the command", job: "the job" };
+
+/** A record of the first case's class, as case `id` with first child type `block` in `order`,
+ *  writer A on process a, whose order holds `pad` bytes more than it otherwise would. */
+function padded(id: string, block: string | null, pad: number, order: OrderId): WitnessRecord {
+  const record = fresh();
+  record.order.events.push({
+    at: 1,
+    detail: "é".repeat(Math.floor(pad / 2)) + "x".repeat(pad % 2),
+    what: "padding",
+  });
+  return {
+    ...record,
+    case: { ...record.case, block, id },
+    order: { ...record.order, id: order },
+    topology: { ...record.topology, writers: { A: "a" } },
+  };
+}
+
+test("a report document holds a record up to the bound, its final newline counted, and refuses one a byte past it", () => {
+  const [empty] = witnessDocuments([padded("the-case", null, 0, "a-first")], header);
+  if (empty === undefined) throw new Error("the report wrote no document");
+  const room = DOCUMENT_LIMIT - Buffer.byteLength(empty.text);
+  const full = witnessDocuments([padded("the-case", null, room, "a-first")], header);
+  expect(full.map(({ name, text }) => ({ bytes: Buffer.byteLength(text), name }))).toEqual([
+    { bytes: DOCUMENT_LIMIT, name: empty.name },
+  ]);
+  expect(full[0]?.text.endsWith("```\n\n")).toBe(true);
+  // One byte more fits no document: the case parts nothing, so its one numbered part is named
+  // `-1`, two bytes more again.
+  expect(() => witnessDocuments([padded("the-case", null, room + 1, "a-first")], header)).toThrow(
+    `the record of the-case a-first, 1 process(es): A on a, is ${DOCUMENT_LIMIT + 3} bytes in a ` +
+      `document of its own, past the ${DOCUMENT_LIMIT}-byte bound`
+  );
+});
+
+test("a report past its bound splits by first child type, then by case, then into numbered parts of whole records", () => {
+  // Each record takes about two fifths of a document, so two fit one and three do not.
+  const pad = Math.floor(DOCUMENT_LIMIT * 0.4);
+  const records = [
+    padded("c1", "b1", pad, "a-first"),
+    padded("c1", "b1", pad, "b-first"),
+    padded("c2", "b1", pad, "a-first"),
+    padded("c3", "b3-1", pad, "a-first"),
+    padded("c4", "b3", pad, "api-while-held"),
+    padded("c4", "b3", pad, "both-local"),
+    padded("c4", "b3", pad, "page-before-api"),
+  ];
+  const [single] = witnessDocuments([padded("c0", null, 0, "a-first")], header);
+  const name = single?.name.replace(/\.md$/u, "");
+  const documents = witnessDocuments(records, header);
+  const headings = records.map(recordHeading);
+  expect(
+    documents.map(({ name: part, text }) => [
+      part,
+      text.split("\n").filter((line) => line.startsWith("## ")),
+    ])
+  ).toEqual([
+    [`${name}-b1-c1.md`, [headings[0], headings[1]]],
+    [`${name}-b1-c2.md`, [headings[2]]],
+    [`${name}-b3-1.md`, [headings[4], headings[5]]],
+    [`${name}-b3-2.md`, [headings[6]]],
+    [`${name}-b3-1-2.md`, [headings[3]]],
+  ]);
+  for (const { name: part, text } of documents) {
+    expect({ part, within: Buffer.byteLength(text) <= DOCUMENT_LIMIT }).toEqual({
+      part,
+      within: true,
+    });
+  }
+  for (const record of records) {
+    const complete = JSON.stringify(record, null, 2);
+    expect(
+      documents.filter(({ text }) => text.includes(complete)).length,
+      `${record.case.id} ${record.order.id} is kept whole, once`
+    ).toBe(1);
+  }
+  expect(witnessDocuments([...records].reverse(), header)).toEqual(documents);
 });

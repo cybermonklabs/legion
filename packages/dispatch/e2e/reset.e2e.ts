@@ -4,6 +4,7 @@
  *  server migrated and the psql session a worker holds. */
 import { once } from "node:events";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
 import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
 import { expect, test } from "./test";
@@ -82,7 +83,7 @@ function taskCountStatements(done: number, total: number): string[] {
     `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
       values ('${pairsIssue}', 'RSET', 'spec', 'spec.md', 'doc', true, '{"kind":"system","id":"e2e-seed"}')`,
     `insert into artifact_versions (artifact_id, number, markdown, authors)
-      select id, 1, '- [x] a' || chr(10) || '- [ ] b' || chr(10), '[]' from artifacts
+      select id, 1, ${sqlLiteral(fixture("tasks").markdown)}, '[]' from artifacts
         where issue_key = '${pairsIssue}' and is_primary`,
     `update issues set tasks_done = ${done}, tasks_total = ${total}, tasks_version = 1 where key = '${pairsIssue}'`,
   ];

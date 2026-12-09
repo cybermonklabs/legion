@@ -168,7 +168,23 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 	}
 	raw := string(input)
 	marked := strings.Replace(raw, "zqorigin", snippetStart+"zqorigin"+snippetStop, 1)
-	cut := SearchSnippet(marked, raw, snippetStart, snippetStop, DisplayLatest)
+	// The headline PostgreSQL writes for this source (main.json): the matched words alone, which
+	// the cut sets back into the whole source with its provenance. A headline holding the
+	// comment's bytes would be read alone, with none, and so test only the untraceable case below.
+	headline := snippetStart + "zqorigin" + snippetStop + " follows this task"
+	cut := SearchSnippet(headline, raw, snippetStart, snippetStop, DisplayLatest)
+	if cut.Markdown != marked || len(cut.sourcePieces()) == 0 {
+		t.Fatalf("the cut is not the whole source placed with its provenance: %q", cut.Markdown)
+	}
+	requireSearchCutPieces(t, cut, raw)
+	valid := SearchSource{Text: raw, WindowStart: 1}
+	got, eligible, err := DisplaySearchSnippetJSON(cut, raw, snippetStart, snippetStop, DisplayLatest, valid)
+	if err != nil || !slices.Equal(eligible, []int{0}) {
+		t.Fatalf("the placed comment was not traced to its task: eligible %v, error %v", eligible, err)
+	}
+	if count := exactSearchCommentNodes(t, got); count != 1 {
+		t.Fatalf("the placed cut holds %d exact comment HTML nodes, want one", count)
+	}
 	for _, source := range []SearchSource{
 		{Text: raw, WindowStart: 0},
 		{Text: raw, WindowStart: 1000},

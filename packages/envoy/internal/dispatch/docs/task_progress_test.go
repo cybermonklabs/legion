@@ -328,8 +328,9 @@ func (l *taskProgressLoop) stop(t *testing.T) {
 // An issue whose count already names its spec's latest version is counted again where no stamp
 // vouches for that count by this build's rule: the count an earlier build took of a heading that
 // opens with a box, with no stamp, and a count stamped by an earlier rule. The pass writes no
-// version: the versions of every issue keep their number, their count and their bytes. The
-// control, an ordinary task list counted and stamped by this build, is not written at all.
+// version: the versions of every issue keep their count and their latest number, and each version
+// its number and its bytes, by their length and digest in order. The control, an ordinary task
+// list counted and stamped by this build, is not written at all.
 func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -358,7 +359,8 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 			select string_agg(a.issue_key || ':' || n.versions || ':' || n.latest || ':' || n.bytes, ' ' order by a.issue_key)
 			from artifacts a
 			cross join lateral (
-				select count(*) as versions, max(v.number) as latest, sum(octet_length(v.markdown)) as bytes
+				select count(*) as versions, max(v.number) as latest,
+				       string_agg(v.number || '=' || octet_length(v.markdown) || '/' || md5(v.markdown), ',' order by v.number) as bytes
 				from artifact_versions v where v.artifact_id = a.id) n
 		`).Scan(&summary); err != nil {
 			t.Fatalf("read the versions: %v", err)
@@ -920,7 +922,18 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		requireCounted(t, database, keys[1], 2, 3, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
 		parked := requireEndedByTheServer(t, records, pid, "25P03")
-		t.Logf("the parked publish ended with %v", parked.err)
+		sampled := rig.sampledOf(pid)
+		if sampled == nil {
+			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
+		}
+		// requireEndedByTheServer takes a failure with no SQLSTATE, as a client reads a session the
+		// server closed, so the time tells the bound: the idle bound ends the session about its
+		// 500 ms after the publish parks, and the transaction bound no sooner than 4 s after the
+		// transaction's start (the row with no idle bound), which the five-second rule admits too.
+		if lasted := sampled.ended.Sub(sampled.xactStart); lasted >= taskProgressTransactionTimeout-taskProgressIdleTimeout {
+			t.Errorf("the parked publish's transaction ended %s after its start, as late as the transaction bound of %s ends one, not the idle bound of %s", lasted, taskProgressTransactionTimeout, taskProgressIdleTimeout)
+		}
+		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
 	})
 	t.Run("an earlier build's row lock is skipped beside an earlier build in the fleet, with no wait", func(t *testing.T) {
 		t.Parallel()

@@ -435,9 +435,9 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 // taskProgressPublish writes the counts $3 of $4 at the versions $2 onto the issues $1 whose
 // primary document's latest version is still that version and whose count is still drift, and
 // stamps each of them (stampTaskProgress), in one statement that answers the keys it wrote. It
-// takes no row lock of its own: the caller holds each issue's owner lock, and an update of a row
-// another transaction holds without that lock waits for the row at most the transaction's
-// lock_timeout.
+// runs no separate locking select: its update takes the rows' locks under the caller's owner
+// locks, and an update of a row another transaction holds without that lock waits for the row at
+// most the transaction's lock_timeout.
 const taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])

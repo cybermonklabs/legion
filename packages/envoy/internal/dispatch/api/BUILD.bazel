@@ -2111,12 +2111,16 @@ go_test_part(
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
 # row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), and the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it.
+# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
+# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
+# and the search-origin cases the task-comment drawing rows read (e2e/task-drawing/fixtures.ts).
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = glob(["testdata/status-change/*.json"]) + [
+    srcs = glob([
+        "testdata/search_task_origins/**",
+        "testdata/status-change/*.json",
+    ]) + [
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],

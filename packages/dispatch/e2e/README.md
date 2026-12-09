@@ -467,6 +467,7 @@ A record names the commits it ran from.
 `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` names the commit the server and web were built from; unset, the record takes `git rev-parse HEAD` of this checkout, and a run that can read neither records the error.
 `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` names the commit whose `e2e/witness/` the run laid over that source, where the two differ; unset, the record takes the source commit.
 `bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text>` turns a run's records into one Markdown document for each class of the case table, and one for the runs across two builds.
+A document past 1 MiB, its final newline counted, is split by its records' first child type, then by case, then into numbered parts of whole records; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
 It exits 1 when any record holds an error.
 
 `concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
@@ -485,11 +486,12 @@ A programmatic producer is identified in the first line of its record in the gen
 The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
 The whole-table control first tries a table-node selection and Delete, then the API's block delete if the click did not select the table.
 
-Before baseline collection, run the observer and store-gate controls alone, on each topology:
+Before baseline collection, run the observer and store-gate controls alone, on each topology.
+A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
 
 ```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.e2e.ts --grep 'witness control:(observer|store-gate)'
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness control:(observer|store-gate)'
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness-controls/one e2e/concurrent-witness.e2e.ts --grep 'witness control:(observer|store-gate)'
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness-controls/two e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness control:(observer|store-gate)'
 ```
 
 Do not collect witnesses if either control fails.
@@ -499,8 +501,14 @@ Both use the default settlement delay.
 After those controls pass, collect every case without stopping at the first preservation assertion:
 
 ```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.e2e.ts
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 e2e/concurrent-witness.multiprocess.e2e.ts
+DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/one e2e/concurrent-witness.e2e.ts
+DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/two e2e/concurrent-witness.multiprocess.e2e.ts
+```
+
+The report reads both collection runs' records, and none of the controls':
+
+```bash
+bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text>
 ```
 
 Preservation assertions alone may make a baseline run exit nonzero.
