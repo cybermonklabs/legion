@@ -16,9 +16,8 @@ import (
 // they run. Both searches, by keywords alone and by keywords and meaning, find both posts before
 // the deletes, so their absence after is the deletes'. The worker's batch over the deletes' rows
 // then changes neither row: the delete wrote the values that batch writes, which its upsert's
-// guard leaves as they stand. A delete that wrote no row left the post's row to the worker a tick
-// later, and the keyword half answered the deleted post until then: e2e/post-corrections.e2e.ts's
-// open palette printed a deleted comment for its whole 15 s wait on CI.
+// guard leaves as they stand. A delete that wrote no row would leave the post's row to the worker
+// a tick later, and the keyword half would answer the deleted post until then.
 func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *testing.T) {
 	t.Parallel()
 	const word = "zarquondel"
