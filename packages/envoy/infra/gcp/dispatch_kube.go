@@ -779,18 +779,24 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// container's teardown and a late tick on a loaded node, and not a listener that runs over.
 	// This pod and the clustered hub's listener pod run the same binary at the same budget, and
 	// what holds the two graces equal is
-	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both.
-	listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
-	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, listenerAnnotations, corev1.PodSpecArgs{
+	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both. With the seed,
+	// seed-stat runs first (seedStatContainer), on the listener's image, so the pod's log shows the
+	// seed file's attributes as the listener finds them through the CSI driver.
+	natsMount := natsCredentialMount(nats.volume)
+	listenerContainer := corev1.ContainerArgs{
+		Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
+		Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
+	}
+	listenerPod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
-		Containers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsCredentialMount(nats.volume)},
-				Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
-			},
-		},
-		Volumes: corev1.VolumeArray{nats.volume},
-	}, true, frontDoor, listenerGrants); err != nil {
+		Containers: corev1.ContainerArray{listenerContainer},
+		Volumes:    corev1.VolumeArray{nats.volume},
+	}
+	if nats.seeded {
+		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
+	}
+	listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
+	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
@@ -891,7 +897,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// frontDoor), so a new app pod can reach an old listener pod while both roll. A send for a
 	// role: route is never made on it.
 	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
-	appMounts := corev1.VolumeMountArray{natsCredentialMount(nats.volume)}
+	appMounts := corev1.VolumeMountArray{natsMount}
 	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
 	appMounts = append(appMounts, tokenMount)
 	appVolumes := corev1.VolumeArray{nats.volume}
@@ -1033,7 +1039,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage),
 		Env:       appEnv, VolumeMounts: appMounts,
 	}
-	appPod := dispatchAppPod(s, appContainer, appVolumes, database.connectionName, priorityClassName)
+	// With the seed, seed-stat runs before the proxy, as on the listener pod. Both the app and
+	// the migrate Job keep that diagnostic with the same image, resources and seed mount.
+	var appInit corev1.ContainerArray
+	if nats.seeded {
+		appInit = append(appInit, seedStatContainer(*appContainer, natsMount))
+	}
+	appPod := dispatchAppPod(s, appContainer, appInit, appVolumes, database.connectionName, priorityClassName)
 	// Both workloads read the Dispatch Secret and ENVOY_TOKEN from the listener's. Their
 	// resource versions roll both templates, so a change runs the Job before rolling the app.
 	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
@@ -1163,12 +1175,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 // dispatchAppPod builds the pod spec shared by the app Deployment and the migration Job.
 // The proxy's startup probe gates Dispatch on the local SQL listener. Its native sidecar
 // restart policy lets the Job complete once the migration container exits.
-func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, volumes corev1.VolumeArray, connectionName pulumi.StringInput, priorityClassName pulumi.StringPtrInput) corev1.PodSpecArgs {
+func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, initContainers corev1.ContainerArray, volumes corev1.VolumeArray, connectionName pulumi.StringInput, priorityClassName pulumi.StringPtrInput) corev1.PodSpecArgs {
 	return corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
 		PriorityClassName: priorityClassName,
 		Containers:        corev1.ContainerArray{container},
-		InitContainers: corev1.ContainerArray{
+		InitContainers: append(initContainers,
 			corev1.ContainerArgs{
 				Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
 				Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), connectionName},
@@ -1182,7 +1194,7 @@ func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, volumes
 					PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(3),
 				},
 			},
-		},
+		),
 		Volumes: volumes,
 	}
 }

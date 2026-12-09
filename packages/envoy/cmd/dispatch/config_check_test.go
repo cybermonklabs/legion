@@ -219,6 +219,35 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
+
+	// The rows of settings_writing.go and the test pool budget. Each case sets the group its row
+	// belongs to whole, except for the row it refuses.
+	"DISPATCH_TEST_POOL_BUDGET":                        {"invalid-secret", nil},
+	"DISPATCH_REVIEWER_RULES":                          {"invalid-secret", nil},
+	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":               {"invalid-secret", nil},
+	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT":           {"http://outside.example", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"ENDPOINT")},
+	"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT":         {"", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"DEPLOYMENT")},
+	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":        {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":              {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":           {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE":  {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_MODEL_URL":                          {"invalid-secret", nil},
+	"DISPATCH_TEST_MODELS":                             {"invalid-secret", nil},
+	"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              {"invalid-secret", withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000"})},
+	"DISPATCH_TEST_MODELS_AZURE_API_VERSION":           {"invalid-secret", nil},
+	"DISPATCH_TEST_MODELS_AZURE_SCOPE":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     {"invalid-secret", withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://models.example/models"})},
+	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
+	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
+	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+}
+
+// groupWithout is group with the setting name left out, for a case that sets that setting itself.
+func groupWithout(group map[string]string, name string) map[string]string {
+	rest := maps.Clone(group)
+	delete(rest, name)
+	return rest
 }
 
 // These rows do not refuse a value in their boot reader. Some are flags whose
@@ -263,6 +292,29 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 				t.Error("config check printed a setting value")
 			}
 		})
+	}
+}
+
+func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
+	t.Parallel()
+	env := anthropicGroup(rewriteDefineModel, map[string]string{
+		"DISPATCH_TEST_HOOKS":                    "1",
+		"DISPATCH_TEST_POOL_BUDGET":              "not-a-budget",
+		"DISPATCH_REVIEWER_RULES":                "not-a-rule",
+		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":       "not-a-quota",
+		rewriteDefineModel + "ENDPOINT":          "http://outside.example",
+		rewriteDefineModel + "TOKENS_PER_MINUTE": "not-a-number",
+	})
+	want := []string{
+		"DISPATCH_TEST_POOL_BUDGET:", "DISPATCH_REVIEWER_RULES:",
+		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS:", rewriteDefineModel + "ENDPOINT:",
+		rewriteDefineModel + "TOKENS_PER_MINUTE:",
+	}
+	out, errOut := requireConfigCheck(t, env, 1, want...)
+	for _, value := range []string{"not-a-budget", "not-a-rule", "not-a-quota", "http://outside.example", "not-a-number"} {
+		if strings.Contains(out+errOut, value) {
+			t.Errorf("config check printed a setting value %q", value)
+		}
 	}
 }
 

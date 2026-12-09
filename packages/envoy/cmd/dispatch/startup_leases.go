@@ -40,13 +40,13 @@ func (startup *startupState) openLeasePool() {
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
-	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
-	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
-	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
-	//     once overall under the lease search-items-fill, with no period, and which a process that
-	//     finds the lease held tries for again every five minutes until the fill's record reads
-	//     done.
+	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
+	//     on a process with an embedder once it has registered, and part of which it then repeats
+	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
+	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
+	//     which runs once overall under the lease search-items-fill, with no period, and which a
+	//     process that finds the lease held tries for again every five minutes until the fill's
+	//     record reads done.
 	//     The four one-shot boot repairs run after listening, in order on one lease caller;
 	//     each has its own lease, and a skipped or failed pass is tried again until done.
 	//     Step-on starts them only after the serving gate opens.

@@ -1,7 +1,5 @@
 package gcp_test
 
-//ci:reads packages/envoy/cmd/dispatch/settings_*.go !**/*_test.go TestEveryDispatchVariableThePodRendersIsAServerSetting globs and parses ../../cmd/dispatch/settings_*.go, test files passed over, for declared setting groups
-
 import (
 	"encoding/json"
 	"errors"
@@ -53,8 +51,8 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{"dispatch-listener-pod-with-service-identity.golden", "example-dispatch-listener", dispatchServiceIdentityArgs, 0},
 		{"dispatch-tailnet-pod.golden", "example-dispatch-tailnet", dispatchArgs, 0},
 		{"dispatch-tailnet-identity-pod.golden", "example-dispatch-tailnet", dispatchArgsWith(func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a) }), 0},
-		// These two JSON fixtures are the unmodified enabled renders at ab9c434a. Both used
-		// dispatchArgs plus retired inputs (outsideOrigin and one of signInOutside/signInPasskey).
+		// These enabled renders retain the retired inputs from ab9c434a and the seed-stat
+		// init container added on main; only the retired env entries may differ from step-off.
 		{"dispatch-pod-before-outside-removal.golden", "example-dispatch", dispatchArgs, 2},
 		{"dispatch-pod-before-passkey-removal.golden", "example-dispatch", dispatchArgs, 2},
 	}
