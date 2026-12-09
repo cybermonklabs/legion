@@ -484,8 +484,10 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(testwait.Context(t), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n

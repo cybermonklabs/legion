@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // cipherdTestParallelism is how many of this package's tests run at once when the command line
@@ -37,4 +39,16 @@ func TestMain(m *testing.M) {
 	code := cmdtest.Main(m)
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
+}
+
+// callContext is the context one call of a test runs on: it ends where every wait gives up
+// (testwait.GiveUpAt) or when t ends, and its caller cancels it on return so a helper polled
+// inside a wait leaves no timer armed and registers no cleanup per tick, as testwait.Context
+// would.
+func callContext(t testing.TB) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return context.WithDeadline(t.Context(), end)
+	}
+	return t.Context(), func() {}
 }

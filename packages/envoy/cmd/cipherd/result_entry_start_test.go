@@ -6,15 +6,11 @@
 package main
 
 import (
-	"context"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
@@ -92,7 +88,7 @@ func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := append(append(append([]string{}, base...), "BROKER_PROFILES_FILE="+profilesFile(t, c.profiles)), c.upstream...)
-			out := refusedWithin(t, binary, append([]string{metricsListenEnv}, env...))
+			out := runRefusedBroker(t, binary, append([]string{metricsListenEnv}, env...)...)
 			if !strings.Contains(out, c.profile) || !strings.Contains(out, c.says) {
 				t.Fatalf("B with %s was refused, but its output does not name %s and %q: %s", c.name, c.profile, c.says, out)
 			}
@@ -121,26 +117,4 @@ func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(
 	if seen := evil.Requests(); len(seen) != 0 {
 		t.Fatalf("control: the stand-in of %s received %d request(s); want none", otherResultsHost, len(seen))
 	}
-}
-
-// refusedWithin runs the broker binary as runRefusedBroker does and answers its output, failing t
-// unless it exits non-zero within a minute without logging "broker listening": a broker that
-// takes the settings runs on, and is ended at the minute and reported, rather than holding the
-// test until its own timeout.
-func refusedWithin(t *testing.T, binary string, env []string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t, env)...), noAWSEnv(t)...), env...)
-	out, err := cmd.CombinedOutput()
-	switch {
-	case ctx.Err() != nil:
-		t.Fatalf("the broker started and ran for a minute; want a refusal at start: %s", out)
-	case err == nil:
-		t.Fatalf("the broker exited 0; want a refusal at start: %s", out)
-	case strings.Contains(string(out), "broker listening"):
-		t.Fatalf(`the broker logged "broker listening" before it exited: %s`, out)
-	}
-	return string(out)
 }

@@ -59,7 +59,9 @@ func localProxyEnv(t *testing.T, databaseURL string) []string {
 // healthz answers GET /healthz at addr: its status and body.
 func healthz(t *testing.T, addr string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+"/healthz", nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

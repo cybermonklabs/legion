@@ -648,11 +648,15 @@ func (r carryRig) held(session string) sessionHeld {
 // of a connection rather than block it on the row.
 func connectToBroker(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), databaseURL)
+	conn, err := pgx.Connect(testwait.Context(t), databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the broker's database: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+		defer cancel()
+		_ = conn.Close(cleanup)
+	})
 	return conn
 }
 

@@ -504,7 +504,7 @@ func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 	)
 	ran := runAtStart(t, "broker", buildBroker(t), env)
-	out := ran.stdout + ran.stderr
+	out := ran.output()
 	if ran.exit == 0 {
 		t.Fatalf("broker BROKER_PUBLIC_URL=http://127.0.0.1:0 in production: want a nonzero exit, got exit=%d output=%s", ran.exit, out)
 	}
@@ -536,7 +536,7 @@ func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
 		"BROKER_EDGE_MACHINE_LOGIN_URL=https://dispatch.edge.invalid/credentials/machine",
 	)
 	ran := runAtStart(t, "broker", buildBroker(t), env)
-	out := ran.stdout + ran.stderr
+	out := ran.output()
 	if ran.exit == 0 {
 		t.Fatalf("broker BROKER_EDGE_URL=http://edge.invalid in production: want a nonzero exit, got exit=%d output=%s", ran.exit, out)
 	}

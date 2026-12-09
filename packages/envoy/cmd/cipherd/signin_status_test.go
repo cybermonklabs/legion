@@ -39,7 +39,9 @@ type signInStatus struct {
 // it as parsed and as read.
 func fetchSignInStatus(t *testing.T, base string) (signInStatus, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, base+"/signin/status", nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/signin/status", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +464,7 @@ func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantE
 		"BROKER_PUBLIC_URL="+publicURL,
 	)
 	ran := runAtStart(t, "broker "+strings.Join(args, " "), binary, env, args...)
-	out := ran.stdout + ran.stderr
+	out := ran.output()
 	if ran.exit != wantExit {
 		t.Fatalf("broker %v exited %d, want %d:\n%s", args, ran.exit, wantExit, out)
 	}

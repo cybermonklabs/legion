@@ -269,7 +269,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		err = cmd.Wait()
 		procgroup.KillLeft(pid)
 	}
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("build canceled: %w", ctx.Err())
 	}
 	if err != nil {

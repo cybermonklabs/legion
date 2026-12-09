@@ -13,7 +13,7 @@ Another package's test that sends on `http.DefaultTransport` beside other tests'
 `TestMain` closes the clone's idle connections after `cmdtest.Main` returns, before exiting.
 The default itself stays unchanged and concrete because production client setup reads it as a `*http.Transport`.
 The plain broker client, DPoP wrapper, pod clients and front proxy all use that owned pool.
-Requests to a broker use `testwait.Context(t)` through header waits and body reads, unless they already have a stricter explicit bound.
+Requests to a broker use the shared wait bound (`testwait.Context(t)`, or `testwait.GiveUpAt(t)` with per-call cancellation inside polling helpers) through header waits and body reads, unless they already have a stricter explicit bound.
 
 `ciphertest.NewBrowser` clones the supplied transport once when it is a concrete `*http.Transport`, including the TLS configuration of an `httptest` server's client.
 It closes that clone's idle connections when the constructor's test ends.

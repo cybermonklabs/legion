@@ -243,7 +243,7 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 func startRefusedBroker(t *testing.T, binary string, env []string) (exit int, output string) {
 	t.Helper()
 	ran := runAtStart(t, "the broker", binary, refusedBrokerEnv(t, env))
-	return ran.exit, ran.stdout + ran.stderr
+	return ran.exit, ran.output()
 }
 
 // agentSecretsRefusesTheTestTimeUnit runs cli, the ordinary agent-secrets, as each row's renewer,
@@ -366,22 +366,29 @@ type ranAtStart struct {
 	stdout, stderr string
 }
 
-// runAtStart runs binary with args and env under the shared wait's bound (testwait.Context). A
+// output is the command's stdout followed by its stderr.
+func (r ranAtStart) output() string {
+	return r.stdout + r.stderr
+}
+
+// runAtStart runs binary with args and env under the shared wait's bound (testwait.GiveUpAt). A
 // binary that runs on, as a broker that took a setting it must refuse and then served would, is
 // killed at that bound and fails t with what it wrote, rather than holding the test to its own
 // timeout. name is what a failure calls the binary.
 func runAtStart(t *testing.T, name, binary string, env []string, args ...string) ranAtStart {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx, cancel := callContext(t)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = env
+	cmd.WaitDelay = testwait.CleanupShare
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	ran := ranAtStart{stdout: stdout.String(), stderr: stderr.String()}
 	var exited *exec.ExitError
 	switch {
-	case ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil:
 		t.Fatalf("%s still ran when the test's waits gave up (%v); want it to end at its start. Its stdout:\n%s\nIts stderr:\n%s", name, ctx.Err(), ran.stdout, ran.stderr)
 	case errors.As(err, &exited):
 		ran.exit = exited.ExitCode()

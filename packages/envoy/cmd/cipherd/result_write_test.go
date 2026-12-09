@@ -26,8 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -293,11 +291,7 @@ func TestTwoBrokersMintTheirOwnTokensForOneGrant(t *testing.T) {
 			t.Errorf("write %d's token introspects as %+v; want it live and bound to its own broker's key %s", i+1, got, through.thumbprint)
 		}
 	}
-	conn, err := pgx.Connect(t.Context(), e.databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
+	conn := connectToBroker(t, e.databaseURL)
 	ctx := testwait.Context(t)
 	for _, token := range tokens {
 		for _, table := range []string{"result_grants", "oauth_access_tokens"} {

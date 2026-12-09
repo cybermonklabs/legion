@@ -495,8 +495,14 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 // waits for its waiters through testwait.Until until the shared wait's bound.
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
+	ctx := t.Context()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var waiting []int32
-	if err := q.QueryRow(testwait.Context(t), `with recursive waiting(pid) as (
+	if err := q.QueryRow(ctx, `with recursive waiting(pid) as (
 			select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
 			union
 			select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))

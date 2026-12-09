@@ -379,7 +379,9 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 // statusOf is the status target answers a request of method with no body.
 func statusOf(t *testing.T, method, target string) int {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), method, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

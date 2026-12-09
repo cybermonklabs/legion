@@ -173,14 +173,9 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- the survivor: a key from keygen, enrolled by the launcher into its key dir, a renewer, and a fetch through the CLI")
 	keyDir := filepath.Join(t.TempDir(), "survivor")
-	keygen := exec.Command(cli, "keygen", "--out", keyDir)
-	keygen.Env = agentSecretsEnv(front.url, keyDir)
-	thumbprint, err := keygen.Output()
-	if err != nil {
-		t.Fatalf("agent-secrets keygen --out %s: %v", keyDir, err)
-	}
+	thumbprint := runKeygen(t, cli, front.url, keyDir)
 	const survivorUID = "survivor-pod"
-	survivorID := enrollKey(broker, launcher, survivorUID, strings.TrimSpace(string(thumbprint)), podToken(survivorUID, podAccount))
+	survivorID := enrollKey(broker, launcher, survivorUID, thumbprint, podToken(survivorUID, podAccount))
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), survivorID+"\n")
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWhole(t, tokenFile, podToken(survivorUID, podAccount))
@@ -198,39 +193,14 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	fetch := func(when string) {
 		t.Helper()
 		started := time.Now()
-		command := exec.Command(cli, secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
-		command.Env = agentSecretsEnv(front.url, keyDir)
-		var stdout, stderr strings.Builder
-		command.Stdout, command.Stderr = &stdout, &stderr
-		if err := command.Start(); err != nil {
-			t.Fatalf("start the survivor's fetch %s: %v", when, err)
-		}
-		ran := make(chan error, 1)
-		go func() { ran <- command.Wait() }()
-		waited := false
-		// Join the one Wait owner even when Receive fails the test. Only read the captured
-		// builders after that owner has finished the output copiers.
-		defer func() {
-			if waited {
-				return
-			}
-			_ = command.Process.Kill()
-			timer := time.NewTimer(testwait.CleanupShare)
-			defer timer.Stop()
-			select {
-			case <-ran:
-			case <-timer.C:
-				t.Errorf("the survivor's fetch %s did not exit after cleanup killed it", when)
-			}
-		}()
-		err := testwait.Receive(t, "the survivor's fetch "+when+" to finish", ran)
-		waited = true
+		ran := runAtStart(t, "the survivor's fetch "+when, cli, agentSecretsEnv(front.url, keyDir),
+			secretName, "--", "sh", "-c", `printf %s "$`+secretName+`"`)
 		took := time.Since(started)
-		if err != nil || stdout.String() != secretValue {
-			t.Fatalf("the survivor's fetch %s = %v, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
-				when, err, stdout.String(), secretValue, stderr.String(), renewer.Output.String())
+		if ran.exit != 0 || ran.stdout != secretValue {
+			t.Fatalf("the survivor's fetch %s = exit %d, stdout %q, want %q; its stderr:\n%s\nits renewer's:\n%s",
+				when, ran.exit, ran.stdout, secretValue, ran.stderr, renewer.Output.String())
 		}
-		t.Logf("the survivor's fetch %s was served in %s: %s", when, took.Round(time.Millisecond), strings.TrimSpace(stderr.String()))
+		t.Logf("the survivor's fetch %s was served in %s: %s", when, took.Round(time.Millisecond), strings.TrimSpace(ran.stderr))
 	}
 	fetch("before the outage")
 
@@ -465,7 +435,9 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 // the serving clock's give-backs.
 func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	t.Helper()
-	rows, err := db.Query(testwait.Context(t), `select lease_expires_at, written_at from outage_test_lease_writes w
+	ctx, cancel := callContext(t)
+	defer cancel()
+	rows, err := db.Query(ctx, `select lease_expires_at, written_at from outage_test_lease_writes w
 		where enrollment_id = $1 and not exists (select from outage_test_beats b where b.xact = w.xact)
 		order by written_at`, enrollmentID)
 	if err != nil {
@@ -495,8 +467,10 @@ type servingBeat struct {
 // with the lease it wrote for enrollmentID, and false while no such beat has committed.
 func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.Time) (servingBeat, bool) {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var beat servingBeat
-	err := db.QueryRow(testwait.Context(t), `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
+	err := db.QueryRow(ctx, `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
 		left join outage_test_lease_writes w on w.xact = b.xact and w.enrollment_id = $1
 		where b.last_serving_at > $2 order by b.last_serving_at, b.xact limit 1`, enrollmentID, since).
 		Scan(&beat.process, &beat.at, &beat.expires)
