@@ -835,25 +835,11 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.
 	review := !s.ApprovalCheck.CheckMode(s.RequiredChecks)
-	heads := baseHeads(*s)
-	bases := make([]string, len(s.PullRequests))
-	unknown := make([]bool, len(s.PullRequests))
+	var heads map[string]string
 	var keys []carryKey
-	for i := range s.PullRequests {
-		p := &s.PullRequests[i]
-		if !review || !needsCarry(*p) {
-			continue
-		}
-		base, known := heads[p.BaseRef]
-		bases[i], unknown[i] = base, !known && s.BaseSHA != ""
-		if !known {
-			continue
-		}
-		for _, pair := range approvalPairs(*p, base) {
-			if key := (carryKey{Base: base, Pair: pair}); !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
-		}
+	if review {
+		heads = baseHeads(*s)
+		keys = carryQuestions(*s, heads)
 	}
 	memo := e.memo(repo, s.BaseSHA)
 	// carried holds each answer by the base it was asked at, then by its pair.
@@ -922,11 +908,15 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 		}
 	}
 	var commits []string
-	for i, p := range s.PullRequests {
-		if !review || !needsCarry(p) || unknown[i] {
+	for _, p := range s.PullRequests {
+		if !review || !needsCarry(p) {
 			continue
 		}
-		merges, _ := approvalMerges(p, bases[i], carried[bases[i]])
+		base, known := heads[p.BaseRef]
+		if !known && s.BaseSHA != "" {
+			continue
+		}
+		merges, _ := approvalMerges(p, base, carried[base])
 		for _, sha := range merges {
 			if !slices.Contains(commits, sha) {
 				commits = append(commits, sha)

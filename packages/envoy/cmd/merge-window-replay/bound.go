@@ -348,12 +348,12 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	}
 
 	if *gitPath != "" {
-		origin, err := setupReadOnlyOrigin(ctx, *gitPath, needed.Repo)
+		origin, err := conflicts.OpenReadOnlyOrigin(ctx, *gitPath, needed.Repo, "")
 		if err != nil {
 			return fmt.Errorf("bound: %w", err)
 		}
-		defer origin.close()
-		originURL = origin.url
+		defer origin.Close()
+		originURL = origin.URL()
 	}
 
 	warmQuestions := 0

@@ -101,11 +101,11 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		return errors.New("sample: the target base (the questions file's last base) holds no question")
 	}
 
-	origin, err := setupReadOnlyOrigin(ctx, *gitPath, needed.Repo)
+	origin, err := conflicts.OpenReadOnlyOrigin(ctx, *gitPath, needed.Repo, "")
 	if err != nil {
 		return fmt.Errorf("sample: %w", err)
 	}
-	defer origin.close()
+	defer origin.Close()
 
 	workRoot, err := os.MkdirTemp("", "mwr-sample-*")
 	if err != nil {
@@ -116,10 +116,18 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	changedDir := filepath.Join(workRoot, "changed")
 	unchangedDir := filepath.Join(workRoot, "unchanged")
 
-	changedSrv := httptest.NewServer(conflicts.NewHandler(changedDir, origin.url, effectiveParallel))
-	defer changedSrv.Close()
-	unchangedSrv := httptest.NewServer(conflicts.NewUnchangedHandler(unchangedDir, origin.url, effectiveParallel))
-	defer unchangedSrv.Close()
+	changed := conflicts.NewHandler(changedDir, origin.URL(), effectiveParallel)
+	changedSrv := httptest.NewServer(changed)
+	defer func() {
+		changedSrv.Close()
+		conflicts.WaitMaintenance(changed)
+	}()
+	unchanged := conflicts.NewUnchangedHandler(unchangedDir, origin.URL(), effectiveParallel)
+	unchangedSrv := httptest.NewServer(unchanged)
+	defer func() {
+		unchangedSrv.Close()
+		conflicts.WaitMaintenance(unchanged)
+	}()
 
 	transport := &http.Transport{
 		MaxIdleConns:        64,

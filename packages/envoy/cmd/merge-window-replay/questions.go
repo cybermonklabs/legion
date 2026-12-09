@@ -2,15 +2,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -112,139 +109,6 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 	}
 
 	return needed, fileBytes, nil
-}
-
-// readOnlyOrigin serves an existing local git clone (bare, regular, or worktree)
-// through a temporary bare repository whose objects/info/alternates points to
-// the clone's resolved common objects directory. The source clone is never
-// modified.
-type readOnlyOrigin struct {
-	root string
-	url  string
-}
-
-func (o *readOnlyOrigin) close() {
-	if o != nil && o.root != "" {
-		_ = os.RemoveAll(o.root)
-	}
-}
-
-func setupReadOnlyOrigin(ctx context.Context, gitPath, repo string) (*readOnlyOrigin, error) {
-	if err := conflicts.CheckRepo(repo); err != nil {
-		return nil, fmt.Errorf("invalid repo for origin: %w", err)
-	}
-	absGit, err := filepath.Abs(gitPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve --git path: %w", err)
-	}
-	info, err := os.Stat(absGit)
-	if err != nil {
-		return nil, errors.New("--git path does not exist or is unreadable")
-	}
-	if !info.IsDir() {
-		return nil, errors.New("--git path must be a directory")
-	}
-
-	root, err := os.MkdirTemp("", "mwr-origin-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temporary origin dir: %w", err)
-	}
-	cleanupOnErr := true
-	defer func() {
-		if cleanupOnErr {
-			_ = os.RemoveAll(root)
-		}
-	}()
-
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve temporary origin dir: %w", err)
-	}
-	homeDir := filepath.Join(absRoot, "home")
-	serverDir := filepath.Join(absRoot, "server")
-	if err := os.MkdirAll(homeDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary git home: %w", err)
-	}
-
-	commonOut, err := runIsolatedGit(ctx, absGit, homeDir, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return nil, errors.New("resolve --git common directory: git rev-parse failed")
-	}
-	commonDir := strings.TrimSpace(string(commonOut))
-	if commonDir == "" {
-		return nil, errors.New("resolve --git common directory: empty result")
-	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(absGit, commonDir)
-	}
-	commonDir = filepath.Clean(commonDir)
-
-	objectsDir := filepath.Join(commonDir, "objects")
-	if resolved, err := filepath.EvalSymlinks(objectsDir); err == nil {
-		objectsDir = resolved
-	}
-	objInfo, err := os.Stat(objectsDir)
-	if err != nil || !objInfo.IsDir() {
-		return nil, errors.New("resolved --git objects directory does not exist")
-	}
-
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		return nil, errors.New("invalid repo format")
-	}
-	bareDir := filepath.Join(serverDir, owner, name+".git")
-	if err := os.MkdirAll(filepath.Dir(bareDir), 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary origin repo dir: %w", err)
-	}
-	if _, err := runIsolatedGit(ctx, serverDir, homeDir, "init", "--quiet", "--bare", bareDir); err != nil {
-		return nil, errors.New("initialize temporary bare origin: git init failed")
-	}
-	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowFilter", "true"); err != nil {
-		return nil, errors.New("configure temporary bare origin allowFilter: git config failed")
-	}
-	if _, err := runIsolatedGit(ctx, bareDir, homeDir, "config", "uploadpack.allowAnySHA1InWant", "true"); err != nil {
-		return nil, errors.New("configure temporary bare origin allowAnySHA1InWant: git config failed")
-	}
-
-	infoDir := filepath.Join(bareDir, "objects", "info")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create temporary origin alternates dir: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(infoDir, "alternates"), []byte(objectsDir+"\n"), 0o600); err != nil {
-		return nil, fmt.Errorf("write temporary origin alternates: %w", err)
-	}
-
-	cleanupOnErr = false
-	return &readOnlyOrigin{
-		root: absRoot,
-		url:  "file://" + serverDir,
-	}, nil
-}
-
-func runIsolatedGit(ctx context.Context, dir, homeDir string, args ...string) ([]byte, error) {
-	fullArgs := append([]string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.attributesFile=/dev/null",
-		"-c", "safe.directory=*",
-	}, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	cmd.Dir = dir
-	cmd.Env = []string{
-		"HOME=" + homeDir,
-		"XDG_CONFIG_HOME=" + homeDir,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ATTR_NOSYSTEM=1",
-		"LC_ALL=C",
-	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return stdout.Bytes(), nil
 }
 
 // writeJSONFile marshals v with indentation and writes it to path, creating

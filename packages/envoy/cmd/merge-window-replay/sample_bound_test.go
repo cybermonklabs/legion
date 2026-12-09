@@ -63,7 +63,7 @@ func buildFixture(t *testing.T) fixtureData {
 	})
 
 	// Make a fresh bare clone without uploadpack.allowFilter / allowAnySHA1InWant
-	// configured on it so the tests prove setupReadOnlyOrigin never relies on or
+	// configured on it so the tests prove OpenReadOnlyOrigin never relies on or
 	// mutates --git's configuration.
 	bareDir := filepath.Join(t.TempDir(), "fixture-bare.git")
 	origin.Git(t, t.TempDir(), "clone", "--quiet", "--bare", origin.URL()+"/o/r.git", bareDir)

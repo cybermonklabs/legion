@@ -5,12 +5,21 @@ depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/mergewindowreplay, packages/envoy/internal/dispatch/prclose]
 ---
 
-`mergewindowreplay` is the one public door onto `mergewindow`, for a caller outside this Go module that holds a stored record of a past window and asks a git engine of its own the conflict questions.
-`Questions` builds the snapshot from the record (`BuildSnapshot`), gives it the queue cap the caller names (`QueueCaps.Apply`, as the evaluator's pass does; 0 is no cap) and lists the questions `Needed` asks of it; `Judge` builds it the same way, derives its approval proofs through `ProveCarry`, then answers `Evaluate`'s verdicts with the caller's answers.
-A question left unanswered leaves the pull request that asks it Not judged, unless an answered question holds it.
-`Questions` has no carry lookups and does not derive approval proofs, so in review mode a holder newly proved by `Judge` can require a directional conflict question it did not list; without that answer `Judge` returns Not judged naming the conflict.
-Its types are aliases of those of `mergewindow` and `conflicts`, so it holds no copy of a rule.
-`Judge` accepts recorded approval evidence (`Approvals`, `ApprovalReads` and `FirstApproved`) and derives each needed standing approval's proof through `ProveCarry`, as `Evaluator.carry` does; `ProveCarry` calls the window's private prover over the supplied forward-merge answers and conflict-merge accounts (`CarryLookups`), with no I/O or changes to the recorded input.
-A missing answer, including a nil lookup, leaves a needed carry unread, naming the approval carry rather than settling the pull request as not ready.
-`Judge` refuses only a recorded delivery rank, naming the pull request and `Rank`, since the snapshot derives it from the issue facts.
-`Judge` adds no time the window began to watch the repository and no run published at a head, so it judges a repository never read as Not judged rather than given way, and under a cap keeps no published run.
+`mergewindowreplay` is the public entry point to the merge window's rules for callers outside the Envoy Go module that hold recorded window facts.
+Its planning and evaluation are pure: `Prepare` builds one snapshot with `BuildSnapshot` and `QueueCaps.Apply` (0 means no cap), and refuses a recorded delivery `Rank` because the snapshot derives it from issue facts.
+`Prepared.CarryQuestions` exposes the exact ordered, deduplicated carry selection shared with `Evaluator.carry`, including each stacked layer's own base and the live eligibility rules.
+`Prepared.ProveCarry` uses the canonical `ProveCarry` prover with recorded forward-merge answers and GitHub account identities.
+It reads no extra pairs outside that pass's selection, and invents no identities from Git emails.
+The resulting `Window.Questions` calls `Needed` after approval proofs have been derived, so a valid carried approval's dependent directional questions are included.
+`Window.Judge` calls `Evaluate` on that same snapshot with the caller's conflict answers.
+Missing answers, old-worker carry answers without a complete merge list, errors and missing accounts remain unread; a question left unanswered leaves its pull request Not judged unless an answered question holds it.
+Recorded unknown review, check, draft, stack, queue and account facts stay unknown.
+No watch-start or published-run facts are invented: a never-read repository remains Not judged rather than giving way, and a cap keeps no published run.
+
+`NewLocalExecutor` is the explicit local filesystem/Git boundary, separate from pure planning and evaluation.
+Its `Conflicts` and `ForwardMerges` methods call the canonical conflict worker's batch machinery directly, without HTTP, JSON or unused HTTP routing.
+The executor creates fresh owned scratch under a caller-owned parent and a temporary `file://` origin with alternates into the captured bare, regular or worktree clone.
+The captured source is never modified or deleted; its remotes and credentials are not imported, and there is no network or GitHub fallback.
+Missing commits or blobs return error answers, never a silent clean result.
+`LocalExecutor.Close` stops new calls, waits for in-flight calls and canonical maintenance, then removes only its owned directories, leaving caller-created inputs intact.
+These boundaries alone establish no recorded-week coverage or R24 result.

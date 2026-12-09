@@ -569,6 +569,11 @@ A call alone establishes no replayed decision: the last column names the compare
 Outside the model: no Quint definition states it, and no replay compares its own decisions, although a replay may call it.
 A class names a definition, a call path and a comparison, not a result: no replay named here binds anything before its run passes ("Results at this revision"), and every path of "Not bound, and so no implementation proof" stays not bound.
 
+`CarryQuestions` and `carryQuestions` in `carryproof.go` share the live evaluator's ordered, deduplicated carry-query selection, before memo lookup, including eligibility and each layer's own base.
+No registered model comparison checks that exact question set or its per-layer selection, so this planning boundary is outside the model.
+The public `mergewindowreplay` preparation and evaluation API reuses this planner and `ProveCarry`, but no registered model comparison calls that API.
+Its explicitly local Git executor and the conflict worker's direct batch and temporary read-only-origin APIs are also outside the model; their behavior tests do not establish model conformance or recorded-history coverage.
+
 | File | Function | Class | Where |
 | --- | --- | --- | --- |
 | `rank.go` | `CompareRank` | Modeled | `compareRankIn` under `CODE_RANK`, the base's comparator (`RANK_RULE` is the intended rule); `TestVerdictAgreesWithTheModel`, through `Evaluate` and directly |
@@ -725,6 +730,8 @@ A class names a definition, a call path and a comparison, not a result: no repla
 | `snapshot.go` | `rankOf` | Modeled | `relinked` and `unreadIn` (kind `issue`); its three unread causes are one ("Issue link and project" in the interface table); `TestVerdictAgreesWithTheModel` |
 | `approvalcheck.go` | `ApprovalCheck.CheckMode` | Outside the model | check mode (the approval-check mode gap) |
 | `approvalcheck.go` | `ParseApprovalCheck` | Outside the model | parsing of configuration (the approval-check mode gap) |
+| `carryproof.go` | `CarryQuestions` | Outside the model | exposes the shared carry-query plan to recorded-snapshot callers; no registered model comparison calls it or compares the selected question set |
+| `carryproof.go` | `carryQuestions` | Outside the model | `Evaluator.carry` calls this shared selector, but the carry comparison does not compare its exact ordered query set, eligibility decisions or per-layer bases |
 | `carryproof.go` | `ProveCarry` | Replayed | `TestWindowCarryAgreesWithTheModel`, through `Evaluator.carry`: `compareReadiness` compares the queued, head-approved, carried and refused readiness derived from `CarryLookups.Answer` and `Account`; missing lookups are not exercised |
 | `checkrun.go` | `headTitle` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the title kind and holder numbers and `compareSequencePosts` compares them with `modelCheck`; the cap-tail replay also compares the cap-wait and give-way title kinds |
 | `checkrun.go` | `clipTitle` | Replayed | `TestWindowSequenceAgreesWithTheModel`: `codeCheck` parses the holder names joined under the held prefix and `compareSequencePosts` compares them; clipping beyond `maxTitleBytes` stays outside (the rendered-text and truncation gaps) |
@@ -747,9 +754,9 @@ A class names a definition, a call path and a comparison, not a result: no repla
 | `checkrun.go` | `window.headOfNumber` | Outside the model | rendered holder-layer text and `judgeHead`'s holder-layer deduplication; `codeView` compares distinct holder numbers, not layers or multiplicity (the holder-layer and rendered-text gaps) |
 | `checkrun.go` | `mergeGroupVerdict` | Outside the model | the `MergeGroup` success and its rendered text ("Not bound": merge-group check verdicts) |
 
-The table has 175 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 43 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 1 of `carryproof.go` and 20 of `checkrun.go`.
-`awk '/^func /{n++} END{print n}'` over those eleven files prints 175.
-Of the rows, 66 are Modeled, 28 Replayed and 81 Outside the model; none is left not classified.
+The table has 177 rows, one for each declaration: 3 of `rank.go`, 9 of `ready.go`, 43 of `window.go`, 50 of `evaluator.go`, 22 of `evaluator_state.go`, 18 of `queuecap.go`, 2 of `tail.go`, 5 of `snapshot.go`, 2 of `approvalcheck.go`, 3 of `carryproof.go` and 20 of `checkrun.go`.
+`awk '/^func /{n++} END{print n}'` over those eleven files prints 177.
+Of the rows, 66 are Modeled, 28 Replayed and 83 Outside the model; none is left not classified.
 
 #### Delivery window functions the replays drive
 
@@ -860,8 +867,8 @@ Of the rows, none is Modeled, 40 are Replayed and 50 Outside the model; these cl
 
 #### Conflict worker functions the replays drive
 
-Each row is one `func` declaration of `client.go`, `worker.go`, `method.go`, `gitrepo.go`, `packs.go` and `stats.go` in `packages/envoy/internal/dispatch/mergewindow/conflicts`, in file order.
-These six files are every non-test Go file of the package; its `_test.go` files and the `conflictstest` package are test code and are out.
+Each row is one `func` declaration of `batch.go`, `client.go`, `worker.go`, `method.go`, `gitrepo.go`, `origin.go`, `packs.go` and `stats.go` in `packages/envoy/internal/dispatch/mergewindow/conflicts`, in file order.
+These eight files are every non-test Go file of the package; its `_test.go` files and the `conflictstest` package are test code and are out.
 The classes are the census's.
 No row is Modeled: no Quint definition computes ancestry, re-merges or conflicts with Git, since `push` chooses `forward` and `resolved` and the conflict answers come from `CATALOG` ("Record coverage and gaps", `ConflictKey` / `Answers`).
 Every harness replay answers `/v1/conflicts` with a model-backed stand-in (`newModelWorker` in `model_sequence_test.go`, `carryDriver.worker` in `model_carry_test.go`), and only the carry replay serves `/v1/forward-merges` from the real handler; the verdict and stack-join replays call no function of the package.
@@ -871,6 +878,10 @@ An Outside row is not called by any replay, or is called only to construct, vali
 
 | Worker file | Function | Class | Where |
 | --- | --- | --- | --- |
+| `batch.go` | `NewBatch` | Outside the model | constructs the direct canonical worker without HTTP routes; no registered model comparison builds it |
+| `batch.go` | `Batch.Conflicts` | Outside the model | direct validated conflict batches; registered model comparisons use the HTTP client and model-backed conflict stand-ins instead |
+| `batch.go` | `Batch.ForwardMerges` | Outside the model | direct validated forward-merge batches; the carry comparison uses the HTTP handler rather than this entry point |
+| `batch.go` | `Batch.WaitMaintenance` | Outside the model | direct worker maintenance wait; no registered model comparison exercises this lifecycle |
 | `client.go` | `NewClient` | Outside the model | constructs the evaluator's worker client over a stand-in or the real handler |
 | `client.go` | `Client.URL` | Outside the model | names the worker in `Evaluator.carry`'s warning about a nil `ConflictMerges`, an older worker's, which no replay's worker answers |
 | `client.go` | `Client.post` | Replayed | `TestWindowSequenceAgreesWithTheModel`, `TestWindowCapTailAndNeverReadAgreeWithTheModel` and `TestWindowCarryAgreesWithTheModel`: sends each request and decodes each answer that the compared verdicts and readiness depend on; its refusals (a status other than 200, an answer it cannot decode) are not compared |
@@ -878,7 +889,8 @@ An Outside row is not called by any replay, or is called only to construct, vali
 | `client.go` | `Client.ForwardMerges` | Replayed | `TestWindowCarryAgreesWithTheModel`: carries the real worker's `ForwardMergeAnswer`s to `Evaluator.carry`, and `compareReadiness` compares the readiness `ProveCarry` derives from them; the other harness replays' stand-ins answer it too; the split into requests of 64 pairs and its refusals are not compared |
 | `worker.go` | `NewHandler` | Outside the model | constructs the real worker that the carry replay serves `/v1/forward-merges` from (`carryDriver.worker`) |
 | `worker.go` | `NewUnchangedHandler` | Outside the model | the original per-question conflict method; no replay builds it |
-| `worker.go` | `newHandler` | Outside the model | the handler's slots, caches and routes |
+| `worker.go` | `newWorker` | Outside the model | the shared worker's slots and caches; the carry comparison constructs it through `newHandler`, but compares no construction decision |
+| `worker.go` | `newHandler` | Outside the model | the HTTP routes over the shared worker |
 | `worker.go` | `handler.ServeHTTP` | Replayed | `TestWindowCarryAgreesWithTheModel`: serves the forward-merge route whose response `Client.ForwardMerges` reads |
 | `worker.go` | `CheckRepo` | Outside the model | repository-name validation; no replay compares a refusal |
 | `worker.go` | `parseRepo` | Outside the model | validation of a request's repository; the carry replay's requests pass it, and no refusal is compared |
@@ -980,6 +992,10 @@ An Outside row is not called by any replay, or is called only to construct, vali
 | `gitrepo.go` | `gitError.Error` | Outside the model | git's error text |
 | `gitrepo.go` | `gitError.Unwrap` | Outside the model | git's error cause |
 | `gitrepo.go` | `exitOne` | Replayed | `TestWindowCarryAgreesWithTheModel`: reads git's exit status 1 as no ancestor in `isAncestor` and as a conflicted re-merge in `forwardMergeOnly` |
+| `origin.go` | `ReadOnlyOrigin.URL` | Outside the model | the temporary local origin's URL; no registered model comparison uses this origin |
+| `origin.go` | `ReadOnlyOrigin.Close` | Outside the model | removal of owned temporary origin scratch after worker maintenance; no registered model comparison exercises this lifecycle |
+| `origin.go` | `OpenReadOnlyOrigin` | Outside the model | creates a temporary file origin over a captured clone's common object store without modifying the source; no registered model comparison uses this local boundary |
+| `origin.go` | `runIsolatedGit` | Outside the model | isolated local Git commands for the temporary origin; no registered model comparison calls this helper |
 | `packs.go` | `repository.listPacks` | Outside the model | maintenance: the clone's packs |
 | `packs.go` | `repository.packRemnants` | Outside the model | maintenance: files of no pack git reads |
 | `packs.go` | `idxObjects` | Outside the model | maintenance: a pack index's object count |
@@ -987,17 +1003,18 @@ An Outside row is not called by any replay, or is called only to construct, vali
 | `packs.go` | `rollCount` | Outside the model | maintenance: how many packs to roll |
 | `stats.go` | `Stats` | Outside the model | worker statistics read by `cmd/merge-window-replay/bound.go`, `mergewindow/conflict_test.go` and the worker's tests; none of the model-comparison replays calls it |
 | `stats.go` | `MaintainAfter` | Outside the model | maintenance scheduling used by `cmd/merge-window-replay/bound.go` and worker tests, not by the model-comparison replays |
-| `stats.go` | `WaitMaintenance` | Outside the model | maintenance wait used by `cmd/merge-window-replay/bound.go` and worker tests, not by the model-comparison replays |
-| `stats.go` | `heldRepository` | Outside the model | the lookup those three use |
+| `stats.go` | `WaitMaintenance` | Outside the model | maintenance wait used by `cmd/merge-window-replay/bound.go`, `sample.go` and worker tests, not by the model-comparison replays |
+| `stats.go` | `handler.waitMaintenance` | Outside the model | shared maintenance wait for the HTTP worker and direct batches; no registered model comparison compares its lifecycle |
+| `stats.go` | `heldRepository` | Outside the model | the existing-repository lookup used by `Stats` and `MaintainAfter` |
 | `stats.go` | `repository.recordGit` | Outside the model | statistics of git calls, which `execute` records |
 | `stats.go` | `repository.recordPass` | Outside the model | statistics of maintenance passes |
 | `stats.go` | `repository.recordBaseMove` | Outside the model | statistics of base moves |
 | `stats.go` | `keepLatest` | Outside the model | the bound of kept statistics |
 | `stats.go` | `gitSubcommand` | Outside the model | the statistics key of a git call |
 
-The table has 123 rows, one for each declaration: 5 of `client.go`, 30 of `worker.go`, 34 of `method.go`, 40 of `gitrepo.go`, 5 of `packs.go` and 9 of `stats.go`.
-`awk '/^func /{n++} END{print n}'` over those six files prints 123.
-Of the rows, none is Modeled, 15 are Replayed and 108 Outside the model; none is left not classified.
+The table has 133 rows, one for each declaration: 4 of `batch.go`, 5 of `client.go`, 31 of `worker.go`, 34 of `method.go`, 40 of `gitrepo.go`, 4 of `origin.go`, 5 of `packs.go` and 10 of `stats.go`.
+`awk '/^func /{n++} END{print n}'` over those eight files prints 133.
+Of the rows, none is Modeled, 15 are Replayed and 118 Outside the model; none is left not classified.
 A Replayed row names a comparison path, not a result: no row binds anything before its run passes ("Results at this revision").
 
 ### Stack deadlock controls

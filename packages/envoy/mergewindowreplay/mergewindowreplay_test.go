@@ -71,10 +71,20 @@ func waiting(n int) SnapshotPullRequest {
 	return p
 }
 
-// answerAll answers every question Questions lists of in under queueCap with verdict.
-func answerAll(in SnapshotInput, queueCap uint, verdict Verdict) Answers {
+func prepared(t *testing.T, in SnapshotInput, queueCap uint) *Prepared {
+	t.Helper()
+	p, err := Prepare(in, queueCap, now)
+	if err != nil {
+		t.Fatalf("Prepare refused the record: %v", err)
+	}
+	return p
+}
+
+// answerAll answers the proved window's questions under queueCap with verdict.
+func answerAll(t *testing.T, in SnapshotInput, queueCap uint, verdict Verdict) Answers {
+	t.Helper()
 	answers := Answers{}
-	for _, q := range Questions(in, queueCap, now) {
+	for _, q := range prepared(t, in, queueCap).ProveCarry(CarryLookups{}).Questions() {
 		answers[ConflictKey{Base: in.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = Answer{Question: q, Verdict: verdict}
 	}
 	return answers
@@ -84,11 +94,7 @@ func answerAll(in SnapshotInput, queueCap uint, verdict Verdict) Answers {
 // refuses it.
 func judged(t *testing.T, in SnapshotInput, queueCap uint, answers Answers) Evaluation {
 	t.Helper()
-	e, err := Judge(in, queueCap, answers, CarryLookups{}, now)
-	if err != nil {
-		t.Fatalf("Judge refused the record: %v", err)
-	}
-	return e
+	return prepared(t, in, queueCap).ProveCarry(CarryLookups{}).Judge(answers)
 }
 
 // verdictOf is #n's verdict in e and the verdict of its head.
@@ -123,7 +129,7 @@ func TestJudgeKeepsTheQueuedAndNamesAWaitingPullRequestsUnreadState(t *testing.T
 	unread := waiting(2)
 	unread.Unread = []string{UnreadState, UnreadReviews, UnreadChecks, UnreadStack, UnreadQueue, UnreadApprovalCheck}
 	in := record([]int{1}, queued(1), unread)
-	e := judged(t, in, 0, answerAll(in, 0, VerdictClean))
+	e := judged(t, in, 0, answerAll(t, in, 0, VerdictClean))
 	requireVerdict(t, e, 1, Queued, "In the merge queue: #1 lands")
 	requireVerdict(t, e, 2, NotJudged, "Not judged: the state of #2 at h2", "the state of #2 at h2")
 }
@@ -135,7 +141,7 @@ func TestJudgeLeavesAWaitingPullRequestNotJudgedBeforeTheFirstRead(t *testing.T)
 	t.Parallel()
 	in := record(nil, waiting(2))
 	in.ReadAt = nil
-	e := judged(t, in, 0, answerAll(in, 0, VerdictClean))
+	e := judged(t, in, 0, answerAll(t, in, 0, VerdictClean))
 	requireVerdict(t, e, 2, NotJudged, "Not judged: GitHub not read yet", "GitHub not read yet")
 }
 
@@ -145,13 +151,13 @@ func TestJudgeRefusesARecordedRank(t *testing.T) {
 	t.Parallel()
 	second, third := waiting(2), waiting(3)
 	second.Rank, third.Rank = DeliveryRank{Known: true}, DeliveryRank{Known: true}
-	e, err := Judge(record(nil, waiting(1), second, third), 0, nil, CarryLookups{}, now)
+	p, err := Prepare(record(nil, waiting(1), second, third), 0, now)
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || *refusal != (Refusal{Number: 2, Field: "Rank"}) {
 		t.Fatalf("Judge answered the error %v, want the refusal of #2's Rank", err)
 	}
-	if !reflect.DeepEqual(e, Evaluation{}) {
-		t.Fatalf("Judge refused the record and answered the evaluation %+v", e)
+	if p != nil {
+		t.Fatalf("Prepare refused the record and returned %+v", p)
 	}
 	if !strings.Contains(err.Error(), "#2 sets Rank: ") {
 		t.Fatalf("the refusal %q names no pull request and field", err)
@@ -166,7 +172,7 @@ func TestJudgeKeepsUnreadReviews(t *testing.T) {
 	for k := range in.PullRequests {
 		in.PullRequests[k].Unread = []string{UnreadReviews}
 	}
-	e := judged(t, in, 0, answerAll(in, 0, VerdictConflict))
+	e := judged(t, in, 0, answerAll(t, in, 0, VerdictConflict))
 	requireVerdict(t, e, 1, NotJudged, "Not judged: the reviews of #1", "the reviews of #1")
 	requireVerdict(t, e, 2, NotJudged, "Not judged: the reviews of #2", "the reviews of #2", "the state of #1")
 }
@@ -211,10 +217,7 @@ func TestJudgeDerivesApprovalCarry(t *testing.T) {
 					return ConflictMerge{Commit: commit, Author: row.author, Committer: "committer"}, true
 				}
 			}
-			e, err := Judge(in, 0, nil, carry, now)
-			if err != nil {
-				t.Fatalf("Judge refused recorded approval evidence: %v", err)
-			}
+			e := prepared(t, in, 0).ProveCarry(carry).Judge(nil)
 			h, _ := verdictOf(t, e, 2)
 			if row.want.Unread != "" {
 				requireVerdict(t, e, 2, NotJudged, "Not judged: "+row.want.Unread, row.want.Unread)
@@ -235,9 +238,9 @@ func TestJudgeDerivesApprovalCarry(t *testing.T) {
 	}
 }
 
-// Questions has no carry lookups, so a newly proved holder may introduce a directional question
-// it did not list. Judge must name that missing answer rather than read it as clean.
-func TestJudgeLeavesAnUnplannedCarryDependentConflictUnread(t *testing.T) {
+// Carry proof introduces a directional question. Planning lists it after proof,
+// and leaving it unanswered still names the conflict rather than assuming clean.
+func TestPreparedWindowPlansCarryDependentConflicts(t *testing.T) {
 	t.Parallel()
 	first, second := waiting(1), waiting(2)
 	first.Approvals = []Approval{{Reviewer: "reviewer-a", Commit: first.Head}}
@@ -246,24 +249,33 @@ func TestJudgeLeavesAnUnplannedCarryDependentConflictUnread(t *testing.T) {
 	second.FirstApproved, second.ApprovalReads = second.Head, second.Approvals
 	in := record(nil, first, second)
 	in.RequiredChecks, in.ApprovalCheck = []string{"ci-ok"}, ApprovalCheck{}
-	questions := Questions(in, 0, now)
-	if len(questions) != 0 {
-		t.Fatalf("Questions listed %+v before the approvals were proved", questions)
-	}
-	// Leave the conflict unanswered: Judge must report the missing answer.
-	e, err := Judge(in, 0, Answers{}, CarryLookups{
+	w := prepared(t, in, 0).ProveCarry(CarryLookups{
 		Answer: func(base string, pair ForwardMergePair) (ForwardMergeAnswer, bool) {
 			if base != in.BaseSHA || pair.To != first.Head || pair.From != in.BaseSHA && pair.From != first.FirstApproved {
 				t.Fatalf("unexpected carry question at %s: %+v", base, pair)
 			}
 			return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, ConflictMerges: []string{}}, true
 		},
-	}, now)
-	if err != nil {
-		t.Fatal(err)
+	})
+	if got, want := w.Questions(), ([]Question{{Head: second.Head, Protected: first.Head}}); !slices.Equal(got, want) {
+		t.Fatalf("post-carry Questions = %+v, want %+v", got, want)
 	}
+	e := w.Judge(Answers{})
 	requireVerdict(t, e, 1, Free, freeTitle(1))
 	requireVerdict(t, e, 2, NotJudged, "Not judged: the conflict of #2 with #1", "the conflict of #2 with #1")
+	q := w.Questions()[0]
+	key := ConflictKey{Base: in.BaseSHA, Head: q.Head, Protected: q.Protected}
+	for _, row := range []struct {
+		verdict Verdict
+		kind    VerdictKind
+		title   string
+	}{
+		{VerdictClean, Free, freeTitle(2)},
+		{VerdictConflict, Held, "Held by #1"},
+	} {
+		e := w.Judge(Answers{key: {Question: q, Verdict: row.verdict}})
+		requireVerdict(t, e, 2, row.kind, row.title)
+	}
 }
 
 // A question Questions lists and no answer answers leaves the pull request asking it Not judged,
@@ -272,7 +284,7 @@ func TestJudgeLeavesAnUnplannedCarryDependentConflictUnread(t *testing.T) {
 func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
 	t.Parallel()
 	in := record([]int{1}, queued(1), waiting(2))
-	questions := Questions(in, 0, now)
+	questions := prepared(t, in, 0).ProveCarry(CarryLookups{}).Questions()
 	if want := []Question{{Head: head(2), Protected: head(1)}}; !slices.Equal(questions, want) {
 		t.Fatalf("Questions = %+v, want %+v", questions, want)
 	}
@@ -321,7 +333,7 @@ func TestQuestionsAreTheQuestionsNeededAsks(t *testing.T) {
 	bottom.Stack = &StackPlace{Number: 9, Trunk: "main"}
 	top.Stack = bottom.Stack
 	in := record([]int{1}, queued(1), bottom, top)
-	got := Questions(in, 2, now)
+	got := prepared(t, in, 2).ProveCarry(CarryLookups{}).Questions()
 	want := []Question{{Head: head(3), Protected: head(1)}, {Below: head(3), Head: head(4), Protected: head(1)}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Questions = %+v, want %+v", got, want)
@@ -348,7 +360,7 @@ func TestJudgeAppliesTheQueueCap(t *testing.T) {
 		{"no cap", 0, Free, freeTitle(2), CapWait{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			e := judged(t, in, row.queueCap, answerAll(in, row.queueCap, VerdictClean))
+			e := judged(t, in, row.queueCap, answerAll(t, in, row.queueCap, VerdictClean))
 			requireVerdict(t, e, 1, Free, freeTitle(1))
 			requireVerdict(t, e, 2, row.second, row.title)
 			if _, v := verdictOf(t, e, 2); !reflect.DeepEqual(v.Wait, row.wait) || v.LowerLayer != 0 || v.Holders != nil {
@@ -524,7 +536,7 @@ func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
 			in := record(nil, waiting(1))
 			value := reflect.ValueOf(&in.PullRequests[0].PullRequest).Elem().FieldByName(field)
 			value.Set(notZero(t, value.Type()))
-			_, err := Judge(in, 0, nil, CarryLookups{}, now)
+			_, err := Prepare(in, 0, now)
 			var refusal *Refusal
 			switch {
 			case treatment == refused && (!errors.As(err, &refusal) || refusal.Field != field):

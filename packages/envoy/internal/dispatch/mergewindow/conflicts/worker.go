@@ -28,6 +28,9 @@ const MethodVersion = 1
 // may carry.
 const maxQuestions = 64
 
+// MaxBatchSize is the request bound shared by the HTTP and direct batch APIs.
+const MaxBatchSize = maxQuestions
+
 // cacheSize is how many answers the worker keeps. An answer is a fact about four immutable
 // commits, so it never goes stale; a restart costs one cold evaluation.
 const cacheSize = 200_000
@@ -167,7 +170,8 @@ func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, true)
 }
 
-func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
+// newWorker allocates no HTTP routes; both entry points use its canonical machinery.
+func newWorker(gitDir, origin string, parallel int, unchanged bool) *handler {
 	if parallel <= 0 {
 		parallel = runtime.GOMAXPROCS(0)
 	}
@@ -184,6 +188,11 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		repos:     make(map[string]*repository),
 		cache:     make(map[cacheKey]*list.Element),
 	}
+	return h
+}
+
+func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
+	h := newWorker(gitDir, origin, parallel, unchanged)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)

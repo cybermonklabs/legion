@@ -20,6 +20,37 @@ type CarryLookups struct {
 	Account func(commit string) (ConflictMerge, bool)
 }
 
+// CarryQuestion is one immutable forward-merge question at a pull request's own base.
+type CarryQuestion = carryKey
+
+// CarryQuestions is exactly the ordered, deduplicated question set the live evaluator
+// selects before consulting its memo. Unread history, an unknown base, check mode,
+// a known refusal and a read queue place add no questions.
+func CarryQuestions(s Snapshot) []CarryQuestion {
+	if s.ApprovalCheck.CheckMode(s.RequiredChecks) || s.BaseSHA == "" {
+		return nil
+	}
+	return carryQuestions(s, baseHeads(s))
+}
+
+func carryQuestions(s Snapshot, heads map[string]string) (keys []carryKey) {
+	for _, p := range s.PullRequests {
+		if !needsCarry(p) {
+			continue
+		}
+		base, known := heads[p.BaseRef]
+		if !known || base == "" {
+			continue
+		}
+		for _, pair := range approvalPairs(p, base) {
+			if key := (carryKey{Base: base, Pair: pair}); !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
 // ProveCarry is s with the Proof of each approval the window proves, derived exactly as the
 // live evaluator derives it. It reads only through l, does no I/O and keeps s intact by cloning
 // its pull requests and the standing approvals whose proofs it derives.

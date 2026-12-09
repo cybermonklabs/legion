@@ -1,15 +1,17 @@
 kind: Added
 body: |-
-  A public package, `mergewindowreplay`, hands the facts of a recorded merge window to the window's
-  own rules, for a caller outside this module: `Questions` lists the conflict questions the window
-  asks of a record, and `Judge` answers the window's verdict of each head with the caller's
-  answers, through aliases of the window's own types. A question left unanswered leaves the pull
-  request that asks it Not judged. `Judge` accepts recorded approval evidence and derives its
-  proofs through the same pure `ProveCarry` function the live evaluator calls, using the caller's
-  forward-merge answers and conflict-merge accounts (`CarryLookups`). Caller-supplied proofs do
-  not count; missing carry evidence stays unread. `Judge` refuses only a recorded delivery rank,
-  naming the pull request and `Rank`, which the snapshot derives from the issue facts. `Name`
-  gives each verdict kind's name.
+  `mergewindowreplay` applies the merge window's own rules to recorded facts.
+  `Prepare` builds one snapshot and exposes the live evaluator's exact carry
+  question selection. `Prepared.ProveCarry` derives approval proofs with the
+  canonical prover before `Window.Questions` lists directional conflicts and
+  `Window.Judge` evaluates their answers. Extra carry answers cannot supply
+  information the live pass would lack. Missing evidence stays unread, and
+  caller-supplied proofs do not replace it. Recorded delivery ranks are refused.
+  `NewLocalExecutor` answers canonical conflict and forward-merge batches directly
+  over a captured local clone, using fresh owned scratch and a temporary file
+  origin, with no HTTP round trip or network fallback. It never changes the
+  captured clone, and waits for canonical maintenance before removing only its
+  own directories. Missing Git objects remain error answers.
 time: 2026-12-08T21:39:59Z
 custom:
     Issue: pr7359

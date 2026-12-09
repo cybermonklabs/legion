@@ -3,9 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "conflicts",
     srcs = [
+        "batch.go",
         "client.go",
         "gitrepo.go",
         "method.go",
+        "origin.go",
         "packs.go",
         "stats.go",
         "worker.go",
@@ -17,6 +19,7 @@ go_library(
 go_test(
     name = "conflicts_test",
     srcs = [
+        "batch_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
         "maintain_test.go",
@@ -27,6 +30,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/mergewindowreplay",
         "//packages/envoy/testexec",
     ],
 )
