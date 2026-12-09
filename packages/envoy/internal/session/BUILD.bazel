@@ -61,6 +61,7 @@ go_test(
         "reaper_test.go",
         "record_binding_decode_test.go",
         "record_binding_test.go",
+        "refresh_stale_episode_test.go",
         "registry_bench_test.go",
         "registry_cas_test.go",
         "registry_test.go",
