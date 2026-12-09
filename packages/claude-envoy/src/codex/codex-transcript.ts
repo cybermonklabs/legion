@@ -23,11 +23,12 @@ import { threadIdShape } from "./codex-thread-id"
  * and hook deliveries. A row this plugin delivered is named from what its inbox kept of the
  * delivery (`CodexDeliveries`, `./codex-inbox`), never from its words: a hook context's messages,
  * and a message `codex queue` was handed, an Envoy card's or a person's Dispatch message. Every
- * other completed UserMessage is the person's own, all of its words, but a realtime delegation,
- * which Codex itself submits with no client id, in a session `codex exec` did not start and other
- * than as the prompt that opens a turn of `codex exec resume` (`isRealtimeDelegation`,
- * `RolloutSession.execResumePrompt`). Codex's own note for a local picture or sound it could not
- * attach is an item of the person's message, which that UserMessage tells apart
+ * other completed UserMessage is the person's own, with all of its words, except a whole realtime
+ * delegation block with no client id. Codex submits its own delegation with no client id, and an
+ * app-server client, such as `codex exec`, submits its input with none too; nothing in the
+ * rollout tells the two apart. So that block is drawn whole as an event under
+ * `NO_RECORDED_SENDER` (`isRealtimeDelegation`). Codex's own note for a local picture or sound it
+ * could not attach is an item of the person's message, which that UserMessage tells apart
  * (`attachmentNote`). Turn boundaries and settings update session state;
  * bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
@@ -298,16 +299,20 @@ function agentOrigin(author: unknown): string {
 /** Whether `words` are one whole `RealtimeDelegation` block
  *  (core/src/context/realtime_delegation.rs), the words Codex 0.154.0 submits as typed input for
  *  a realtime conversation's handoff to the agent (core/src/session/turn_input.rs
- *  `route_realtime_text_input`). The words alone are no sender: a person can type them. Codex
- *  submits its own with no client id and no thread settings (`TurnInputRequest::user_input`,
- *  protocol/src/turn_input.rs:81-87), so the reader names such a block Codex's only in a
- *  UserMessage with no client id, in a session `codex exec` did not start, that is not the first
- *  UserMessage of a turn `codex exec resume` opened (`lineEvents`,
- *  `RolloutSession.execResumePrompt`). */
+ *  `route_realtime_text_input`). The words are a shape, not a sender: a person can type them, and
+ *  an app-server client can submit them. */
 function isRealtimeDelegation(words: string): boolean {
   const trimmed = words.trim()
   return trimmed.startsWith("<realtime_delegation>") && trimmed.endsWith("</realtime_delegation>")
 }
+
+/** The source heading of a UserMessage that is one whole realtime delegation block
+ *  (`isRealtimeDelegation`) with no client id and no delivery of this plugin's. Codex submits its
+ *  own delegation with no client id (`TurnInputRequest::user_input`,
+ *  protocol/src/turn_input.rs:81-87), and `codex exec` submits its prompt with none as well
+ *  (exec/src/lib.rs:1133-1146). Neither the session's source, nor the lines around the message,
+ *  nor its words tell the two apart, so the row says that no sender was recorded. */
+const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
 /** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: a
  *  card's sender and words (`envoyCardEvent`), or, where the words read as no card, the words
@@ -691,67 +696,19 @@ function contextEvents(
   return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
 }
 
-/** A reader of one session's rollout, handed each line in order from the first. */
-export interface TranscriptReader {
-  (raw: string, now?: number): CodexTranscriptEvent[]
-  /** What the reader keeps of the last `session_meta` line it read, a new object at each such
-   *  line: a reader that reads a row's line again for a history page reads that line first
-   *  (`./codex-history`), so it names the row as this one did. */
-  readonly meta: object | undefined
-  /** Whether the next UserMessage this reader reads is the prompt that opened a turn of `codex
-   *  exec resume` (`RolloutSession.execResumePrompt`). A reader that reads a row's line again for
-   *  a history page is set to what this one held before that line (`./codex-history`), so it
-   *  names the row as this one did. */
-  execResumePrompt: boolean
-}
-
-/** What the reader of one rollout knows beyond the line it reads. */
-interface RolloutSession {
-  readonly deliveries: CodexDeliveries
-  /** The session's source as its `session_meta` names it, once that line is read. */
-  meta?: { readonly source: unknown }
-  /** Whether the last `event_msg`, `response_item` or `turn_context` line read was a
-   *  `thread_settings_applied` line. A line of another type leaves it as it was. */
-  settingsApplied: boolean
-  /**
-   * Whether the next UserMessage is the prompt that opened a turn of `codex exec resume`: set at
-   * a `task_started` line read directly after a `thread_settings_applied` line
-   * (`settingsApplied`), and cleared by the turn's first UserMessage and at the turn's end. In
-   * Codex 0.154.0 `codex exec` starts each turn with its `cwd` and `approval_policy`
-   * (exec/src/lib.rs:1150,1152). Input that carries any setting is a settings update
-   * (core/src/session/turn_input.rs:94-95), which Codex writes as `thread_settings_applied` as it
-   * starts the turn (:169-171), before it spawns the turn's task (:279-302), in both of the
-   * rollout's history modes (rollout/src/policy.rs:119). A realtime delegation's input carries no
-   * setting (`TurnInputRequest::user_input`, protocol/src/turn_input.rs:81-87), so its turn opens
-   * with no such line. A `thread_settings_applied` line written after `task_started`, as a
-   * compaction writes one (core/src/session/mod.rs:3839-3842), opens no turn.
-   */
-  execResumePrompt: boolean
-}
-
 /**
  * A reader of one session's rollout, which names each row this plugin delivered from what that
- * session's own inbox kept (`deliveries`, `inboxDeliveries`), and keeps the session's source from
- * the rollout's first line, `session_meta`, and whether the running turn is one `codex exec
- * resume` opened. A reader of the same rollout and the same inbox reads the same rows live, after
- * a restart and for a history page.
+ * session's own inbox kept (`deliveries`, `inboxDeliveries`). It reads each line alone, so a
+ * reader of the same inbox reads the same rows from a line live, after a restart and for a
+ * history page.
  */
-export function transcriptReader(deliveries: CodexDeliveries = NO_DELIVERIES): TranscriptReader {
-  const session: RolloutSession = { deliveries, execResumePrompt: false, settingsApplied: false }
-  const read = (raw: string, now: number = Date.now()): CodexTranscriptEvent[] =>
-    lineEvents(raw, now, session)
-  return Object.defineProperties(read, {
-    execResumePrompt: {
-      get: () => session.execResumePrompt,
-      set: (value: boolean) => {
-        session.execResumePrompt = value
-      },
-    },
-    meta: { get: () => session.meta },
-  }) as TranscriptReader
+export function transcriptReader(
+  deliveries: CodexDeliveries = NO_DELIVERIES,
+): (raw: string, now?: number) => CodexTranscriptEvent[] {
+  return (raw, now = Date.now()) => lineEvents(raw, now, deliveries)
 }
 
-function lineEvents(raw: string, now: number, session: RolloutSession): CodexTranscriptEvent[] {
+function lineEvents(raw: string, now: number, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -773,58 +730,31 @@ function lineEvents(raw: string, now: number, session: RolloutSession): CodexTra
     { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
   ]
   const kind = text(payload["type"])
-  // Whether this line comes directly after a `thread_settings_applied` line, as the `task_started`
-  // of a turn `codex exec resume` opened does (`RolloutSession.execResumePrompt`).
-  const afterSettings = session.settingsApplied
-  if (
-    line["type"] === "event_msg" ||
-    line["type"] === "response_item" ||
-    line["type"] === "turn_context"
-  ) {
-    session.settingsApplied = line["type"] === "event_msg" && kind === "thread_settings_applied"
-  }
   switch (line["type"]) {
     case "session_meta":
-      session.meta = { source: payload["source"] }
       return [{ kind: "paths", values: [payload["cwd"]] }]
     case "event_msg": {
       if (kind === "task_started") {
-        session.execResumePrompt = afterSettings
         const turnId = text(payload["turn_id"])
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        session.execResumePrompt = false
         return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
-        // Only a turn's first UserMessage can be the prompt `codex exec resume` opened it with.
-        const execResumePrompt = session.execResumePrompt
-        session.execResumePrompt = false
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
-        const queued = session.deliveries.queued(words, clientId)
+        const queued = deliveries.queued(words, clientId)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
         // A person's message typed at Codex's terminal or handed to `codex queue` carries a client
-        // id; Codex submits a realtime delegation with none (`TurnInputRequest::user_input`,
-        // protocol/src/turn_input.rs:81-87). `codex exec` submits its prompt with none as well
-        // (exec/src/lib.rs:1133-1146): in a session it started the block is its person's, and so
-        // is the first UserMessage of a turn `codex exec resume` opened in any other session
-        // (`RolloutSession.execResumePrompt`). A later UserMessage of that turn, steered into it,
-        // keeps this rule.
-        if (
-          clientId === undefined &&
-          !execResumePrompt &&
-          session.meta !== undefined &&
-          session.meta.source !== "exec" &&
-          isRealtimeDelegation(words)
-        ) {
-          return [
-            { at, content: words, id: itemId, kind: "event", origin: "Codex realtime delegation" },
-          ]
+        // id, and a message this plugin delivered is named from its delivery just above. A whole
+        // realtime delegation block with neither has no recorded sender (`NO_RECORDED_SENDER`),
+        // in any session; every other message, `codex exec`'s prompt among them, is the person's.
+        if (clientId === undefined && isRealtimeDelegation(words)) {
+          return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }
         return [{ at, id: itemId, kind: "user", text: words, ...userInput(item["content"]) }]
       }
@@ -853,7 +783,7 @@ function lineEvents(raw: string, now: number, session: RolloutSession): CodexTra
         const kinds = contentKinds(payload)
         const role = payload["role"]
         if (role === "developer" || role === "user") {
-          return contextEvents(role, payload["content"], kinds, id(), at, session.deliveries)
+          return contextEvents(role, payload["content"], kinds, id(), at, deliveries)
         }
         if (role !== "assistant") return []
         const words = contentText(payload["content"])

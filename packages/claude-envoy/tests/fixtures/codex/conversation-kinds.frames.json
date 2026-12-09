@@ -1268,7 +1268,7 @@
       "order": 56,
       "parts": [
         {
-          "text": "Codex realtime delegation:",
+          "text": "sender not recorded: a realtime delegation or an app-server input:",
           "type": "text"
         },
         {

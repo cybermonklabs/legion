@@ -498,19 +498,21 @@ describe("the sender of a row this plugin delivered", () => {
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
   })
 
-  // Codex submits a realtime delegation with no client id; a person's message typed at its
-  // terminal, or handed to `codex queue`, carries one, and `codex exec` submits its own prompt
-  // with none too.
+  // A whole realtime delegation block names no sender: Codex submits its own with no client id,
+  // and an app-server client, such as `codex exec`, submits its input with none too. Only a client
+  // id, which a person's message typed at the terminal or handed to `codex queue` carries, or a
+  // delivery this plugin recorded names one.
   const delegation =
     "<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed?</transcript_delta>\n</realtime_delegation>"
+  const unrecorded = "sender not recorded: a realtime delegation or an app-server input"
   const sessionMeta = (source: string): string =>
     JSON.stringify({ payload: { cwd: "/w", source }, type: "session_meta" })
   test.each([
-    ["an interactive session's, with no client id", "cli", undefined, "Codex realtime delegation"],
+    ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
     ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
     ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
-    ["a person's, the prompt of codex exec", "exec", undefined, undefined],
-    ["a person's, where the reader read no session_meta", undefined, undefined, undefined],
+    ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
+    ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
   ] as const)("a whole realtime delegation block is %s", (_label, source, clientId, origin) => {
     const read = transcriptReader(inboxDeliveries(inboxes()))
     if (source !== undefined) read(sessionMeta(source))
@@ -529,56 +531,111 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  // `codex exec resume` on an interactive session's thread starts each turn with settings, which
-  // Codex writes as `thread_settings_applied` directly before the turn's `task_started`, and
-  // submits the person's prompt with no client id; Codex's own delegation carries no settings.
-  // So the block is the person's as the first UserMessage of a turn that opened so, and Codex's
-  // anywhere else.
-  const eventLine = (payload: object): string =>
-    JSON.stringify({ payload, timestamp: "2026-11-14T00:00:00.000Z", type: "event_msg" })
-  const settingsApplied = eventLine({
-    thread_settings: { approval_policy: "never", cwd: "/w" },
-    type: "thread_settings_applied",
+  // Neither the session's source, nor a block's place in its turn, nor the lines before it, such
+  // as `thread_settings_applied` directly before `task_started`, name a sender: each whole block
+  // with no client id and no delivery, first or later, has none recorded, and a prompt with no
+  // client id in any other words is the person's.
+  test.each([
+    ["an interactive session", "cli"],
+    ["a session codex exec started", "exec"],
+    ["a rollout whose session_meta was not read", undefined],
+  ] as const)(
+    "in %s, every whole realtime delegation block with no client id has no recorded sender, and any other prompt is the person's",
+    (_label, source) => {
+      const eventLine = (payload: object): string =>
+        JSON.stringify({ payload, timestamp: "2026-11-14T00:00:00.000Z", type: "event_msg" })
+      const unrecordedRow = (id: string): CodexTranscriptEvent => ({
+        at,
+        content: delegation,
+        id,
+        kind: "event",
+        origin: unrecorded,
+      })
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      const events = [
+        ...(source === undefined ? [] : [sessionMeta(source)]),
+        eventLine({ turn_id: "turn-1", type: "task_started" }),
+        userMessageLine("first", delegation),
+        userMessageLine("prompt", "Check the build."),
+        userMessageLine("later", delegation),
+        eventLine({ turn_id: "turn-1", type: "task_complete" }),
+        eventLine({
+          thread_settings: { approval_policy: "never", cwd: "/w" },
+          type: "thread_settings_applied",
+        }),
+        eventLine({ turn_id: "turn-2", type: "task_started" }),
+        userMessageLine("next-turn", delegation),
+      ].flatMap((line) => read(line))
+      expect(events).toEqual([
+        ...(source === undefined ? [] : [{ kind: "paths" as const, values: ["/w"] }]),
+        { at, kind: "turn-started", turnId: "turn-1" },
+        unrecordedRow("first"),
+        {
+          at,
+          attachments: [],
+          id: "prompt",
+          kind: "user",
+          text: "Check the build.",
+          texts: ["Check the build."],
+        },
+        unrecordedRow("later"),
+        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-started", turnId: "turn-2" },
+        unrecordedRow("next-turn"),
+      ])
+    },
+  )
+
+  test.each([
+    "Check the build.",
+    "<realtime_delegation>\n  <input>Answer it.</input>",
+    `Here is a block:\n${delegation}`,
+    `${delegation}\nThese are my words too.`,
+  ])("a no-id message that is not one whole delegation block stays the person's: %s", (words) => {
+    const read = transcriptReader(inboxDeliveries(inboxes()))
+    read(sessionMeta("exec"))
+    expect(read(userMessageLine("prompt", words))).toEqual([
+      { at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] },
+    ])
   })
-  const taskStarted = eventLine({ turn_id: "turn-1", type: "task_started" })
-  const personRow: CodexTranscriptEvent = {
-    at,
-    attachments: [],
-    id: "delegation",
-    kind: "user",
-    text: delegation,
-    texts: [delegation],
-  }
-  const delegationRow: CodexTranscriptEvent = {
-    at,
-    content: delegation,
-    id: "delegation",
-    kind: "event",
-    origin: "Codex realtime delegation",
-  }
+
+  // The same words with a delivery this plugin recorded keep the sender the delivery names, in a
+  // session `codex exec` started too.
   test.each([
     [
-      "the person's, as the first UserMessage of a turn that opened with its settings applied",
-      [settingsApplied, taskStarted],
-      personRow,
+      "a person's Dispatch message, with its tag",
+      { content: delegation, dispatchMessageId: "send-1", eventId: "event-1" },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        text: delegation,
+        texts: [delegation],
+      },
     ],
-    ["Codex's, in a turn that opened with no settings applied", [taskStarted], delegationRow],
     [
-      "Codex's, steered into a turn that opened with its settings applied, after the turn's first UserMessage",
-      [settingsApplied, taskStarted, userMessageLine("prompt", "Check the build.")],
-      delegationRow,
-    ],
-    [
-      "Codex's, in a turn whose settings were applied after it started, as a compaction applies them",
-      [taskStarted, settingsApplied],
-      delegationRow,
+      "an Envoy message",
+      { content: delegation, eventId: "event-1" },
+      {
+        at,
+        card: true,
+        content: delegation,
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message",
+      },
     ],
   ] as const)(
-    "in an interactive session, a realtime delegation block with no client id is %s",
-    (_label, before, expected) => {
-      const read = transcriptReader(inboxDeliveries(inboxes()))
-      for (const line of [sessionMeta("cli"), ...before]) read(line)
-      expect(read(userMessageLine("delegation", delegation))).toEqual([expected])
+    "a whole realtime delegation block codex queue was handed as %s keeps that sender",
+    (_label, item, row) => {
+      const inbox = inboxes()
+      recordQueued(inbox, delegation, item, QUEUED_AT)
+      const read = transcriptReader(inboxDeliveries(inbox))
+      read(sessionMeta("exec"))
+      const line = userMessageLine("queued", delegation, queueClientId(QUEUED_AT + 40))
+      expect(read(line)).toEqual([row])
     },
   )
 })

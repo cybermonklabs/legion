@@ -23,7 +23,6 @@ import {
   followTranscript,
   type TranscriptFollower,
   type TranscriptLineAt,
-  type TranscriptReader,
   transcriptReader,
 } from "./codex-transcript"
 
@@ -33,16 +32,12 @@ import {
  * The live view reads the rollout once, from its first line (`followRollout`). For each row it
  * draws, the rollout's index (`CodexRollout`) keeps where the row stands and where its words are,
  * never the words: the row's identity and place as the shared publisher took them, the line it
- * was read from by byte range and sha256 digest, the `session_meta` line the reader had read
- * before it, whether the reader read it as the prompt that opened a turn of `codex exec resume`
- * (`TranscriptReader.execResumePrompt`), and what the session knew as the row was drawn
- * (`CodexRowContext`). A history page reads only the lines of the rows it selects, with a reader
- * made as the live one was (`transcriptReader(inboxDeliveries(<the session's inbox>))`, handed
- * that `session_meta` line first and set to that turn fact before each line), and draws each row
- * with the live view's own projection (`codexRow`) and what the index kept. So a page names each
- * row as the live view did, a realtime delegation among them, though it reads none of the lines
- * that opened the row's turn. A page whose line is no longer what the live view read, in a file
- * replaced, cut short or written over, is refused with the reason, never drawn from other words.
+ * was read from by byte range and sha256 digest, and what the session knew as the row was drawn
+ * (`CodexRowContext`). A history page reads only the lines of the rows it selects, each alone, with
+ * a reader made as the live one was (`transcriptReader(inboxDeliveries(<the session's inbox>))`),
+ * and draws each row with the live view's own projection (`codexRow`) and what the index kept. A
+ * page whose line is no longer what the live view read, in a file replaced, cut short or written
+ * over, is refused with the reason, never drawn from other words.
  */
 
 /** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
@@ -58,14 +53,10 @@ export interface RolloutLine {
   readonly digest: string
 }
 
-/** Where the live view's reader read a line: the line, the `session_meta` line it had read before
- *  it, which names the session's source, and whether the reader read the line as the prompt that
- *  opened a turn of `codex exec resume`, which it learned from the lines that opened the turn
- *  (`transcriptReader`, `TranscriptReader.execResumePrompt`). */
+/** Where the live view's reader read a line: the line, which the reader reads alone
+ *  (`transcriptReader`). */
 export interface RolloutRead {
   readonly line: RolloutLine
-  readonly meta: RolloutLine | undefined
-  readonly execResumePrompt: boolean
 }
 
 /** Which event of its line a row shows: its kind and id, a tool result's by its call's id. */
@@ -193,8 +184,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   #file: { readonly dev: number; readonly ino: number } | undefined
   /** The byte after the newline of the last line read: every line the index names is before it. */
   #end = 0
-  /** The last `session_meta` line read. */
-  #meta: RolloutLine | undefined
   /** Why the index no longer names the rollout's lines, once it does not. */
   #changed: string | undefined
   readonly #entries: CodexHistoryEntry[] = []
@@ -210,17 +199,9 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   /**
    * Notes the completed line at `at`, which the session's reader read into `events`, and answers
    * where it was read for the rows they draw: undefined for a line that draws none, and once the
-   * index no longer names the file's lines. `meta` says the line was a `session_meta` line, which
-   * a page's reader reads before each later line; `execResumePrompt` is what the reader held of
-   * the line's turn before it read the line (`TranscriptReader.execResumePrompt`), which a page's
-   * reader is set to before it reads the line again.
+   * index no longer names the file's lines.
    */
-  line(
-    at: TranscriptLineAt,
-    events: readonly CodexTranscriptEvent[],
-    meta: boolean,
-    execResumePrompt: boolean,
-  ): RolloutRead | undefined {
+  line(at: TranscriptLineAt, events: readonly CodexTranscriptEvent[]): RolloutRead | undefined {
     if (this.#changed === undefined) {
       if (this.#file === undefined) {
         this.#file = { dev: at.file.dev, ino: at.file.ino }
@@ -233,11 +214,8 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     // Once the file changed, the end stays where the lines the index names end.
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
-    if (!meta && !events.some((event) => DRAWS_ROWS[event.kind])) return undefined
-    const line: RolloutLine = { bytes: at.body.length, digest: digestOf(at.body), start: at.start }
-    const read: RolloutRead = { execResumePrompt, line, meta: this.#meta }
-    if (meta) this.#meta = line
-    return read
+    if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
+    return { line: { bytes: at.body.length, digest: digestOf(at.body), start: at.start } }
   }
 
   /**
@@ -356,28 +334,11 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): (entry: CodexHistoryEntry) => Promise<CodexRowMessage> {
     // The reader is made as the live one was, and reads the inbox's records at each ask.
-    const deliveries = inboxDeliveries(this.#inboxDirectory)
-    let reader:
-      | { readonly read: TranscriptReader; readonly meta: RolloutLine | undefined }
-      | undefined
+    const reader = transcriptReader(inboxDeliveries(this.#inboxDirectory))
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
-    const eventsAt = async ({
-      execResumePrompt,
-      line,
-      meta,
-    }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
-      if (reader === undefined || reader.meta !== meta) {
-        reader = { meta, read: transcriptReader(deliveries) }
-        last = undefined
-        // The session's source, which names a realtime delegation, as the live reader had it.
-        if (meta !== undefined) reader.read(await lineAt(file, meta), UNDATED_LINE_AT)
-      }
+    const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
-        const words = await lineAt(file, line)
-        // What the live reader held of the line's turn, which names a realtime delegation too:
-        // the lines that opened the turn are not read here.
-        reader.read.execResumePrompt = execResumePrompt
-        last = { events: reader.read(words, UNDATED_LINE_AT), line }
+        last = { events: reader(await lineAt(file, line), UNDATED_LINE_AT), line }
       }
       return last.events
     }
@@ -446,10 +407,8 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   return followTranscript(
     path,
     (line, at) => {
-      const meta = read.meta
-      const execResumePrompt = read.execResumePrompt
       const events = read(line, UNDATED_LINE_AT)
-      const where = rollout?.line(at, events, read.meta !== meta, execResumePrompt)
+      const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)
         stream?.event(event, where)

@@ -36,6 +36,7 @@ import { FakeNats } from "./channel-session-harness"
 
 const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
+const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 /** The hosts' clock: a viewer's watch never runs out within a test. */
 const NOW = 1_794_614_360_000
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
@@ -331,7 +332,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       // Codex's notes for a local file, held until the UserMessage that tells them apart.
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
-      // Codex's own input, named from the session's source in `session_meta`.
+      // A whole delegation-shaped message with no client id has no recorded sender.
       "e:realtime-delegation",
     ]) {
       expect(paged.has(key)).toBe(true)
@@ -374,8 +375,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       for (const [key, origin] of [
         ["e:idle-envoy", "Envoy message from peer-session"],
         ["e:inbox-wrapper:1", "Envoy message from dispatch"],
-        // Named from the session's source, which the page's reader reads from `session_meta`.
-        ["e:realtime-delegation", "Codex realtime delegation"],
+        ["e:realtime-delegation", UNRECORDED_SENDER],
       ] as const) {
         expect(heading(paged.get(key))).toEqual({
           text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
@@ -411,84 +411,122 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
-// `codex exec resume` on an interactive session's thread opens its turn with
-// `thread_settings_applied` directly before `task_started`, and its person's prompt carries no
-// client id: the live view draws that prompt as the person's even where its words read as a
-// realtime delegation, and a block steered into the same turn after it as Codex's. A page reads
-// only each row's own line, never the lines that opened its turn.
-test("a page and a restarted host's page name the prompt that opened a turn of codex exec resume, and a delegation after it, as the live view did", async () => {
-  const directory = directories()
-  const path = join(directory, "rollout.jsonl")
-  const inbox = join(directory, "inbox")
-  const block = "<realtime_delegation>\n  <input>Answer it.</input>\n</realtime_delegation>"
-  const line = (index: number, type: string, payload: object): string =>
-    JSON.stringify({ timestamp: new Date(AFTER_KINDS - 10 + index).toISOString(), type, payload })
-  const userMessage = (index: number, id: string): string =>
-    line(index, "event_msg", {
-      type: "item_completed",
-      item: {
-        type: "UserMessage",
-        id,
-        content: [{ type: "text", text: block, text_elements: [] }],
-      },
-    })
-  await writeFile(
-    path,
-    rollout([
-      line(0, "session_meta", { cwd: "/w", source: "cli" }),
-      line(1, "event_msg", {
-        type: "thread_settings_applied",
-        thread_settings: { approval_policy: "never", cwd: "/w" },
-      }),
-      line(2, "event_msg", { type: "task_started", turn_id: "resumed-turn" }),
-      userMessage(3, "resumed-prompt"),
-      userMessage(4, "steered-delegation"),
-      line(5, "event_msg", { type: "task_complete", turn_id: "resumed-turn" }),
-      // Enough newer rows that both are older than the replay and reach a viewer only on a page.
-      ...padding(210),
-    ]),
-  )
-  const byKey = (frames: readonly RowFrame[]): Map<string, RowFrame> =>
-    new Map(frames.map((frame): [string, RowFrame] => [keyOf(frame), frame]))
-  const named = (frames: Map<string, RowFrame>): unknown[] =>
-    ["resumed-prompt", "e:steered-delegation"].map((key) => {
-      const frame = frames.get(key)
-      return frame === undefined ? undefined : shown(frame)
-    })
-  /** What a host that follows the rollout draws: live, where a viewer watches from its start,
-   *  and on the pages before its replay. */
-  const drawn = async (watchFirst: boolean) => {
-    const host = viewer()
-    try {
-      if (watchFirst) await host.watch()
-      await host.follow(path, inbox)
-      if (!watchFirst) await host.watch()
-      const replay = await host.ask<AgentStreamReplay>(replayRequest)
-      return {
-        live: byKey(rows(host.frames())),
-        paged: byKey(older(await host.pages(replay.earlier))),
-        warnings: [...host.warnings],
-      }
-    } finally {
-      await host.stop()
+// The same whole block keeps its words and place in the live view and on a page, after a host
+// restart too. The first and later no-id blocks name no sender; a terminal's client id keeps the
+// person's row, and queued delivery records keep the Dispatch tag or Envoy sender.
+test.each([
+  ["an interactive session", "cli"],
+  ["a session codex exec started", "exec"],
+  ["a rollout with no session_meta", undefined],
+] as const)(
+  "in %s, live, history and restarted history keep each delegation-shaped message's words, order and recorded sender",
+  async (_label, source) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    const inbox = join(directory, "inbox")
+    const block =
+      " \n<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed — ✓?</transcript_delta>\n</realtime_delegation>\n "
+    const queuedAt = 1_794_614_400_000
+    const queueClientId = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
     }
-  }
-  const first = await drawn(true)
-  // A host started again reads the same rollout, and a viewer opens after it has.
-  const restarted = await drawn(false)
-
-  expect(first.live.get("resumed-prompt")).toMatchObject({
-    kind: "message",
-    message: { role: "user" },
-  })
-  expect(heading(first.live.get("e:steered-delegation"))).toEqual({
-    text: `Codex realtime delegation${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
-    type: "text",
-  })
-  expect(named(first.paged)).toEqual(named(first.live))
-  expect(named(restarted.paged)).toEqual(named(first.live))
-  expect([...first.warnings, ...restarted.warnings]).toEqual([])
-})
+    recordQueued(
+      inbox,
+      block,
+      { content: block, dispatchMessageId: "delegation-send", eventId: "event-send" },
+      queuedAt,
+    )
+    recordQueued(inbox, block, { content: block, eventId: "event-envoy" }, queuedAt + 1_000)
+    const line = (index: number, type: string, payload: object): string =>
+      JSON.stringify({ timestamp: new Date(AFTER_KINDS - 10 + index).toISOString(), type, payload })
+    const userMessage = (index: number, id: string, clientId?: string): string =>
+      line(index, "event_msg", {
+        type: "item_completed",
+        item: {
+          type: "UserMessage",
+          id,
+          ...(clientId === undefined ? {} : { client_id: clientId }),
+          content: [{ type: "text", text: block, text_elements: [] }],
+        },
+      })
+    await writeFile(
+      path,
+      rollout([
+        ...(source === undefined ? [] : [line(0, "session_meta", { cwd: "/w", source })]),
+        line(1, "event_msg", {
+          type: "thread_settings_applied",
+          thread_settings: { approval_policy: "never", cwd: "/w" },
+        }),
+        line(2, "event_msg", { type: "task_started", turn_id: "settings-turn" }),
+        userMessage(3, "first-delegation"),
+        userMessage(4, "typed", "8b73ada1-99dd-4315-9f41-a8da79cae2a5"),
+        userMessage(5, "dispatch", queueClientId(queuedAt + 40)),
+        userMessage(6, "envoy", queueClientId(queuedAt + 1_040)),
+        userMessage(7, "later-delegation"),
+        line(8, "event_msg", { type: "task_complete", turn_id: "settings-turn" }),
+        // Enough newer rows that these reach a viewer only on a history page, not in its replay.
+        ...padding(210),
+      ]),
+    )
+    /** What a host draws: live, where a viewer watches from the rollout's start, and on the
+     *  pages before its replay. */
+    const drawn = async (watchFirst: boolean) => {
+      const host = viewer()
+      try {
+        if (watchFirst) await host.watch()
+        await host.follow(path, inbox)
+        if (!watchFirst) await host.watch()
+        const replay = await host.ask<AgentStreamReplay>(replayRequest)
+        const paged = older(await host.pages(replay.earlier))
+        return {
+          live: rows(host.frames()).filter((frame) => !keyOf(frame).startsWith("padding-")),
+          paged,
+          warnings: [...host.warnings],
+        }
+      } finally {
+        await host.stop()
+      }
+    }
+    const first = await drawn(true)
+    // A host started again reads the same rollout and inbox, and a viewer opens after it has.
+    const restarted = await drawn(false)
+    const keys = ["e:first-delegation", "typed", "dispatch", "e:envoy", "e:later-delegation"]
+    expect(first.live.map(keyOf)).toEqual(keys)
+    const unrecordedHeading = {
+      text: `${UNRECORDED_SENDER}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      type: "text",
+    }
+    expect(first.live.map(shown)).toEqual([
+      expect.objectContaining({
+        id: "e:first-delegation",
+        parts: [unrecordedHeading, { text: block, type: "text" }],
+      }),
+      expect.objectContaining({ id: "typed", parts: [{ text: block, type: "text" }] }),
+      expect.objectContaining({
+        id: "dispatch",
+        dispatchMessageId: "delegation-send",
+        parts: [{ text: block, type: "text" }],
+      }),
+      expect.objectContaining({
+        id: "e:envoy",
+        parts: [
+          { text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+          { text: block, type: "text" },
+        ],
+      }),
+      expect.objectContaining({
+        id: "e:later-delegation",
+        parts: [unrecordedHeading, { text: block, type: "text" }],
+      }),
+    ])
+    for (const paged of [first.paged, restarted.paged]) {
+      expect(paged.map(keyOf).slice(0, keys.length)).toEqual(keys)
+      expect(paged.slice(0, keys.length).map(shown)).toEqual(first.live.map(shown))
+    }
+    expect([...first.warnings, ...restarted.warnings]).toEqual([])
+  },
+)
 
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
   const directory = directories()

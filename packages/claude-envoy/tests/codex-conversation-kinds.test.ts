@@ -143,7 +143,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   recommendations: [{ origin: "Codex context" }],
   "realtime-delegation": [
     {
-      origin: "Codex realtime delegation",
+      origin: "sender not recorded: a realtime delegation or an app-server input",
       text: "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
     },
   ],
