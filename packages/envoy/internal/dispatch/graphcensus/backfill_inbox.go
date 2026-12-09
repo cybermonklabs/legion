@@ -490,7 +490,8 @@ func messagesQueuedBatch(rows string) string {
 // names (refs.ItemIdentityMentions, inboxwrite.Write.Names), read off its body against its node, as
 // writeCommentPointers reads a comment's: this release cites the text of a message on an issue, an
 // issue message or a session's reply to one, and of no other - a direct message, a session's reply
-// to one and a broadcast's copy name nobody (api's planPendingItem, whose cites is false for them).
+// to one and a broadcast's copy name nobody (api's planNewInboxItem and planPendingItem, whose
+// cites is false for them).
 func writeMessages(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, error) {
 	if err := lockOwnersOf(ctx, tx, messageOwners, ids); err != nil {
 		return inboxWrote{}, err
@@ -1043,7 +1044,7 @@ func InboxRowsOwed(ctx context.Context, q graphstore.Queryer) (map[string]int64,
 // (refs.ItemIdentityMentions, inboxwrite.Write.Names): the build that wrote it stated none of
 // their mentions and stored no row of a person's, so its body, as the comment holds it now, is the
 // one record of whom it names, read against the comment's node, its visibility and its maker, as
-// this release's write of the same text reads its own (api's planPendingItem, which every comment
+// this release's write of the same text reads its own (api's planItemWrite, which every comment
 // write cites through). A session's or a role's mention it names as a delivery route the mention
 // pass states again from its comment_mentions row under the same event, which the repeat key keeps
 // once. The identities the store holds a mention of out of the node already are no standing here:

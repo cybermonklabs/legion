@@ -287,6 +287,9 @@ fi
 # boot BINARY LOG: starts a server on the shared database and the bus, and answers its base URL in
 # `base`; its pid is left in `boot_pid`. The log is made before the server starts, so the wait
 # reads a file from its first look, and the server's own redirect then writes it from its start.
+# The server presents e2e/fake-listener-account-token as its identity at the stand-in listener,
+# which checks no bearer: a Dispatch with no identity refuses every send before it calls the
+# listener, and DISPATCH_AGENT_TOKEN is the bearer it takes, never one it presents.
 boot() {
   local binary="$1" log="$2" port
   port="$(free_port)"
@@ -300,6 +303,7 @@ boot() {
     DISPATCH_NATS_DISABLED=0 \
     NATS_URLS="$nats_url" \
     ENVOY_URL="$listener_url" \
+    ENVOY_ACCOUNT_TOKEN_FILE="$workspace/packages/dispatch/e2e/fake-listener-account-token" \
     DISPATCH_TEST_HOOKS=1 \
     DISPATCH_TEST_HOLD_DECISIONS_STEP=1 \
     DISPATCH_IDENTITY="header:X-Dispatch-User" \

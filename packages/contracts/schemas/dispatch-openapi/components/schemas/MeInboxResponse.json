@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/MeInboxEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "horizon": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "next_cursor": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "person": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "person",
+    "as_of",
+    "horizon",
+    "total",
+    "limit",
+    "offset",
+    "entries"
+  ],
+  "type": "object"
+}

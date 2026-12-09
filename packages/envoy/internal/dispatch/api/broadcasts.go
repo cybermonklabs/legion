@@ -554,9 +554,9 @@ func (s *server) writeBroadcast(
 
 // broadcastCopy is one recipient's copy of a broadcast as the read phase planned it, for the write
 // phase to queue (queueBroadcastCopy): the message as its insert will store it, its target's page,
-// its node and facts (planMessageNode), its block index and what that states (planPendingItem),
+// its node and facts (planMessageNode), its block index and what that states (planNewInboxItem),
 // its record in the thread it opens (inboxwrite.PlanRecord), the logins its event names, and its
-// first delivery attempt's node (graphstore.AttemptOpened).
+// first delivery attempt's node (graphstore.AttemptNode).
 type broadcastCopy struct {
 	sessionID, page string
 	message         model.Message
@@ -576,7 +576,7 @@ type broadcastCopy struct {
 // its target and its broadcast stated as facts that wait for its event; the row names the node in
 // its insert. Each copy is a direct message: its blocks are indexed, and it writes no mention, so
 // its blocks hold none either and the write moves nothing. Its insert is queued, so its body is
-// planned before it, as every other message write plans it (planPendingItem).
+// planned before it with planNewInboxItem.
 func (s *server) planBroadcastCopy(
 	ctx context.Context, tx pgx.Tx, sent broadcastRead, recipient broadcastTarget, pages map[string]string,
 ) (broadcastCopy, error) {
@@ -622,11 +622,12 @@ func (s *server) planBroadcastCopy(
 }
 
 // queueBroadcastCopy queues copied, the copy at position of the broadcast sent, on the broadcast's
-// write phase: its node, its row, its block index, its message.created, and under that event what
-// its node write stated, the page it is the first copy to hang from, what its index stated, who
-// wrote it and its record in its thread, then its first delivery attempt. author is the sender
-// as the rows store them, encoded once for every copy. event and attempt receive the appended
-// event and the attempt row once the batch has run.
+// write phase: its planned nodes, its row, its block index, its first delivery attempt's row, and
+// its message.created. Under that event it states the page it is the first copy to hang from,
+// what its node and index plans stated, who wrote it and its record in its thread, then the
+// attempt's facts (graphstore.QueueAttempted). author is the sender as the rows store them, encoded
+// once for every copy. event and attempt receive the appended event and the attempt row once the
+// batch has run.
 //
 // The recipient's first delivery attempt is opened here, unclaimed, rather than by the worker that
 // will send it. A recipient then always has an attempt to show - "Sending" while a worker holds

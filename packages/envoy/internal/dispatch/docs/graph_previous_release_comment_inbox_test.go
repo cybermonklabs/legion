@@ -147,7 +147,7 @@ func owedBesideComments(t *testing.T, database *store.Store, comments []string) 
 // repliesToBlock names where either is not empty; a comment_mentions row of each of mentions,
 // holding no tuples_stored; the comment.created that stores it, whose payload is the comment
 // (model.CommentEventPayload), its mentions among it; and what that release's index of the
-// comment's text writes in the same transaction (api's queueItemReferences): the body's one block,
+// comment's text writes in the same transaction: the body's one block,
 // b1, its comment_blocks row naming no node, and the comment's comment_block_state row at that
 // index's revision with its owed_at cleared - and, where cites is set, the block's link to issue
 // CORE-1, its comment_block_refs row naming no node, and the comment's citation of that issue, its

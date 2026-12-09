@@ -314,8 +314,8 @@ func decodeMembers(column []byte) ([]member, error) {
 // thread's rows and the backfill take them in. A stored reply queues it for any owed, planned or
 // starter-only delivery, before those deliveries, so the backfill marks a row above each of them
 // (the lock rule Record's steps 2 to 4 hold), and the dismiss route, which takes the caller's rows
-// first, ends no dismissal this write does not see. A fresh root or a reply with no delivery skips
-// it; an Unstored write keeps it because it moves every other person's row.
+// first, ends no dismissal this write does not see. A fresh root or a stored reply with no delivery
+// skips it. An Unstored reply keeps it because it moves every other person's row.
 func queueThreadLock(b *store.WriteBatch, thread thread) {
 	b.Queue(fmt.Sprintf("lock the rows of thread %s/%s", thread.kind, thread.id), `
 		select 1 from user_threads u

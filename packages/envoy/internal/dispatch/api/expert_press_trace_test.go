@@ -47,8 +47,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
-	// These are exact measured request counts, including Inbox node/tuple writes,
-	// user_threads/marker writes, and the existing main-owned producer boundaries.
+	// These are exact measured request counts, including Inbox node/tuple writes
+	// and user_threads/marker writes.
 	//
 	// Nonempty ask reply chains add one batched side-table read to each ask GET. The answer
 	// and the comment post each also run the settle of the relayed forms queues, the Decisions

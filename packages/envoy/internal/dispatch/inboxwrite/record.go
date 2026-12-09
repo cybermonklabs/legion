@@ -770,7 +770,8 @@ func (r Recording) queueUnstored(b *store.WriteBatch, event int64) {
 		return
 	}
 	if !w.root {
-		// Stored roots still need the ordered pass, including an older build's unmarked rows.
+		// A reply's thread may hold rows, including an older build's unmarked rows.
+		// A fresh root holds none.
 		queueThreadLock(b, thread)
 	}
 	// The trigger body leaves out of its move the row of a person writer, by their canonical login

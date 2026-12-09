@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "agent": {
+      "$ref": "#/components/schemas/MeInboxAgent"
+    },
+    "ask": {
+      "$ref": "#/components/schemas/InboxRow"
+    },
+    "moment": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/MeInboxNode"
+    },
+    "relations": {
+      "items": {
+        "$ref": "#/components/schemas/MeInboxRelation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "thread": {
+      "$ref": "#/components/schemas/MyReplyRow"
+    }
+  },
+  "required": [
+    "node",
+    "relations",
+    "moment"
+  ],
+  "type": "object"
+}
