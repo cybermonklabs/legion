@@ -11390,3 +11390,51 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+### Standalone version readers
+
+`TestStandaloneVersionReadersRefuseStoredFiles` is a native, per-change Go test under `basebuild`.
+It needs a clean committed checkout, the root Bun dependencies, Go, Bun, Python 3, Bash, curl and jq.
+Set `DISPATCH_TEST_DATABASE_URL`, or `LEGION_TEST_PG_DSN` as its fallback, to a disposable test Postgres server with the migration prerequisites described above.
+A missing database or runtime fails the test; it never skips.
+
+```sh
+cd packages/envoy
+go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
+```
+
+The test builds this checkout's Dispatch with `cmdtest.BuildStamped`, using its actual commit, and builds `./loadtest` with `cmdtest.BuildCommand`.
+It starts the real server with `startDispatchProcessWith` on a run-owned `storetest.Open` database.
+The four projects are `SFJ` (`json-file`), `SFZ` (`json-empty`), `SFB` (`bytes`) and `SFE` (`empty-markdown`).
+One recorded SQL setup gives the first three specs their historical byte-backed version 1 rows.
+The real upload route writes `data.json`, and the create and edit routes write the genuinely empty Markdown version 1 and all four Markdown version 2s.
+Before a reader runs, the test checks each version's content headers and exact stored bytes or Markdown.
+Database-clock boundaries and version events visible on the global and per-issue feeds define the replay and count windows; no fixed sleep defines them.
+
+Each of the six arms, `head`, `census`, `replay`, `approval`, `export` and `count`, runs these same 29 named cases:
+
+| Reader | Original case names | Cases that lose their refusal in that reader's control |
+| --- | --- | --- |
+| `census` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2`, `guard` | `json-file`, `json-empty`, `bytes`, `guard` (4) |
+| `replay` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2` | `json-file`, `json-empty`, `bytes` (3) |
+| `approval` | `json-file`, `json-empty`, `bytes`, `data-json`, `empty-markdown`, `version-2` | `json-file`, `json-empty`, `bytes`, `data-json` (4) |
+| `export` | `json-file`, `json-empty`, `bytes`, `data-json`, `empty-markdown`, `version-2`, `near-copy`, `near-copy-empty` | `json-file`, `json-empty`, `bytes`, `data-json`, `near-copy` (5) |
+| `count` | `json-file`, `json-empty`, `bytes`, `empty-markdown` | `json-file`, `json-empty`, `bytes` (3) |
+
+`version-2` checks all four projects, rather than a representative one.
+The readers are the production census with `--fetch-only` and `--check-no-stored-text`, compiled `loadgen replay-fetch`, approval `replayCase` through `readVersion`, the export library's `markdown` and `near-copy-replay.sh`, and a copy of coordination `count.py` beside its `window.json`.
+The approval probe lives under `cmd/dispatch/testdata/standalone-version-readers/`; it reports values and errors, while Go owns every assertion.
+Every reader gets a private HOME and temporary directory, this server's URL and a run-generated bearer file, with none of the caller's Dispatch configuration or other credentials.
+
+Each control removes only its reader's original attachment branch in an isolated source copy.
+The replay control builds that copy through a Go overlay; no control edits the checkout or the server's sources.
+A control must both fail the original assertion and show its reader-specific wrong output: accepted JSON text or empty text, a contaminated census guard, a leaked near-copy version, or the reader's own decoder failure.
+The count PDF fault is `UnicodeDecodeError` inside `json.load(r)`, not a required `JSONDecodeError`.
+An unexpected pass, an import or build failure, a missing case and an unrelated nonzero exit each fail the test.
+Every other original case must still pass in each control arm.
+
+The existing `EVIDENCE_DIR` convention keeps a directory of the test's own with per-case mappings, source and binary digests, isolated fault sources, raw HTTP answers, process arguments, statuses, output and reader-created files.
+Without it, the verbose Go log keeps those evidence bytes as base64.
+The generated bearer and credential headers are removed from retained evidence; private HOME, temporary directories and the bearer file are never retained.
+Reader commands wait for their exact children, and the Dispatch harness kills and waits for its exact server child before storetest closes and drops the database, including after a failure.
+
