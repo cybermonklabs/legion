@@ -1,0 +1,126 @@
+## Formal models
+
+- `m-claim`: 274.9s total checker time, 209.6s checker CPU (279.4s wall time, sim limit 5m).
+  - stage simulate, +0.0s to +38.2s (38.2s wall)
+  - stage faults, +38.2s to +279.4s (241.2s wall)
+  - simulate (hold samples=1000 steps=64 threads=1): 22.0s (cpu 12.4s), +0.1s to +22.1s (22.0s wall)
+  - simulate (witness samples=1000 steps=64 threads=1): 16.1s (cpu 11.3s), +22.1s to +38.2s (16.1s wall)
+  - simulate fault infra-charge (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.3s (cpu 6.5s), +38.4s to +46.7s (8.3s wall)
+  - simulate fault permanent-retry (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.8s (cpu 6.9s), +46.8s to +55.6s (8.8s wall)
+  - simulate fault run-notice (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.9s (cpu 6.7s), +55.7s to +63.7s (7.9s wall)
+  - simulate fault agent-uncharged (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.1s (cpu 6.7s), +63.8s to +72.0s (8.2s wall)
+  - simulate fault reopen-new-session (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.1s (cpu 6.4s), +72.1s to +80.2s (8.1s wall)
+  - simulate fault repeat-like-exits (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 9.6s (cpu 7.8s), +80.4s to +90.0s (9.6s wall)
+  - simulate fault repeat-memory-load (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.9s (cpu 6.7s), +90.2s to +98.1s (7.9s wall)
+  - simulate fault register-no-retry (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.7s (cpu 6.4s), +98.3s to +106.0s (7.7s wall)
+  - simulate fault repeat-oom-note (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.7s (cpu 6.4s), +106.1s to +113.8s (7.7s wall)
+  - simulate fault fresh-refused (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.2s (cpu 6.6s), +113.9s to +122.1s (8.2s wall)
+  - simulate fault duplicate-generation (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.6s (cpu 6.6s), +122.3s to +129.9s (7.6s wall)
+  - simulate fault lose-owed-work (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.1s (cpu 6.5s), +130.1s to +138.2s (8.1s wall)
+  - simulate fault lose-relaunch-wake (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.6s (cpu 6.3s), +138.3s to +145.9s (7.6s wall)
+  - simulate fault failure-record (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.9s (cpu 6.9s), +146.0s to +153.9s (7.9s wall)
+  - simulate fault retry-backoff (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 5.7s (cpu 6.2s), +154.0s to +159.7s (5.7s wall)
+  - simulate fault intake-retry-permanent (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 6.0s (cpu 6.3s), +159.8s to +165.8s (6.0s wall)
+  - simulate fault intake-transient-early (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 6.1s (cpu 6.1s), +165.9s to +172.0s (6.1s wall)
+  - simulate fault register-4xx-waits (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 6.2s (cpu 6.2s), +172.1s to +178.3s (6.2s wall)
+  - simulate fault memory-attribution (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.9s (cpu 5.6s), +178.4s to +186.3s (7.9s wall)
+  - simulate fault unsafe-fresh-session (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.2s (cpu 5.6s), +186.5s to +194.7s (8.2s wall)
+  - simulate fault memory-budget-reset (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 9.1s (cpu 6.7s), +194.8s to +203.9s (9.1s wall)
+  - simulate fault sibling-session-change (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 7.9s (cpu 5.9s), +204.1s to +212.0s (7.9s wall)
+  - simulate fault repeat-relaunch-sentence (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.4s (cpu 6.0s), +212.1s to +220.5s (8.4s wall)
+  - simulate fault stale-uncharged (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.7s (cpu 6.6s), +220.6s to +229.3s (8.7s wall)
+  - simulate fault count-held-time (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.8s (cpu 6.0s), +229.5s to +238.4s (8.9s wall)
+  - simulate fault double-death-charge (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 8.7s (cpu 6.4s), +238.5s to +247.2s (8.7s wall)
+  - simulate fault missing-session-resume (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 10.0s (cpu 6.3s), +247.3s to +257.3s (10.0s wall)
+  - simulate fault reraise-postpones (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 10.7s (cpu 6.1s), +257.5s to +268.2s (10.7s wall)
+  - simulate fault store-forgets-session (samples=1000 steps=64 threads=1 main=sim.qnt module=claim_sim): 11.0s (cpu 6.6s), +268.4s to +279.4s (11.0s wall)
+- `m-claim` / `infraFailureChargesNothing` (simulate): **PASS** — no violation of infraFailureChargesNothing found; samples=1000; time=22.0s
+- `m-claim` / `permanentStartFailsAtOnce` (simulate): **PASS** — no violation of permanentStartFailsAtOnce found; samples=1000; time=22.0s
+- `m-claim` / `controllerToldOnceAtTheSixthInARun` (simulate): **PASS** — no violation of controllerToldOnceAtTheSixthInARun found; samples=1000; time=22.0s
+- `m-claim` / `agentFailureCharged` (simulate): **PASS** — no violation of agentFailureCharged found; samples=1000; time=22.0s
+- `m-claim` / `loadMemoryKillIsTheAgents` (simulate): **PASS** — no violation of loadMemoryKillIsTheAgents found; samples=1000; time=22.0s
+- `m-claim` / `aReopenResumesItsSession` (simulate): **PASS** — no violation of aReopenResumesItsSession found; samples=1000; time=22.0s
+- `m-claim` / `twoLikeExitsStartNew` (simulate): **PASS** — no violation of twoLikeExitsStartNew found; samples=1000; time=22.0s
+- `m-claim` / `loadMemoryKillStartsNew` (simulate): **PASS** — no violation of loadMemoryKillStartsNew found; samples=1000; time=22.0s
+- `m-claim` / `registerRetriedInsideTheDeadline` (simulate): **PASS** — no violation of registerRetriedInsideTheDeadline found; samples=1000; time=22.0s
+- `m-claim` / `outOfMemoryNoteOnlyInItsPodsFirstTurn` (simulate): **PASS** — no violation of outOfMemoryNoteOnlyInItsPodsFirstTurn found; samples=1000; time=22.0s
+- `m-claim` / `freshSessionTakenBetweenFailedLaunches` (simulate): **PASS** — no violation of freshSessionTakenBetweenFailedLaunches found; samples=1000; time=22.0s
+- `m-claim` / `NoDuplicateLiveGeneration` (simulate): **PASS** — no violation of NoDuplicateLiveGeneration found; samples=1000; time=22.0s
+- `m-claim` / `owedWorkReachesTheClaim` (simulate): **PASS** — no violation of owedWorkReachesTheClaim found; samples=1000; time=22.0s
+- `m-claim` / `relaunchWakeReachesLaunch` (simulate): **PASS** — no violation of relaunchWakeReachesLaunch found; samples=1000; time=22.0s
+- `m-claim` / `failureFieldsRecorded` (simulate): **PASS** — no violation of failureFieldsRecorded found; samples=1000; time=22.0s
+- `m-claim` / `transientRetryBackoff` (simulate): **PASS** — no violation of transientRetryBackoff found; samples=1000; time=22.0s
+- `m-claim` / `intakeGivesUpByClass` (simulate): **PASS** — no violation of intakeGivesUpByClass found; samples=1000; time=22.0s
+- `m-claim` / `registration4xxStopsAtOnce` (simulate): **PASS** — no violation of registration4xxStopsAtOnce found; samples=1000; time=22.0s
+- `m-claim` / `memoryRecoveryIsAttributed` (simulate): **PASS** — no violation of memoryRecoveryIsAttributed found; samples=1000; time=22.0s
+- `m-claim` / `freshSessionRefusesUnsafeProcesses` (simulate): **PASS** — no violation of freshSessionRefusesUnsafeProcesses found; samples=1000; time=22.0s
+- `m-claim` / `memoryRecoveryKeepsWorkAndSiblings` (simulate): **PASS** — no violation of memoryRecoveryKeepsWorkAndSiblings found; samples=1000; time=22.0s
+- `m-claim` / `relaunchSentenceOnlyInTheFirstTurn` (simulate): **PASS** — no violation of relaunchSentenceOnlyInTheFirstTurn found; samples=1000; time=22.0s
+- `m-claim` / `stalePluginChargesOnlyARepeatedStaleRegistration` (simulate): **PASS** — no violation of stalePluginChargesOnlyARepeatedStaleRegistration found; samples=1000; time=22.0s
+- `m-claim` / `holdTimeIsExcluded` (simulate): **PASS** — no violation of holdTimeIsExcluded found; samples=1000; time=22.0s
+- `m-claim` / `oneDeathChargesOnce` (simulate): **PASS** — no violation of oneDeathChargesOnce found; samples=1000; time=22.0s
+- `m-claim` / `aMissingSessionStartsFresh` (simulate): **PASS** — no violation of aMissingSessionStartsFresh found; samples=1000; time=22.0s
+- `m-claim` / `aReraiseKeepsItsOwedPlace` (simulate): **PASS** — no violation of aReraiseKeepsItsOwedPlace found; samples=1000; time=22.0s
+- `m-claim` / `sessionStoreFailureKeepsItsSession` (simulate): **PASS** — no violation of sessionStoreFailureKeepsItsSession found; samples=1000; time=22.0s
+- `m-claim` / witness `anInfrastructureStartFails` (simulate): **PASS** — observed anInfrastructureStartFails; samples=1000; time=16.1s
+- `m-claim` / witness `aPermanentStartFails` (simulate): **PASS** — observed aPermanentStartFails; samples=1000; time=16.1s
+- `m-claim` / witness `aRunReachesSix` (simulate): **PASS** — observed aRunReachesSix; samples=1000; time=16.1s
+- `m-claim` / witness `aNewRunTellsAgain` (simulate): **PASS** — observed aNewRunTellsAgain; samples=1000; time=16.1s
+- `m-claim` / witness `anAgentFailureIsCharged` (simulate): **PASS** — observed anAgentFailureIsCharged; samples=1000; time=16.1s
+- `m-claim` / witness `aLoadMemoryKillIsCharged` (simulate): **PASS** — observed aLoadMemoryKillIsCharged; samples=1000; time=16.1s
+- `m-claim` / witness `aReopenKeepsItsSession` (simulate): **PASS** — observed aReopenKeepsItsSession; samples=1000; time=16.1s
+- `m-claim` / witness `aRetiredSessionThatCannotRunStartsNewAfterTwoExits` (simulate): **PASS** — observed aRetiredSessionThatCannotRunStartsNewAfterTwoExits; samples=1000; time=16.1s
+- `m-claim` / witness `aLoadMemoryKillStartsFresh` (simulate): **PASS** — observed aLoadMemoryKillStartsFresh; samples=1000; time=16.1s
+- `m-claim` / witness `aRegisterIsRetried` (simulate): **PASS** — observed aRegisterIsRetried; samples=1000; time=16.1s
+- `m-claim` / witness `anOomNoteNamesItsDeath` (simulate): **PASS** — observed anOomNoteNamesItsDeath; samples=1000; time=16.1s
+- `m-claim` / witness `aNewPodsTurnHasNoOldNote` (simulate): **PASS** — observed aNewPodsTurnHasNoOldNote; samples=1000; time=16.1s
+- `m-claim` / witness `aFreshRequestReplacesAFailedLaunch` (simulate): **PASS** — observed aFreshRequestReplacesAFailedLaunch; samples=1000; time=16.1s
+- `m-claim` / witness `aSecondGenerationIsLive` (simulate): **PASS** — observed aSecondGenerationIsLive; samples=1000; time=16.1s
+- `m-claim` / witness `owedWorkArrives` (simulate): **PASS** — observed owedWorkArrives; samples=1000; time=16.1s
+- `m-claim` / witness `aReraisedWakeLaunches` (simulate): **PASS** — observed aReraisedWakeLaunches; samples=1000; time=16.1s
+- `m-claim` / witness `aFirstLaunchRecordsItsError` (simulate): **PASS** — observed aFirstLaunchRecordsItsError; samples=1000; time=16.1s
+- `m-claim` / witness `aTransientFailureWaits` (simulate): **PASS** — observed aTransientFailureWaits; samples=1000; time=16.1s
+- `m-claim` / witness `aPermanentHandlerGivesUp` (simulate): **PASS** — observed aPermanentHandlerGivesUp; samples=1000; time=16.1s
+- `m-claim` / witness `aTransientHandlerReachesItsOldBound` (simulate): **PASS** — observed aTransientHandlerReachesItsOldBound; samples=1000; time=16.1s
+- `m-claim` / witness `aRegister4xxStops` (simulate): **PASS** — observed aRegister4xxStops; samples=1000; time=16.1s
+- `m-claim` / witness `aLiveSiblingPreventsMemoryRecovery` (simulate): **PASS** — observed aLiveSiblingPreventsMemoryRecovery; samples=1000; time=16.1s
+- `m-claim` / witness `anUnmatchedMemoryFlagKeepsTheSession` (simulate): **PASS** — observed anUnmatchedMemoryFlagKeepsTheSession; samples=1000; time=16.1s
+- `m-claim` / witness `aLiveProcessRefusesFreshSession` (simulate): **PASS** — observed aLiveProcessRefusesFreshSession; samples=1000; time=16.1s
+- `m-claim` / witness `aLoadRecoveryKeepsItsPendingTask` (simulate): **PASS** — observed aLoadRecoveryKeepsItsPendingTask; samples=1000; time=16.1s
+- `m-claim` / witness `aLaterTurnHasNoRelaunchSentence` (simulate): **PASS** — observed aLaterTurnHasNoRelaunchSentence; samples=1000; time=16.1s
+- `m-claim` / witness `aRepeatedStaleRegistrationIsCharged` (simulate): **PASS** — observed aRepeatedStaleRegistrationIsCharged; samples=1000; time=16.1s
+- `m-claim` / witness `aHoldExcludesTime` (simulate): **PASS** — observed aHoldExcludesTime; samples=1000; time=16.1s
+- `m-claim` / witness `aRepeatedDeathKeepsItsCharge` (simulate): **PASS** — observed aRepeatedDeathKeepsItsCharge; samples=1000; time=16.1s
+- `m-claim` / witness `aMissingSessionIsReplaced` (simulate): **PASS** — observed aMissingSessionIsReplaced; samples=1000; time=16.1s
+- `m-claim` / witness `aReraiseKeepsWaiting` (simulate): **PASS** — observed aReraiseKeepsWaiting; samples=1000; time=16.1s
+- `m-claim` / witness `anUnreadableStoreKeepsTheSession` (simulate): **PASS** — observed anUnreadableStoreKeepsTheSession; samples=1000; time=16.1s
+- `m-claim` / `infraFailureChargesNothing` / fault `infra-charge` (simulate): **PASS** — caught: infraFailureChargesNothing was violated; samples=15; time=8.3s
+- `m-claim` / `permanentStartFailsAtOnce` / fault `permanent-retry` (simulate): **PASS** — caught: permanentStartFailsAtOnce was violated; samples=15; time=8.8s
+- `m-claim` / `controllerToldOnceAtTheSixthInARun` / fault `run-notice` (simulate): **PASS** — caught: controllerToldOnceAtTheSixthInARun was violated; samples=18; time=7.9s
+- `m-claim` / `agentFailureCharged` / fault `agent-uncharged` (simulate): **PASS** — caught: agentFailureCharged was violated; samples=1; time=8.1s
+- `m-claim` / `aReopenResumesItsSession` / fault `reopen-new-session` (simulate): **PASS** — caught: aReopenResumesItsSession was violated; samples=1; time=8.1s
+- `m-claim` / `twoLikeExitsStartNew` / fault `repeat-like-exits` (simulate): **PASS** — caught: twoLikeExitsStartNew was violated; samples=152; time=9.6s
+- `m-claim` / `loadMemoryKillStartsNew` / fault `repeat-memory-load` (simulate): **PASS** — caught: loadMemoryKillStartsNew was violated; samples=11; time=7.9s
+- `m-claim` / `registerRetriedInsideTheDeadline` / fault `register-no-retry` (simulate): **PASS** — caught: registerRetriedInsideTheDeadline was violated; samples=40; time=7.7s
+- `m-claim` / `outOfMemoryNoteOnlyInItsPodsFirstTurn` / fault `repeat-oom-note` (simulate): **PASS** — caught: outOfMemoryNoteOnlyInItsPodsFirstTurn was violated; samples=3; time=7.7s
+- `m-claim` / `freshSessionTakenBetweenFailedLaunches` / fault `fresh-refused` (simulate): **PASS** — caught: freshSessionTakenBetweenFailedLaunches was violated; samples=2; time=8.2s
+- `m-claim` / `NoDuplicateLiveGeneration` / fault `duplicate-generation` (simulate): **PASS** — caught: NoDuplicateLiveGeneration was violated; samples=19; time=7.6s
+- `m-claim` / `owedWorkReachesTheClaim` / fault `lose-owed-work` (simulate): **PASS** — caught: owedWorkReachesTheClaim was violated; samples=3; time=8.1s
+- `m-claim` / `relaunchWakeReachesLaunch` / fault `lose-relaunch-wake` (simulate): **PASS** — caught: relaunchWakeReachesLaunch was violated; samples=7; time=7.6s
+- `m-claim` / `failureFieldsRecorded` / fault `failure-record` (simulate): **PASS** — caught: failureFieldsRecorded was violated; samples=15; time=7.9s
+- `m-claim` / `transientRetryBackoff` / fault `retry-backoff` (simulate): **PASS** — caught: transientRetryBackoff was violated; samples=15; time=5.7s
+- `m-claim` / `intakeGivesUpByClass` / fault `intake-retry-permanent` (simulate): **PASS** — caught: intakeGivesUpByClass was violated; samples=12; time=6.0s
+- `m-claim` / `intakeGivesUpByClass` / fault `intake-transient-early` (simulate): **PASS** — caught: intakeGivesUpByClass was violated; samples=15; time=6.1s
+- `m-claim` / `registration4xxStopsAtOnce` / fault `register-4xx-waits` (simulate): **PASS** — caught: registration4xxStopsAtOnce was violated; samples=29; time=6.2s
+- `m-claim` / `memoryRecoveryIsAttributed` / fault `memory-attribution` (simulate): **PASS** — caught: memoryRecoveryIsAttributed was violated; samples=3; time=7.9s
+- `m-claim` / `freshSessionRefusesUnsafeProcesses` / fault `unsafe-fresh-session` (simulate): **PASS** — caught: freshSessionRefusesUnsafeProcesses was violated; samples=5; time=8.2s
+- `m-claim` / `loadMemoryKillIsTheAgents` / fault `memory-budget-reset` (simulate): **PASS** — caught: loadMemoryKillIsTheAgents was violated; samples=11; time=9.1s
+- `m-claim` / `memoryRecoveryKeepsWorkAndSiblings` / fault `sibling-session-change` (simulate): **PASS** — caught: memoryRecoveryKeepsWorkAndSiblings was violated; samples=11; time=7.9s
+- `m-claim` / `relaunchSentenceOnlyInTheFirstTurn` / fault `repeat-relaunch-sentence` (simulate): **PASS** — caught: relaunchSentenceOnlyInTheFirstTurn was violated; samples=3; time=8.4s
+- `m-claim` / `stalePluginChargesOnlyARepeatedStaleRegistration` / fault `stale-uncharged` (simulate): **PASS** — caught: stalePluginChargesOnlyARepeatedStaleRegistration was violated; samples=19; time=8.7s
+- `m-claim` / `holdTimeIsExcluded` / fault `count-held-time` (simulate): **PASS** — caught: holdTimeIsExcluded was violated; samples=9; time=8.8s
+- `m-claim` / `oneDeathChargesOnce` / fault `double-death-charge` (simulate): **PASS** — caught: oneDeathChargesOnce was violated; samples=15; time=8.7s
+- `m-claim` / `aMissingSessionStartsFresh` / fault `missing-session-resume` (simulate): **PASS** — caught: aMissingSessionStartsFresh was violated; samples=14; time=10.0s
+- `m-claim` / `aReraiseKeepsItsOwedPlace` / fault `reraise-postpones` (simulate): **PASS** — caught: aReraiseKeepsItsOwedPlace was violated; samples=19; time=10.7s
+- `m-claim` / `sessionStoreFailureKeepsItsSession` / fault `store-forgets-session` (simulate): **PASS** — caught: sessionStoreFailureKeepsItsSession was violated; samples=51; time=11.0s
+All selected checks passed.
