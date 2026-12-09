@@ -679,4 +679,41 @@ describe("dispatch inbox", () => {
     expect(stdout).toContain("does not hold the person scope");
     expect(stdout).not.toContain("Needs you");
   });
+
+  test("renders native per-key credential request summaries and counts them once", async () => {
+    pendingAnswer = {
+      status: 200,
+      body: {
+        pending: [
+          {
+            record_id: "rec-native",
+            kind: "agent_secret",
+            identifiers: ["OWN_KEY"],
+            requested_at: "2026-11-02T09:00:00Z",
+            session: { request: "ses-7", enrollment: "ses-8" },
+            approve_url: "https://broker.example.com/approve/rec-native",
+            state: "pending",
+            expires_at: "2026-11-02T09:30:00Z",
+            decision_mode: "per-key",
+            keys: [
+              {
+                name: "OWN_KEY",
+                approver: VIEWER,
+                controller: "person",
+                result: "pending",
+                actionable: true,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const { code, stdout, stderr } = await runInbox();
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout).toContain("Needs you 3\n");
+    expect(stdout).toContain(
+      "- agent_secret · OWN_KEY · OWN_KEY: pending (person) · 2026-11-02T09:00:00Z · session request=ses-7, enrollment=ses-8 · https://broker.example.com/approve/rec-native"
+    );
+  });
 });

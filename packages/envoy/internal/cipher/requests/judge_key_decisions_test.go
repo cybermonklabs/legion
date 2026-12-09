@@ -109,6 +109,7 @@ func TestJudgeKeyDecisionsSurvivePartialHandover(t *testing.T) {
 			})
 		}
 	}
+	testPartialKeyViews(t)
 }
 
 func TestALateVerdictAfterHandoverIsRejected(t *testing.T) {

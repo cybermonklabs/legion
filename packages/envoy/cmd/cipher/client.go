@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -410,7 +411,9 @@ type RequestResult struct {
 	// JudgeDeciding is true while the model judge holds the request: no person is asked unless
 	// the judge cannot decide it, and the answer then carries ApproveURL. Such a request carries
 	// no page while it is held.
-	JudgeDeciding bool `json:"judge_deciding"`
+	JudgeDeciding bool                   `json:"judge_deciding"`
+	DecisionMode  string                 `json:"decision_mode,omitempty"`
+	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
@@ -492,15 +495,18 @@ type requestDecision struct {
 // RequestStatus is GET /v1/requests/{id}'s exact response shape. ApproveURL is as RequestResult's,
 // and so is Detail: the broker's own sentence about the refusal, nil when it recorded none.
 type RequestStatus struct {
-	State         string           `json:"state"`
-	GrantID       *string          `json:"grant_id"`
-	RecordID      *string          `json:"record_id"`
-	Approver      *string          `json:"approver"`
-	DecidedAt     *time.Time       `json:"decided_at"`
-	Decision      *requestDecision `json:"decision"`
-	Detail        *string          `json:"detail"`
-	ApproveURL    string           `json:"approve_url"`
-	JudgeDeciding bool             `json:"judge_deciding"`
+	State           string                 `json:"state"`
+	GrantID         *string                `json:"grant_id"`
+	RecordID        *string                `json:"record_id"`
+	Approver        *string                `json:"approver"`
+	DecidedAt       *time.Time             `json:"decided_at"`
+	Decision        *requestDecision       `json:"decision"`
+	Detail          *string                `json:"detail"`
+	ApproveURL      string                 `json:"approve_url"`
+	JudgeDeciding   bool                   `json:"judge_deciding"`
+	DecisionMode    string                 `json:"decision_mode,omitempty"`
+	Keys            []wire.KeyDecisionResp `json:"keys,omitempty"`
+	LifetimeSeconds *int                   `json:"lifetime_seconds"`
 }
 
 // refusedBeforeCall is a refusal this client made before it sent anything, so refusalText adds
@@ -807,9 +813,13 @@ type OperatorGrant struct {
 	// Null for an automatic grant, which nobody decided. It differs from Approver for a judged
 	// grant alone, which records the record's own approver — the secret's owner, or anyone —
 	// and that is what makes the two worth printing side by side.
-	DecidedBy *string    `json:"decided_by"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	CreatedAt time.Time  `json:"created_at"`
+	DecidedBy    *string                `json:"decided_by"`
+	ExpiresAt    *time.Time             `json:"expires_at"`
+	CreatedAt    time.Time              `json:"created_at"`
+	DecisionMode string                 `json:"decision_mode,omitempty"`
+	Keys         []wire.KeyDecisionResp `json:"keys,omitempty"`
+	RevokeNames  []string               `json:"revoke_names,omitempty"`
+	RevokeWhole  bool                   `json:"revoke_whole,omitempty"`
 }
 
 // OperatorGrants is GET /v1/operator/grants's exact response shape.

@@ -33,12 +33,14 @@ import (
 // had (credentialsProjects), the one that asked, which its record names, and the one it hangs off
 // now; and its request's signed reason.
 type rowFacts struct {
-	kind            string
-	approver        *string
-	holder          enrollmentRow
-	names           []string
-	sessionProjects []string
-	reason          string
+	kind                      string
+	approver                  *string
+	holder                    enrollmentRow
+	names                     []string
+	sessionProjects           []string
+	reason                    string
+	requestID, recordID, mode string
+	keys                      []KeyDecisionState
 }
 
 // rowKey is which row a read of rowFacts starts from, and how it reaches the rest: from joins the
@@ -82,7 +84,8 @@ func rowFactsColumns(key rowKey) string {
 	}
 	return `coalesce(cr.kind, ''), ` + key.approver + `, coalesce(` + key.held + `::text, ''), coalesce(` + key.request + `.reason, ''),
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where ` + names + `), '{}'),
-		` + credentialColumns + `, ` + currentCredentialColumns + `, c.service`
+		` + credentialColumns + `, ` + currentCredentialColumns + `, c.service,
+		coalesce(` + key.request + `.id::text, ''), coalesce(` + key.request + `.record_id, ''), coalesce(` + key.request + `.decision_mode, 'legacy')`
 }
 
 // rowFactsJoins are the joins rowFactsColumns reads past key's own tables: the enrollment that
@@ -104,7 +107,7 @@ type rowFactsRead struct {
 func (r *rowFactsRead) dest() []any {
 	f := &r.facts
 	return []any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names, &r.asked.Kind, &r.asked.Operator, &r.asked.Subject, &r.asked.Projects,
-		&f.holder.Kind, &f.holder.Operator, &f.holder.Subject, &f.holder.Projects, &f.holder.Service}
+		&f.holder.Kind, &f.holder.Operator, &f.holder.Subject, &f.holder.Projects, &f.holder.Service, &f.requestID, &f.recordID, &f.mode}
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
@@ -156,6 +159,10 @@ func (m *Machine) hideUnseenRecord(ctx context.Context, recordID, login string) 
 	if facts.kind != record.KindAgentSecret {
 		return facts, nil
 	}
+	if facts.mode == "per-key" {
+		facts, _, err = m.personKeyFacts(ctx, login, facts, false, false, false)
+		return facts, err
+	}
 	_, err = m.hideUnseenRow(ctx, login, facts)
 	return facts, err
 }
@@ -175,7 +182,7 @@ func (m *Machine) hideUnseenRecord(ctx context.Context, recordID, login string) 
 // policy gained nor a request moved to another credential after the rule read them reaches the
 // person unchecked.
 func (m *Machine) ReadRecordFor(ctx context.Context, recordID, login string) (RecordDetail, error) {
-	return m.readRecord(ctx, recordID, func(facts rowFacts) ([]SecretProject, error) {
+	return m.readRecordWith(ctx, recordID, login, true, func(facts rowFacts) ([]SecretProject, error) {
 		if facts.kind != record.KindAgentSecret {
 			return nil, nil
 		}
@@ -232,6 +239,35 @@ func (m *Machine) hideUnseenGrant(ctx context.Context, grantID, login string) (g
 	}
 	operator := m.operatorOf(facts.holder)
 	judged := grantJudged{holder: facts.holder.ID, approver: record.CanonicalLogin(deref(facts.approver)), operator: operator}
+	if facts.mode == "per-key" {
+		judged.keyed, judged.recordID = true, facts.recordID
+		if _, operator := namedOnGrant(login, nil, operator); operator {
+			return judged, nil
+		}
+		read, cancel := projectaccess.ReadContext(ctx, 0, revokeReadReserve)
+		defer cancel()
+		scoped, _, err := m.personKeyFacts(read, login, facts, true, true, false)
+		if err != nil {
+			return judged, err
+		}
+		if len(scoped.names) == 0 {
+			return judged, nil
+		}
+		// Verify the frozen approvers and scoped-record references only after the
+		// existence-hiding rule, as for every other read of a native record.
+		state, err := m.ReadKeyRequest(ctx, facts.recordID)
+		if err != nil {
+			return judged, err
+		}
+		for _, k := range state.Keys {
+			if slices.Contains(scoped.names, k.Name) && k.Result == "granted" {
+				if admitted, _ := mayRevoke(login, &k.Approver, nil, m.Groups, true); admitted {
+					judged.keys = append(judged.keys, k)
+				}
+			}
+		}
+		return judged, nil
+	}
 	if named, _ := namedOnGrant(login, facts.approver, operator); named {
 		return judged, nil
 	}
@@ -249,6 +285,9 @@ func (m *Machine) hideUnseenGrant(ctx context.Context, grantID, login string) (g
 type grantJudged struct {
 	holder, approver string
 	operator         *string
+	keyed            bool
+	recordID         string
+	keys             []KeyDecisionState
 }
 
 // operatorOf is the person enrollment enr acts for now: enr's operator, and nil for a person's

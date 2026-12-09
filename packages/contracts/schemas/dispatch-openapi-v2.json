@@ -25980,6 +25980,9 @@
               "string"
             ]
           },
+          "decision_mode": {
+            "type": "string"
+          },
           "enrollment": {
             "$ref": "#/components/schemas/RecordEnrollmentResp"
           },
@@ -26000,6 +26003,12 @@
             ],
             "type": "string"
           },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/KeyDecisionResp"
+            },
+            "type": "array"
+          },
           "names": {
             "items": {
               "type": "string"
@@ -26014,6 +26023,15 @@
               "null",
               "string"
             ]
+          },
+          "revoke_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revoke_whole": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -32023,6 +32041,9 @@
           "approve_url": {
             "type": "string"
           },
+          "decision_mode": {
+            "type": "string"
+          },
           "dispatch_scopes": {
             "items": {
               "type": "string"
@@ -32044,6 +32065,12 @@
               "array",
               "null"
             ]
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/KeyDecisionResp"
+            },
+            "type": "array"
           },
           "kind": {
             "type": "string"
@@ -38084,6 +38111,77 @@
         ],
         "type": "object"
       },
+      "KeyDecisionResp": {
+        "additionalProperties": false,
+        "properties": {
+          "actionable": {
+            "type": "boolean"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "approver": {
+            "type": "string"
+          },
+          "controller": {
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "handed_over_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handover_reason": {
+            "type": "string"
+          },
+          "lifetime_seconds": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revoked_by": {
+            "type": "string"
+          },
+          "scope_digest": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "approver",
+          "actionable"
+        ],
+        "type": "object"
+      },
       "KnownSession": {
         "additionalProperties": false,
         "properties": {
@@ -43788,6 +43886,9 @@
               }
             ]
           },
+          "decision_mode": {
+            "type": "string"
+          },
           "dispatch_scopes": {
             "items": {
               "type": "string"
@@ -43819,6 +43920,12 @@
               "array",
               "null"
             ]
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/KeyDecisionResp"
+            },
+            "type": "array"
           },
           "kind": {
             "type": "string"

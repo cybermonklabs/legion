@@ -182,6 +182,15 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// operator here either, and ends its grant only as its approver or as anyone may, withholding
 	// nothing from the pod.
 	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(holder), m.Groups, standing.approves)
+	var scoped []string
+	if judged.keyed && !asOperator && standing.approves {
+		var admitted int
+		scoped, admitted, err = m.revokeScopedKeys(ctx, tx, judged, login, actor, standing.unchecked)
+		if err != nil {
+			return err
+		}
+		allowed = admitted > 0
+	}
 	switch {
 	case !allowed && standing.restricted:
 		return errRestrictedRevoker
@@ -194,6 +203,9 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	}
 	ended := tag.RowsAffected() > 0
 	detail := auditDetail{}
+	if len(scoped) > 0 {
+		detail["keys"] = scoped
+	}
 	var withheld sessionWithhold
 	if asOperator {
 		if withheld, err = withholdOnSession(ctx, tx, m.Policy.Get(), boxes, requestID, actor); err != nil {
@@ -208,7 +220,13 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	}
 	kind := "grant.revoked"
 	if !ended {
-		if len(detail) == 0 {
+		if !asOperator {
+			if len(scoped) > 0 {
+				return tx.Commit(ctx)
+			}
+			return nil
+		}
+		if len(withheld.names) == 0 {
 			return nil
 		}
 		kind = "grant.withheld"
@@ -513,6 +531,42 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // request's deadline, or at approvesSecrets' own bound, whichever comes first, so the transaction
 // has its time after a read Dispatch did not answer.
 func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) (approverStanding, error) {
+	if judged.keyed {
+		if _, operator := namedOnGrant(login, nil, judged.operator); operator {
+			return approverStanding{}, nil
+		}
+		if len(judged.keys) == 0 {
+			return approverStanding{}, nil
+		}
+		if m.Projects == nil {
+			return approverStanding{approves: true}, nil
+		}
+		read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
+		approves, err := m.approvesSecrets(read, login)
+		cancel()
+		if err == nil {
+			return approvesAsReadBy(approves), nil
+		}
+		if !projectaccess.Unanswered(err) {
+			return approverStanding{}, err
+		}
+		// An outage admits only explicitly named owners, never a group or
+		// shared-key arm. Do not let one named key admit another shared key.
+		named := false
+		for _, k := range judged.keys {
+			if record.CanonicalLogin(k.Approver) == record.CanonicalLogin(login) {
+				named = true
+				break
+			}
+		}
+		if !named {
+			return approverStanding{}, err
+		}
+		if ctx.Err() == nil {
+			m.logger().Warn(RevokeUncheckedMessage, "person", record.CanonicalLogin(login), "error", err)
+		}
+		return approverStanding{approves: true, unchecked: true}, nil
+	}
 	if m.Projects == nil {
 		return approverStanding{approves: true}, nil
 	}
@@ -562,4 +616,68 @@ func namedOnGrant(login string, approver, operator *string) (named, asOperator b
 		return true, false
 	}
 	return false, false
+}
+
+// revokeScopedKeys appends revocations to exactly the admitted constituent
+// decisions. Enrollment locks precede the parent, which precedes the target
+// keys in name order, as for native decisions. The caller stops the one
+// aggregate grant in this same transaction; no companion is withheld.
+func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJudged, login, actor string, namedOnly bool) ([]string, int, error) {
+	var requestID string
+	if err := tx.QueryRow(ctx, `select id from requests where record_id=$1 and decision_mode='per-key' for update`, judged.recordID).Scan(&requestID); err != nil {
+		return nil, 0, err
+	}
+	canonical := record.CanonicalLogin(login)
+	for _, k := range judged.keys {
+		if namedOnly && record.CanonicalLogin(k.Approver) != canonical {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `select 1 from request_secrets where request_id=$1 and name=$2 for update`, requestID, k.Name); err != nil {
+			return nil, 0, err
+		}
+	}
+	s, err := m.readKeyRequest(ctx, tx, judged.recordID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var revoked []string
+	admitted := 0
+	for _, shown := range judged.keys {
+		if namedOnly && record.CanonicalLogin(shown.Approver) != canonical {
+			continue
+		}
+		i := keyIndex(s, shown.Name)
+		if i < 0 {
+			return nil, 0, ErrNotApprover
+		}
+		k := s.Keys[i]
+		if k.Result != "granted" || k.Approver != shown.Approver || k.RecordID != shown.RecordID {
+			return nil, 0, ErrNotApprover
+		}
+		if namedOnly && record.CanonicalLogin(k.Approver) != canonical {
+			return nil, 0, ErrNotApprover
+		}
+		if allowed, _ := mayRevoke(login, &k.Approver, nil, m.Groups, true); !allowed {
+			return nil, 0, ErrNotApprover
+		}
+		admitted++
+		if k.RevokedAt != nil {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `insert into credential_request_events(record_id,event,actor,login) values($1,'revoked',$2,$3)`, k.RecordID, actor, canonical); err != nil {
+			return nil, 0, err
+		}
+		tag, err := tx.Exec(ctx, `update request_secrets set key_revoked_at=clock_timestamp(),key_revoked_by=$3 where request_id=$1 and name=$2 and key_revoked_at is null`, requestID, k.Name, actor)
+		if err != nil {
+			return nil, 0, err
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, 0, ErrTerminal
+		}
+		if err := audit(ctx, tx, "request.key-revoked", judged.holder, requestID, nil, actor, auditDetail{"key": k.Name, "record_id": k.RecordID}); err != nil {
+			return nil, 0, err
+		}
+		revoked = append(revoked, k.Name)
+	}
+	return revoked, admitted, nil
 }

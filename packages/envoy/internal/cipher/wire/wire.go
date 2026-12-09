@@ -77,6 +77,31 @@ const RelayedDeadline = 4 * time.Second
 // failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
 
+// KeyDecisionResp describes one admitted key, not authority over its companions.
+// Actionable is true only for an unresolved, person-controlled key. ScopeDigest
+// binds the scope printed by the broker; neither field authorizes a relayed decision.
+type KeyDecisionResp struct {
+	Name            string     `json:"name"`
+	Approver        string     `json:"approver"`
+	Controller      string     `json:"controller,omitempty"`
+	Result          string     `json:"result,omitempty"`
+	Actor           string     `json:"actor,omitempty"`
+	RecordID        string     `json:"record_id,omitempty"`
+	LifetimeSeconds *int       `json:"lifetime_seconds,omitempty"`
+	Purpose         string     `json:"purpose,omitempty"`
+	Model           string     `json:"model,omitempty"`
+	Verdict         string     `json:"verdict,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	DecidedAt       *time.Time `json:"decided_at,omitempty"`
+	HandedOverAt    *time.Time `json:"handed_over_at,omitempty"`
+	HandoverReason  string     `json:"handover_reason,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
+	RevokedBy       string     `json:"revoked_by,omitempty"`
+	Actionable      bool       `json:"actionable"`
+	ScopeDigest     string     `json:"scope_digest,omitempty"`
+}
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {
@@ -115,6 +140,9 @@ type PendingEntry struct {
 	// The reason the record's request object signed, verbatim: what the session or tool that asks
 	// says it is for. "" when it signed none. A broker from before this field sends none.
 	Reason string `json:"reason"`
+	// Native per-key facts, restricted to the named viewer's unresolved keys.
+	DecisionMode string            `json:"decision_mode,omitempty"`
+	Keys         []KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // PendingResponse is GET /v1/pending's answer.
@@ -170,6 +198,13 @@ type ApproverGrantResp struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 	// When it was granted.
 	CreatedAt time.Time `json:"created_at"`
+	// Native facts contain only keys this viewer may see. RevokeNames is the
+	// server-computed owner subset; revoke requests still contain only approver.
+	DecisionMode string            `json:"decision_mode,omitempty"`
+	Keys         []KeyDecisionResp `json:"keys,omitempty"`
+	RevokeNames  []string          `json:"revoke_names,omitempty"`
+	// True only for the operator's existing whole-grant revoke.
+	RevokeWhole bool `json:"revoke_whole,omitempty"`
 }
 
 // ApproverGrantsResponse is GET /v1/grants's answer.
@@ -428,7 +463,9 @@ type RecordResponse struct {
 	// How it was decided; null while nobody has decided it: while it is pending, and while it is
 	// expired before the expiry sweep records its expiry. A box-approve request has a decision
 	// only if it was approved or denied, never for expiry or revocation.
-	Decided *RecordDecisionResp `json:"decided"`
+	Decided      *RecordDecisionResp `json:"decided"`
+	DecisionMode string              `json:"decision_mode,omitempty"`
+	Keys         []KeyDecisionResp   `json:"keys,omitempty"`
 }
 
 // DecisionResponse is what a machine login's approval answers.

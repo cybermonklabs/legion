@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 const (
@@ -101,6 +103,7 @@ type recordView struct {
 	// not say whether the person may see (requests.ErrProjectAccessUnavailable): the page then
 	// prints its id and that sentence and nothing else of it, no button included (unansweredView).
 	Unanswered string
+	Keys       []wire.KeyDecisionResp
 }
 
 // unansweredText is what the page says of a request Dispatch could not answer for, after "the
@@ -233,10 +236,11 @@ type scopeView struct{ Name, Scopes string }
 
 // tokenFields binds every printed record to the digest of the scope it showed.
 type tokenFields struct {
-	Printed []string
-	Token   string
-	Expires string
-	Scopes  []string
+	Printed   []string
+	Token     string
+	Expires   string
+	Scopes    []string
+	KeyScopes []string
 }
 
 // pageView is the record page.
@@ -345,9 +349,11 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 	// (pageForm).
 	var printed []string
 	digests := make(map[string]string)
+	actions := make(map[string][]requests.PersonKeyScope)
 	if main.Buttons {
 		printed = append(printed, id)
 		digests[id] = detail.ScopeDigest
+		actions[id] = actionableKeys(detail)
 	}
 	pending, err := p.cfg.Machine.PendingForApprover(r.Context(), sess.Login, requests.PendingStates{})
 	if err != nil {
@@ -376,10 +382,11 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 			view.Records = append(view.Records, v)
 			printed = append(printed, v.ID)
 			digests[v.ID] = other.ScopeDigest
+			actions[v.ID] = actionableKeys(other)
 		}
 	}
 	if len(printed) > 0 {
-		if view.Form, err = pageForm(sess.secret, now.Add(tokenLifetime).Unix(), printed, digests); err != nil {
+		if view.Form, err = pageForm(sess.secret, now.Add(tokenLifetime).Unix(), printed, digests, actions); err != nil {
 			writeUnavailable(w, "sign the page's decision form", err)
 			return
 		}
@@ -449,7 +456,7 @@ func (p *Page) restrictedDecider(ctx context.Context, login string) bool {
 // approverHint is approver as a login_hint: the person's own login, and nothing for a shared
 // secret, whose approver is anyone signed in, or a group's, whose approver is no one login.
 func approverHint(approver string) string {
-	if _, group := record.GroupOf(approver); approver == record.AnyoneApprover || group {
+	if _, group := record.GroupOf(approver); approver == record.AnyoneApprover || approver == record.AggregateApprover || group {
 		return ""
 	}
 	return approver
@@ -466,6 +473,14 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 		Approver: approverText(d.Approver), State: d.State,
 		MayDecide: record.MayDecide(d.Kind, d.Approver, d.Service, login, p.cfg.Machine.Groups),
 	}
+	v.Keys = d.Keys
+	if d.DecisionMode == "per-key" {
+		v.MayDecide = len(d.Keys) > 0
+		v.Approver = "each key's authorized approver"
+		if len(d.Keys) == 1 {
+			v.Approver = approverText(d.Keys[0].Approver)
+		}
+	}
 	if d.Session.Request != "" && d.Session.Request != d.Session.Enrollment {
 		v.RequestSession = d.Session.Request
 	}
@@ -474,6 +489,15 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	}
 	if d.Decided != nil {
 		v.DecidedBy, v.DecidedByJudge = decidedBy(*d.Decided)
+		if d.DecisionMode == "per-key" && d.Decided.Actor == record.AggregateActor {
+			copy := *d.Decided
+			copy.Actor = keyActor(d.Keys)
+			copy.Login = strings.TrimPrefix(copy.Actor, "human:")
+			if copy.Actor == record.AggregateActor {
+				copy.Login = "the recorded key decisions"
+			}
+			v.DecidedBy, v.DecidedByJudge = decidedBy(copy)
+		}
 		v.DecidedAt, v.Detail = d.Decided.At.UTC().Format(timeLayout), d.Decided.Detail
 	}
 	v.Pending = d.State == "pending" && d.ExpiresAt.After(now)
@@ -482,6 +506,12 @@ func (p *Page) recordView(d requests.RecordDetail, login string, now time.Time) 
 	}
 	v.JudgeDeciding = v.Pending && d.JudgeDeciding
 	v.Buttons = v.Pending && !v.MachineLogin && v.MayDecide && !v.JudgeDeciding
+	if d.DecisionMode == "per-key" {
+		v.Buttons = len(actionableKeys(d)) > 0
+		// A sibling still held by the judge does not disable an admitted key
+		// already handed to this person.
+		v.JudgeDeciding = v.JudgeDeciding && !v.Buttons
+	}
 	for _, profile := range d.Profiles {
 		if profile.Profile == nil {
 			if profile.Kind != "" {
@@ -613,6 +643,26 @@ func (p *Page) outcomes(ctx context.Context, decided, refused, login string, now
 // of it.
 func outcome(d requests.RecordDetail, login string, now time.Time, refusal string, groups record.Groups) string {
 	what := strings.Join(d.Identifiers, ", ") + ": "
+	if d.DecisionMode == "per-key" {
+		var keys []string
+		for _, k := range d.Keys {
+			state := k.Result
+			if k.Actionable {
+				state = "waiting for your decision"
+			} else if k.Result == "pending" && k.Controller == "judge" {
+				state = "the model judge is deciding"
+			}
+			keys = append(keys, k.Name+": "+state)
+		}
+		line := strings.Join(keys, "; ") + "."
+		if refusal == refusedTerminal {
+			line = "already decided: " + line
+		}
+		if words := refusalSentences[refusal]; words != "" {
+			line += " " + words
+		}
+		return line
+	}
 	switch {
 	case d.Kind != record.KindAgentSecret:
 		return what + "a machine login, which is decided by typing its code on Dispatch's machine-login page."
@@ -650,18 +700,21 @@ func outcome(d requests.RecordDetail, login string, now time.Time, refusal strin
 }
 
 // pageMAC signs the v2 form, its expiry and each record=digest line in page order.
-func pageMAC(secret []byte, expires int64, printed []string, digests map[string]string) []byte {
+func pageMAC(secret []byte, expires int64, printed []string, digests map[string]string, actions map[string][]requests.PersonKeyScope) []byte {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("approve-page/v2\n" + strconv.FormatInt(expires, 10)))
 	for _, id := range printed {
 		mac.Write([]byte("\n" + id + "=" + digests[id]))
+		for _, key := range actions[id] {
+			mac.Write([]byte("\nkey=" + keyScopeField(id, key)))
+		}
 	}
 	return mac.Sum(nil)
 }
 
 // pageToken is pageMAC hex-encoded.
-func pageToken(secret []byte, expires int64, printed []string, digests map[string]string) string {
-	return hex.EncodeToString(pageMAC(secret, expires, printed, digests))
+func pageToken(secret []byte, expires int64, printed []string, digests map[string]string, actions map[string][]requests.PersonKeyScope) string {
+	return hex.EncodeToString(pageMAC(secret, expires, printed, digests, actions))
 }
 
 // pageForm is the decision form of a page that prints each of printed with buttons, in page
@@ -670,7 +723,7 @@ func pageToken(secret []byte, expires int64, printed []string, digests map[strin
 // (scopeDigests). A printed record whose digest is no digest (record.ValidID), an empty one among
 // them, is an error naming it, and no form: a form that signed "id=" would be refused on every
 // post (PAGE_TOKEN_INVALID).
-func pageForm(secret []byte, expires int64, printed []string, digests map[string]string) (tokenFields, error) {
+func pageForm(secret []byte, expires int64, printed []string, digests map[string]string, actions map[string][]requests.PersonKeyScope) (tokenFields, error) {
 	scopes := make([]string, len(printed))
 	for i, id := range printed {
 		digest := digests[id]
@@ -679,7 +732,16 @@ func pageForm(secret []byte, expires int64, printed []string, digests map[string
 		}
 		scopes[i] = id + "=" + digest
 	}
-	return tokenFields{Printed: printed, Token: pageToken(secret, expires, printed, digests), Expires: strconv.FormatInt(expires, 10), Scopes: scopes}, nil
+	var keys []string
+	for _, id := range printed {
+		for _, key := range actions[id] {
+			if !record.ValidID(key.ScopeDigest) {
+				return tokenFields{}, fmt.Errorf("record %s key %s has no scope digest to sign (%q)", id, key.Name, key.ScopeDigest)
+			}
+			keys = append(keys, keyScopeField(id, key))
+		}
+	}
+	return tokenFields{Printed: printed, Token: pageToken(secret, expires, printed, digests, actions), Expires: strconv.FormatInt(expires, 10), Scopes: scopes, KeyScopes: keys}, nil
 }
 
 // recordIDs reads a form's record ids, in order and each once, refusing any that is not a record
@@ -767,12 +829,13 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	expires, err := strconv.ParseInt(form.Get("expires"), 10, 64)
 	token, tokenErr := hex.DecodeString(form.Get("token"))
 	digests, digestsOK := scopeDigests(form["scope_digest"])
+	actions, actionsOK := printedKeyScopes(form["key_scope"], printed)
 	if !printedOK || !decideOK || len(decide) == 0 || err != nil || tokenErr != nil {
 		writeMessage(w, http.StatusBadRequest, codeDecisionRecordsInvalid, say("Not a decision", "The form names no request it may decide, so nothing was decided."))
 		return
 	}
 	switch {
-	case !digestsOK || len(digests) != len(printed) || !hmac.Equal(token, pageMAC(sess.secret, expires, printed, digests)):
+	case !digestsOK || !actionsOK || len(digests) != len(printed) || !hmac.Equal(token, pageMAC(sess.secret, expires, printed, digests, actions)):
 		writeMessage(w, http.StatusForbidden, codePageTokenInvalid, say("Refused",
 			"This form does not match the page the broker made for your sign-in, so nothing was decided. Open the request again."))
 		return
@@ -798,7 +861,7 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	for _, id := range decide {
 		outcome, code, made := "refused: "+requests.ErrRestrictedDecider.Error(), refusedRestricted, false
 		if !restricted {
-			outcome, code, made, ended = p.decide(r.Context(), id, approve, sess, digests[id])
+			outcome, code, made, ended = p.decide(r.Context(), id, approve, sess, digests[id], actions[id])
 		}
 		if made {
 			committed = append(committed, id)
@@ -977,7 +1040,7 @@ const codePolicyStale = "POLICY_STALE"
 // its owner, a max-grant or a withheld name moved since the page was printed — or, where a name's
 // requesters name a group the broker has not read in the last two hours, that group's
 // (requests.ErrRequestersGroupUnread), which the same approval passes once the group is read.
-func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session, shownDigest string) (outcome, refusal string, made, ended bool) {
+func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session, shownDigest string, keys []requests.PersonKeyScope) (outcome, refusal string, made, ended bool) {
 	login := sess.Login
 	kind, err := p.cfg.Machine.RecordKind(ctx, id)
 	switch {
@@ -989,7 +1052,23 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 	case kind != record.KindAgentSecret:
 		return "not decided: a machine login", "", false, false
 	}
-	decision, err := p.cfg.Machine.ApplyPageDecision(ctx, id, approve, store.BrowserSessionRef{Hash: sha256.Sum256(sess.secret), Login: sess.Login}, shownDigest)
+	session := store.BrowserSessionRef{Hash: sha256.Sum256(sess.secret), Login: sess.Login}
+	var decision requests.Decision
+	if len(keys) > 0 {
+		var keyed requests.KeyDecision
+		keyed, err = p.cfg.Machine.ApplyPersonKeyDecision(ctx, id, keys, approve, session)
+		decision = keyed.Decision
+		if err == nil && decision.Detail != "" {
+			// A finalization veto can concern a companion. Render the same
+			// admitted parent detail as a later GET, never the aggregate reply.
+			decision.Detail = ""
+			if visible, readErr := p.cfg.Machine.ReadRecordFor(ctx, id, login); readErr == nil && visible.Decided != nil {
+				decision.Detail = visible.Decided.Detail
+			}
+		}
+	} else {
+		decision, err = p.cfg.Machine.ApplyPageDecision(ctx, id, approve, session, shownDigest)
+	}
 	switch {
 	case err == nil && decision.State == "denied" && approve && decision.Detail != "":
 		return "denied: " + decision.Detail, "", true, false
@@ -1016,8 +1095,16 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 	case errors.Is(err, requests.ErrRestrictedDecider):
 		return "refused: " + err.Error(), refusedRestricted, false, false
 	case errors.Is(err, record.ErrNotApprover):
-		if d, read := p.cfg.Machine.ReadRecord(ctx, id); read == nil && !record.MayDecide(d.Kind, d.Approver, d.Service, login, p.cfg.Machine.Groups) {
-			return "refused: " + err.Error(), "", false, false
+		if d, read := p.cfg.Machine.ReadRecord(ctx, id); read == nil {
+			if d.DecisionMode == "per-key" {
+				if !slices.ContainsFunc(d.Keys, func(k wire.KeyDecisionResp) bool {
+					return record.MayDecide(d.Kind, k.Approver, "", login, p.cfg.Machine.Groups)
+				}) {
+					return "refused: " + err.Error(), "", false, false
+				}
+			} else if !record.MayDecide(d.Kind, d.Approver, d.Service, login, p.cfg.Machine.Groups) {
+				return "refused: " + err.Error(), "", false, false
+			}
 		}
 		return "refused: " + err.Error(), refusedPolicy, false, false
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
@@ -1033,4 +1120,62 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 	}
 	slog.Error("approval page: decide the record", "record", id, "error", err)
 	return "error", refusedError, false, false
+}
+
+func actionableKeys(d requests.RecordDetail) []requests.PersonKeyScope {
+	var keys []requests.PersonKeyScope
+	for _, k := range d.Keys {
+		if k.Actionable {
+			keys = append(keys, requests.PersonKeyScope{Name: k.Name, ScopeDigest: k.ScopeDigest})
+		}
+	}
+	slices.SortFunc(keys, func(a, b requests.PersonKeyScope) int { return strings.Compare(a.Name, b.Name) })
+	return keys
+}
+
+func keyActor(keys []wire.KeyDecisionResp) string {
+	actor := ""
+	for _, key := range keys {
+		if key.Actor == "" {
+			continue
+		}
+		if actor != "" && actor != key.Actor {
+			return record.AggregateActor
+		}
+		actor = key.Actor
+	}
+	return actor
+}
+
+func keyScopeField(id string, key requests.PersonKeyScope) string {
+	return id + "=" + base64.RawURLEncoding.EncodeToString([]byte(key.Name)) + "=" + key.ScopeDigest + "=approve,deny"
+}
+
+// printedKeyScopes reads exactly the native key/action set the page signed.
+// Repeated fields from individual forms agree, as scope_digest fields do.
+func printedKeyScopes(values, printed []string) (map[string][]requests.PersonKeyScope, bool) {
+	out := make(map[string][]requests.PersonKeyScope)
+	for _, value := range values {
+		parts := strings.Split(value, "=")
+		if len(parts) != 4 || !slices.Contains(printed, parts[0]) || !record.ValidID(parts[2]) || parts[3] != "approve,deny" {
+			return nil, false
+		}
+		name, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil || len(name) == 0 {
+			return nil, false
+		}
+		key := requests.PersonKeyScope{Name: string(name), ScopeDigest: parts[2]}
+		previous := slices.IndexFunc(out[parts[0]], func(k requests.PersonKeyScope) bool { return k.Name == key.Name })
+		if previous >= 0 {
+			if out[parts[0]][previous] != key {
+				return nil, false
+			}
+			continue
+		}
+		out[parts[0]] = append(out[parts[0]], key)
+	}
+	for _, keys := range out {
+		slices.SortFunc(keys, func(a, b requests.PersonKeyScope) int { return strings.Compare(a.Name, b.Name) })
+	}
+	return out, true
 }

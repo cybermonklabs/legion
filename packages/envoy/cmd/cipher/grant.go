@@ -100,6 +100,14 @@ func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 		g.GrantID, strings.Join(g.Names, ","), g.Granted, orDashPtr(g.Approver), orDashPtr(g.DecidedBy),
 		session, orDash(g.Enrollment.Operator), grantExpiry(g.ExpiresAt),
 	}
+	if g.DecisionMode == "per-key" {
+		var approvers, actors []string
+		for _, k := range g.Keys {
+			approvers = append(approvers, k.Name+"="+orDash(k.Approver))
+			actors = append(actors, k.Name+"="+orDash(k.Actor)+"("+orDash(k.Result)+","+orDash(k.Controller)+")")
+		}
+		cells[3], cells[4] = strings.Join(approvers, ";"), strings.Join(actors, ";")
+	}
 	for i, cell := range cells {
 		cells[i] = base.Words(cell)
 	}

@@ -1955,6 +1955,10 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 		return Dismissal{}, err
 	}
 	login = record.CanonicalLogin(login)
+	native := facts.mode == "per-key"
+	if native && !slices.ContainsFunc(facts.keys, func(k KeyDecisionState) bool { return k.Result == "pending" }) {
+		return Dismissal{}, record.ErrNotApprover
+	}
 	var personal bool
 	if facts.kind == record.KindLauncherCredential && m.Projects != nil {
 		if personal, err = m.personalLogin(ctx, recordID); err != nil {
@@ -1975,7 +1979,7 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 		return Dismissal{}, err
 	}
 	switch {
-	case !dismissAdmits(m.Groups, approver, login):
+	case !native && !dismissAdmits(m.Groups, approver, login):
 		return Dismissal{}, record.ErrNotApprover
 	case approverRow(kind, approver, login, personal) && !standing.approves:
 		if standing.restricted {
@@ -1989,6 +1993,18 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	}
 	if _, err := tx.Exec(ctx, lock, recordID); err != nil {
 		return Dismissal{}, err
+	}
+	if native {
+		keys, err := m.readKeyedApproversTx(ctx, tx, recordID)
+		if err != nil {
+			return Dismissal{}, err
+		}
+		if !slices.ContainsFunc(keys, func(k KeyDecisionState) bool {
+			return k.Result == "pending" && slices.Contains(facts.names, k.Name) &&
+				record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups)
+		}) {
+			return Dismissal{}, record.ErrNotApprover
+		}
 	}
 	var state *string
 	if err := tx.QueryRow(ctx, `select `+recordStateSQL+` from credential_requests cr
@@ -2046,7 +2062,7 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 	switch {
 	case m.Projects == nil || !approverRow(facts.kind, approver, login, personal):
 		return approverStanding{approves: true}, nil
-	case !dismissAdmits(m.Groups, approver, login):
+	case facts.mode != "per-key" && !dismissAdmits(m.Groups, approver, login):
 		return approverStanding{}, nil
 	}
 	approves, err := m.approvesSecrets(ctx, login)
@@ -2339,6 +2355,13 @@ func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bo
 		return Decision{}, err
 	}
 	if mode != "legacy" {
+		// The whole-record entry point never decides a native request. Preserve
+		// the held refusal for old page callers, without deriving any key targets.
+		if held, err := m.JudgeHolds(ctx, recordID); err != nil {
+			return Decision{}, err
+		} else if held {
+			return Decision{}, ErrJudgeHolds
+		}
 		return Decision{}, fmt.Errorf("%w: a per-key request requires a scoped decision", record.ErrNotApprover)
 	}
 	return fenced(ctx, m, func(ctx context.Context) (Decision, error) {

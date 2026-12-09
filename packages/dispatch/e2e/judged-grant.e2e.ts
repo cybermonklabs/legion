@@ -66,3 +66,49 @@ test("Live grants says the model judge decided a judged grant, and alice decided
     await expect(judgedRow.getByRole("button", { name: "Revoke" })).toBeVisible();
   });
 });
+
+test("Live grants names each admitted key's actor and revokes the scoped grant", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    await setCredentialGrants([
+      {
+        ...judged,
+        approver: "broker:per-key",
+        decided_by: "broker:aggregate",
+        decision_mode: "per-key",
+        keys: [
+          {
+            actionable: false,
+            actor: judge,
+            approver: "alice",
+            controller: "judge",
+            name: "OWN_JUDGED_KEY",
+            result: "granted",
+          },
+          {
+            actionable: false,
+            actor: "human:alice",
+            approver: "alice",
+            controller: "person",
+            name: "OWN_PERSON_KEY",
+            result: "granted",
+          },
+        ],
+        names: ["OWN_JUDGED_KEY", "OWN_PERSON_KEY"],
+        revoke_names: ["OWN_JUDGED_KEY", "OWN_PERSON_KEY"],
+      },
+    ]);
+    await page.goto("/settings");
+    const grants = page.getByRole("region", { name: "Live grants" });
+    const row = grants.getByRole("row").filter({ hasText: "OWN_JUDGED_KEY" });
+    await expect(
+      row.getByText(`OWN_JUDGED_KEY: granted by ${judge}; OWN_PERSON_KEY: granted by human:alice`)
+    ).toBeVisible();
+    await expect(row.getByText("Approved by broker:aggregate")).toHaveCount(0);
+    await row.getByRole("button", { name: "Revoke", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await page.reload();
+    await expect(grants.getByText("No live grants.")).toBeVisible();
+  });
+});

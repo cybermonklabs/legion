@@ -1,6 +1,7 @@
 {{define "token"}}
 {{- range .Printed}}<input type="hidden" name="printed" value="{{.}}">{{end -}}
 {{- range .Scopes}}<input type="hidden" name="scope_digest" value="{{.}}">{{end -}}
+{{- range .KeyScopes}}<input type="hidden" name="key_scope" value="{{.}}">{{end -}}
 <input type="hidden" name="token" value="{{.Token}}"><input type="hidden" name="expires" value="{{.Expires}}">
 {{- end}}
 
@@ -112,7 +113,35 @@
 <dt>State</dt>
 <dd class="state">{{$r.State}}{{if $r.DecidedBy}} by {{if $r.DecidedByJudge}}the model judge <code>{{$r.DecidedBy}}</code>{{else}}{{$r.DecidedBy}}{{end}}{{end}}{{if $r.DecidedAt}} at {{$r.DecidedAt}}{{end}}{{if $r.Detail}} ({{$r.Detail}}){{end}}</dd>
 </dl>
-{{- if and (not $r.MachineLogin) (not $r.JudgeDeciding)}}
+{{- with $r.Keys}}
+<section class="keys" aria-label="Your admitted keys">
+<h3>Your keys in this request</h3>
+<ul>
+{{- range .}}
+<li class="key" data-key="{{.Name}}">
+<strong><code>{{.Name}}</code></strong>
+<dl>
+<dt>Authorized approver</dt><dd>{{.Approver}}</dd>
+<dt>Key state</dt><dd class="key-state">{{.Result}}{{if .Actionable}}: waiting for your decision{{else if eq .Result "pending"}}: controlled by {{.Controller}}{{end}}</dd>
+{{- if .Actor}}<dt>Key decision by</dt><dd><code>{{.Actor}}</code></dd>{{end}}
+{{- if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
+{{- if .Verdict}}<dt>Verdict</dt><dd>{{.Verdict}}</dd>{{end}}
+{{- if .Reason}}<dt>Key reason</dt><dd>{{.Reason}}</dd>{{end}}
+{{- if .Error}}<dt>No-verdict detail</dt><dd>{{.Error}}</dd>{{end}}
+{{- if or .HandedOverAt .HandoverReason}}<dt>Handover</dt><dd>{{if .HandedOverAt}}{{.HandedOverAt.UTC.Format "2006-01-02 15:04:05 UTC"}}{{if .HandoverReason}}: {{end}}{{end}}{{.HandoverReason}}</dd>{{end}}
+{{- if .RevokedAt}}<dt>Key revocation</dt><dd>revoked</dd>{{end}}
+</dl>
+</li>
+{{- end}}
+</ul>
+</section>
+{{- end}}
+{{- if $r.Keys}}
+{{- if $r.Buttons}}
+<p class="note">Approve decides only your pending keys marked “waiting for your decision”, {{$r.Lifetime}}. Completed keys are not asked again.</p>
+<p class="note">Deny ends this request. It does not change completed key decisions.</p>
+{{- end}}
+{{- else if and (not $r.MachineLogin) (not $r.JudgeDeciding)}}
 <p class="note">Approve gives this session the value of these secrets {{$r.Lifetime}}.</p>
 <p class="note">Deny refuses them, and so does leaving the request until it expires.</p>
 {{- end}}

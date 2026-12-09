@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // cell is the value of the column named head in a row grantRow built. A name grantColumns does
@@ -80,6 +83,35 @@ func TestGrantListNamesTheApproverAndTheDecider(t *testing.T) {
 				t.Errorf("DECIDED_BY = %q, want %q", got, tc.decider)
 			}
 		})
+	}
+}
+
+func TestGrantListFormatsNativePerKeyRowsAndWaitingWords(t *testing.T) {
+	t.Parallel()
+	base := cipheraddr.New("https://broker.example")
+	row := grantRow(base, OperatorGrant{
+		GrantID: "grant-native", Granted: "approval", Names: []string{"KEY_A", "KEY_B"},
+		Approver: new(record.AggregateApprover), DecidedBy: new(record.AggregateActor),
+		DecisionMode: "per-key",
+		Keys: []wire.KeyDecisionResp{
+			{Name: "KEY_A", Approver: "ada@example.com", Controller: "judge", Result: "granted", Actor: "judge:model-1"},
+			{Name: "KEY_B", Approver: "ada@example.com", Controller: "person", Result: "granted", Actor: "human:ada@example.com"},
+		},
+		Enrollment: OperatorGrantEnrollment{Kind: "pod", RuntimeID: "pod-1"},
+	})
+	if got := cell(t, row, "APPROVER"); got != "KEY_A=ada@example.com;KEY_B=ada@example.com" {
+		t.Errorf("native APPROVER = %q", got)
+	}
+	if got := cell(t, row, "DECIDED_BY"); got != "KEY_A=judge:model-1(granted,judge);KEY_B=human:ada@example.com(granted,person)" {
+		t.Errorf("native DECIDED_BY = %q", got)
+	}
+	if got := waitingOn(base, new(record.AggregateApprover), "https://broker.example/approve/abc", false); !strings.Contains(got, "each unresolved key's authorized person") || !strings.Contains(got, "https://broker.example/approve/abc") {
+		t.Errorf("native waitingOn = %q", got)
+	}
+	var buf bytes.Buffer
+	printKeyDecisions(&buf, base, []wire.KeyDecisionResp{{Name: "KEY_A", Approver: "ada@example.com", Controller: "person", Result: "pending"}})
+	if got := buf.String(); got != "key: KEY_A; result: pending; controller: person; actor: -; approver: ada@example.com\n" {
+		t.Errorf("printKeyDecisions = %q", got)
 	}
 }
 

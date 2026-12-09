@@ -354,7 +354,7 @@ func (v verdictRow) detail(name, model string) map[string]any {
 // context, never retried and never converted into a second model call.
 func (r *Runner) writeKey(ctx context.Context, p requests.PendingRequest, claim requests.JudgeKeyClaim, row verdictRow) {
 	result := requests.JudgeKeyResult{Model: r.opts.Model.ID, Purpose: row.verdict.Purpose,
-		Verdict: row.verdict.Word, Reason: row.verdict.Reason, Detail: row.detail(claim.Name, r.opts.Model.ID)}
+		Verdict: row.verdict.Word, Reason: row.verdict.Reason, RequestWide: !row.asked, Detail: row.detail(claim.Name, r.opts.Model.ID)}
 	if row.err != nil {
 		result.Error = record.Sanitize(row.err.Error(), maxRawAnswer)
 	}

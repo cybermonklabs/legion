@@ -55,7 +55,8 @@ func buildRecordResponse(detail requests.RecordDetail) recordResponse {
 		RecordID: detail.RecordID, Kind: detail.Kind, State: detail.State, Approver: detail.Approver,
 		Identifiers: detail.Identifiers, Reason: detail.Reason, LifetimeSeconds: detail.LifetimeSeconds,
 		RulesVersion: detail.RulesVersion, ExpiresAt: detail.ExpiresAt, RequestedAt: detail.RequestedAt,
-		Session: sessionResp(detail.Session),
+		Session:      sessionResp(detail.Session),
+		DecisionMode: detail.DecisionMode, Keys: detail.Keys,
 	}
 	if detail.Enrollment != nil {
 		enr := enrollmentResp(*detail.Enrollment)

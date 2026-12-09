@@ -25,6 +25,14 @@ function grantedBy(grant: ApproverGrantResp): string {
   if (grant.granted === "automatic") {
     return "Automatically";
   }
+  if (grant.decision_mode === "per-key") {
+    return (grant.keys ?? [])
+      .map((key) => {
+        const actor = key.actor ? ` by ${key.actor}` : "";
+        return `${key.name}: ${key.result ?? "automatic"}${actor}`;
+      })
+      .join("; ");
+  }
   return `Approved by ${grant.decided_by ?? grant.approver}`;
 }
 
@@ -54,6 +62,11 @@ function grantedBy(grant: ApproverGrantResp): string {
  * string matches no person, so this reads both as nobody too.
  */
 function unrevocable(grant: ApproverGrantResp): string | null {
+  if (grant.decision_mode === "per-key") {
+    return grant.revoke_whole === true || (grant.revoke_names ?? []).length > 0
+      ? null
+      : "No admitted key to revoke";
+  }
   const approver = (grant.approver ?? "").trim();
   const operator = (grant.enrollment.operator ?? "").trim();
   return approver === "" && operator === "" ? "Ends with its machine login" : null;

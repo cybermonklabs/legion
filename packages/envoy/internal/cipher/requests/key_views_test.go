@@ -1,0 +1,633 @@
+package requests
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+func requireOwnKeyRecord(t *testing.T, m *Machine, r Request, login, own, hidden string, actionable bool) {
+	t.Helper()
+	d, err := m.ReadRecordFor(t.Context(), *r.RecordID, login)
+	if err != nil || !slices.Equal(d.Identifiers, []string{own}) || len(d.Keys) != 1 || d.Keys[0].Name != own || d.Keys[0].Actionable != actionable {
+		t.Fatalf("%s's record = %+v,%v; want %s only, actionable=%v", login, d, err, own, actionable)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hidden != "" && strings.Contains(string(raw), hidden) {
+		t.Fatalf("%s's record disclosed companion %s: %s", login, hidden, raw)
+	}
+}
+
+func testPartialKeyViews(t *testing.T) {
+	t.Helper()
+	for orientation, unresolved := range []string{"DEEL_API_KEY", secondJudgeKey} {
+		t.Run(fmt.Sprintf("page-own-subset/orientation-%d", orientation), func(t *testing.T) {
+			m, enr, key := newScopedFixture(t)
+			r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+			owners := map[string]string{"DEEL_API_KEY": fixtureOperator, secondJudgeKey: otherPerson}
+			for _, owner := range owners {
+				rows, err := m.PendingForApprover(t.Context(), owner, PendingStates{Pending: true})
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("held list of %s = %+v,%v", owner, rows, err)
+				}
+			}
+			completed := "DEEL_API_KEY"
+			if unresolved == completed {
+				completed = secondJudgeKey
+			}
+			keyResult(t, m, keyClaim(t, m, r, completed), "grant")
+			if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+				t.Fatal(err)
+			}
+			for _, states := range []PendingStates{{}, {Pending: true}, {Pending: true, Expired: true}} {
+				rows, err := m.PendingForApprover(t.Context(), owners[unresolved], states)
+				if err != nil || len(rows) != 1 || rows[0].RecordID != *r.RecordID || !slices.Equal(rows[0].Identifiers, []string{unresolved}) || len(rows[0].Keys) != 1 || !rows[0].Keys[0].Actionable {
+					t.Fatalf("unresolved owner's list = %+v,%v", rows, err)
+				}
+				rows, err = m.PendingForApprover(t.Context(), owners[completed], states)
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("completed owner's list = %+v,%v", rows, err)
+				}
+			}
+			requireOwnKeyRecord(t, m, r, owners[unresolved], unresolved, completed, true)
+			requireOwnKeyRecord(t, m, r, owners[completed], completed, unresolved, false)
+			session, err := m.signInToThePage(t.Context(), owners[unresolved])
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := keyState(t, m, r)
+			if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, completed), true, session); err == nil {
+				t.Fatal("a page decided a completed companion")
+			}
+			if !reflect.DeepEqual(before, keyState(t, m, r)) {
+				t.Fatal("refused companion action wrote state")
+			}
+			if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, unresolved), true, session); err != nil || d.GrantID == "" {
+				t.Fatalf("admitted owner decision = %+v,%v", d, err)
+			}
+		})
+	}
+	t.Run("page-denied-parent-unresolved-companion", func(t *testing.T) {
+		m, _, _ := newScopedFixture(t)
+		enr, key := newEnrollment(t, m.Store, "session", "denied-requester-"+t.Name(), new(outsider), nil)
+		r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+		session, err := m.signInToThePage(t.Context(), fixtureOperator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "DEEL_API_KEY"), false, session); err != nil || d.State != "denied" {
+			t.Fatalf("owner denial = %+v,%v", d, err)
+		}
+		state := keyState(t, m, r)
+		if k := state.Keys[keyIndex(state, secondJudgeKey)]; k.Result != "pending" || k.Controller != "person" {
+			t.Fatal("denial changed the other owner's unresolved row")
+		}
+		for _, owner := range []string{fixtureOperator, otherPerson} {
+			rows, err := m.PendingForApprover(t.Context(), owner, PendingStates{Pending: true, Expired: true})
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("denied parent on %s's list = %+v,%v", owner, rows, err)
+			}
+		}
+		requireOwnKeyRecord(t, m, r, otherPerson, secondJudgeKey, fixtureOperator, false)
+	})
+	t.Run("group-fresh-list-and-decision", func(t *testing.T) {
+		f := newGroupFixture(t)
+		m := f.m
+		m.Judge = func(PendingRequest) {}
+		policytest.JudgeTags(t, f.local, m.Policy, "TEAM_KEY", 900, "ordinary")
+		retag(t, m, policytest.Judged(policytest.Secret(secondJudgeKey, otherPerson, policy.TierJudge, "second-value"), 900, "ordinary"))
+		r := scopedPending(t, m, f.asker, f.askerKey, "TEAM_KEY", secondJudgeKey)
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+		requireOwnKeyRecord(t, m, r, groupMember, "TEAM_KEY", secondJudgeKey, true)
+		printed := personScopes(t, m, r, "TEAM_KEY")
+		session, err := m.signInToThePage(t.Context(), groupMember)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.directory.MarkStale(approversGroup)
+		rows, err := m.PendingForApprover(t.Context(), groupMember, PendingStates{Pending: true})
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("stale group list = %+v,%v", rows, err)
+		}
+		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, printed, true, session); err == nil {
+			t.Fatal("a stale group approved a native key")
+		}
+		f.directory.Set(approversGroup, groupMember, secondMember)
+		rows, err = m.PendingForApprover(t.Context(), groupMember, PendingStates{Pending: true})
+		if err != nil || len(rows) != 1 || !slices.Equal(rows[0].Identifiers, []string{"TEAM_KEY"}) {
+			t.Fatalf("fresh group list = %+v,%v", rows, err)
+		}
+		if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, printed, true, session); err != nil || d.GrantID != "" || d.Key.Actor != record.HumanActor(groupMember) {
+			t.Fatalf("group's independent decision = %+v,%v", d, err)
+		}
+	})
+	t.Run("shared-responsibility-is-not-authority", func(t *testing.T) {
+		m, enr, key := newScopedFixture(t)
+		r := scopedPending(t, m, enr, key, "DEEL_API_KEY", "SHARED_KEY")
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+		if err != nil || len(rows) != 1 || len(rows[0].Identifiers) != 2 {
+			t.Fatalf("responsible person's list = %+v,%v", rows, err)
+		}
+		rows, err = m.PendingForApprover(t.Context(), otherPerson, PendingStates{Pending: true})
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("unrelated person's shared notification = %+v,%v", rows, err)
+		}
+		requireOwnKeyRecord(t, m, r, otherPerson, "SHARED_KEY", "DEEL_API_KEY", true)
+		session, err := m.signInToThePage(t.Context(), otherPerson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "SHARED_KEY"), true, session); err != nil || d.GrantID != "" {
+			t.Fatalf("shared decision by a non-responsible person = %+v,%v", d, err)
+		}
+	})
+	t.Run("page-private-companion-and-shared-fallback", func(t *testing.T) {
+		m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+		m.Judge = func(PendingRequest) {}
+		retag(t, m,
+			policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierJudge, "own-value"), 900, "ordinary"),
+			policytest.Judged(taggedSecret("SHARED_KEY", policy.OwnerShared, policy.TierJudge, teamProject, "shared-value"), 900, "ordinary"))
+		r := scopedPending(t, m, enr, key, "DEEL_API_KEY", "SHARED_KEY")
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+		answerFrom(t, m, dispatchRows(privateTeam(insider)))
+		requireOwnKeyRecord(t, m, r, fixtureOperator, "DEEL_API_KEY", "SHARED_KEY", true)
+		requireOwnKeyRecord(t, m, r, insider, "SHARED_KEY", "DEEL_API_KEY", true)
+		rows, err := m.PendingForApprover(t.Context(), insider, PendingStates{Pending: true})
+		if err != nil || len(rows) != 1 || !slices.Equal(rows[0].Identifiers, []string{"SHARED_KEY"}) {
+			t.Fatalf("shared private-project fallback = %+v,%v", rows, err)
+		}
+		if _, err := m.ReadRecordFor(t.Context(), *r.RecordID, outsider); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("private native record to outsider = %v", err)
+		}
+	})
+}
+
+func TestAnOwnerListsAndRevokesItsJudgedGrants(t *testing.T) {
+	t.Parallel()
+	for _, own := range []string{"DEEL_API_KEY", secondJudgeKey} {
+		t.Run("own-subset/"+own, func(t *testing.T) {
+			m, _, _ := newScopedFixture(t)
+			retag(t, m, policytest.Secret("NATIVE_AUTO", policy.OwnerShared, policy.TierAgent, "auto-value"))
+			enr, key := newEnrollment(t, m.Store, "session", "requester-"+t.Name(), new(outsider), nil)
+			r, grant := scopedGrant(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey, "NATIVE_AUTO")
+			companion, login := secondJudgeKey, fixtureOperator
+			if own == secondJudgeKey {
+				companion, login = "DEEL_API_KEY", otherPerson
+			}
+			otherEnr, otherKey := newEnrollment(t, m.Store, "session", "other-"+t.Name(), new(outsider), nil)
+			other, otherGrant := scopedGrant(t, m, otherEnr, otherKey, companion)
+			before, otherBefore := keyState(t, m, r), keyState(t, m, other)
+			rows, err := m.GrantsForApprover(t.Context(), login)
+			i := slices.IndexFunc(rows, func(g ApproverGrant) bool { return g.GrantID == grant })
+			if err != nil || i < 0 || !slices.Equal(rows[i].Names, []string{own}) || !slices.Equal(rows[i].RevokeNames, []string{own}) || rows[i].RevokeWhole || len(rows[i].Keys) != 1 || rows[i].Keys[0].Actor != record.JudgeActor(judgeModel) {
+				t.Fatalf("owner's aggregate grant = %+v,%v", rows, err)
+			}
+			operated, err := m.GrantsForApprover(t.Context(), outsider)
+			i = slices.IndexFunc(operated, func(g ApproverGrant) bool { return g.GrantID == grant })
+			if err != nil || i < 0 || !operated[i].RevokeWhole || len(operated[i].Names) != 3 {
+				t.Fatalf("operator's complete aggregate = %+v,%v", operated, err)
+			}
+			if err := m.RevokeByApprover(t.Context(), grant, login, record.HumanActor(login)); err != nil {
+				t.Fatal(err)
+			}
+			after := keyState(t, m, r)
+			for _, k := range after.Keys {
+				original := before.Keys[keyIndex(before, k.Name)]
+				if k.Name == own {
+					if k.RevokedAt == nil || k.RevokedBy != record.HumanActor(login) {
+						t.Fatalf("owner's scoped revocation = %+v", k)
+					}
+					k.RevokedAt, k.RevokedBy = nil, ""
+				}
+				if !reflect.DeepEqual(original, k) {
+					t.Fatalf("revocation replaced positive decision or companion: before %+v, after %+v", original, k)
+				}
+			}
+			if !grantRevoked(t, m, grant) || grantRevoked(t, m, otherGrant) || !reflect.DeepEqual(otherBefore, keyState(t, m, other)) {
+				t.Fatal("revocation failed to stop its aggregate alone")
+			}
+			var withholds, ownEvents, companionEvents int
+			if err := m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from withheld_secrets),(select count(*) from credential_request_events where record_id=$1 and event='revoked'),(select count(*) from credential_request_events where record_id=$2 and event='revoked')`, before.Keys[keyIndex(before, own)].RecordID, before.Keys[keyIndex(before, companion)].RecordID).Scan(&withholds, &ownEvents, &companionEvents); err != nil || withholds != 0 || ownEvents != 1 || companionEvents != 0 {
+				t.Fatalf("withholds/scoped events = %d/%d/%d,%v", withholds, ownEvents, companionEvents, err)
+			}
+			if err := m.RevokeByApprover(t.Context(), grant, login, record.HumanActor(login)); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(after, keyState(t, m, r)) {
+				t.Fatal("a repeated revoke replaced its first scoped fact")
+			}
+		})
+	}
+	t.Run("group-stale-judge-is-not-a-member", func(t *testing.T) {
+		f := newGroupFixture(t)
+		f.m.Judge = func(PendingRequest) {}
+		policytest.JudgeTags(t, f.local, f.m.Policy, "TEAM_KEY", 900, "ordinary")
+		_, grant := scopedGrant(t, f.m, f.asker, f.askerKey, "TEAM_KEY")
+		f.directory.MarkStale(approversGroup)
+		rows, err := f.m.GrantsForApprover(t.Context(), groupMember)
+		if err != nil || len(rows) != 1 || rows[0].Keys[0].Actor != record.JudgeActor(judgeModel) {
+			t.Fatalf("stale group's judged grant = %+v,%v", rows, err)
+		}
+		if err := f.m.RevokeByApprover(t.Context(), grant, groupOutsider, record.HumanActor(groupOutsider)); !errors.Is(err, ErrNotApprover) {
+			t.Fatalf("non-member revoke = %v", err)
+		}
+		if err := f.m.RevokeByApprover(t.Context(), grant, groupMember, record.HumanActor(groupMember)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("operator-whole-grant-and-withhold", func(t *testing.T) {
+		m, _, _ := newScopedFixture(t)
+		retag(t, m, policytest.Secret("NATIVE_AUTO", policy.OwnerShared, policy.TierAgent, "auto-value"))
+		enr, key := newEnrollment(t, m.Store, "session", "op-withhold-"+t.Name(), new(outsider), nil)
+		autoOnly, err := m.Create(t.Context(), enr, signRequest(t, m, key, "auto only", "NATIVE_AUTO"), "")
+		if err != nil || autoOnly.GrantID == nil {
+			t.Fatalf("auto grant = %+v,%v", autoOnly, err)
+		}
+		r, grant := scopedGrant(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey, "NATIVE_AUTO")
+		before := keyState(t, m, r)
+		if err := m.RevokeByApprover(t.Context(), grant, outsider, record.HumanActor(outsider)); err != nil {
+			t.Fatal(err)
+		}
+		if !grantRevoked(t, m, grant) || !grantRevoked(t, m, *autoOnly.GrantID) {
+			t.Fatal("operator revoke did not stop the aggregate grant and withhold its automatic source")
+		}
+		if !reflect.DeepEqual(before, keyState(t, m, r)) {
+			t.Fatal("operator revoke mutated owners' scoped key decisions")
+		}
+		var withholds int
+		if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from withheld_secrets where enrollment_id=$1 and name='NATIVE_AUTO'`, enr).Scan(&withholds); err != nil || withholds != 1 {
+			t.Fatalf("withheld automatic rows = %d,%v", withholds, err)
+		}
+	})
+}
+
+func TestScopedRevokeGuardMissRollsBackEveryChange(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	const laterOwnKey = "EXTRA_OWN_KEY"
+	retag(t, m, policytest.Judged(policytest.Secret(laterOwnKey, fixtureOperator, policy.TierJudge, "extra-own-value"), 900, "ordinary"))
+	enr, key := newEnrollment(t, m.Store, "session", "guarded-revoke-"+t.Name(), new(outsider), nil)
+	r, grant := scopedGrant(t, m, enr, key, "DEEL_API_KEY", laterOwnKey, secondJudgeKey)
+	listed, err := m.GrantsForApprover(t.Context(), fixtureOperator)
+	if err != nil || len(listed) != 1 || listed[0].GrantID != grant || !slices.Equal(listed[0].RevokeNames, []string{"DEEL_API_KEY", laterOwnKey}) {
+		t.Fatalf("owner's grant before revoke = %+v,%v", listed, err)
+	}
+	// The first owned key's revocation reaches its event, row and audit.
+	// Suppressing the second key's update must roll all of those back too.
+	if _, err := m.Store.Pool.Exec(t.Context(), `create function skip_key_revocation() returns trigger language plpgsql as $$ begin return null; end $$;
+		create trigger skip_key_revocation before update of key_revoked_at on request_secrets
+		for each row when (old.name = 'EXTRA_OWN_KEY') execute function skip_key_revocation()`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := m.Store.Pool.Exec(t.Context(), `update request_secrets set key_revoked_at=key_revoked_at where request_id=$1 and name=$2`, r.ID, laterOwnKey); err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("trigger's guarded update changed %d rows,%v; want none", tag.RowsAffected(), err)
+	}
+	before, committed := keyState(t, m, r), committedOf(t, m)
+	if err := m.RevokeByApprover(t.Context(), grant, fixtureOperator, record.HumanActor(fixtureOperator)); !errors.Is(err, ErrTerminal) {
+		t.Fatalf("guarded no-row scoped revoke = %v; want %v", err, ErrTerminal)
+	}
+	if after := committedOf(t, m); after != committed {
+		t.Fatalf("failed revoke leaked an event, audit or grant change: before=%+v after=%+v", committed, after)
+	}
+	if after := keyState(t, m, r); !reflect.DeepEqual(after, before) {
+		t.Fatalf("failed revoke changed an owned or companion key: before=%+v after=%+v", before, after)
+	}
+	if grantRevoked(t, m, grant) {
+		t.Fatal("failed revoke stopped the aggregate grant")
+	}
+	if after, err := m.GrantsForApprover(t.Context(), fixtureOperator); err != nil || !reflect.DeepEqual(after, listed) {
+		t.Fatalf("owner's grant changed after an unsuccessful revoke: before=%+v after=%+v,%v", listed, after, err)
+	}
+	if _, err := m.Values(t.Context(), grant, enr, ReleaseCall{}); err != nil {
+		t.Fatalf("failed revoke made the aggregate grant unusable: %v", err)
+	}
+}
+
+func TestNativeKeyViewsRespectMemberStanding(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []string{"owner", "group", "shared"} {
+		for _, kind := range []string{projectaccess.MemberRestricted, "unknown-kind", projectaccess.MemberFull} {
+			t.Run(arm+"/"+kind, func(t *testing.T) {
+				f := newGroupFixture(t)
+				m := f.m
+				m.Judge = func(PendingRequest) {}
+				owner := guestMember
+				if arm == "group" {
+					owner = approversForm
+					f.directory.Set(approversGroup, guestMember)
+				} else if arm == "shared" {
+					owner = policy.OwnerShared
+				}
+				retag(t, m, policytest.Judged(policytest.Secret("TEAM_KEY", owner, policy.TierJudge, "team-value"), 900, "ordinary"))
+				askEnr := func(tag string) (string, *ecdsa.PrivateKey) {
+					if arm == "shared" {
+						return newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, tag+"-"+t.Name())
+					}
+					return newEnrollment(t, m.Store, "session", tag+"-"+t.Name(), new(groupAsker), nil)
+				}
+				if arm == "shared" {
+					m.ServicesByAccount = map[string]string{fixtureSubject: fixtureService}
+				}
+				grantEnr, grantKey := askEnr("grant")
+				_, grant := scopedGrant(t, m, grantEnr, grantKey, "TEAM_KEY")
+				enr, key := askEnr("pending")
+				r := scopedPending(t, m, enr, key, "TEAM_KEY")
+				if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+					t.Fatal(err)
+				}
+				expEnr, expKey := askEnr("expired")
+				expired := scopedPending(t, m, expEnr, expKey, "TEAM_KEY")
+				pastDeadline(t, m, expired.ID)
+				dispatch := projectaccesstest.NewServer(t, nil, map[string]string{guestMember: kind, groupAsker: projectaccess.MemberFull})
+				m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+				full := kind == projectaccess.MemberFull
+				for _, states := range []PendingStates{{Pending: true}, {Expired: true}} {
+					rows, err := m.PendingForApprover(t.Context(), guestMember, states)
+					want := 0
+					if full {
+						want = 1
+					}
+					if err != nil || len(rows) != want {
+						t.Fatalf("native pending/expired list = %+v,%v; want %d", rows, err, want)
+					}
+				}
+				grants, err := m.GrantsForApprover(t.Context(), guestMember)
+				if err != nil || (len(grants) == 1) != full {
+					t.Fatalf("native grant list = %+v,%v", grants, err)
+				}
+				session, err := m.signInToThePage(t.Context(), guestMember)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, decideErr := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "TEAM_KEY"), true, session)
+				_, dismissErr := m.Dismiss(t.Context(), *expired.RecordID, guestMember)
+				revokeErr := m.RevokeByApprover(t.Context(), grant, guestMember, record.HumanActor(guestMember))
+				for what, err := range map[string]error{"decision": decideErr, "dismissal": dismissErr, "revoke": revokeErr} {
+					if full && err != nil || !full && err == nil {
+						t.Fatalf("native %s = %v; full=%v", what, err, full)
+					}
+					if kind == "unknown-kind" && !errors.As(err, new(*projectaccess.MemberKindUncheckable)) {
+						t.Fatalf("native %s unknown kind = %v", what, err)
+					}
+				}
+				if !full && (grantRevoked(t, m, grant) || dismissals(t, m, *expired.RecordID) != 0 || keyState(t, m, r).Keys[0].Result != "pending") {
+					t.Fatal("a refused native action changed state")
+				}
+			})
+		}
+		t.Run(arm+"/outage-revoke", func(t *testing.T) {
+			f := newGroupFixture(t)
+			m := f.m
+			m.Judge = func(PendingRequest) {}
+			owner := guestMember
+			if arm == "group" {
+				owner = approversForm
+				f.directory.Set(approversGroup, guestMember)
+			} else if arm == "shared" {
+				owner = policy.OwnerShared
+			}
+			retag(t, m, policytest.Judged(policytest.Secret("TEAM_KEY", owner, policy.TierJudge, "team-value"), 900, "ordinary"))
+			_, grant := scopedGrant(t, m, f.asker, f.askerKey, "TEAM_KEY")
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			dispatch.SetDown(true)
+			m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			err := m.RevokeByApprover(t.Context(), grant, guestMember, record.HumanActor(guestMember))
+			if arm == "owner" {
+				if err != nil {
+					t.Fatalf("named owner outage revoke = %v; want nil", err)
+				}
+				requireMemberKindUnchecked(t, m, grant, true)
+				return
+			}
+			if !errors.As(err, new(*projectaccess.MemberKindUncheckable)) || grantRevoked(t, m, grant) {
+				t.Fatalf("%s outage revoke = %v, revoked=%v; want MemberKindUncheckable and live grant", arm, err, grantRevoked(t, m, grant))
+			}
+		})
+	}
+}
+
+func TestNativePendingQueryAvoidsSequentialScansOnRequestSecrets(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct{ name, types, query, args string }{
+		{"nativePending", "text, text, text[]", pendingForApproverQuery,
+			fmt.Sprintf("'nobody@example.com', '%s', array['%sapprovers@example.com']", record.AnyoneApprover, record.GroupPrefix)},
+		{"nativePendingOrExpired", "text, text, text[], boolean, boolean", pendingOrExpiredForApproverQuery,
+			fmt.Sprintf("'nobody@example.com', '%s', array['%sapprovers@example.com'], true, true", record.AnyoneApprover, record.GroupPrefix)},
+	} {
+		t.Run(statement.name, func(t *testing.T) {
+			tx, err := st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, "prepare "+statement.name+" ("+statement.types+") as "+statement.query); err != nil {
+				t.Fatal(err)
+			}
+			execute := "execute " + statement.name + "(" + statement.args + ")"
+			for range 6 {
+				if _, err := tx.Exec(ctx, execute); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var planJSON []byte
+			if err := tx.QueryRow(ctx, "explain (format json) "+execute).Scan(&planJSON); err != nil {
+				t.Fatal(err)
+			}
+			var plans []struct {
+				Plan json.RawMessage `json:"Plan"`
+			}
+			if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("explain decode = %v, %d", err, len(plans))
+			}
+			for _, relation := range []string{"credential_requests", "credential_request_events", "credential_request_dismissals", "request_secrets"} {
+				if explaintest.SeqScansRelation(t, plans[0].Plan, relation) {
+					t.Fatalf("%s sequentially scans %s:\n%s", statement.name, relation, planJSON)
+				}
+			}
+		})
+	}
+}
+
+func TestNativePendingLeavesOutAnotherBrokerAndDismissesOwn(t *testing.T) {
+	t.Parallel()
+	m, enr, key := newScopedFixture(t)
+	ctx := t.Context()
+	current := m.Audience
+	m.Audience = "https://other-broker.example"
+	stale, err := m.Create(ctx, enr, signJudgeable(t, m, key, "asked on another broker", 600, "DEEL_API_KEY"), "")
+	m.Audience = current
+	if err != nil || stale.RecordID == nil {
+		t.Fatalf("Create on other broker = %+v,%v", stale, err)
+	}
+	endHold(t, m, stale.ID)
+	rows, err := m.PendingForApprover(ctx, fixtureOperator, PendingStates{})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("other-broker native row listed = %+v,%v", rows, err)
+	}
+	pastDeadline(t, m, stale.ID)
+	if _, err := m.Dismiss(ctx, *stale.RecordID, otherPerson); !errors.Is(err, record.ErrNotApprover) {
+		t.Fatalf("wrong owner native dismiss = %v; want ErrNotApprover", err)
+	}
+	if d, err := m.Dismiss(ctx, *stale.RecordID, fixtureOperator); err != nil || !d.Wrote {
+		t.Fatalf("owner native dismiss of other-broker expired request = %+v,%v", d, err)
+	}
+}
+
+func TestNativeOwnerSeparatesModelReasonFromAdmissionError(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	enr, key := newEnrollment(t, m.Store, "session", "diagnostic-recovery", new(outsider), nil)
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	own, companion := keyClaim(t, m, r, "DEEL_API_KEY"), keyClaim(t, m, r, secondJudgeKey)
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets(enrollment_id,name) values($1,$2)`, enr, secondJudgeKey); err != nil {
+		t.Fatal(err)
+	}
+	// Obtain a real broker admission error naming the companion, then save a
+	// paid one-key answer after that request-wide authority failure.
+	_, failure := m.ApplyJudgeKeyResult(t.Context(), companion, JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
+	if failure == nil || !strings.Contains(failure.Error(), secondJudgeKey) {
+		t.Fatalf("companion admission prerequisite = %v", failure)
+	}
+	const reason = "the model read only the admitted key's guidance"
+	answer := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant", Reason: reason}
+	if _, err := m.SaveJudgeKeyEvidence(t.Context(), own, answer, failure.Error()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, fmt.Sprintf("%s: %s; %s: no verdict", own.Name, failure.Error(), companion.Name), false); err != nil {
+		t.Fatal(err)
+	}
+	before := keyState(t, m, r)
+	m = restartedScoped(m)
+	detail, err := m.ReadRecordFor(t.Context(), *r.RecordID, fixtureOperator)
+	if err != nil || len(detail.Keys) != 1 || detail.Keys[0].Reason != reason || detail.Keys[0].Error != "" || detail.Keys[0].HandoverReason != "" {
+		t.Fatalf("restarted owner diagnostic projection = %+v,%v", detail, err)
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil || strings.Contains(string(raw), secondJudgeKey) {
+		t.Fatalf("owner's record disclosed companion evidence: %s,%v", raw, err)
+	}
+	pending, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+	if err != nil || len(pending) != 1 || len(pending[0].Keys) != 1 || pending[0].Keys[0].Reason != reason ||
+		pending[0].Keys[0].Error != "" || pending[0].Keys[0].HandoverReason != "" {
+		t.Fatalf("owner's pending evidence = %+v,%v", pending, err)
+	}
+	full, err := m.ReadRecord(t.Context(), *r.RecordID)
+	if err != nil || len(full.Keys) != 2 {
+		t.Fatalf("complete record = %+v,%v", full, err)
+	}
+	i := slices.IndexFunc(full.Keys, func(k wire.KeyDecisionResp) bool { return k.Name == own.Name })
+	if i < 0 || full.Keys[i].Reason != reason || full.Keys[i].Error != failure.Error() || full.Keys[i].HandoverReason == "" {
+		t.Fatalf("complete evidence changed: %+v", full.Keys)
+	}
+	var reasonScope, errorScope, auditedReason, auditedError string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'reason_scope',detail->>'error_scope',detail->>'reason',detail->>'error' from audit where request_id=$1 and kind='request.judged' and detail->>'key'=$2`, r.ID, own.Name).
+		Scan(&reasonScope, &errorScope, &auditedReason, &auditedError); err != nil || reasonScope != "key" || errorScope != "request" || auditedReason != reason || auditedError != failure.Error() {
+		t.Fatalf("stored diagnostic provenance = %s/%s %q/%q,%v", reasonScope, errorScope, auditedReason, auditedError, err)
+	}
+	if after := keyState(t, m, r); !reflect.DeepEqual(before, after) {
+		t.Fatal("owner projection or restart changed stored key evidence")
+	}
+	for _, owner := range []struct{ name, login string }{{"DEEL_API_KEY", fixtureOperator}, {secondJudgeKey, otherPerson}} {
+		session, err := m.signInToThePage(t.Context(), owner.login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, owner.name), true, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grants, err := m.GrantsForApprover(t.Context(), fixtureOperator)
+	if err != nil || len(grants) != 1 || len(grants[0].Keys) != 1 || grants[0].Keys[0].Reason != reason ||
+		grants[0].Keys[0].Error != "" || grants[0].Keys[0].HandoverReason != "" {
+		t.Fatalf("owner's recovered grant evidence = %+v,%v", grants, err)
+	}
+}
+
+func TestNativeOwnerRequiresRecordedDiagnosticProvenance(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	enr, key := newEnrollment(t, m.Store, "session", "historic-diagnostics", new(outsider), nil)
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	claim := keyClaim(t, m, r, "DEEL_API_KEY")
+	state := keyState(t, m, r)
+	const reason = "a whole-request check named " + secondJudgeKey
+	const keyError = secondJudgeKey + " could not be admitted"
+	// Model an earlier native writer: the evidence and audit were durable,
+	// but its audit had no diagnostic-scope members. Do not rewrite that audit.
+	_, err := m.keyedTx(t.Context(), state, nil, []string{claim.Name}, keyedFacts{}, func(tx pgx.Tx, s *KeyRequestState, _ bool) (KeyDecision, error) {
+		k, err := matchingJudgeKey(t.Context(), tx, s, claim)
+		if err != nil {
+			return KeyDecision{}, err
+		}
+		answer := JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Reason: reason, Error: keyError}
+		if err := writeJudgeEvidence(t.Context(), tx, s, k, answer, ""); err != nil {
+			return KeyDecision{}, err
+		}
+		err = audit(t.Context(), tx, judgedKind, s.EnrollmentID, s.RequestID, nil, record.JudgeActor(judgeModel),
+			auditDetail{"key": k.Name, "attempt_id": k.AttemptID, "reason": k.Reason, "error": k.Error})
+		return KeyDecision{Key: *k}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "DEEL_API_KEY: "+keyError, false); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := m.ReadRecordFor(t.Context(), *r.RecordID, fixtureOperator)
+	if err != nil || len(detail.Keys) != 1 || detail.Keys[0].Reason != "" || detail.Keys[0].Error != "" || detail.Keys[0].HandoverReason != "" {
+		t.Fatalf("unproven historic diagnostics reached an owner: %+v,%v", detail, err)
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil || strings.Contains(string(raw), secondJudgeKey) {
+		t.Fatalf("historic owner projection disclosed its companion: %s,%v", raw, err)
+	}
+	full, err := m.ReadRecord(t.Context(), *r.RecordID)
+	i := slices.IndexFunc(full.Keys, func(k wire.KeyDecisionResp) bool { return k.Name == claim.Name })
+	if err != nil || i < 0 || full.Keys[i].Reason != reason || full.Keys[i].Error != keyError {
+		t.Fatalf("historic full evidence changed: %+v,%v", full.Keys, err)
+	}
+	var auditedReason, auditedError string
+	var hasScope bool
+	if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'reason',detail->>'error',detail ? 'reason_scope' or detail ? 'error_scope' from audit where request_id=$1 and kind='request.judged'`, r.ID).
+		Scan(&auditedReason, &auditedError, &hasScope); err != nil || auditedReason != reason || auditedError != keyError || hasScope {
+		t.Fatalf("historic audit was rewritten: %q/%q, scope=%v,%v", auditedReason, auditedError, hasScope, err)
+	}
+}

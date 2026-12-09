@@ -38,6 +38,9 @@ type JudgeKeyResult struct {
 	Model, Purpose, Verdict, Reason, Error string
 	Detail                                 map[string]any
 	Denial                                 JudgeDenial
+	// RequestWide marks diagnostics produced by checks over the whole request,
+	// rather than by the model call for this key. It changes no decision authority.
+	RequestWide bool
 }
 
 // KeyDecisionState is the durable state of one requested name. Automatic rows
@@ -590,7 +593,7 @@ func (m *Machine) ApplyJudgeKeyResult(ctx context.Context, claim JudgeKeyClaim, 
 						return KeyDecision{}, err
 					}
 				}
-				if err := auditJudgeKey(ctx, tx, *s, *k, result, f.set.Head.Revision); err != nil {
+				if err := auditJudgeKey(ctx, tx, *s, *k, result, f.set.Head.Revision, false); err != nil {
 					return KeyDecision{}, err
 				}
 				out := KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "pending"}, Key: *k, AdmissionError: admission}
@@ -658,7 +661,7 @@ func (m *Machine) SaveJudgeKeyEvidence(ctx context.Context, claim JudgeKeyClaim,
 			if err := writeJudgeEvidence(ctx, tx, s, k, result, failure); err != nil {
 				return KeyDecision{}, err
 			}
-			if err := auditJudgeKey(ctx, tx, *s, *k, result, 0); err != nil {
+			if err := auditJudgeKey(ctx, tx, *s, *k, result, 0, failure != ""); err != nil {
 				return KeyDecision{}, err
 			}
 			return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, Key: *k}, nil
@@ -690,10 +693,20 @@ func writeJudgeEvidence(ctx context.Context, tx pgx.Tx, s *KeyRequestState, k *K
 	return nil
 }
 
-func auditJudgeKey(ctx context.Context, tx pgx.Tx, s KeyRequestState, k KeyDecisionState, result JudgeKeyResult, revision int64) error {
+func auditJudgeKey(ctx context.Context, tx pgx.Tx, s KeyRequestState, k KeyDecisionState, result JudgeKeyResult, revision int64, admissionFailed bool) error {
 	detail := judgedDetail(result.Detail)
 	detail["key"], detail["attempt_id"], detail["purpose"], detail["verdict"] = k.Name, k.AttemptID, k.Purpose, k.Verdict
 	detail["reason"], detail["error"], detail["model"] = k.Reason, k.Error, k.Model
+	// Only one-key model diagnostics may reach a partial owner projection.
+	// Admission errors and pre-model checks can depend on any companion key.
+	reasonScope, errorScope := "key", "key"
+	if result.RequestWide || result.Denial == DeniedByCheck {
+		reasonScope, errorScope = "request", "request"
+	}
+	if admissionFailed {
+		errorScope = "request"
+	}
+	detail["reason_scope"], detail["error_scope"] = reasonScope, errorScope
 	detail["applied"], detail["key_result"] = k.Result != "pending", k.Result
 	detail["record_id"], detail["decision_record_id"] = s.RecordID, k.RecordID
 	detail["model_scope_digest"] = k.ModelScopeDigest
@@ -953,8 +966,9 @@ func (m *Machine) finalizeKeyRequest(ctx context.Context, recordID string) (KeyD
 }
 
 // HandOverJudgeKeys moves only unresolved target keys, once. An empty target
-// list means all unresolved keys, after the runner's calls have settled. dueOnly
-// is for recovery: it refuses early handover and preserves the original hold.
+// list means all unresolved keys, after the runner's calls have settled. The
+// reason is request-scoped: it may combine diagnostics from multiple keys.
+// dueOnly is for recovery: it refuses early handover and preserves the original hold.
 func (m *Machine) HandOverJudgeKeys(ctx context.Context, recordID string, names []string, reason string, dueOnly bool) ([]KeyDecisionState, error) {
 	reason = record.Sanitize(reason, record.MaxReasonRunes)
 	if strings.TrimSpace(reason) == "" {

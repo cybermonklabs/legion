@@ -836,3 +836,51 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 		}
 	})
 }
+
+func TestCredentialRelaysRetainNativeKeyFacts(t *testing.T) {
+	t.Parallel()
+	const key = `{"name":"OWN_KEY","approver":"alice","controller":"person","result":"pending","actor":"judge:model","record_id":"scoped-record","lifetime_seconds":600,"purpose":"ordinary","model":"model","verdict":"none","reason":"ordinary work","error":"no answer","decided_at":"2026-12-01T10:00:00Z","handed_over_at":"2026-12-01T10:00:01Z","handover_reason":"no verdict","revoked_at":"2026-12-01T10:00:02Z","revoked_by":"human:alice","actionable":true,"scope_digest":"shown-scope"}`
+	const pending = `{"record_id":"stable-page","kind":"agent_secret","identifiers":["OWN_KEY"],"requested_at":"2026-12-01T09:00:00Z","session":{"request":null,"enrollment":null},"dispatch_scopes":null,"reason":"ordinary work","state":"pending","decision_mode":"per-key","keys":[` + key + `]}`
+	const grant = `{"grant_id":"aggregate-grant","granted":"approval","record_id":"stable-page","enrollment":{"kind":"pod","runtime_id":"worker","operator":"","slot":null},"names":["OWN_KEY"],"approver":"broker:per-key","decided_by":"judge:model","created_at":"2026-12-01T10:00:00Z","expires_at":null,"decision_mode":"per-key","keys":[` + key + `],"revoke_names":["OWN_KEY"],"revoke_whole":true}`
+	rig := newFakeBrokerRig(t)
+	rig.bodyByRoute["GET /v1/pending"] = `{"pending":[` + pending + `]}`
+	rig.bodyByRoute["GET /v1/grants"] = `{"grants":[` + grant + `]}`
+	handler := newCredentialTestHandler(t, rig.server.URL)
+	for _, test := range []struct{ path, row, member string }{
+		{"/api/v2/credential-requests", pending, "items"},
+		{"/api/v2/credential-grants", grant, "items"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, test.path, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("list = %d %s", response.Code, response.Body.String())
+			}
+			// v2 includes scalar pagination fields beside items.
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &object); err != nil {
+				t.Fatal(err)
+			}
+			var rows []json.RawMessage
+			if err := json.Unmarshal(object[test.member], &rows); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("native relay rows = %s", response.Body.String())
+			}
+			var got, want map[string]any
+			if err := json.Unmarshal(rows[0], &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(test.row), &want); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"decision_mode", "keys", "revoke_names", "revoke_whole"} {
+				gotJSON, _ := json.Marshal(got[field])
+				wantJSON, _ := json.Marshal(want[field])
+				if !bytes.Equal(gotJSON, wantJSON) {
+					t.Errorf("%s lost %s: got %s, want %s", test.path, field, gotJSON, wantJSON)
+				}
+			}
+		})
+	}
+}

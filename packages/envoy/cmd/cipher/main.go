@@ -1120,6 +1120,7 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		// came, since it is asked for by name.
 		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.baseURL, result.RequestID), c.baseURL.Words(result.State), c.source(ctx))
 		printDetail(stdout, c.baseURL, result.Detail)
+		printKeyDecisions(stdout, c.baseURL, result.Keys)
 		if result.State == "pending" {
 			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
 		}
@@ -1177,6 +1178,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "decided_by: %s\n", c.baseURL.Words(result.Decision.By))
 	}
 	printDetail(stdout, c.baseURL, result.Detail)
+	printKeyDecisions(stdout, c.baseURL, result.Keys)
 	return 0
 }
 
@@ -1452,6 +1454,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				// agent is told who that is and where they decide it, once.
 				if judging && !status.JudgeDeciding && state == "pending" {
 					fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, status.Approver, status.ApproveURL, false))
+					printKeyDecisions(stderr, c.baseURL, status.Keys)
 					judging = false
 				}
 			case retryable(err):

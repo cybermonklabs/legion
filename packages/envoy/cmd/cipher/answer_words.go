@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
@@ -61,6 +62,8 @@ func waitingOn(base cipheraddr.Address, approver *string, brokerPage string, jud
 		return "waiting for approval on the secrets broker" + where + "; the broker does not say whose"
 	case *approver == record.AnyoneApprover:
 		return "waiting for anyone signed in to the secrets broker to approve it" + where
+	case *approver == record.AggregateApprover:
+		return "waiting for each unresolved key's authorized person on the secrets broker" + where
 	default:
 		return "waiting for " + base.Words(*approver) + " to approve it on the secrets broker" + where
 	}
@@ -145,4 +148,12 @@ func statusHint(base cipheraddr.Address, requestID string) string {
 		return "Check it with: agent-secrets status " + shown
 	}
 	return "Check it with agent-secrets status and the request's id, which is not printed: the broker's address is not clean, and the id is no UUID the broker makes apart from the address's own text"
+}
+
+func printKeyDecisions(out io.Writer, base cipheraddr.Address, keys []wire.KeyDecisionResp) {
+	for _, k := range keys {
+		fmt.Fprintf(out, "key: %s; result: %s; controller: %s; actor: %s; approver: %s\n",
+			base.Words(k.Name), base.Words(orDash(k.Result)), base.Words(orDash(k.Controller)),
+			base.Words(orDash(k.Actor)), base.Words(orDash(k.Approver)))
+	}
 }

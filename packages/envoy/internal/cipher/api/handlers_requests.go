@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // writeGitHubAppRefusal answers a github_app field the broker does not answer
@@ -188,7 +189,9 @@ type createRequestResponse struct {
 	// True while the model judge holds the request: its keys are ones the judge decides, and no
 	// person is asked unless the judge cannot decide it, when the request comes back with its
 	// approve_url. Absent for every other request.
-	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	JudgeDeciding bool                   `json:"judge_deciding,omitempty"`
+	DecisionMode  string                 `json:"decision_mode,omitempty"`
+	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
@@ -270,6 +273,11 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeInternal(w, "create request", err)
 		return
 	}
+	mode, keys, err := s.nativeRequestView(r.Context(), &req)
+	if err != nil {
+		writeInternal(w, "read the created request's keys", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, createRequestResponse{
 		RequestID:       req.ID,
 		State:           req.State,
@@ -282,6 +290,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		Detail:          req.Detail,
 		ApproveURL:      s.pendingApproveURL(req),
 		JudgeDeciding:   req.JudgeDeciding,
+		DecisionMode:    mode, Keys: keys,
 	})
 }
 
@@ -332,7 +341,9 @@ type requestStatusResponse struct {
 	ApproveURL string `json:"approve_url,omitempty"`
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
-	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	JudgeDeciding bool                   `json:"judge_deciding,omitempty"`
+	DecisionMode  string                 `json:"decision_mode,omitempty"`
+	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // grantValuesBody is POST /v1/grants/{id}/values's optional body: no body at all releases every
@@ -459,9 +470,15 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
 		return
 	}
+	mode, keys, err := s.nativeRequestView(r.Context(), &req)
+	if err != nil {
+		writeInternal(w, "read the request's keys", err)
+		return
+	}
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
+		DecisionMode: mode, Keys: keys,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
@@ -701,4 +718,27 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 		names[name] = oauthwire.AirlockName(held)
 	}
 	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
+}
+
+// The requesting session already knows every requested name. Its additive
+// summary is complete; owner-facing reads are narrowed separately by login.
+func (s *server) nativeRequestView(ctx context.Context, req *requests.Request) (string, []wire.KeyDecisionResp, error) {
+	if req.Approver == nil || *req.Approver != record.AggregateApprover || req.RecordID == nil {
+		return "", nil, nil
+	}
+	detail, err := s.deps.Machine.ReadRecord(ctx, *req.RecordID)
+	if err != nil {
+		if errors.Is(err, requests.ErrGrantChainInvalid) {
+			return "per-key", nil, nil
+		}
+		return "", nil, err
+	}
+	req.JudgeDeciding = detail.JudgeDeciding
+	for _, k := range detail.Keys {
+		if k.Actionable {
+			req.JudgeDeciding = false
+			break
+		}
+	}
+	return detail.DecisionMode, detail.Keys, nil
 }

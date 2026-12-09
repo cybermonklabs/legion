@@ -362,3 +362,33 @@ func TestAnUncertainKeyClaimNeverAsksTheModel(t *testing.T) {
 		})
 	}
 }
+
+// TestJudgeDiagnosticsCarryTheirInputScope: a model call's reason and error come from
+// that one key's call, while a check over the whole request is not that key's own fact.
+func TestJudgeDiagnosticsCarryTheirInputScope(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, reply string
+		requestWide bool
+	}{
+		{"model-grant", verdictReply(Grant, "the key's guidance admits the work"), false},
+		{"model-no-verdict", "an invalid model answer", false},
+		{"request-check", verdictReply(Grant, "unused"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, row.reply), newRequests()
+			machine.withheld = row.requestWide
+			New(t.Context(), testOptions(t, dispatch, model, machine)).run(t.Context(), pending())
+			machine.mu.Lock()
+			received := machine.received[testSecret]
+			calls := len(machine.received)
+			machine.mu.Unlock()
+			if calls != 1 || received.RequestWide != row.requestWide {
+				t.Fatalf("recorded results = %d, request-wide=%v; want one, %v", calls, received.RequestWide, row.requestWide)
+			}
+			if asked := model.asked(); row.requestWide && asked != 0 || !row.requestWide && asked == 0 {
+				t.Fatalf("model calls = %d for request-wide=%v", asked, row.requestWide)
+			}
+		})
+	}
+}

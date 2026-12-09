@@ -323,6 +323,35 @@ const server = Bun.serve({
       };
       return Response.json(body);
     }
+    // Revoking a grant drops it from the seeded list, as internal/cipher/api/handlers_ui_grants.go
+    // does on POST /v1/grants/{id}/revoke-by-approver.
+    if (request.method === "POST" && url.pathname.startsWith("/v1/grants/")) {
+      const rest = url.pathname.slice("/v1/grants/".length);
+      if (rest.endsWith("/revoke-by-approver")) {
+        const grantID = decodeURIComponent(rest.slice(0, -"/revoke-by-approver".length));
+        const { approver = "" } = (await request.json()) as { approver?: string };
+        if (approver === "") {
+          return brokerError(400, "APPROVER_REQUIRED", "approver is required");
+        }
+        const found = state.grants.find(
+          (row) => row.grant_id === grantID && row.listedFor === approver
+        );
+        if (found === undefined) {
+          return brokerError(404, "NOT_FOUND", "no such grant");
+        }
+        const revocable =
+          found.decision_mode === "per-key"
+            ? found.revoke_whole === true || (found.revoke_names ?? []).length > 0
+            : (found.approver ?? "").trim() !== "" ||
+              (found.enrollment.operator ?? "").trim() !== "";
+        if (!revocable) {
+          return brokerError(403, "NOT_APPROVER", "only the grant's approver may revoke it");
+        }
+        state = { ...state, grants: state.grants.filter((row) => row.grant_id !== grantID) };
+        const body: StateResponse = { state: "revoked" };
+        return Response.json(body);
+      }
+    }
     // The machine logins one person may revoke, as internal/cipher/api/handlers_ui_machinelogin.go
     // lists them: the rows seeded for that login, each without the fixture's own `listedFor`,
     // which no broker sends. A row's `person` is relayed as seeded, which is the field that marks

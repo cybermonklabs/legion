@@ -331,6 +331,9 @@ function credentialRequestLine(request: CredentialPendingRow): string {
     asked === null ? `- ${request.kind}` : "- Dispatch sign-in",
     (request.identifiers ?? []).join(", "),
     ...(asked === null ? [] : [`asks for ${asked.join(", ") || "no scope"}`]),
+    ...(request.keys ?? []).map(
+      (key) => `${key.name}: ${key.result ?? "pending"} (${key.controller ?? "person"})`
+    ),
     request.requested_at,
     ...(pending
       ? []

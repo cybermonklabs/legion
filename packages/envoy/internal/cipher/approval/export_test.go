@@ -11,7 +11,7 @@ func PageToken(secret []byte, expires int64, printed, scopes []string) string {
 	if !ok {
 		panic("approval.PageToken: a scope_digest field is not record=digest")
 	}
-	return pageToken(secret, expires, printed, digests)
+	return pageToken(secret, expires, printed, digests, nil)
 }
 
 // ReplicaWithMachine constructs another page process on the same configuration.

@@ -162,6 +162,18 @@ Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container f
 It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
+`DEV_BROKER_BINARIES=/absolute/path/to/binaries` supplies the six prebuilt executables `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+The script checks every file before creating anything, copies the bundle into this run's own directory, and calls no `go`.
+A missing or non-executable binary is an input error (exit 2), not permission to compile a replacement.
+With no bundle, the existing six builds run.
+`DEV_BROKER_BROKER_BIN` still overrides the broker, whether the other binaries are built or supplied.
+The bundle still contains all six names when that control override is set.
+`dev-airlock.sh` passes this environment input to `dev-broker.sh`, so its judge-enabled stack can run without compilation:
+
+```bash
+DEV_BROKER_BINARIES=/absolute/path/to/binaries DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" bash packages/envoy/scripts/dev-airlock.sh --one-broker
+```
+
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 

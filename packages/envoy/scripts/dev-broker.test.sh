@@ -504,7 +504,7 @@ run_instance() {
   : >"${docker_call_file}.go"
   # KUBERNETES_SERVICE_HOST is set as Kubernetes sets it in every container of a pod, which the
   # broker, a local process with a proxy, must not inherit.
-  PATH="${fake_bin_dir}:${PATH}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temporary_dir" \
+  PATH="${DEV_BROKER_TEST_PATH:-${fake_bin_dir}:${PATH}}" DEV_BROKER_POSTGRES_URL="$postgres_url" TMPDIR="$temporary_dir" \
     DEV_BROKER_TEST_DOCKER_CALL_FILE="$docker_call_file" DEV_BROKER_TEST_CURL_CALL_FILE="$curl_call_file" \
     DEV_BROKER_TEST_GO_CALL_FILE="${docker_call_file}.go" KUBERNETES_SERVICE_HOST=34.118.224.1 \
     DEV_BROKER_TEST_PSQL_PASSWORD_FILE="${docker_call_file}.passwords" \
@@ -1277,6 +1277,67 @@ kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
+
+# The same six executable fixtures, supplied as a bundle instead of built by
+# the driver. Its PATH deliberately holds no go executable, not a replacement
+# compiler. Every other driver decision still runs against the existing fakes.
+prebuilt="${temporary_dir}/prebuilt"
+no_go_path="${temporary_dir}/no-go-path"
+mkdir -p "$prebuilt" "$no_go_path"
+prebuilt_entries=(broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands
+  agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay)
+for entry in "${prebuilt_entries[@]}"; do
+  "${fake_bin_dir}/go" build -o "$prebuilt/${entry%%=*}" "./cmd/${entry#*=}"
+done
+for tool in bash cat chmod cp cut dirname env grep head jq mkdir mktemp od sed seq sleep stat tee tr; do
+  ln -s "$(command -v "$tool")" "$no_go_path/$tool"
+done
+for tool in docker psql curl; do
+  ln -s "$fake_bin_dir/$tool" "$no_go_path/$tool"
+done
+if PATH="$no_go_path" command -v go >/dev/null; then
+  echo "FAIL: the prebuilt proof's PATH still holds go" >&2
+  exit 1
+fi
+for override in "" "$override_broker"; do
+  DEV_BROKER_TEST_PATH="$no_go_path" DEV_BROKER_BINARIES="$prebuilt" DEV_BROKER_BROKER_BIN="$override" \
+    run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
+  if ! wait_for_ready "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: the prebuilt run without go never reached ready" >&2
+    exit 1
+  fi
+  if [[ -s "${docker_calls1}.go" ]] || ! grep -q '^dev-broker: built ' "$log1"; then
+    echo "FAIL: the prebuilt run called go or lost the build-ready marker" >&2
+    exit 1
+  fi
+  if [[ -n "$override" ]] && ! grep -q '^override broker: started' "$log1"; then
+    echo "FAIL: DEV_BROKER_BROKER_BIN did not replace the bundled broker" >&2
+    exit 1
+  fi
+  kill -TERM "${instance_pid[1]}"
+  wait "${instance_pid[1]}" 2>/dev/null || true
+  instance_pid[1]=""
+done
+printf 'PASS: a complete prebuilt bundle reaches ready without go, preserves the build-ready marker and honors the broker override\n'
+
+# Report every unusable input before creating a workdir or calling Postgres.
+incomplete="${temporary_dir}/incomplete-bundle"
+cp -R "$prebuilt" "$incomplete"
+rm "$incomplete/agent-secrets-devrelay"
+chmod -x "$incomplete/dev-oidc-issuer"
+DEV_BROKER_TEST_PATH="$no_go_path" DEV_BROKER_BINARIES="$incomplete" \
+  run_instance 1 "$log1" "$docker_calls1" "$curl_calls1" "$admin_url"
+wait_for_exit 1
+if [[ "$exited_status" -ne 2 || -s "$docker_calls1" || -s "${docker_calls1}.go" ]] \
+  || grep -q '^dev-broker: workdir ' "$log1" \
+  || ! grep -qF "$incomplete/agent-secrets-devrelay: missing" "$log1" \
+  || ! grep -qF "$incomplete/dev-oidc-issuer: not an executable file" "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: an incomplete bundle compiled, created something, or omitted an unusable file" >&2
+  exit 1
+fi
+printf 'PASS: an incomplete prebuilt bundle is refused with 2 before anything is created, naming every unusable file and compiling nothing\n'
 
 # --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
 # without github.demo.app, the two things a broker from before the namespaces list cannot read,

@@ -53,6 +53,8 @@ func (s *server) writeApproverGrants(w http.ResponseWriter, r *http.Request, app
 			GrantID: g.GrantID, Granted: g.Granted, RecordID: g.RecordID, Enrollment: enrollmentResp(g.Enrollment),
 			Names: names, Approver: strPtr(g.Approver), DecidedBy: strPtr(g.DecidedBy),
 			ExpiresAt: g.ExpiresAt, CreatedAt: g.CreatedAt,
+			DecisionMode: g.DecisionMode, Keys: g.Keys, RevokeNames: g.RevokeNames,
+			RevokeWhole: g.RevokeWhole,
 		}
 	}
 	writeJSON(w, http.StatusOK, approverGrantsResponse{Grants: out})

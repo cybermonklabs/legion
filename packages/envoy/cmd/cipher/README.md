@@ -581,6 +581,18 @@ approval page, which the approver's Dispatch Inbox links to. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) page has the full
 table.
 
+For a judge-tier request, each key keeps its own result and authorized approver.
+The broker page and Inbox show an owner only their admitted keys.
+An owner sees one-key model diagnostics for their admitted keys.
+Request-wide check, admission and handover text appears only in complete-key views, including the requester's status and the operator's grant view; the audit retains the original evidence.
+Older diagnostic text whose scope was not recorded is treated as request-wide.
+Only unresolved keys handed to people offer Approve and Deny; completed decisions are not asked again.
+The broker page signs the exact printed key scopes, so an old form cannot decide keys handed over later.
+`request` and `status` print each key's controller, result and actor, and `grant list` prints each admitted key's approver and actor separately.
+An owner's revoke records revocations only for their admitted keys and stops that one aggregate grant atomically.
+It neither changes another owner's positive decision nor withholds their keys or ends their other grants.
+The requesting session's operator retains the whole-grant revoke and automatic-source withholding behavior.
+
 `--reason` is necessary wherever a person approves: a request naming a secret that goes to
 someone for approval, and carrying no reason, is denied whole, and the session reads
 `<NAME>: a reason is necessary; ask again with --reason` and exits 77. Write what the

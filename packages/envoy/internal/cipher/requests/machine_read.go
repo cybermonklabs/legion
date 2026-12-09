@@ -1385,7 +1385,8 @@ func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (p
 // which it reads by request_id through grants_request. A request has at most one grant (insertGrant
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
 const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1),
+		r.state='pending' and coalesce(r.judge_until > now(), false) and (r.decision_mode='legacy' or not exists (select 1 from request_secrets k where k.request_id=r.id and k.key_result='pending' and k.key_controller='person'))
 		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
 
 // Get reads one request by id. Its Approver is the approver column of its credential-request
@@ -1427,7 +1428,8 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 // checks it before it answers, and its held read reads it again at each step while the request is
 // pending. A request with no row is pgx.ErrNoRows.
 func (m *Machine) OwnerAndState(ctx context.Context, requestID string) (owner, state string, judging bool, err error) {
-	owner, err = m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, coalesce(r.state = 'pending' and r.judge_until > now(), false)
+	owner, err = m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state,
+		coalesce(r.state = 'pending' and r.judge_until > now() and (r.decision_mode = 'legacy' or not exists (select 1 from request_secrets k where k.request_id=r.id and k.key_result='pending' and k.key_controller='person')), false)
 		from requests r join enrollments e on e.id = r.enrollment_id where r.id=$1`, requestID), &state, &judging)
 	return owner, state, judging, err
 }
@@ -2004,8 +2006,8 @@ func (m *Machine) RelayedRecordKind(ctx context.Context, recordID string) (strin
 // login) is held by nobody.
 func (m *Machine) JudgeHolds(ctx context.Context, recordID string) (bool, error) {
 	var held bool
-	err := m.Store.Pool.QueryRow(ctx, `select coalesce(bool_or(state = 'pending' and judge_until > now()), false)
-		from requests where record_id=$1`, recordID).Scan(&held)
+	err := m.Store.Pool.QueryRow(ctx, `select coalesce(bool_or(r.state = 'pending' and r.judge_until > now() and (r.decision_mode = 'legacy' or not exists (select 1 from request_secrets k where k.request_id=r.id and k.key_result='pending' and k.key_controller='person'))), false)
+		from requests r where r.record_id=$1`, recordID).Scan(&held)
 	return held, err
 }
 
@@ -2044,7 +2046,9 @@ type PendingSummary struct {
 	// asks for, {} for one that asks none.
 	DispatchScopes *[]string
 	// Reason is the reason the record's request object signed, verbatim, "" where it signed none.
-	Reason string
+	Reason       string
+	DecisionMode string
+	Keys         []wire.KeyDecisionResp
 }
 
 // PendingStates is which records PendingForApprover lists. Its zero value asks for no state and
@@ -2098,7 +2102,8 @@ const requestBeforeDeadline = `(req.pending_expires_at is null or req.pending_ex
 // refuses by it, and ReadRecord reads a record still pending past its deadline as expired by it.
 const recordStateSQL = `case cr.kind
 		when 'agent_secret' then case
-			when req.state = 'pending' and ` + requestBeforeDeadline + ` and req.judge_until > now() then 'held'
+			when req.state = 'pending' and ` + requestBeforeDeadline + ` and req.judge_until > now()
+				and (req.decision_mode = 'legacy' or not exists (select 1 from request_secrets k where k.request_id=req.id and k.key_result='pending' and k.key_controller='person')) then 'held'
 			when req.state = 'pending' and ` + requestBeforeDeadline + ` then 'pending'
 			when req.state = 'pending' then 'expired'
 			when req.state = 'expired' then 'expired'
@@ -2155,13 +2160,20 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
 // is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
 const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
-		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + currentCredentialColumns + `
+		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + currentCredentialColumns + `, coalesce(req.decision_mode,'legacy')
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
 	left join enrollments enr on enr.id = cr.enrollment_id
 	left join enrollments cur on cur.id = req.enrollment_id
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
-	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
+	where cr.id in (
+		select owned.id from credential_requests owned
+			where owned.approver=$1 or owned.approver=$2 or owned.approver=any($3::text[])
+		union
+		select r.record_id from request_secrets k join requests r on r.id=k.request_id
+			where r.decision_mode='per-key' and k.key_result='pending'
+			and (k.key_approver=$1 or k.key_approver=$2 or k.key_approver=any($3::text[]))
+			and (k.key_controller='person' or r.judge_until<=now() or r.pending_expires_at<=now())) and `
 
 // credentialColumns are the enrollment's columns namedProjects reads, over a left join aliased
 // enr, in the order a scan into enrollmentRow's Kind, Operator, Subject and Projects takes them. A
@@ -2204,7 +2216,8 @@ const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subj
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
 const pendingForApproverQuery = pendingListFrom + `(
-		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
+		cr.kind='agent_secret' and req.state='pending' and
+			(req.decision_mode='per-key' or req.judge_until is null or req.judge_until <= now())
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
 	) order by cr.created_at desc`
@@ -2299,14 +2312,17 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	}
 	var reads []seen
 	for rows.Next() {
-		var id, kind, approverOf, canonical, requestSession, enrollmentSession, state, notify string
+		var id, kind, approverOf, canonical, requestSession, enrollmentSession, state, notify, mode string
 		var createdAt, expiresAt time.Time
 		var dispatchScopes *[]string
 		var asked, current enrollmentRow
 		if err := rows.Scan(&id, &kind, &approverOf, &canonical, &createdAt, &requestSession, &enrollmentSession, &state, &expiresAt, &notify, &dispatchScopes,
 			&asked.Kind, &asked.Operator, &asked.Subject, &asked.Projects,
-			&current.Kind, &current.Operator, &current.Subject, &current.Projects); err != nil {
+			&current.Kind, &current.Operator, &current.Subject, &current.Projects, &mode); err != nil {
 			return nil, err
+		}
+		if mode != "per-key" {
+			mode = ""
 		}
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
@@ -2318,7 +2334,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		out = append(out, PendingSummary{
 			RecordID: id, Kind: kind, Identifiers: identifiers, RequestedAt: createdAt,
 			Session: Session{Request: requestSession, Enrollment: enrollmentSession},
-			State:   state, ExpiresAt: expiresAt, DispatchScopes: dispatchScopes, Reason: reason,
+			State:   state, ExpiresAt: expiresAt, DispatchScopes: dispatchScopes, Reason: reason, DecisionMode: mode,
 		})
 		reads = append(reads, seen{sessionProjects: m.credentialsProjects(asked, current), reason: reason, notify: notify, approverRow: approverRow(kind, approverOf, login, service == "")})
 	}
@@ -2368,6 +2384,12 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	own = withAccessMemo(own)
 	fallback, cancel := m.clock().WithTimeout(own, listFallbackBound)
 	defer cancel()
+	// Native rows carry their responsibility on each shared key, not cr.notify.
+	for i := range out {
+		if out[i].DecisionMode == "per-key" {
+			reads[i].notify = ""
+		}
+	}
 	insteadOf := func(i int) string {
 		if notify := reads[i].notify; notify != "" && notify != record.CanonicalLogin(approver) {
 			return notify
@@ -2390,6 +2412,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	for i, p := range out {
 		if p.Kind == record.KindAgentSecret && insteadOf(i) == "" {
 			m.readOwnRow(&judging, &verdicts[i], "pending", p.RecordID, func() (bool, error) {
+				if p.DecisionMode == "per-key" {
+					return m.scopedPendingSummary(own, fallback, &out[i], approver, reads[i].sessionProjects, byState)
+				}
 				return m.maySeeRecord(own, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
 			})
 		}
@@ -2725,7 +2750,9 @@ type RecordDetail struct {
 	JudgeDeciding bool
 	// Profiles is each requested profile, kind-bound name and Google service-account
 	// scope, including an unproxied secret's scopes, from one captured set.
-	Profiles []RecordProfile
+	Profiles     []RecordProfile
+	DecisionMode string
+	Keys         []wire.KeyDecisionResp
 }
 
 // RecordProfile is one requested name's scope from the captured policy set:
@@ -2769,6 +2796,10 @@ func (m *Machine) ReadRecord(ctx context.Context, recordID string) (RecordDetail
 // anything else of the record is read or verified. An error shown answers is readRecord's; the
 // projects it answers are the record's SecretProjects, in the order its request names its secrets.
 func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(rowFacts) ([]SecretProject, error)) (RecordDetail, error) {
+	return m.readRecordWith(ctx, recordID, "", false, shown)
+}
+
+func (m *Machine) readRecordWith(ctx context.Context, recordID, viewer string, scoped bool, shown func(rowFacts) ([]SecretProject, error)) (RecordDetail, error) {
 	var canonical, requestSession, enrollmentSession, state string
 	var createdAt, expiresAt time.Time
 	var judgeDeciding bool
@@ -2784,7 +2815,12 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	facts := read.done(m)
 	kind, approver, sessionProjects := facts.kind, deref(facts.approver), facts.sessionProjects
 	var secrets []SecretProject
-	if shown != nil {
+	if facts.mode == "per-key" && scoped && facts.kind == record.KindAgentSecret {
+		var err error
+		if facts, secrets, err = m.personKeyFacts(ctx, viewer, facts, false, false, true); err != nil {
+			return RecordDetail{}, err
+		}
+	} else if shown != nil {
 		var err error
 		if secrets, err = shown(facts); err != nil {
 			return RecordDetail{}, err
@@ -2794,6 +2830,13 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	// and the lookup show an undecided record as pending or expired, and the hold beside it.
 	if state == "held" {
 		state = "pending"
+	}
+	if facts.mode == "per-key" {
+		return m.readKeyRecord(ctx, RecordDetail{
+			RecordID: recordID, Kind: kind, State: state, Approver: approver,
+			RequestedAt: createdAt, ExpiresAt: expiresAt,
+			Session: Session{Request: requestSession, Enrollment: enrollmentSession}, SessionProjects: sessionProjects,
+		}, facts, secrets)
 	}
 	body, obj, err := m.verifiedRequest(canonical, createdAt)
 	if err != nil {
@@ -2833,6 +2876,12 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 			detail.SecretProjects = append(detail.SecretProjects, secrets[i])
 		}
 	}
+	return m.readRecordDecision(ctx, detail, agentSecret)
+}
+
+func (m *Machine) readRecordDecision(ctx context.Context, detail RecordDetail, agentSecret bool) (RecordDetail, error) {
+	recordID := detail.RecordID
+	var err error
 	// Whether the record is still undecided follows PendingForApprover's rule: an agent_secret
 	// record by its request's state, a machine login by its terminal event. A decided record's
 	// terminal event names the decision; a request an ended enrollment cancelled before
@@ -2861,6 +2910,15 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	detail.State = event
 	detail.Decided = &RecordDecision{Event: event, At: decidedAt, CredentialID: credID, Login: login, Actor: actor, Detail: eventDetail}
 	var revoked int
+	if agentSecret && detail.DecisionMode == "per-key" {
+		var ended bool
+		if err := m.Store.Pool.QueryRow(ctx, `select exists(select 1 from grants g join requests r on r.id=g.request_id where r.record_id=$1 and g.revoked_at is not null)`, recordID).Scan(&ended); err != nil {
+			return RecordDetail{}, err
+		}
+		if ended {
+			detail.State = "revoked"
+		}
+	}
 	err = m.Store.Pool.QueryRow(ctx, `select 1 from credential_request_events where record_id=$1 and event='revoked' limit 1`, recordID).Scan(&revoked)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -2883,6 +2941,18 @@ func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set
 	if err := m.Store.Pool.QueryRow(ctx, `select body, kind, created_at from credential_requests where id=$1`, recordID).
 		Scan(&canonical, &kind, &createdAt); err != nil {
 		return nil, "", err
+	}
+	if strings.HasPrefix(canonical, "agent-secrets-record/v2\n") {
+		s, err := m.ReadKeyRequest(ctx, recordID)
+		if err != nil {
+			return nil, "", err
+		}
+		names := make([]string, len(s.Keys))
+		for i, k := range s.Keys {
+			names[i] = k.Name
+		}
+		set := m.Policy.Get()
+		return set, ScopeDigest(set, recordID, names, &s.Parent.LifetimeSeconds), nil
 	}
 	body, obj, err := m.verifiedRequest(canonical, createdAt)
 	if err != nil {
@@ -2956,15 +3026,19 @@ func kindScope(rules proxyrules.Rules, name string) (hosts []string, allow []pro
 // the judge's, so a surface that says who decided this grant names the judge rather than a person
 // who never saw the request. It is empty for an automatic grant, which nobody decided.
 type ApproverGrant struct {
-	GrantID    string
-	Granted    string
-	RecordID   *string
-	Enrollment record.Enrollment
-	Names      []string
-	Approver   string
-	DecidedBy  string
-	ExpiresAt  *time.Time
-	CreatedAt  time.Time
+	GrantID      string
+	Granted      string
+	RecordID     *string
+	Enrollment   record.Enrollment
+	Names        []string
+	Approver     string
+	DecidedBy    string
+	ExpiresAt    *time.Time
+	CreatedAt    time.Time
+	DecisionMode string
+	Keys         []wire.KeyDecisionResp
+	RevokeNames  []string
+	RevokeWhole  bool
 }
 
 // grantsForApproverQuery is GrantsForApprover's statement. Who sees a grant is decided by its
@@ -2975,7 +3049,7 @@ type ApproverGrant struct {
 // broker-wide index.
 const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, r.reason, ` + credentialColumns + `
+		coalesce(e.projects, '{}'), e.subject, r.reason, ` + credentialColumns + `, r.decision_mode
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -2984,6 +3058,8 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 		left join enrollments enr on enr.id=cr.enrollment_id
 		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		and (g.approver=$1 or e.operator=$1 or g.approver=$2 or g.approver = any($5::text[])
+			or (r.decision_mode='per-key' and r.id in (select k.request_id from request_secrets k
+				where k.key_result='granted' and k.key_revoked_at is null and (k.key_approver=$1 or k.key_approver=$2 or k.key_approver=any($5::text[]))))
 			or (g.approver is null and c.service is not null and (e.operator is null
 				or (e.kind='pod' and not exists (select 1 from unnest($3::text[], $4::text[]) as mapped(account, person)
 					where mapped.account=e.subject
@@ -3088,8 +3164,11 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var current, asked enrollmentRow
 		if err := rows.Scan(&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
 			&current.Projects, &current.Subject, &s.reason,
-			&asked.Kind, &asked.Operator, &asked.Subject, &asked.Projects); err != nil {
+			&asked.Kind, &asked.Operator, &asked.Subject, &asked.Projects, &g.DecisionMode); err != nil {
 			return nil, err
+		}
+		if g.DecisionMode != "per-key" {
+			g.DecisionMode = ""
 		}
 		current.Kind = g.Enrollment.Kind
 		if g.Enrollment.Operator != "" {
@@ -3139,6 +3218,15 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	var judging errgroup.Group
 	judging.SetLimit(listRowsAtOnce)
 	for i, g := range out {
+		if g.DecisionMode == "per-key" {
+			if reads[i].notOwn && !approves {
+				continue
+			}
+			m.readOwnRow(&judging, &verdicts[i], "grants", g.GrantID, func() (bool, error) {
+				return m.scopedGrantSummary(own, &out[i], login, reads[i].notOwn)
+			})
+			continue
+		}
 		if reads[i].notOwn && !approves {
 			continue
 		}
