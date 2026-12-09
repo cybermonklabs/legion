@@ -107,7 +107,7 @@ pause_banner connection
 echo "  export DEV_BROKER_SERVICE=legion-daemon"
 echo "  export DEV_BROKER_POD_UID=00000000-0000-0000-0000-000000000001"
 pause_banner enrollment
-echo "  export PATH=$dir/bin:$(dirname "$0"):$PATH"
+echo "  export PATH=$dir/bin:\$PATH"
 if [ -n "${STUB_SPLIT_BANNER:-}" ]; then printf 'complete\n' >&3; fi
 if [ -n "${STUB_STACK_ENV:-}" ] && [ -n "${DEV_BROKER_AGENT_SECRETS_BIN:-}" ]; then
   echo "client=$DEV_BROKER_AGENT_SECRETS_BIN" >>"$STUB_STACK_ENV"
