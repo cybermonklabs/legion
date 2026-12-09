@@ -1,11 +1,5 @@
 package textcheck
 
-// internal/store's deployment_roles_way_back_test.go reads only the copy in its own directory, so
-// it has no line; this file holds that copy to the guide, in the text-check job.
-//ci:reads docs/kubernetes.md wayBackBlockOfTheGuide reads it under ../../../.. (shippedText) for TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock
-//ci:reads docs/rollbacks/*.md wayBackBlockOfTheGuide reads them under ../../../.. (shippedPages) for TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock
-//ci:reads packages/daemon/internal/store/deployment_roles_way_back_extract.txt quotedBody reads it as ../store/deployment_roles_way_back_extract.txt (readExtract) for TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
-
 import "testing"
 
 // The outbox's way back of the release whose deployment defines roles stands in the guide, under
