@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,13 +55,16 @@ func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) 
 		_, update := peerEdit(t, room, edit)
 		done := make(chan error, 1)
 		go func() { done <- crdt.ApplyUpdateV1(room, update, "peer") }()
-		select {
-		case <-held:
-		case err := <-done:
-			t.Fatalf("%s update returned before its observer was held: %v", name, err)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s update never reached its observer hook", name)
-		}
+		testwait.Until(t, fmt.Sprintf("%s update to reach its observer hook", name), func() (bool, bool) {
+			select {
+			case <-held:
+				return true, true
+			case err := <-done:
+				t.Fatalf("%s update returned before its observer was held: %v", name, err)
+			default:
+			}
+			return false, false
+		})
 		return done
 	}
 	firstDone := apply("first", func(tree *pmdoc.Node) *pmdoc.Node {
