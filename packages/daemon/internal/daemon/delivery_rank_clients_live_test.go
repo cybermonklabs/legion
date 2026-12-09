@@ -165,8 +165,8 @@ var rankBunCount = regexp.MustCompile(`(?m)^\s*(\d+) (pass|fail|skip|todo)$`)
 // bunfig.toml, which a bare `bun test` loads too, that command (package.json's `test` script) adds
 // --timeout=150000, the file's guard, and --preload @legion/test-fixtures/row-deadline, whose row
 // mark the file's settled waits end by: a bare `bun test` of the file gets Bun's 5 s and no row
-// mark. Nothing of the proof's environment reaches it but PATH and TMPDIR; the transpiler cache is
-// off by the constant the step gives the driver too.
+// mark. Nothing of the proof's environment reaches it but PATH and TMPDIR; it turns the transpiler
+// cache off with the same BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 that the step gives the driver.
 func (p *deliveryRankProof) codexToolTest() {
 	p.t.Helper()
 	dir := p.t.TempDir()
