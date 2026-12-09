@@ -245,3 +245,56 @@ test("a row drawn from the page's parse keeps its body when the server's reading
     client.clear();
   }
 });
+
+// A large row (>500 nodes) already drawn from the client parse does not trigger a redundant
+// synchronous `replaceChildren` repaint when the server's reading of the same markdown arrives,
+// while a changed markdown with a new server reading still updates the drawn body.
+test("a large row drawn from the page's parse avoids synchronous replaceChildren when the server's reading arrives", async () => {
+  const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n");
+  const tree = displayTree(markdown);
+  expect(tree, "the engine refused the large row's words").toBeDefined();
+  const updatedMarkdown = "Updated words after edit.";
+  const updatedTree = displayTree(updatedMarkdown);
+  expect(updatedTree, "the engine refused the updated words").toBeDefined();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const draw = (row: ReactNode) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <PublishedReferenceNames published={NOTHING_PUBLISHED}>{row}</PublishedReferenceNames>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(draw(<RowText markdown={markdown} tabStops />));
+  let replaceSpy: ReturnType<typeof spyOn> | undefined;
+  try {
+    const body = await waitFor(() => {
+      const drawn = view.container.querySelector<HTMLElement>(".dispatch-markdown");
+      expect(drawn?.querySelectorAll("p").length).toBe(520);
+      return drawn as HTMLElement;
+    });
+    const firstParagraph = body.querySelector("p");
+    replaceSpy = spyOn(Element.prototype, "replaceChildren");
+    await act(async () => {
+      view.rerender(draw(<RowText markdown={markdown} tabStops tree={tree} />));
+    });
+    expect(view.container.querySelector(".dispatch-markdown")).toBe(body);
+    expect(body.querySelector("p")).toBe(firstParagraph);
+    expect(
+      replaceSpy,
+      "the server's reading of the same markdown repainted the large body synchronously"
+    ).not.toHaveBeenCalled();
+
+    await act(async () => {
+      view.rerender(draw(<RowText markdown={updatedMarkdown} tabStops tree={updatedTree} />));
+    });
+    await waitFor(() => expect(body.textContent).toBe("Updated words after edit."));
+  } finally {
+    replaceSpy?.mockRestore();
+    view.unmount();
+    client.clear();
+  }
+});

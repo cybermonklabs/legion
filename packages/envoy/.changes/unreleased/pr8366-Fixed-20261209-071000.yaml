@@ -2,8 +2,10 @@ kind: Fixed
 body: |-
   `RowText` now renders through one `DrawnText` component whether drawing from the client parse or
   a server `DisplayTree`, keeping the `DrawnText` component, its hooks, and its outer
-  `.dispatch-markdown` container mounted when a server `DisplayTree` arrives instead of unmounting
-  `ParsedText` and mounting `DrawnText` anew.
+  `.dispatch-markdown` container mounted when a server `DisplayTree` arrives. When a row has
+  already drawn a real client parse for the same `markdown`, it retains that tree object so the
+  late server `tree` does not trigger a redundant synchronous `replaceChildren` repaint on large
+  bodies; edited markdown or a server tree arriving over a fallback reading still paints anew.
 time: 2026-12-09T07:10:00Z
 custom:
     Issue: pr8366
