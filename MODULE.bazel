@@ -268,17 +268,6 @@ ci_tool(
     version_prefix = "leanprover/lean4:v",
 )
 
-# Support for independent installer subjects, not an executor of native checks.
-ci_tool(
-    name = "mise",
-    archive_type = "tar.gz",
-    executables = {"mise": "mise/bin/mise"},
-    rows = {
-        "amd64": "mise",
-        "arm64": "mise-aarch64",
-    },
-)
-
 ci_tool(
     name = "node",
     executables = {"node": "bin/node"},

@@ -62,7 +62,6 @@ TOOLS = {
     "jv": struct(path = ["@jv//:jv"], resolution = "@jv//:resolution.v1.json"),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
     "legion_carry": struct(files = {"LEGION_CARRY_BIN": "//tools/moves/cmd/legion-carry"}),
-    "mise": struct(path = ["@mise//:mise"]),
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "oras": struct(path = ["@oras//:oras"]),
