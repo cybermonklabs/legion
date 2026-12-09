@@ -26,6 +26,8 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 The run's `headSha` is the head a result is recorded at.
 It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline and the npm registry for the released clients, and starts no container.
 It builds two servers and makes about seventy cold reads, so it runs on a hosted runner and never in an issue pod; its row of `.github/e2e-scripts.json` gives it 60 minutes.
+The row is `dispatch_only`, so neither the `e2e` label nor the nightly run of `main` runs it: only a dispatch at a branch does, on that branch's head.
+The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` or of a merge commit for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves

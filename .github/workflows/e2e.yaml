@@ -26,7 +26,10 @@ name: E2E proofs
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the label checks out a
 # pull request's merge commit, for which no image is built, and the nightly main's head, whose
 # image release.yaml builds only for a push whose paths call it, and maybe not yet when the nightly
-# starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh).
+# starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh). A proof
+# that holds the head's whole answer to a frozen baseline commit's (results-many-heads.sh) is
+# dispatch_only too: a merge commit or main's head after an intended change of that answer would
+# fail it for a change that is no defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # No hosted proof here needs a secret, and none may: no API key goes into

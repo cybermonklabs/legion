@@ -13,8 +13,10 @@
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: a label run and the nightly pass over it, and only a",
-    "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
-    "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
+    "`workflow_dispatch` at a branch runs it, on that branch's head, since what it proves is that",
+    "head alone: it runs the image of its checkout's own commit, which a merge commit never has and",
+    "main's head may not have yet, or it holds the head's answer to a frozen baseline commit's, which",
+    "a later intended change of that answer would fail (each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts.",
@@ -414,8 +416,9 @@
       "omp": false,
       "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
       "timeout_minutes": 60,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each",
-      "jj": false
+      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each. It is dispatch_only because it holds the head's whole answer to the answer of one frozen baseline commit, the last that fetched historical commits one at a time, whose timeout under the control delay is its negative control: no later commit can be that baseline, so a run of main's head, or of a pull request's merge commit after the results answer changes on purpose, would fail for a change that is no defect. It proves the head of the branch a dispatch names",
+      "jj": false,
+      "dispatch_only": true
     },
     {
       "script": "tar-pin.sh",
