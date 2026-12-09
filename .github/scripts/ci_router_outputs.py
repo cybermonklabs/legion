@@ -119,6 +119,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -127,7 +128,7 @@ import yaml
 # place, so one left there would be a file in the tree no change made.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import classes  # noqa: E402
+from ci_ok_classes import classes, select_reads  # noqa: E402
 
 # A quoted string of an expression, where a doubled single quote is one quote inside it.
 STRING = r"'(?:[^']|'')*'"
@@ -204,6 +205,31 @@ def equal(a, b):
     if isinstance(a, str) and isinstance(b, str):
         return a.lower() == b.lower()
     return a == b
+
+
+def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None = None) -> list:
+    """Expand finite axes and apply GitHub's exclusions and non-overwriting includes.
+
+    A missing matrix is one run; an explicit empty include or an exclude-only matrix has no rows.
+    Exclusions require key presence, and concrete values use the expression reader's equality.
+    """
+    if not axes and includes is None and excludes is None:
+        return [{}]
+    originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+    rows = [(row, dict(row)) for row in originals
+            if not any(all(key in row and equal(row[key], value) for key, value in excluded.items())
+                       for excluded in excludes or [])]
+    added = []
+    for included in includes or []:
+        matched = False
+        for original, row in rows:
+            if all(key not in original or equal(original[key], value) for key, value in included.items()):
+                # An original value stays as written; only added keys are set or overwritten.
+                row.update({key: value for key, value in included.items() if key not in original})
+                matched = True
+        if not matched:
+            added.append(dict(included))
+    return [row for _, row in rows] + added
 
 
 class Evaluator:
@@ -721,7 +747,7 @@ def main():
     # steps.select.outputs.<name>, bazel_units and selector_failed among them.
     answered = []
     for expression in outputs.values():
-        for name in re.findall(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)", str(expression)):
+        for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
     machinery = {"bazel_units": "{}", "selector_failed": "false"}

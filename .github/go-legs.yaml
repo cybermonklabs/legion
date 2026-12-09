@@ -384,9 +384,8 @@ packages/envoy:
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each (modelled 295 s a group):
-    # whole, beside delivery, it took 583-654 s in the 12 green merge groups of 2026-11-27 10:48Z-16:49Z,
-    # the lane's time, and its serial tests took 362 s of its 630 s in run 46045787549. The last
-    # leg also runs the forced-order steps, which run no leg's packages.
+    # whole, beside delivery, it took 583-654 s of lane time, and its serial tests took 362 s
+    # of its 630 s. The last leg also runs the forced-order steps, which run no leg's packages.
     5:
       - internal/dispatch/store: 1
     6:
