@@ -867,8 +867,9 @@ interface DaemonRequest {
 }
 
 /** A capability host where every check passes: `oracle` and `deep-worker` resolve, the search
- * provider answers, no MCP server is configured, nothing is on disk to discover, and both commands
- * exit 0. `overrides` replace members. */
+ * provider answers, no MCP server is configured, the workspace holds nothing to discover, and both
+ * commands exit 0. Every member answers from memory, so no row of a measurement waits on the
+ * machine's disk. `overrides` replace members. */
 function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost {
   return {
     discoverAgents: async () => ({ agents: [{ name: "oracle" }, { name: "deep-worker" }] }),
@@ -883,6 +884,8 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     },
     discoverExtensionPaths: async () => [],
     loadSkills: async () => ({ skills: [] }),
+    namesIn: async () => [],
+    kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
         ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
