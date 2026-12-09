@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "xidwindowtest",
+    srcs = [
+        "xidwindow.go",
+        "xidwindow_gaps.go",
+        "xidwindow_measure.go",
+        "xidwindow_norace.go",
+        "xidwindow_race.go",
+        "xidwindow_softirq.go",
+        "xidwindow_softirq_linux.go",
+        "xidwindow_softirq_other.go",
+        "xidwindow_threadclock.go",
+        "xidwindow_threadclock_linux.go",
+        "xidwindow_threadclock_other.go",
+        "xidwindow_trace.go",
+        "xidwindow_trace_other.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testcleanup",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "xidwindowtest_test",
+    srcs = [
+        "main_test.go",
+        "xidwindow_alone_test.go",
+        "xidwindow_gaps_test.go",
+        "xidwindow_measure_test.go",
+        "xidwindow_quota_linux_test.go",
+        "xidwindow_record_test.go",
+        "xidwindow_softirq_linux_test.go",
+        "xidwindow_softirq_test.go",
+        "xidwindow_threadclock_linux_test.go",
+        "xidwindow_trace_linux_test.go",
+        "xidwindow_tracepages_linux_test.go",
+    ],
+    embed = [":xidwindowtest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testpg/testdb",
+            "@org_golang_x_exp//trace",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
