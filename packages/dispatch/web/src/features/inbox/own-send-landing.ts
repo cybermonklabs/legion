@@ -223,17 +223,21 @@ export function useInboxOwnSend({
    *  Reply's form (`settling`), or a composer Send's press (`composerHold`). It keeps it while the
    *  read its write's answer brought is out, while a newer press of the ask has overtaken it, for
    *  that press's own refusal (a composer's mark has no ask, so no press overtakes it), and while
-   *  the row is in the Inbox read the list draws, whatever its filters narrow it to (`inInbox`),
-   *  and the list does not draw the newest read yet (`readsAdopted`). A read can settle while a
-   *  pointer's travel or press over the list still draws the older one (`useMotionHold`), with
-   *  the row in it: so the form or the composer's box goes in the commit that takes its row away,
-   *  while its press is still live (`useHeldThroughAnswer`), and its hand-off finds the row gone
-   *  (`landAfterOwnSend`). The composer's press is kept from the answer on, not only once the
+   *  either the row is in the Inbox read the list draws, whatever its filters narrow it to
+   *  (`inInbox`), or it is open in the reading pane (`id === shownId`), and the list does not draw
+   *  the newest read yet (`readsAdopted`). The open pane stays kept while `!readsAdopted` holds
+   *  back selection hand-off. A read can settle while a pointer's travel or press over the list
+   *  still draws the older one or holds back the first read (`useMotionHold`): the form or the
+   *  composer's box goes in the commit that hands selection on, while its press is still live
+   *  (`useHeldThroughAnswer`), and its hand-off finds the row gone (`landAfterOwnSend`). The
+   *  composer's press is kept from the answer on, not only once the
    *  read settles: a hold begun then would begin in that commit's passive effects, which can run
    *  after the read's own hold has let the press end (`focus-place.ts`'s `afterComponents`). A
    *  mark that keeps nothing goes a commit later (`afterSelection`). */
   const keepsSend = (id: string, mark: SendMark): boolean =>
-    mark.settledAt === undefined || !noNewerPress(mark.ask) || (inInbox(id) && !readsAdopted);
+    mark.settledAt === undefined ||
+    !noNewerPress(mark.ask) ||
+    (!readsAdopted && (inInbox(id) || id === shownId));
 
   const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark, press?: WritePress) => {
     const mark: SendMark = { ask, press, settledAt: undefined };
@@ -268,7 +272,7 @@ export function useInboxOwnSend({
       row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
     if (send !== undefined) return send.status !== "refused";
     const mark = sentHere.current.get(id);
-    return mark !== undefined && mark.settledAt === undefined;
+    return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
   };
 
   const onAskSendStart = (press: AskPress) => {
@@ -457,13 +461,14 @@ export function landWhereRowStood(
  *  stop, the last place `landWhereRowStood` lands on. The reader caused it where their press is
  *  armed at what lost the focus (`causedByReader` of `lost`), or where their own write took the
  *  row away (`readerWrite`): their Dismiss, Move to Inbox, snooze, Assign to me or hand-on
- *  (`leftByReader` in `Inbox.tsx`), or their own Answer or Reply, whose record stays armed from
- *  the press until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and
- *  `landed`). A loss with nothing of the reader's armed, as a live read that takes the last row
- *  away once the own Send's read is in, leaves the focus on the body and scrolls nothing
- *  (`focus-place.ts`). Its hand-offs: a form an own Send took away with no row around it
- *  (`landAfterOwnSend`), the reading column's or view's own hand-off, and the hand-off of a
- *  focused list row (both in `Inbox.tsx`). */
+ *  (`leftByReader` in `Inbox.tsx`), or their own Answer, whose record stays armed from the press
+ *  until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and `landed`).
+ *  A Reply keeps its row, but its record is armed for the same time, so a row that another write
+ *  takes away while it is armed counts as the reader's too. A loss with nothing of the reader's
+ *  armed, as a live read that takes the last row away once the own Send's read is in, leaves the
+ *  focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a form an own Send
+ *  took away with no row around it (`landAfterOwnSend`), the reading column's or view's own
+ *  hand-off, and the hand-off of a focused list row (both in `Inbox.tsx`). */
 export function focusEmptyList(
   list: HTMLElement | null,
   lost: Element,

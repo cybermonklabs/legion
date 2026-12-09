@@ -33,10 +33,6 @@ import (
 type askTransition struct {
 	EventType      string
 	ReplacesAnswer *time.Time
-	// Declines marks a person's decline of the ask (recordDecline): closeAskTx takes the ask's
-	// thread out of the Inbox of the person who declined, as it does for the person who answered.
-	// A resolve or a retraction appends the same event and takes it out of nobody's.
-	Declines bool
 	// Apply writes the transition's answer state through the one writer of an ask's answer state
 	// (docs.Ledger.PlanSettle, queued on ledger), and leaves what that write states on the ask's
 	// node in held: closeAskTx queues its append under the transition's event, right after that
@@ -577,7 +573,6 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	// person's words is refused for how they open.
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
-		Declines:  true,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			// The kind is refused here, inside Apply, for the reason recordAnswer states for its
 			// own kind-dependent refusal: an ask's kind is known only once its row is read, and
@@ -592,7 +587,16 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
-			return docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDeclined, note, actor, held)
+			// The decline's moment is the transaction's now(), read under the ask's owner lock, as
+			// an answer's is (answerTransition): the database's clock, not this process's. The
+			// dismissal closeAskTx writes for the person who declined is dated by it, and its read
+			// mark is the same now(), so a filtered Move to Inbox, which compares dismissed_at with
+			// the database's clock, reads the decline at the time it was made.
+			var declinedAt time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&declinedAt); err != nil {
+				return model.Ask{}, err
+			}
+			return docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionDeclined, note, actor, declinedAt.UTC(), held)
 		},
 	}, readBack)
 	if err != nil {
@@ -651,7 +655,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 		switch {
 		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
 			closedAt = &ask.Answer.At
-		case transition.Declines && ask.Resolution != nil:
+		case ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDeclined:
 			closedAt = &ask.Resolution.At
 		}
 		if closedAt != nil {

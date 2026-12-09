@@ -800,9 +800,10 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, so the reads
-// around the reply list the row, read: the row stays in the list, drawn read, and the reading view
-// stays on it, while the write refreshes its conversation and the Replies once.
+// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, and marks its
+// replies read: the reads around the reply list the row, the write's own read listing it read. The
+// row stays in the list, drawn read, and the reading view stays on it, while the write refreshes
+// its conversation and the Replies once.
 test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -810,13 +811,16 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   };
   const oldWidth = phone.innerWidth;
   phone.happyDOM.setViewport({ width: 390 });
-  const first = plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  const first = plannerAgentRow();
   const next = agentRow("message-2", {
     ...first,
     reply: { ...first.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
     thread_id: "message-2",
+    unread: false,
+    unread_count: 0,
+    unread_reply_ids: [],
   });
-  const served = [first, next];
+  let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
   spy("listAgents", [session]);
@@ -862,6 +866,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(readingRow()).toBe("agent:message-1");
     expect(send).toHaveFocus();
     expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).not.toBeNull();
+    served = [{ ...first, unread: false, unread_count: 0, unread_reply_ids: [] }, next];
     await act(async () =>
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );

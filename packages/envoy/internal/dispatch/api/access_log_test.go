@@ -703,25 +703,25 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 
 // Each own write that dismisses its writer's thread names the count on its own line
 // (inbox_dismissed): every write of ownDismissInventory that a drive reaches, a write that
-// dismisses naming inbox_dismissed=1 and one that does not naming no field or 0, and no field at
-// all on a comment or a message route, since no comment or message write dismisses
-// (postsInAThread). Beside them, a reply under an Agent row whose root holds no unread reply and
-// one under a root that holds two each keep the row in the Inbox, read, and name no field; so does
-// a person's reply in a thread nobody else wrote in, which is in no Inbox; and a reply in a Reply
-// thread and one under an Agent row the person had already dismissed name none either and leave
-// the thread dismissed: a person's own write never brings it back. An answer to an ask whose
-// thread the person had already dismissed moves the mark to the answer and names 0: its thread was
-// not in the Inbox. The write's line is the drive's last line of a request that is no read: a
-// drive's seeding writes come before its write, and its Inbox reads are reads. No line carries an
-// id or a text the test seeded.
+// dismisses naming inbox_dismissed=1, an own close that dismissed none (closesNone) naming
+// inbox_dismissed=0, and every other write, each comment and message among them, naming no such
+// field. Beside them, a reply under an Agent row whose root holds no unread reply and one under a
+// root that holds two each keep the row in the Inbox, read, and name no field; so does a person's
+// reply in a thread nobody else wrote in, which is in no Inbox; and a reply in a Reply thread and
+// one under an Agent row the person had already dismissed name none either and leave the thread
+// dismissed: a person's own write never brings it back. An answer to an ask whose thread the
+// person had already dismissed moves the mark to the answer and names 0: its thread was not in
+// the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
+// seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
+// text the test seeded.
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
 	type ownWriteRow struct {
 		name  string
 		drive func(*testing.T) ownWrite
-		// want is the field the write's line names, and empty for no field or inbox_dismissed=0,
-		// and for no field at all on a comment or message route.
+		// want is the inbox_dismissed field the write's line names, and empty where it names
+		// none.
 		want string
 		// keeps is a person's own reply, which leaves its thread in their Inbox, read.
 		keeps bool
@@ -735,8 +735,11 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			continue
 		}
 		want := ""
-		if row.dismisses {
+		switch {
+		case row.dismisses:
 			want = "inbox_dismissed=1"
+		case row.closesNone:
+			want = "inbox_dismissed=0"
 		}
 		rows = append(rows, ownWriteRow{name: row.name, drive: row.drive, want: want, keeps: row.keeps})
 	}
@@ -815,17 +818,15 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			if line == "" {
 				t.Fatalf("the drive wrote no access-log line of a write:\n%s", strings.Join(accessLines(t, logged), "\n"))
 			}
-			switch named := fieldsNamed(line, "inbox_dismissed"); {
-			case row.want != "":
+			if row.want == "" {
+				requireNoInboxFields(t, line, "inbox_dismissed")
+			} else {
 				requireInboxFields(t, line, row.want)
-			case postsInAThread(line):
-				if len(named) != 0 {
-					t.Errorf("the write's line names inbox_dismissed as %q, want no field: a comment or message write dismisses nothing: %s", named, line)
-				}
-			case len(named) > 1 || (len(named) == 1 && named[0] != "inbox_dismissed=0"):
-				t.Errorf("the write's line names inbox_dismissed as %q, want no field or inbox_dismissed=0: %s", named, line)
 			}
-			if row.want != "" || row.keeps || row.dismissedBefore {
+			// The write is the person's own where it dismisses, keeps or meets a dismissed thread;
+			// an own close that dismissed none can be another person's (carol's answer), whose
+			// drive names the thread of the person it leaves alone.
+			if row.want == "inbox_dismissed=1" || row.keeps || row.dismissedBefore {
 				if fields := strings.Fields(line); !slices.Contains(fields, "caller_kind=user") || !slices.Contains(fields, "caller="+written.person) {
 					t.Fatalf("the drive's last write is not %s's own: %s", written.person, line)
 				}
@@ -847,18 +848,6 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			requireLineCarriesNoSeededText(t, f.database, line)
 		})
 	}
-}
-
-// postsInAThread says whether line is a request to a comment or a message route: a comment, a
-// reply to one, an issue message, a message to an agent session or a reply under one.
-func postsInAThread(line string) bool {
-	route, _ := horizontest.Field(line, "route")
-	for _, end := range []string{"/comments", "/messages", "/reply", "/replies"} {
-		if strings.HasSuffix(route, end) {
-			return true
-		}
-	}
-	return false
 }
 
 // The replies read names on its line the state it read and its page: inbox_state=unread

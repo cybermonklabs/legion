@@ -17,6 +17,7 @@ go_library(
         "check.go",
         "children_first_notice.go",
         "clear_generation.go",
+        "close_notice.go",
         "close_root.go",
         "close_wait.go",
         "closed_check_failed.go",
