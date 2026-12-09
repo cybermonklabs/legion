@@ -22,7 +22,7 @@
 set -euo pipefail
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)

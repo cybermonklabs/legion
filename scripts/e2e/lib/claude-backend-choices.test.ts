@@ -112,7 +112,7 @@ const globals = [
 // own docker run, so no registry name is written here (.github/scripts/check-ci-images.sh refuses
 // one outside CI's images), and the docker row holds it to this digest, the one
 // .github/ci-images.yaml's pgvector-textsearch row names.
-const pgvectorDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
+const pgvectorDigest = "sha256:0e657a2a002fa5a46b3773a9296790a73d7d2cc5d09677fe3395c62b622001c4";
 function pgvectorImage(): string {
   const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
   if (image === undefined) throw new Error("start_postgres runs no Postgres container on 5432");
