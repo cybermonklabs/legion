@@ -44,34 +44,34 @@ func OpenReadOnlyOrigin(ctx context.Context, gitPath, repo, scratchParent string
 	}
 	absGit, err := filepath.Abs(gitPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve --git path: %w", err)
+		return nil, fmt.Errorf("resolve captured clone path: %w", err)
 	}
 	info, err := os.Stat(absGit)
 	if err != nil {
-		return nil, errors.New("--git path does not exist or is unreadable")
+		return nil, errors.New("captured clone path does not exist or is unreadable")
 	}
 	if !info.IsDir() {
-		return nil, errors.New("--git path must be a directory")
+		return nil, errors.New("captured clone path must be a directory")
 	}
 	absGit, err = filepath.EvalSymlinks(absGit)
 	if err != nil {
-		return nil, fmt.Errorf("resolve --git path: %w", err)
+		return nil, fmt.Errorf("resolve captured clone path: %w", err)
 	}
 	// Resolve the common store before creating scratch, including for worktrees.
 	commonOut, err := runIsolatedGit(ctx, absGit, os.DevNull, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return nil, errors.Join(errors.New("resolve --git common directory: git rev-parse failed"), ctx.Err())
+		return nil, errors.Join(errors.New("resolve captured clone common directory: git rev-parse failed"), ctx.Err())
 	}
 	commonDir := strings.TrimSpace(string(commonOut))
 	if commonDir == "" {
-		return nil, errors.New("resolve --git common directory: empty result")
+		return nil, errors.New("resolve captured clone common directory: empty result")
 	}
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(absGit, commonDir)
 	}
 	commonDir, err = filepath.EvalSymlinks(commonDir)
 	if err != nil {
-		return nil, errors.New("resolved --git objects directory does not exist")
+		return nil, errors.New("resolved captured clone objects directory does not exist")
 	}
 	objectsDir := filepath.Join(commonDir, "objects")
 	if resolved, err := filepath.EvalSymlinks(objectsDir); err == nil {
@@ -79,7 +79,7 @@ func OpenReadOnlyOrigin(ctx context.Context, gitPath, repo, scratchParent string
 	}
 	objInfo, err := os.Stat(objectsDir)
 	if err != nil || !objInfo.IsDir() {
-		return nil, errors.New("resolved --git objects directory does not exist")
+		return nil, errors.New("resolved captured clone objects directory does not exist")
 	}
 	if scratchParent == "" {
 		scratchParent = os.TempDir()

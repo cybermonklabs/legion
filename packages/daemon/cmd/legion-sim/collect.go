@@ -163,7 +163,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err
 	}
-	if cfg.GitDirs, err = readGitDirs(f.gitDirs); err != nil {
+	if cfg.GitDirs, err = readGitDirs("--git-dir", f.gitDirs); err != nil {
 		return collect.Config{}, err
 	}
 	if cfg.Parts, err = readParts(f.parts); err != nil {
@@ -184,8 +184,8 @@ func readTime(flag, value string) (time.Time, error) {
 	return at.UTC(), nil
 }
 
-// readGitDirs is the clones the --git-dir flags name, by repository.
-func readGitDirs(values []string) (map[string]string, error) {
+// readGitDirs is the clones the named flags specify, by repository.
+func readGitDirs(flag string, values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
@@ -193,10 +193,10 @@ func readGitDirs(values []string) (map[string]string, error) {
 	for _, value := range values {
 		repo, dir, found := strings.Cut(value, "=")
 		if !found || repo == "" || dir == "" {
-			return nil, usageError{fmt.Errorf("--git-dir %q is no <owner>/<repo>=<path>", value)}
+			return nil, usageError{fmt.Errorf("%s %q is no <owner>/<repo>=<path>", flag, value)}
 		}
 		if held, taken := dirs[repo]; taken && held != dir {
-			return nil, usageError{fmt.Errorf("--git-dir names two clones of %s: %s and %s", repo, held, dir)}
+			return nil, usageError{fmt.Errorf("%s names two clones of %s: %s and %s", flag, repo, held, dir)}
 		}
 		dirs[repo] = dir
 	}

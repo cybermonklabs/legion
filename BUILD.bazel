@@ -1205,6 +1205,5 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )

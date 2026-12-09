@@ -55,7 +55,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if err != nil {
 				return usageError{err}
 			}
-			clones, err := readRunGitDirs(gitDirs)
+			clones, err := readGitDirs("--git", gitDirs)
 			if err != nil {
 				return err
 			}
@@ -111,25 +111,6 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 		"the slowdown factor f, a finite number above 0: a segment with 42 more issues in flight than the record takes f times its time")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the run's output as JSON")
 	return cmd
-}
-
-// readRunGitDirs follows collect's clone flag format, with run's own flag name in refusals.
-func readRunGitDirs(values []string) (map[string]string, error) {
-	if len(values) == 0 {
-		return nil, nil
-	}
-	dirs := make(map[string]string, len(values))
-	for _, value := range values {
-		repo, dir, found := strings.Cut(value, "=")
-		if !found || repo == "" || dir == "" {
-			return nil, usageError{fmt.Errorf("--git %q is no <owner>/<repo>=<path>", value)}
-		}
-		if held, taken := dirs[repo]; taken && held != dir {
-			return nil, usageError{fmt.Errorf("--git names two clones of %s: %s and %s", repo, held, dir)}
-		}
-		dirs[repo] = dir
-	}
-	return dirs, nil
 }
 
 // seedsBound is the most seeds one run makes: a run a seed, and a hundred is what the page's

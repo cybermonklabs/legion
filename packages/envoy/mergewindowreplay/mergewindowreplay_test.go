@@ -90,8 +90,8 @@ func answerAll(t *testing.T, in SnapshotInput, queueCap uint, verdict Verdict) A
 	return answers
 }
 
-// judged is Judge's evaluation of in under queueCap with answers, failing the test where Judge
-// refuses it.
+// judged is Window.Judge's evaluation of in under queueCap with answers, failing the test where
+// Prepare refuses it.
 func judged(t *testing.T, in SnapshotInput, queueCap uint, answers Answers) Evaluation {
 	t.Helper()
 	return prepared(t, in, queueCap).ProveCarry(CarryLookups{}).Judge(answers)
@@ -145,8 +145,8 @@ func TestJudgeLeavesAWaitingPullRequestNotJudgedBeforeTheFirstRead(t *testing.T)
 	requireVerdict(t, e, 2, NotJudged, "Not judged: GitHub not read yet", "GitHub not read yet")
 }
 
-// Judge refuses only a recorded rank, which BuildSnapshot derives, naming the first pull request
-// and the field, and answering no evaluation.
+// Prepare refuses only a recorded rank, which BuildSnapshot derives, naming the first pull request
+// and the field, and returning no prepared snapshot.
 func TestJudgeRefusesARecordedRank(t *testing.T) {
 	t.Parallel()
 	second, third := waiting(2), waiting(3)
@@ -154,7 +154,7 @@ func TestJudgeRefusesARecordedRank(t *testing.T) {
 	p, err := Prepare(record(nil, waiting(1), second, third), 0, now)
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || *refusal != (Refusal{Number: 2, Field: "Rank"}) {
-		t.Fatalf("Judge answered the error %v, want the refusal of #2's Rank", err)
+		t.Fatalf("Prepare answered the error %v, want the refusal of #2's Rank", err)
 	}
 	if p != nil {
 		t.Fatalf("Prepare refused the record and returned %+v", p)
@@ -232,7 +232,7 @@ func TestJudgeDerivesApprovalCarry(t *testing.T) {
 				}
 			}
 			if in.PullRequests[0].Approvals[0].Proof != row.proof || in.PullRequests[0].ApprovalReads[0].Proof != row.proof {
-				t.Fatal("Judge mutated the recorded approval evidence")
+				t.Fatal("ProveCarry mutated the recorded approval evidence")
 			}
 		})
 	}
@@ -258,7 +258,7 @@ func TestPreparedWindowPlansCarryDependentConflicts(t *testing.T) {
 		},
 	})
 	if got, want := w.Questions(), ([]Question{{Head: second.Head, Protected: first.Head}}); !slices.Equal(got, want) {
-		t.Fatalf("post-carry Questions = %+v, want %+v", got, want)
+		t.Fatalf("post-carry Window.Questions = %+v, want %+v", got, want)
 	}
 	e := w.Judge(Answers{})
 	requireVerdict(t, e, 1, Free, freeTitle(1))
@@ -278,7 +278,7 @@ func TestPreparedWindowPlansCarryDependentConflicts(t *testing.T) {
 	}
 }
 
-// A question Questions lists and no answer answers leaves the pull request asking it Not judged,
+// A question Window.Questions lists and no answer answers leaves its pull request Not judged,
 // and an answer gives the evaluator's own verdict: clean frees it, a conflict with the queued pull
 // request holds it, and a conflict with the base leaves it to GitHub. An error is no answer.
 func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
@@ -286,7 +286,7 @@ func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
 	in := record([]int{1}, queued(1), waiting(2))
 	questions := prepared(t, in, 0).ProveCarry(CarryLookups{}).Questions()
 	if want := []Question{{Head: head(2), Protected: head(1)}}; !slices.Equal(questions, want) {
-		t.Fatalf("Questions = %+v, want %+v", questions, want)
+		t.Fatalf("Window.Questions = %+v, want %+v", questions, want)
 	}
 	key := ConflictKey{Base: in.BaseSHA, Head: head(2), Protected: head(1)}
 	notRead := "the conflict of #2 with #1"
@@ -322,7 +322,7 @@ func TestJudgeReadsTheAnswersOfTheConflictQuestions(t *testing.T) {
 	}
 }
 
-// Questions lists the questions mergewindow.Needed asks of the record's snapshot under the queue
+// Window.Questions lists the questions mergewindow.Needed asks of the snapshot under the queue
 // cap, and only those: here each layer of #4's landing run, the layer #3 below it on its own and #4
 // on top of #3, against the queued #1, and nothing of #3, which has no approval check and holds
 // nothing.
@@ -336,10 +336,10 @@ func TestQuestionsAreTheQuestionsNeededAsks(t *testing.T) {
 	got := prepared(t, in, 2).ProveCarry(CarryLookups{}).Questions()
 	want := []Question{{Head: head(3), Protected: head(1)}, {Below: head(3), Head: head(4), Protected: head(1)}}
 	if !slices.Equal(got, want) {
-		t.Fatalf("Questions = %+v, want %+v", got, want)
+		t.Fatalf("Window.Questions = %+v, want %+v", got, want)
 	}
 	if needed := mergewindow.Needed(mergewindow.QueueCaps{in.Repo: 2}.Apply(mergewindow.BuildSnapshot(in, now))); !slices.Equal(got, needed) {
-		t.Fatalf("Questions = %+v, and Needed asks %+v", got, needed)
+		t.Fatalf("Window.Questions = %+v, and Needed asks %+v", got, needed)
 	}
 }
 
@@ -463,7 +463,7 @@ func verdictKindConstants(t *testing.T) []string {
 	return constants
 }
 
-// How Judge takes a field of a record: as recorded, with derived approval proofs, or refused.
+// How Prepare and ProveCarry take a field: as recorded, with derived approval proofs, or refused.
 const (
 	carried = "carried as recorded"
 	proven  = "carried as recorded; Proof derived"
@@ -471,9 +471,9 @@ const (
 	refused = "refused when set"
 )
 
-// census is every field of each type a record holds, with how Judge takes it. A field production
-// adds or removes fails TestTheCensusNamesEveryFieldOfARecord, so no new field reaches the window
-// as a zero no one chose.
+// census is every field of each type a record holds, with how Prepare and ProveCarry take it.
+// A field added or removed in production fails TestTheCensusNamesEveryFieldOfARecord, so no new
+// field reaches the window as a zero no one chose.
 var census = []struct {
 	of     reflect.Type
 	fields map[string]string
@@ -488,7 +488,7 @@ var census = []struct {
 		"PullRequest": carried, "IssueKey": carried, "CheckedAt": carried, "LinkReadOwed": carried,
 	}},
 	{reflect.TypeFor[IssueFacts](), map[string]string{"Project": carried, "Rank": carried, "Priority": carried}},
-	// ProveCarry derives standing approval proofs; BuildSnapshot derives Rank (Judge).
+	// ProveCarry derives standing approval proofs; BuildSnapshot derives Rank (Prepare).
 	{reflect.TypeFor[PullRequest](), map[string]string{
 		"Number": carried, "Head": carried, "FactsHead": carried, "HeadRef": carried, "BaseRef": carried,
 		"Draft": carried, "Queued": carried, "QueueHead": carried, "Approvals": proven, "FirstApproved": proven,
@@ -510,7 +510,7 @@ var census = []struct {
 	}},
 }
 
-// The census names each field of each type a record holds, and no other. Judge refuses a pull
+// The census names each field of each type a record holds, and no other. Prepare refuses a pull
 // request that sets a field the census says is refused, naming it, and takes one that sets any
 // other field of a pull request.
 func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
@@ -521,7 +521,7 @@ func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
 			name := c.of.Field(k).Name
 			fields = append(fields, name)
 			if _, ok := c.fields[name]; !ok {
-				t.Errorf("%s has the field %s, which the census does not name: say how Judge takes it", c.of, name)
+				t.Errorf("%s has the field %s, which the census does not name: say how Prepare and ProveCarry take it", c.of, name)
 			}
 		}
 		for name := range c.fields {
@@ -540,9 +540,9 @@ func TestTheCensusNamesEveryFieldOfARecord(t *testing.T) {
 			var refusal *Refusal
 			switch {
 			case treatment == refused && (!errors.As(err, &refusal) || refusal.Field != field):
-				t.Errorf("with %s set, Judge answered the error %v, want its refusal", field, err)
+				t.Errorf("with %s set, Prepare answered the error %v, want its refusal", field, err)
 			case treatment != refused && err != nil:
-				t.Errorf("with %s set, Judge refused the record: %v", field, err)
+				t.Errorf("with %s set, Prepare refused the record: %v", field, err)
 			}
 		}
 	}

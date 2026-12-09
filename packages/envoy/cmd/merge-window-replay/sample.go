@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	sampleBatchSize   = 64
+	sampleBatchSize   = conflicts.MaxBatchSize
 	sampleWaveBatches = 4
 	sampleHTTPTimeout = 60 * time.Minute
 )

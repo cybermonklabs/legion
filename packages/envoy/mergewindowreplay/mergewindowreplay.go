@@ -68,6 +68,11 @@ type (
 	Answers     = mergewindow.Answers
 )
 
+// ConflictKeyOf names q at base.
+func ConflictKeyOf(base string, q Question) ConflictKey {
+	return mergewindow.ConflictKeyOf(base, q)
+}
+
 // The verdicts of an Answer (conflicts.VerdictClean and the others). Evaluate reads clean,
 // conflict and change_conflicts_base as answers; an error is no answer.
 const (

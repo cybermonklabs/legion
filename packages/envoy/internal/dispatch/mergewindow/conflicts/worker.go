@@ -24,12 +24,8 @@ import (
 // it, and the worker's cache is keyed by it.
 const MethodVersion = 1
 
-// maxQuestions is the most questions one Request, and the most pairs one ForwardMergeRequest,
-// may carry.
-const maxQuestions = 64
-
 // MaxBatchSize is the request bound shared by the HTTP and direct batch APIs.
-const MaxBatchSize = maxQuestions
+const MaxBatchSize = 64
 
 // cacheSize is how many answers the worker keeps. An answer is a fact about four immutable
 // commits, so it never goes stale; a restart costs one cold evaluation.
@@ -46,7 +42,7 @@ const (
 
 // maxResponseBytes bounds a response's JSON: JSON escapes a byte into at most six, and 4 KiB per
 // answer covers the keys, the commits and the punctuation between files.
-const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
+const maxResponseBytes = MaxBatchSize*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
 // Verdict is one question's answer.
 type Verdict string
@@ -179,7 +175,7 @@ func newWorker(gitDir, origin string, parallel int, unchanged bool) *handler {
 	if err != nil {
 		dir = gitDir
 	}
-	h := &handler{
+	return &handler{
 		gitDir:    dir,
 		origin:    strings.TrimRight(origin, "/"),
 		parallel:  parallel,
@@ -188,7 +184,6 @@ func newWorker(gitDir, origin string, parallel int, unchanged bool) *handler {
 		repos:     make(map[string]*repository),
 		cache:     make(map[cacheKey]*list.Element),
 	}
-	return h
 }
 
 func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
@@ -245,8 +240,8 @@ func parseCommit(field, sha string) (string, error) {
 
 // parseConflicts answers req with every field checked, or the first field's error.
 func parseConflicts(req Request) (Request, error) {
-	if len(req.Questions) > maxQuestions {
-		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
+	if len(req.Questions) > MaxBatchSize {
+		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", MaxBatchSize, len(req.Questions))
 	}
 	repo, err := parseRepo(req.Repo)
 	if err != nil {
@@ -277,8 +272,8 @@ func parseConflicts(req Request) (Request, error) {
 
 // parseForwardMerges answers req with every field checked, or the first field's error.
 func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
-	if len(req.Pairs) > maxQuestions {
-		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
+	if len(req.Pairs) > MaxBatchSize {
+		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", MaxBatchSize, len(req.Pairs))
 	}
 	repo, err := parseRepo(req.Repo)
 	if err != nil {

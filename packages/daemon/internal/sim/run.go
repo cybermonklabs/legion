@@ -64,6 +64,8 @@ type Options struct {
 	// are what a run given no model of another window's runs under, so the source of each
 	// decision and the loops' own source stay the window's (ModelOfWindow, run.ownLoops).
 	fitted *windowFit
+	// skipObservation omits observer setup for seeds whose entry verdicts are not kept.
+	skipObservation bool
 }
 
 // registry is where a run picks its rules from: the one the caller named, and the simulator's
@@ -132,11 +134,12 @@ func fitWindow(w window.Window, opts Options) windowFit {
 // The run stands on a clock of its own, which moves from one fact of the window to the next:
 // nothing it does reads the wall clock, so one window, one set of rules and one seed give one
 // result.
-func Run(w window.Window, opts Options) (out Result, err error) {
+func Run(w window.Window, opts Options) (Result, error) {
 	r, err := prepare(w, opts)
 	if err != nil {
 		return Result{}, err
 	}
+	var out Result
 	err = r.execute(func() { out = r.result(opts) })
 	if err != nil {
 		return Result{}, err
@@ -147,13 +150,7 @@ func Run(w window.Window, opts Options) (out Result, err error) {
 // execute shares observation errors and cleanup between a single run and each
 // seed's run. collect reads the result while the rule's observations still exist.
 func (r *run) execute(collect func()) (err error) {
-	if closer, ok := r.merge.(io.Closer); ok {
-		defer func() {
-			if closeErr := closer.Close(); closeErr != nil {
-				err = errors.Join(err, fmt.Errorf("sim: close merge rule: %w", closeErr))
-			}
-		}()
-	}
+	defer func() { err = closeMergeRule(r.merge, err) }()
 	r.loop()
 	if observer, ok := r.merge.(EntryObserver); ok {
 		if err := observer.ObservationErr(); err != nil {
@@ -162,6 +159,15 @@ func (r *run) execute(collect func()) (err error) {
 	}
 	collect()
 	return nil
+}
+
+func closeMergeRule(merge MergeRule, err error) error {
+	if closer, ok := merge.(io.Closer); ok {
+		if closeErr := closer.Close(); closeErr != nil {
+			return errors.Join(err, fmt.Errorf("sim: close merge rule: %w", closeErr))
+		}
+	}
+	return err
 }
 
 // prepare is the run of the window w under the rules opts names, read and ready to run, or the
@@ -187,11 +193,7 @@ func prepare(w window.Window, opts Options) (_ *run, err error) {
 	}
 	defer func() {
 		if err != nil {
-			if closer, ok := merge.(io.Closer); ok {
-				if closeErr := closer.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("sim: close merge rule: %w", closeErr))
-				}
-			}
+			err = closeMergeRule(merge, err)
 		}
 	}()
 	priority, err := Pick[PriorityRule](registry, Priority, opts.Priority)
@@ -200,12 +202,12 @@ func prepare(w window.Window, opts Options) (_ *run, err error) {
 	}
 	// ForRun drops validation and fixture expectations before any observer reads.
 	w = w.ForRun()
-	if observer, ok := merge.(WindowObserver); ok {
+	if observer, ok := merge.(WindowObserver); ok && !opts.skipObservation {
 		if err := observer.ObserveWindow(&w); err != nil {
 			return nil, fmt.Errorf("sim: observe window: %w", err)
 		}
 	}
-	if observer, ok := merge.(GitDirsObserver); ok {
+	if observer, ok := merge.(GitDirsObserver); ok && !opts.skipObservation {
 		if err := observer.ConfigureGitDirs(opts.GitDirs); err != nil {
 			return nil, fmt.Errorf("sim: configure Git clones: %w", err)
 		}

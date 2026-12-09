@@ -121,6 +121,7 @@ type Report struct {
 // RunSeeds runs w once for each seed opts names and answers the whole output: the run of the
 // first seed with each measure of R4 over all of them. A run with no seed of its own runs the
 // one seed Options.Seed gives.
+// Only the first seed sets up window and captured-clone observers.
 func RunSeeds(w window.Window, opts Options) (Report, error) {
 	seeds := slices.Clone(opts.Seeds)
 	if len(seeds) == 0 {
@@ -226,6 +227,7 @@ func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, 
 			for at := range next {
 				each := opts
 				each.Seed = seeds[at]
+				each.skipObservation = at != 0
 				r, err := prepare(w, each)
 				if err != nil {
 					errs[at] = err

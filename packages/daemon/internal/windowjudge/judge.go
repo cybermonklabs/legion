@@ -29,14 +29,19 @@ import (
 type Rule struct {
 	github        *queue.GitHubRule
 	feeds         map[string]*windowfeed.Feed
+	views         map[string]map[time.Time]*windowfeed.View
 	seen          map[string]map[int]enteredHead
 	from          time.Time
 	verdicts      []sim.EntryVerdict
 	err           error
-	executors     map[string]*bridge.LocalExecutor
+	readers       map[string]*gitReader
 	scratchParent string
-	carry         map[string]map[bridge.CarryQuestion]bridge.ForwardMergeAnswer
-	conflicts     map[string]bridge.Answers
+}
+
+type gitReader struct {
+	executor  *bridge.LocalExecutor
+	carry     map[bridge.CarryQuestion]bridge.ForwardMergeAnswer
+	conflicts bridge.Answers
 }
 
 type enteredHead struct {
@@ -56,6 +61,7 @@ var (
 func (r *Rule) ObserveWindow(w *window.Window) error {
 	r.from = w.From
 	r.feeds = make(map[string]*windowfeed.Feed, len(w.Repositories))
+	r.views = make(map[string]map[time.Time]*windowfeed.View, len(w.Repositories))
 	for _, repo := range slices.Sorted(maps.Keys(w.Repositories)) {
 		feed, err := windowfeed.New(w, []string{repo})
 		if err != nil {
@@ -78,13 +84,16 @@ func (r *Rule) ConfigureGitDirs(dirs map[string]string) error {
 		return fmt.Errorf("create recorded-window scratch: %w", err)
 	}
 	r.scratchParent = parent
-	r.executors = make(map[string]*bridge.LocalExecutor, len(dirs))
+	r.readers = make(map[string]*gitReader, len(dirs))
 	for _, repo := range slices.Sorted(maps.Keys(dirs)) {
 		executor, err := bridge.NewLocalExecutor(context.Background(), dirs[repo], repo, parent, 0)
 		if err != nil {
 			return errors.Join(fmt.Errorf("open captured clone of %s: %w", repo, err), r.Close())
 		}
-		r.executors[repo] = executor
+		r.readers[repo] = &gitReader{
+			executor: executor, carry: make(map[bridge.CarryQuestion]bridge.ForwardMergeAnswer),
+			conflicts: make(bridge.Answers),
+		}
 	}
 	return nil
 }
@@ -92,10 +101,11 @@ func (r *Rule) ConfigureGitDirs(dirs map[string]string) error {
 // Close removes only owned executors and their scratch parent. Repeated calls are harmless.
 func (r *Rule) Close() error {
 	var err error
-	for _, repo := range slices.Sorted(maps.Keys(r.executors)) {
-		err = errors.Join(err, r.executors[repo].Close())
+	for _, repo := range slices.Sorted(maps.Keys(r.readers)) {
+		err = errors.Join(err, r.readers[repo].executor.Close())
 	}
-	r.executors = nil
+	r.readers = nil
+	r.views = nil
 	if r.scratchParent != "" {
 		err = errors.Join(err, os.RemoveAll(r.scratchParent))
 		r.scratchParent = ""
@@ -114,6 +124,9 @@ func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltG
 
 // Step observes only entry moments, without filtering entries or scheduling extra passes.
 func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
+	if r.feeds == nil {
+		return r.github.Step(q, at)
+	}
 	if r.err != nil {
 		return sim.MergeStep{}
 	}
@@ -125,16 +138,17 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	var pulls []sim.QueuePull
 	if len(q.Waiting) > 0 {
 		pulls = q.Pulls()
-		in, missing := snapshot(r.feeds[q.Repo], q, pulls, seen, at)
+		in, missing := r.snapshot(q, pulls, seen, at)
 		evaluation := r.judge(in, at)
 		if r.err != nil {
 			return sim.MergeStep{}
 		}
+		atText := at.UTC().Format(time.RFC3339Nano)
 		for _, entry := range q.Waiting {
 			for _, head := range evaluation.Heads {
 				for _, v := range head.PullRequests {
 					r.verdicts = append(r.verdicts, sim.EntryVerdict{
-						Repo: q.Repo, At: at.UTC().Format(time.RFC3339Nano), Entry: entry.PullRequest,
+						Repo: q.Repo, At: atText, Entry: entry.PullRequest,
 						PullRequest: v.Number, Head: head.Head, Kind: bridge.Name(v.Kind),
 						Unread: slices.Clone(v.Unread), Missing: slices.Clone(missing[v.Number]), Line: v.Line,
 						QueueCap: 0, ApprovalMode: "review",
@@ -172,16 +186,9 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	}
 	lookups := bridge.CarryLookups{}
 	carryQuestions := prepared.CarryQuestions()
-	executor := r.executors[in.Repo]
-	if executor != nil && len(carryQuestions) > 0 {
-		if r.carry == nil {
-			r.carry = make(map[string]map[bridge.CarryQuestion]bridge.ForwardMergeAnswer)
-		}
-		memo := r.carry[in.Repo]
-		if memo == nil {
-			memo = make(map[bridge.CarryQuestion]bridge.ForwardMergeAnswer)
-			r.carry[in.Repo] = memo
-		}
+	reader := r.readers[in.Repo]
+	if reader != nil && len(carryQuestions) > 0 {
+		memo := reader.carry
 		var byBase map[string][]bridge.ForwardMergePair
 		for _, q := range carryQuestions {
 			if _, held := memo[q]; !held {
@@ -193,7 +200,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		}
 		for _, base := range slices.Sorted(maps.Keys(byBase)) {
 			for batch := range slices.Chunk(byBase[base], bridge.MaxBatchSize) {
-				response, err := executor.ForwardMerges(context.Background(), base, batch)
+				response, err := reader.executor.ForwardMerges(context.Background(), base, batch)
 				if err != nil {
 					r.err = fmt.Errorf("forward merges of %s at %s: %w", in.Repo, base, err)
 					return bridge.Evaluation{}
@@ -210,33 +217,25 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	}
 	// Account stays nil: Git email addresses are not recorded GitHub identities.
 	preparedWindow := prepared.ProveCarry(lookups)
-	questions := preparedWindow.Questions()
 	var answers bridge.Answers
-	if executor != nil && in.ReadAt != nil && in.BaseSHA != "" && len(questions) > 0 {
-		if r.conflicts == nil {
-			r.conflicts = make(map[string]bridge.Answers)
-		}
-		answers = r.conflicts[in.Repo]
-		if answers == nil {
-			answers = make(bridge.Answers)
-			r.conflicts[in.Repo] = answers
-		}
+	if reader != nil && in.ReadAt != nil && in.BaseSHA != "" {
+		questions := preparedWindow.Questions()
+		answers = reader.conflicts
 		var pending []bridge.Question
 		for _, q := range questions {
-			key := bridge.ConflictKey{Base: in.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			key := bridge.ConflictKeyOf(in.BaseSHA, q)
 			if _, held := answers[key]; !held {
 				pending = append(pending, q)
 			}
 		}
 		for batch := range slices.Chunk(pending, bridge.MaxBatchSize) {
-			response, err := executor.Conflicts(context.Background(), in.BaseSHA, batch)
+			response, err := reader.executor.Conflicts(context.Background(), in.BaseSHA, batch)
 			if err != nil {
 				r.err = fmt.Errorf("conflicts of %s at %s: %w", in.Repo, in.BaseSHA, err)
 				return bridge.Evaluation{}
 			}
 			for _, answer := range response.Answers {
-				q := answer.Question
-				answers[bridge.ConflictKey{Base: in.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
+				answers[bridge.ConflictKeyOf(in.BaseSHA, answer.Question)] = answer
 			}
 		}
 	}
@@ -359,23 +358,33 @@ func applyMissing(in *bridge.SnapshotInput, p *bridge.SnapshotPullRequest, field
 	}
 }
 
-// snapshot shares each short-lived per-moment projection among pulls at that moment.
-func snapshot(feed *windowfeed.Feed, q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
-	views := make(map[time.Time]*windowfeed.View)
-	viewAt := func(moment time.Time) *windowfeed.View {
-		moment = moment.UTC()
-		if v, held := views[moment]; held {
-			return v
+// viewAt shares a repository's per-moment projection, including missing observations.
+func (r *Rule) viewAt(repo string, moment time.Time) *windowfeed.View {
+	moment = moment.UTC()
+	repoViews := r.views[repo]
+	if repoViews == nil {
+		if r.views == nil {
+			r.views = make(map[string]map[time.Time]*windowfeed.View)
 		}
-		if feed != nil {
-			if projected, err := feed.At(moment); err == nil && len(projected) == 1 {
-				views[moment] = &projected[0]
-				return &projected[0]
-			}
-		}
-		return nil
+		repoViews = make(map[time.Time]*windowfeed.View)
+		r.views[repo] = repoViews
 	}
-	repo := viewAt(at)
+	if v, held := repoViews[moment]; held {
+		return v
+	}
+	if feed := r.feeds[repo]; feed != nil {
+		if projected, err := feed.At(moment); err == nil && len(projected) == 1 {
+			repoViews[moment] = &projected[0]
+			return &projected[0]
+		}
+	}
+	repoViews[moment] = nil
+	return nil
+}
+
+// snapshot reads repository facts at entry and each pull's facts at its reached moment.
+func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
+	repo := r.viewAt(q.Repo, at)
 	in := bridge.SnapshotInput{Repo: q.Repo, ReadAt: &at, QueueReadAt: &at, Issues: map[string]bridge.IssueFacts{}}
 	var repoMissing []windowfeed.Missing
 	if repo == nil {
@@ -394,7 +403,7 @@ func snapshot(feed *windowfeed.Feed, q sim.Queue, pulls []sim.QueuePull, seen ma
 			continue
 		}
 		var observed *windowfeed.PullRequest
-		if view := viewAt(pull.Reached(at)); view != nil {
+		if view := r.viewAt(q.Repo, pull.Reached(at)); view != nil {
 			if place := slices.IndexFunc(view.PullRequests, func(p windowfeed.PullRequest) bool { return p.Number == pull.Number }); place >= 0 {
 				observed = &view.PullRequests[place]
 			}
@@ -418,28 +427,9 @@ func snapshot(feed *windowfeed.Feed, q sim.Queue, pulls []sim.QueuePull, seen ma
 			fields = append(fields, observed.Missing...)
 			if issue := observed.Issue; issue != nil {
 				p.IssueKey, p.CheckedAt = issue.Key, &at
-				facts := bridge.IssueFacts{Project: issue.Project}
-				var rankAt, priorityAt time.Time
-				for _, value := range issue.BoardRank {
-					if !value.At.Before(rankAt) {
-						facts.Rank, rankAt = value.Rank, value.At
-					}
-				}
-				for _, value := range issue.ResolvedPriority {
-					if !value.At.Before(priorityAt) {
-						priorityAt, facts.Priority = value.At, nil
-						if value.Priority != "" {
-							number, err := strconv.Atoi(strings.TrimPrefix(value.Priority, "P"))
-							if err == nil {
-								facts.Priority = &number
-							} else {
-								fields = append(fields, windowfeed.Missing{Field: "resolved_priority"})
-							}
-						}
-					}
-				}
+				facts, issueMissing := issueFacts(issue)
 				in.Issues[issue.Key] = facts
-				fields = append(fields, issue.Missing...)
+				fields = append(fields, issueMissing...)
 			}
 		}
 		headSeen := false
@@ -460,6 +450,37 @@ func snapshot(feed *windowfeed.Feed, q sim.Queue, pulls []sim.QueuePull, seen ma
 	// Pulls follows record order, not queue order. Keep the run's queue front first.
 	slices.SortFunc(in.Queue, func(a, b bridge.QueueEntry) int { return a.Position - b.Position })
 	return in, missing
+}
+
+// issueFacts reads the issue's latest rank and priority without guessing missing values.
+func issueFacts(issue *windowfeed.Issue) (bridge.IssueFacts, []windowfeed.Missing) {
+	facts := bridge.IssueFacts{Project: issue.Project}
+	var rankAt, priorityAt time.Time
+	for _, value := range issue.BoardRank {
+		if !value.At.Before(rankAt) {
+			facts.Rank, rankAt = value.Rank, value.At
+		}
+	}
+	var missing []windowfeed.Missing
+	for _, value := range issue.ResolvedPriority {
+		if value.At.Before(priorityAt) {
+			continue
+		}
+		priorityAt, facts.Priority = value.At, nil
+		if value.Priority == "" {
+			continue
+		}
+		number, err := strconv.Atoi(strings.TrimPrefix(value.Priority, "P"))
+		if err != nil {
+			missing = append(missing, windowfeed.Missing{Field: "resolved_priority"})
+			continue
+		}
+		facts.Priority = &number
+	}
+	if len(missing) == 0 {
+		return facts, issue.Missing
+	}
+	return facts, append(missing, issue.Missing...)
 }
 
 func init() {

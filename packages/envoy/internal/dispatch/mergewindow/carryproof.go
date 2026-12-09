@@ -39,7 +39,7 @@ func carryQuestions(s Snapshot, heads map[string]string) (keys []carryKey) {
 			continue
 		}
 		base, known := heads[p.BaseRef]
-		if !known || base == "" {
+		if !known {
 			continue
 		}
 		for _, pair := range approvalPairs(p, base) {

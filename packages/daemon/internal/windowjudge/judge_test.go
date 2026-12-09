@@ -206,7 +206,7 @@ func TestRecordedWindowWithoutGitKeepsConflictsAndMissingFactsUnread(t *testing.
 	r := &Rule{}
 	got := r.judge(in, at)
 	want := prepared.ProveCarry(bridge.CarryLookups{}).Judge(nil)
-	if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) || len(r.conflicts) != 0 {
+	if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) || len(r.readers) != 0 {
 		t.Fatalf("a run without clones supplied conflict answers: %+v, %v", got, r.ObservationErr())
 	}
 }
@@ -254,14 +254,14 @@ func TestSnapshotReadsEachPullAtItsOwnReachedMoment(t *testing.T) {
 	repo.BaseCommits[0].Branch = "main"
 	repo.BaseCommits = append(repo.BaseCommits, window.BaseCommit{At: moment(t, "11:00:00"), Branch: "main", SHA: "later-base"})
 	w.Issues["ACME-2"].ResolvedPriority = []window.ResolvedAt{{At: w.From, Priority: "P1"}, {At: moment(t, "11:10:00"), Priority: "P0"}}
-	feed, err := windowfeed.New(&w, []string{repository})
-	if err != nil {
+	r := &Rule{}
+	if err := r.ObserveWindow(&w); err != nil {
 		t.Fatal(err)
 	}
 	at := moment(t, "10:45:00")
 	pulls := []sim.QueuePull{{Number: 10, Head: "h0000001", Rank: 100}, {Number: 20, Head: "h0000004", WorkAt: moment(t, "11:15:00"), Rank: 999}}
 	q := sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 20}}}
-	in, _ := snapshot(feed, q, pulls, nil, at)
+	in, _ := r.snapshot(q, pulls, nil, at)
 	p := in.PullRequests[1]
 	if in.BaseSHA != "b0000001" || p.Head != "h0000004" || p.FactsHead != "h0000004" {
 		t.Fatalf("repository/pull clocks were mixed: %+v", in)
@@ -274,6 +274,48 @@ func TestSnapshotReadsEachPullAtItsOwnReachedMoment(t *testing.T) {
 	}
 	if got := evaluated(t, in, at)[20]; got.Kind != bridge.NotJudged || !slices.Contains(got.Unread, "the state of #20 at h000000") {
 		t.Fatalf("verdict = %+v; want unread state", got)
+	}
+}
+
+func TestViewAtCachesProjectionsAndMissingObservations(t *testing.T) {
+	t.Parallel()
+	w := fixture(t, "merge-window")
+	r := &Rule{}
+	if err := r.ObserveWindow(&w); err != nil {
+		t.Fatal(err)
+	}
+	at := moment(t, "10:45:00")
+	first := r.viewAt(repository, at)
+	if first == nil {
+		t.Fatal("recorded repository has no projection")
+	}
+	feed := r.feeds[repository]
+	r.feeds[repository] = nil
+	if got := r.viewAt(repository, at.In(time.FixedZone("offset", 3600))); got != first {
+		t.Fatal("repeated moment did not reuse its projection")
+	}
+	missingAt := at.Add(time.Nanosecond)
+	if got := r.viewAt(repository, missingAt); got != nil {
+		t.Fatal("missing feed supplied a projection")
+	}
+	if got, held := r.views[repository][missingAt]; !held || got != nil {
+		t.Fatal("missing projection was not cached")
+	}
+	r.feeds[repository] = feed
+	if got := r.viewAt(repository, missingAt); got != nil {
+		t.Fatal("cached missing observation was projected again")
+	}
+	if got := r.viewAt(repository, missingAt.Add(time.Nanosecond)); got == nil {
+		t.Fatal("uncached moment did not read the restored feed")
+	}
+	if got := r.viewAt("acme/missing", at); got != nil {
+		t.Fatal("repository borrowed another repository's cached projection")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r.views != nil {
+		t.Fatal("Close retained cached projections")
 	}
 }
 
@@ -404,9 +446,7 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 	observed, configured, closed := 0, 0, 0
 	dirs := map[string]string{repository: "captured"}
 	rules := hookRegistry(t, func() sim.MergeRule {
-		r := &hookRule{MergeRule: recordedRule(t).github,
-			verdicts: []sim.EntryVerdict{{Kind: "not-judged", Unread: []string{"original"}, Missing: []string{"open"}}},
-		}
+		r := &hookRule{MergeRule: recordedRule(t).github}
 		r.observe = func(got *window.Window) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -414,6 +454,7 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 			if got.Expect != nil || got.Validation != nil || !reflect.DeepEqual(got.Repositories, w.Repositories) || !reflect.DeepEqual(got.Issues, w.Issues) {
 				return errors.New("hook did not receive the whole run-safe window")
 			}
+			r.verdicts = []sim.EntryVerdict{{Kind: "not-judged", Unread: []string{"original"}, Missing: []string{"open"}}}
 			return nil
 		}
 		r.configure = func(got map[string]string) error {
@@ -428,6 +469,10 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 		r.close = func() error {
 			mu.Lock()
 			defer mu.Unlock()
+			// Only an initialized observer owns verdict storage to close.
+			if r.verdicts == nil {
+				return nil
+			}
 			closed++
 			// Closing must not invalidate either outer or nested result storage.
 			r.verdicts[0].Kind, r.verdicts[0].Unread[0], r.verdicts[0].Missing[0] = "changed", "changed", "changed"
@@ -450,15 +495,15 @@ func TestResultClonesEntryVerdicts(t *testing.T) {
 		}
 	}
 	check(report.Result)
-	if observed != 3 || configured != 3 || closed != 3 || len(built) != 3 || report.Seed != 1 {
-		t.Fatalf("observed/configured/closed/built=%d/%d/%d/%d, first seed=%d", observed, configured, closed, len(built), report.Seed)
+	if observed != 1 || configured != 1 || closed != 1 || len(built) != 3 || report.Seed != 1 || !slices.Equal(report.Seeds, opts.Seeds) || len(report.Scorecards) != 3 {
+		t.Fatalf("observed/configured/closed/built=%d/%d/%d/%d, first seed=%d, seeds=%v, scorecards=%d", observed, configured, closed, len(built), report.Seed, report.Seeds, len(report.Scorecards))
 	}
 	result, err := sim.Run(w, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check(result)
-	if observed != 4 || configured != 4 || closed != 4 {
+	if observed != 2 || configured != 2 || closed != 2 {
 		t.Fatalf("Run did not use the same hooks: %d/%d/%d", observed, configured, closed)
 	}
 }
@@ -612,10 +657,12 @@ func TestRecordedWindowWithCapturedGitCloneAnswersCanonicalConflictsAndCleansScr
 			w := gitWindow(t, base, protected, conflicting, clean)
 			r := recordedRule(t)
 			var parent string
+			var reader *gitReader
 			rules := hookRegistry(t, func() sim.MergeRule {
 				return &hookRule{MergeRule: r, configure: func(dirs map[string]string) error {
 					err := r.ConfigureGitDirs(dirs)
 					parent = r.scratchParent
+					reader = r.readers[repository]
 					return err
 				}}
 			})
@@ -634,7 +681,7 @@ func TestRecordedWindowWithCapturedGitCloneAnswersCanonicalConflictsAndCleansScr
 				want bridge.Verdict
 			}{{conflicting, bridge.VerdictConflict}, {clean, bridge.VerdictClean}} {
 				key := bridge.ConflictKey{Base: base, Head: row.head, Protected: protected}
-				answer, held := r.conflicts[repository][key]
+				answer, held := reader.conflicts[key]
 				if !held || answer.Verdict != row.want || answer.Method != bridge.MethodVersion || answer.Question != (bridge.Question{Head: row.head, Protected: protected}) || answer.Error != "" {
 					t.Fatalf("canonical answer at %+v = %+v, held=%t", key, answer, held)
 				}
@@ -701,12 +748,12 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 		t.Fatal(r.ObservationErr())
 	}
 	for _, q := range planned {
-		answer, held := r.carry[repository][q]
+		answer, held := r.readers[repository].carry[q]
 		if !held || answer.Pair != q.Pair || answer.ConflictMerges == nil || answer.Error != "" {
 			t.Fatalf("planned carry answer missing: %+v => %+v", q, answer)
 		}
 	}
-	if err := r.executors[repository].Close(); err != nil {
+	if err := r.readers[repository].executor.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if second := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(first, second) {
@@ -717,7 +764,7 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	if r.ObservationErr() != nil {
 		t.Fatalf("unknown base was sent to Git: %v", r.ObservationErr())
 	}
-	for key := range r.conflicts[repository] {
+	for key := range r.readers[repository].conflicts {
 		if key.Base == "" {
 			t.Fatalf("unknown base gained an answer: %+v", key)
 		}
@@ -729,12 +776,12 @@ func TestRecordedWindowUnreadRepositoryKeepsVerdictsWithClosedGitExecutor(t *tes
 	source, base, protected, conflicting, clean := capturedRepo(t)
 	w := gitWindow(t, base, protected, conflicting, clean)
 	w.Unreadable = append(w.Unreadable, window.UnreadableInput{Kind: "repository", Subject: repository, Reason: "GitHub read not recorded"})
-	feed, err := windowfeed.New(&w, []string{repository})
-	if err != nil {
+	projection := &Rule{}
+	if err := projection.ObserveWindow(&w); err != nil {
 		t.Fatal(err)
 	}
 	at, entered := moment(t, "11:15:00"), moment(t, "11:10:00")
-	in, _ := snapshot(feed, sim.Queue{
+	in, _ := projection.snapshot(sim.Queue{
 		Repo: repository, Entries: []sim.QueueEntry{{PullRequest: 10, Entered: entered}},
 		Waiting: []sim.QueueEntry{{PullRequest: 20}},
 	}, []sim.QueuePull{{Number: 10, Head: protected}, {Number: 20, Head: conflicting}, {Number: 30, Head: clean}},
@@ -760,7 +807,7 @@ func TestRecordedWindowUnreadRepositoryKeepsVerdictsWithClosedGitExecutor(t *tes
 			if err := r.ConfigureGitDirs(dirs); err != nil {
 				return err
 			}
-			return r.executors[repository].Close()
+			return r.readers[repository].executor.Close()
 		}}
 	})
 	opts.Merge, opts.GitDirs = "hook", map[string]string{repository: source}
@@ -812,7 +859,7 @@ func TestRecordedWindowPropagatesFatalRefusalAndExecutorErrorWithoutPanic(t *tes
 							return err
 						}
 						parent = r.scratchParent
-						if err := r.executors[repository].Close(); err != nil {
+						if err := r.readers[repository].executor.Close(); err != nil {
 							return err
 						}
 						if failure == "carry" {
@@ -875,7 +922,7 @@ func TestConfigureGitDirsCleansPartialFailureAndCloseIsIdempotent(t *testing.T) 
 	if err := r.ConfigureGitDirs(map[string]string{"a/repo": source, "z/repo": filepath.Join(parent, "missing")}); err == nil {
 		t.Fatal("invalid second clone was accepted")
 	}
-	if r.scratchParent != "" || len(r.executors) != 0 {
+	if r.scratchParent != "" || len(r.readers) != 0 || r.views != nil {
 		t.Fatalf("partial failure kept owned resources: %+v", r)
 	}
 	if err := r.Close(); err != nil {

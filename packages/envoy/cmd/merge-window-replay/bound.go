@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	boundBatchSize            = 64
+	boundBatchSize            = conflicts.MaxBatchSize
 	boundRequestsAtOnce       = 4
 	boundTargetWindow         = 300 * time.Second
 	boundHTTPTimeout          = 60 * time.Minute

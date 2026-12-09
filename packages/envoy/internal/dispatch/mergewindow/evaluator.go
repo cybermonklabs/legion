@@ -42,7 +42,7 @@ const (
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
-	questionsPerRequest = 64
+	questionsPerRequest = conflicts.MaxBatchSize
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
 	requestsAtOnce = 4
 	// askTimeout bounds every question of one repository's pass, the worker's cold start included.
@@ -1155,7 +1155,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 	memo := e.memo(repo, s.BaseSHA)
 	var needed []conflicts.Question
 	for _, q := range all {
-		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+		key := ConflictKeyOf(s.BaseSHA, q)
 		if a, ok := memo.answers[key]; ok {
 			answers[key] = a
 		} else {
@@ -1195,7 +1195,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 					method, other = a.Method, other+1
 					continue
 				}
-				answers[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
+				answers[ConflictKeyOf(s.BaseSHA, a.Question)] = a
 			}
 			if other > 0 {
 				e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,

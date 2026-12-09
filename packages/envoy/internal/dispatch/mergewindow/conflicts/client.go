@@ -78,7 +78,7 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 // length, fails the whole call.
 func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (ForwardMergeResponse, error) {
 	res := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, 0, len(req.Pairs))}
-	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
+	for pairs := range slices.Chunk(req.Pairs, MaxBatchSize) {
 		part := req
 		part.Pairs = pairs
 		var got ForwardMergeResponse

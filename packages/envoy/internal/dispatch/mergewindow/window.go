@@ -43,6 +43,11 @@ type Snapshot struct {
 // on Base ("" for nothing below), add a conflict to Protected.
 type ConflictKey struct{ Base, Below, Head, Protected string }
 
+// ConflictKeyOf names q at base.
+func ConflictKeyOf(base string, q conflicts.Question) ConflictKey {
+	return ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}
+}
+
 // Answers holds the conflict worker's answers by their question.
 type Answers map[ConflictKey]conflicts.Answer
 
@@ -535,12 +540,12 @@ func (w *window) questions(i int) []question {
 			}
 			asked = append(asked, question{
 				x: x, q: q, byRank: byRank,
-				key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.Head},
+				key: ConflictKeyOf(w.s.BaseSHA, conflicts.Question{Below: below, Head: w.prs[x].Head, Protected: p.Head}),
 			})
 			if w.askQueueHead(i, x, q) {
 				asked = append(asked, question{
 					x: x, q: q, queueHead: true,
-					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.QueueHead},
+					key: ConflictKeyOf(w.s.BaseSHA, conflicts.Question{Below: below, Head: w.prs[x].Head, Protected: p.QueueHead}),
 				})
 			}
 		}
