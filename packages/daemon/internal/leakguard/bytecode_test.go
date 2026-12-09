@@ -260,12 +260,12 @@ func bytecodeRuns(t *testing.T, path string) []bytecodeRun {
 // under the caller's ctx.
 var bytecodeShapes = []struct {
 	name, mode string
-	write      func(t *testing.T, ctx context.Context, g *Guard) error
+	write      func(ctx context.Context, g *Guard) error
 }{
-	{"a text", "check-public-text", func(t *testing.T, ctx context.Context, g *Guard) error {
+	{"a text", "check-public-text", func(ctx context.Context, g *Guard) error {
 		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 	}},
-	{"a gh call", "gh-guard", func(t *testing.T, ctx context.Context, g *Guard) error {
+	{"a gh call", "gh-guard", func(ctx context.Context, g *Guard) error {
 		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 		return err
 	}},
@@ -359,7 +359,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 	for _, shape := range bytecodeShapes {
 		t.Run(shape.name+" runs the pair from its private copy", func(t *testing.T) {
 			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-			if err := shape.write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
+			if err := shape.write(testwait.Context(t), bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
 				t.Fatalf("the write under the pair = %v, want it cleared", err)
 			}
 			runs := bytecodeRuns(t, record)
@@ -402,7 +402,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 
 	t.Run("told no pair, the copy holds the four files and the module compiles", func(t *testing.T) {
 		base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-		if err := bytecodeShapes[0].write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
+		if err := bytecodeShapes[0].write(testwait.Context(t), bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
 			t.Fatalf("the write with no pair told = %v, want it cleared", err)
 		}
 		runs := bytecodeRuns(t, record)
@@ -681,7 +681,7 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 			evilRan := filepath.Join(t.TempDir(), "evil-ran")
 			for _, shape := range bytecodeShapes {
 				base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-				err := shape.write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
+				err := shape.write(testwait.Context(t), bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
 				failed := setupFailure(t, err)
 				if failed.Why != whyOtherCheck || !strings.Contains(err.Error(), BytecodeCheckerVar+"=") ||
 					!strings.Contains(err.Error(), "could not be verified") || !strings.Contains(err.Error(), tc.want) {
@@ -724,7 +724,7 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 				guard := bytecodeGuard(t, filepath.Join(dir, checkName), manifest, bytecode, record, base,
 					"BYTECODE_EVIL_RAN="+evilRan, "BYTECODE_SWAP_GO="+goFile)
 				ctx, stop := swapPairOnRead(t, dir, pycName, sumsName, evilPyc, evilSums, goFile)
-				err := shape.write(t, ctx, guard)
+				err := shape.write(ctx, guard)
 				if swaps := stop(); swaps != 1 {
 					t.Fatalf("the other role swapped the pair %d times, want once, so this row proves nothing (inotify saw no read of the hash file)", swaps)
 				}
