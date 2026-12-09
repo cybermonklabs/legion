@@ -139,7 +139,8 @@ A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 
-`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables no list test reads.
+`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables that no listing request reads and `listCorpus.hold` does not check.
+The issue inserts that `seedOriginPastTheCap` and `seedValuesPastTheCap` make after the build fire the four of them on `issues`, and those triggers' functions look up only the side-table rows of the keys the inserts write.
 The build names each trigger it pauses and never runs `disable trigger user`, so the BEFORE triggers that compute columns the tests read (`issues_search` and `artifacts_ref_key`) stay on.
 The six write tables other than `issues` and `artifacts`.
 The corpus keeps the rows and computed columns the list tests read.
@@ -158,6 +159,13 @@ Other captures or transformed representations need their own reviewed byte/sourc
 With this admission it compares the historical producer's 15 fields and labels the ten after-only additions as not compared, without supplying zeros or claiming equality for those additions.
 The after side still needs all 25 fields in every record.
 It prints the heap and TOAST page counts without comparing them: those counts differed between two runs of the same build.
+`--c5-restored` compares a C5 pair: a before head whose corpus build leaves those six triggers on, and an after head that pauses them as C5 does, both in the current 25-field format.
+Select it only for such a pair whose before and after head SHAs are recorded, with source evidence at those exact heads that the product SQL the list tests run, with every view and function it reaches, and every `listCorpus.hold` assertion read none of the tables the six counts below count.
+The comparator fixes the six names in its own code, and no argument names another field: `census.issueEmbeddings`, `census.issueCoverage`, `census.issueSearchItems`, `census.issueSearchTerms`, `census.artifactCoverage` and `census.documentSearchItems`.
+For each it prints both values and the difference, and it exits 1 when an after value is above its before value.
+Every other field must be equal, the computed-column and disabled-trigger counts included, and every record of both sides still needs all 25 fields.
+The flag beside `--before-admission` is a usage error and exits 2, so no historical capture or missing field selects the mode or exempts a field.
+On success it says how many fields were equal and how many of the six counts fell, and never that the six are equal.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
 pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.

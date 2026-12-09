@@ -550,8 +550,11 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	//     not recompute row by row: on again right after the COPYs, and the batched boot fills
 	//     (fillPriorityMembers, fillIssueResolved) populate both projections so each matches its
 	//     sources, as a deployment's stands once both fills are done.
-	//   - The six that write side tables no list test reads (issue_queries.go and
-	//     priority_queries.go name none of them): on issues, issues_embeddings_enqueue (an
+	//   - The six that write side tables no listing request reads (no statement a listing sends
+	//     names one, and no view or function those statements call reads one) and hold does not
+	//     check. seedOriginPastTheCap's and seedValuesPastTheCap's issue inserts, made once the six
+	//     are on again, fire the four on issues, whose functions look up only the side-table rows
+	//     of the keys those inserts write. On issues, issues_embeddings_enqueue (an
 	//     embeddings row of kind issue), search_coverage_issues_rows (the issue's
 	//     search_coverage_issues row), issues_search_items_queue and issues_search_term_queue (a
 	//     queue row of kind issue at each insert and each update of search); on artifacts,

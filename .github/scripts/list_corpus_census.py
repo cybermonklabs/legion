@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the census of the priority-list corpus that two heads' Go tests logged.
 
-    list_corpus_census.py --before <path> --after <path> [--before-admission pre-c5-9da42eed]
+    list_corpus_census.py --before <path> --after <path> [--before-admission pre-c5-9da42eed | --c5-restored]
 
 It is C5d of the db-cost plan of #7215 (its S7.5 and its Trace table): C5 builds the corpus
 of packages/envoy/internal/dispatch/api/priority_list_corpus_test.go with six side-table
@@ -34,7 +34,7 @@ with each side's values as not compared, and fail nothing.
 Every census line on both sides must contain all 25 comparison fields by default. A missing
 field exits 1 naming the first field that line lacks; another line cannot supply it. Two lines
 of one side that give a field different values, including a value in one and none in another,
-also exit 1. Compared fields must have the same values on both sides.
+also exit 1. By default, compared fields must have the same values on both sides.
 
 The one historical 15-field capture is admitted only with --before-admission pre-c5-9da42eed.
 HISTORICAL_BEFORE below binds its exact stored bytes to the producer documented in the fixture
@@ -46,6 +46,19 @@ without supplying zeros; every after line still needs all 25 fields. Physical si
 comparison. With complete records and equal compared fields it exits 0 and says how many it
 compared. A usage error, an invalid admission binding, a path it cannot read, and a side that logs
 no census line exit 2.
+
+--c5-restored compares a C5 pair: a before head that builds the corpus with the six side-table
+triggers on and an after head that restores C5's pause of them, both logged in the current format.
+Select it only for such a pair whose before and after head SHAs are recorded, with source evidence
+at those exact heads that the product SQL the list tests run, with every view and function it
+reaches, and every listCorpus.hold assertion read none of the tables the six counts count. C5_EFFECT
+below fixes those six counts, and no argument names another field: for each, a line prints both
+values and the difference, and an after value above the before value exits 1. Every other field
+must be equal, the computed-column and disabled-trigger counts included, and every record of both
+sides still needs all 25 fields. The flag beside --before-admission is a usage error, so no
+historical capture or missing field selects the mode or exempts a field. With complete records,
+equal other fields and no rise it exits 0 and says how many fields were equal and how many of the
+six counts fell.
 """
 
 from __future__ import annotations
@@ -127,6 +140,17 @@ HISTORICAL_BEFORE = HistoricalAdmission(
         "census.searchOver2000",
         "census.issues",
     ),
+)
+
+# The six counts of the rows that the six side-table triggers C5 pauses write: C5's effect, which
+# --c5-restored lets fall and never rise. No argument names another field.
+C5_EFFECT = (
+    "census.issueEmbeddings",
+    "census.issueCoverage",
+    "census.issueSearchItems",
+    "census.issueSearchTerms",
+    "census.artifactCoverage",
+    "census.documentSearchItems",
 )
 
 # The physical sizes the census line holds that are printed and not compared: each side's values.
@@ -238,8 +262,14 @@ def parse(argv: list[str]) -> argparse.Namespace:
         description="Compare the list corpus's census that two heads' Go tests logged.")
     parser.add_argument("--before", required=True, help="the before head's go test events, log, or a directory of them")
     parser.add_argument("--after", required=True, help="the after head's go test events, log, or a directory of them")
-    parser.add_argument("--before-admission", choices=(HISTORICAL_BEFORE.selector,),
-                        help="read the before file through this reviewed, exact-byte historical admission")
+    # The two choices exclude each other: the C5 pair compares two current-format sides, so no
+    # historical admission's absent fields can be read as C5's effect.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--before-admission", choices=(HISTORICAL_BEFORE.selector,),
+                      help="read the before file through this reviewed, exact-byte historical admission")
+    mode.add_argument("--c5-restored", action="store_true",
+                      help="compare a C5 pair: the six counts C5 pauses may fall and may not rise, "
+                           "and every other field must be equal")
     return parser.parse_args(argv)
 
 
@@ -256,9 +286,22 @@ def main(argv: list[str]) -> int:
     if admission is not None:
         print(f"list_corpus_census: admitted before {admission.selector}, SHA-256 {admission.sha256}, "
               f"documented producer {admission.producer}")
+    fell = unchanged = 0
     for name, value in before.items():
         if name not in after:
             differences.append(f"{name} differs: before {value}, after none")
+        elif args.c5_restored and name in C5_EFFECT:
+            change = int(after[name]) - int(value)
+            print(f"list_corpus_census: C5's effect, which may fall and may not rise: {name} before {value}, "
+                  f"after {after[name]}, difference {change:+d}")
+            if change > 0:
+                differences.append(f"{name} rose: before {value}, after {after[name]}, difference {change:+d}; "
+                                   f"the after side, which restores C5's pause of the trigger that writes these rows, "
+                                   f"may not hold more of them")
+            elif change < 0:
+                fell += 1
+            else:
+                unchanged += 1
         elif after[name] != value:
             differences.append(f"{name} differs: before {value}, after {after[name]}")
     for name, value in after.items():
@@ -270,6 +313,12 @@ def main(argv: list[str]) -> int:
         print(f"list_corpus_census: {line}")
     if differences:
         return 1
+    if args.c5_restored:
+        equal = sum(name not in C5_EFFECT for name in before)
+        print(f"list_corpus_census: with --c5-restored, the {equal} fields other than C5's effect are equal at both "
+              f"heads, and of C5's {len(C5_EFFECT)} effect counts {fell} fell, {unchanged} are unchanged and none rose "
+              f"({before_lines} census lines before, {after_lines} after)")
+        return 0
     print(f"list_corpus_census: the {len(before)} fields the before side logs are equal at both heads "
           f"({before_lines} census lines before, {after_lines} after)")
     return 0

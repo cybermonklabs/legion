@@ -1,6 +1,6 @@
 # The fixtures of list_corpus_census.py
 
-These files are the inputs of `.github/scripts/list_corpus_census.test.sh`, the harness of C5d of the db-cost plan of #7215 (its S7.5 and its Trace table), which `.github/scripts/database_cost.test.sh` runs as its row C5d.
+These files are captured census inputs of `.github/scripts/list_corpus_census.py`, C5d of the db-cost plan of #7215 (its S7.5 and its Trace table); the command under "Comparing these captures" reads them.
 They were captured in the pod on 2026-12-05, on its PostgreSQL 18.7 server (`LEGION_TEST_PG_DSN`), and cut from those captures.
 Each section below names a file, where it came from, the exact command that made it, and what was cut or changed.
 The last section lists every file.
