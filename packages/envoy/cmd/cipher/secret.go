@@ -695,7 +695,11 @@ func proofFailed(err error) bool {
 // Administrator and Anthropic federation keys always need a person. An agent-tier source keeps
 // automatic uses even when the settings name judge profiles of it. A judge-tier key on a broker
 // whose settings say it runs no judge (Settings.Judge false) is its person's, on the broker page,
-// with a human-tier key's lifetime selection: such a broker chooses the judge for no request.
+// with a human-tier key's lifetime selection: such a broker chooses the judge for no request. So
+// is a judge-tier key that judge_keys do not list on a broker that runs a judge, which reports no
+// effective metadata for it: such a broker lists there each key it serves at judge tier, and
+// serves such a key only through a profile. Settings from before their judge field say neither,
+// so show names no controller for a judge-tier key beside them.
 // Broker-provided names print through settings.words, like every other field of that answer.
 func whoDecides(view secretView, settings Settings) string {
 	entry, hasJudge := settings.JudgeKeys[view.Name]
@@ -722,8 +726,10 @@ func whoDecides(view secretView, settings Settings) string {
 		decides = fmt.Sprintf("the model judge for the profiles made from this key (%s), each at its own cap and guidance; only unresolved keys go to their people", settings.words(profiles.String()))
 	case view.Tier == policy.TierJudge && settings.Judge != nil && !*settings.Judge:
 		decides = "a person, on the broker page: this broker runs no model judge, so the key's person decides it, and a request's lifetime is chosen as a human-tier key's is"
+	case view.Tier == policy.TierJudge && settings.Judge == nil:
+		decides = unreportedOlderBroker + ", so show cannot say who decides a judge-tier key"
 	case view.Tier == policy.TierJudge:
-		decides = "unknown: the broker reports no effective judge metadata for this key"
+		decides = "a person, on the broker page: the broker reports no effective metadata for this key, so the key's person decides it, and a request's lifetime is chosen as a human-tier key's is"
 	default:
 		decides = "a person, on the broker page"
 	}
@@ -1168,6 +1174,12 @@ type secretView struct {
 	EffectiveMaxGrantSource string `json:"effective_max_grant_source,omitempty"`
 	EffectiveMaxGrantFrom   string `json:"effective_max_grant_from,omitempty"`
 	DefaultLifetime         string `json:"default_lifetime,omitempty"`
+	// effectiveTier is the tier the broker serves the key at, as show's text states it
+	// (withEffectiveCap), and unreported, where the broker reported no effective tier or cap, why,
+	// in the words show's effective lines print in place of a value. --json holds neither: its
+	// tier and effective members say the same, and an absent effective_max_grant is a cap the
+	// broker did not report.
+	effectiveTier, unreported string
 	// HasValue is whether it holds a current, servable version (AWS: a version carries AWSCURRENT;
 	// GCP: versions/latest is ENABLED), so the broker can release a value.
 	HasValue bool `json:"has_value"`
@@ -1215,6 +1227,25 @@ func (v secretView) withTags(tags map[string]string) secretView {
 // effectiveNoCap is EffectiveMaxGrant for a key whose grants have no cap.
 const effectiveNoCap = "none"
 
+// The words show's effective_tier and effective_max_grant lines print in place of a value the
+// broker did not report, each saying why (withEffectiveCap). Each opens "not reported: ", which
+// no tier, cap or effectiveNoCap does, so no such line reads as a value or as the bare word
+// unknown.
+const (
+	// unreportedOlderEntry is for a judge_keys entry of a broker from before the effective
+	// fields, which reports only seconds, guidance and a profile's source.
+	unreportedOlderEntry = "not reported: this key's judge_keys entry is from a broker before the effective fields, which reports only its seconds and guidance"
+	// unreportedRefused is for tags the broker would refuse (checkTagsFor): it serves such a key
+	// at no tier and no cap.
+	unreportedRefused = "not reported: the broker would refuse this key's tags, and serves no key it refuses"
+	// unreportedOlderBroker is for a key judge_keys do not list beside settings from before
+	// Settings.Judge, which say nothing else of how that broker serves it.
+	unreportedOlderBroker = "not reported: the broker's settings are from before their judge field, and its judge_keys do not list this key"
+	// unreportedJudgeUnlisted is for a judge-tier key that a broker which runs a judge does not
+	// list, which it serves only through a profile.
+	unreportedJudgeUnlisted = "not reported: the broker runs a model judge and reports no effective metadata for this key, which it serves only through a profile"
+)
+
 // humanDefaultLifetime and agentDefaultLifetime are how long the broker's grant of a request that
 // names no lifetime lasts: requests.DefaultHumanGrantLifetime where any key of it is human or
 // judge tier, and requests.DefaultGrantLifetime otherwise. A test holds them to the broker's.
@@ -1223,26 +1254,48 @@ const (
 	agentDefaultLifetime = 12 * time.Hour
 )
 
-// withEffectiveCap is v, read from the store with tags, with the cap the broker holds its grants
-// to and where that cap comes from, as the broker sets it (policy.Secret.MaxGrant: a key's own
-// max-grant tag, or a profile's maxGrant over its source's tag): from v.Effective where the
-// settings' judge_keys list the key, as that entry reports it, and nothing from an entry of a
-// broker from before the effective fields; otherwise, from v's own max-grant tag, or no cap and
-// the default lifetime of a request for it alone (requests.defaultLifetime), but only where the
-// settings say whether the broker runs a judge (Settings.Judge), only for tags the broker serves
-// (checkTagsFor), and for a judge-tier key only where that broker runs none: a broker that runs a
-// judge and lists no entry for a judge-tier key does not serve it at that tier now. GET
+// withEffectiveCap is v, read from the store with tags, with the tier the broker serves it at and
+// the cap the broker holds its grants to and where that cap comes from, as the broker sets it
+// (policy.Secret.MaxGrant: a key's own max-grant tag, or a profile's maxGrant over its source's
+// tag): from v.Effective where the settings' judge_keys list the key, as that entry reports it,
+// and nothing from an entry of a broker from before the effective fields; otherwise, the stored
+// tier, and the cap from v's own max-grant tag, or no cap and the default lifetime of a request
+// for it alone (requests.defaultLifetime). A source's effective tier is its stored tier: an
+// agent-tier or human-tier key's beside any broker, and a judge-tier key's only where the
+// settings say the broker runs no judge. The cap comes from the tag only where the settings say
+// whether the broker runs a judge (Settings.Judge), and for a judge-tier key only where that
+// broker runs none: a broker that runs a judge and lists no entry for a judge-tier key serves it
+// only through a profile. Neither comes from tags the broker would refuse (checkTagsFor), since
+// it serves no such key. Where the broker reports no effective value, unreported says why. GET
 // /v1/settings names a profile only at judge tier, so the broker may serve a key it does not list
 // not at all, only through profiles of other names, or narrowed by a profile of its own name, as
 // policy.Profiles.serve does; show states what the key's own tags give.
 func (v secretView) withEffectiveCap(tags map[string]string, settings Settings) secretView {
 	if v.Effective != nil {
+		v.effectiveTier = v.Effective.Tier
 		if v.Effective.MaxGrant != "" {
 			v.EffectiveMaxGrant, v.EffectiveMaxGrantSource, v.EffectiveMaxGrantFrom = v.Effective.MaxGrant, v.Effective.MaxGrantSource, v.Effective.MaxGrantFrom
 		}
+		if v.Effective.Tier == "" || v.Effective.MaxGrant == "" {
+			v.unreported = unreportedOlderEntry
+		}
 		return v
 	}
-	if settings.Judge == nil || v.Tier == "" || v.Tier == policy.TierJudge && *settings.Judge || checkTagsFor(tags) != nil {
+	switch {
+	case v.Tier == "":
+		return v
+	case checkTagsFor(tags) != nil:
+		v.unreported = unreportedRefused
+		return v
+	case v.Tier != policy.TierJudge || settings.Judge != nil && !*settings.Judge:
+		v.effectiveTier = v.Tier
+	}
+	switch {
+	case settings.Judge == nil:
+		v.unreported = unreportedOlderBroker
+		return v
+	case v.Tier == policy.TierJudge && *settings.Judge:
+		v.unreported = unreportedJudgeUnlisted
 		return v
 	}
 	if v.MaxGrant == "" {
@@ -1387,6 +1440,12 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 		}
 	}
 	listing, err := s.backend.Describe(s.ctx, s.id(slug), secretstore.ReadOptions{IncludeDeleted: true, Versions: true})
+	if _, listed := s.settings.JudgeKeys[name]; !listed && errors.Is(err, secretstore.ErrNotFound) {
+		// GET /v1/settings lists judge-tier keys and profiles alone, so a name the store does not
+		// hold may be a profile of another tier, whose source only the broker's profiles file
+		// names. The refusal says so from what this command already read.
+		return secretFail(stderr, form, fmt.Errorf("%s is not a stored secret of %s, and the broker's settings list no judge profile of that name; if it is a profile, `secret show` of its source prints the source's policy", name, s.storeName()))
+	}
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
@@ -1438,22 +1497,30 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	if view.Effective != nil {
 		effective = *view.Effective
 	}
-	// Unknown is printed only beside explicit metadata read from the store.
+	// The effective lines print only beside explicit metadata read from the store or the broker's
+	// entry for the key. A tier or cap the broker's entry reports prints as the rest of its answer
+	// does (settings.words); one read from the key's own tags prints as the tags do; and a line
+	// whose value the broker did not report says why (withEffectiveCap), never the bare word
+	// unknown.
+	said := func(text string) string { return text }
+	if view.Effective != nil {
+		said = s.settings.words
+	}
+	stated := func(text string) string {
+		if text == "" {
+			return view.unreported
+		}
+		return said(text)
+	}
 	if view.Tier != "" || effective.Tier != "" {
-		fmt.Fprintf(stdout, "effective_tier: %s\n", cmp.Or(s.settings.words(effective.Tier), "unknown"))
+		fmt.Fprintf(stdout, "effective_tier: %s\n", stated(view.effectiveTier))
 	}
 	if view.Tier != "" || view.Effective != nil {
-		// A cap the broker's entry reports prints as the rest of its answer does (settings.words); a
-		// cap read from the key's own tag prints as the tag does.
-		said := func(text string) string { return text }
-		if view.Effective != nil {
-			said = s.settings.words
+		source, from := "-", "-"
+		if view.EffectiveMaxGrant != "" && view.EffectiveMaxGrant != effectiveNoCap {
+			source, from = orDash(said(view.EffectiveMaxGrantSource)), orDash(said(view.EffectiveMaxGrantFrom))
 		}
-		source, from := cmp.Or(said(view.EffectiveMaxGrantSource), "unknown"), cmp.Or(said(view.EffectiveMaxGrantFrom), "unknown")
-		if view.EffectiveMaxGrant == effectiveNoCap {
-			source, from = "-", "-"
-		}
-		fmt.Fprintf(stdout, "effective_max_grant: %s\neffective_max_grant_source: %s\neffective_max_grant_from: %s\n", cmp.Or(said(view.EffectiveMaxGrant), "unknown"), source, from)
+		fmt.Fprintf(stdout, "effective_max_grant: %s\neffective_max_grant_source: %s\neffective_max_grant_from: %s\n", stated(view.EffectiveMaxGrant), source, from)
 		if view.DefaultLifetime != "" {
 			fmt.Fprintf(stdout, "default_lifetime: %s\n", view.DefaultLifetime)
 		}

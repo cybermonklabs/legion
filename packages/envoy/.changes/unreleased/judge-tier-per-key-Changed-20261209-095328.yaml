@@ -11,8 +11,10 @@ body: |-
   use is to approve a seed run or a pull request that changes `root/`. A request whose keys are all
   granted but whose final grant check failed for a cause that can pass later stays pending, and the
   sweeper runs the check again. Each owner lists, revokes and dismisses only the judge's grants and
-  expired requests on its own keys. `GET /v1/settings` adds `judge`, and `secret show` prints the
-  effective cap of a key of any tier. `airlock-mutants.sh` holds each mutant to both
+  expired requests on its own keys. `GET /v1/settings` adds `judge`, and `secret show` names the
+  effective tier and cap of a key of any tier, and why where the broker reports none; for a name
+  that is no stored secret and no judge profile the broker lists, it says so and that `show` of a
+  profile's source prints its policy. `airlock-mutants.sh` holds each mutant to both
   `patch --fuzz=0` and `git apply --check`, and `judge-check.sh` adds the checks `a1` to `a6` and
   `b1` to `b5`.
 time: 2026-12-09T09:53:28Z

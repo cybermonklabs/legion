@@ -636,7 +636,7 @@ max_grant: -
 default_grant: -
 created: 2026-10-06T20:31:08Z
 last_changed: 2026-10-06T20:31:08Z
-effective_tier: unknown
+effective_tier: agent
 effective_max_grant: none
 effective_max_grant_source: -
 effective_max_grant_from: -
@@ -649,9 +649,9 @@ kinds_rollback_guard: -
 version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 ```
 
-`effective_tier` is the tier the broker reports it serves the key at. The broker reports only
-judge-tier keys, and only where it runs a judge, so the line reads `judge` for such a key and
-`unknown` for every other key.
+`effective_tier` is the tier the broker serves the key at: for a judge-tier key the broker lists,
+the tier it reports, and for any other key its own `tier` tag, at agent or human tier beside any
+broker and at judge tier on a broker that runs no judge.
 
 `max_grant` is the key's own `max-grant` tag, and `effective_max_grant` the cap the broker holds a
 grant of it to, with where that cap comes from: the key itself (`source`), or a profile's own
@@ -660,11 +660,21 @@ For any other key, of any tier, they come from the key's own tag, where the brok
 whether it runs a judge, and for a judge-tier key only on a broker that runs none. A key with no
 cap reads `none`, beside `default_lifetime`: how long a request for it alone that names no `--ttl`
 lasts, `15m0s` at human or judge tier, `12h0m0s` at agent tier, or `session` for a key tagged
-`default-grant=session`. Beside an older broker, a broker with a judge that does not list a
-judge-tier key, or tags the broker would refuse, the lines read `unknown`. The broker names a
+`default-grant=session`. Where the broker reports no effective tier or cap, `effective_tier` and
+`effective_max_grant` say why after `not reported:`, and `effective_max_grant_source` and
+`effective_max_grant_from` read `-`: beside an older broker's `judge_keys` entry or settings from
+before their `judge` field, for tags the broker would refuse, and for a judge-tier key that a
+broker with a judge does not list, which it serves only through a profile. The broker names a
 profile only at judge tier, so a key it serves only through profiles of other names, or narrowed
 by a profile of its own name, can have a cap these lines do not show. On a broker that runs no
-judge, a judge-tier key's `decides` line names its person, on the broker page.
+judge, a judge-tier key's `decides` line names its person, on the broker page, and so does the
+line of a judge-tier key that a broker with a judge does not list, which says the broker reports
+no effective metadata for it. Beside settings from before their `judge` field, a judge-tier key's
+`decides` line says why after `not reported:` and names no controller.
+
+`show` of a name that is no stored secret and that the broker does not list as a judge profile,
+such as a profile that is not judge tier, exits 1 and says so: `show` of the profile's source
+prints the source's policy.
 
 Neither ever prints a value, and both take `--json`.
 

@@ -699,25 +699,28 @@ GCP annotations and the memory store accept guidance up to the policy's 2,000-co
 
 `secret show` keeps stored and effective metadata separate.
 `max_grant`, `max_grant_source` and `max_grant_from` describe the explicit stored cap and its source key.
-`effective_max_grant`, `effective_max_grant_source` and `effective_max_grant_from` are the cap the broker holds a grant of the key to and where it comes from: the key itself (`source`) or a profile's own `maxGrant` (`profile`).
+`effective_tier` is the tier the broker serves the key at, and `effective_max_grant`, `effective_max_grant_source` and `effective_max_grant_from` are the cap the broker holds a grant of the key to and where it comes from: the key itself (`source`) or a profile's own `maxGrant` (`profile`).
 For a key the broker's `judge_keys` lists, they are that entry's.
-For any other key, of any tier, they come from the key's own `max-grant` tag.
+For any other key, the effective tier is its stored tier, at agent or human tier beside any broker and at judge tier on a broker that runs no judge, and the cap comes from the key's own `max-grant` tag.
 A key with none prints `effective_max_grant: none` and a `default_lifetime` line: how long a request for it alone that names no `--ttl` lasts, `15m0s` at human or judge tier, `12h0m0s` at agent tier, and `session` with `default-grant=session`.
-They come from the tag only beside a broker whose settings carry `judge`, only for tags that broker would serve, and for a judge-tier key only where that broker runs no judge; otherwise they print `unknown`.
+The cap comes from the tag only beside a broker whose settings carry `judge`, and for a judge-tier key only where that broker runs no judge; neither the tier nor the cap comes from tags the broker would refuse.
+Where the broker reports no effective tier or cap, `effective_tier` and `effective_max_grant` say why after `not reported:`, and `effective_max_grant_source` and `effective_max_grant_from` print `-`: an entry of a broker from before the effective fields, a broker whose settings are from before `judge`, tags the broker would refuse, and a judge-tier key that a broker which runs a judge does not list, which it serves only through a profile.
 The broker's settings name a profile only at judge tier, so a key it serves only through profiles of other names, or narrowed by a profile of its own name, can have a cap these lines do not show.
-On a broker that runs no judge, a judge-tier key's `decides` line names its person, on the broker page, with a human-tier key's lifetime selection.
+On a broker that runs no judge, a judge-tier key's `decides` line names its person, on the broker page, with a human-tier key's lifetime selection; so does the `decides` line of a judge-tier key that `judge_keys` do not list on a broker that runs a judge, which says the broker reports no effective metadata for the key.
+Beside settings from before `judge`, a judge-tier key's `decides` line says why after `not reported:` and names no controller.
 Each judged profile prints on a separate row, sorted by name, with its own cap, origin and guidance.
 A requested judge profile resolves its source through the broker's settings before the command reads store metadata.
+A name that is no stored secret of the store and that `judge_keys` does not list, such as a profile that is not judge tier, exits 1 saying so, and that `secret show` of a profile's source prints the source's policy.
 The command never reads the credential value.
 Text guidance stays on one data line, with control characters escaped.
 
 For `show --json`, `effective` holds the broker's entry without changes to its guidance string.
-`effective_max_grant`, `effective_max_grant_source`, `effective_max_grant_from` and `default_lifetime` hold what those lines print, each absent where a line prints `unknown` or `-`.
+`effective_max_grant`, `effective_max_grant_source`, `effective_max_grant_from` and `default_lifetime` hold what those lines print, each absent where a line says why the broker reports no value or prints `-`.
 `judged_profiles` holds the sorted profile entries, and `decides` says who decides.
 A requested profile also has a `source` member naming its stored source.
 An older broker may report only `seconds`, `guidance` and `source`.
 The client may display those reported seconds, but it does not infer an effective tier, duration cap or origin.
-Text prints `unknown` only where the broker the effective value would come from did not report it, or beside tags that broker would refuse.
+A `judged_profile` row prints `unknown` for each field an older broker's entry does not report.
 A failed settings read still fails the command, with no cached settings or credential fallback.
 
 `agent-secrets --help` and `agent-secrets-helper --help` list every form and environment variable.

@@ -2598,8 +2598,8 @@ runs a judge, `GET /v1/settings` lists each served judge-tier key under `judge_k
 profile made from a stored secret of another name, its `source`. A broker that runs no judge
 answers no `judge_keys`, and its `judge` member is `false`, where a broker that runs one answers
 `true`. `agent-secrets secret show` prints a key's own `guidance` tag, its own and its effective
-`max-grant` and where each comes from, and who decides a request for it, so an agent can meet the
-guidance on its first request.
+tier and `max-grant` and where each cap comes from, or why the broker reports no effective one,
+and who decides a request for it, so an agent can meet the guidance on its first request.
 
 While the judge holds a request (at most two minutes from creation), nobody else can decide it: it
 is absent from every person's `/v1/pending` list and Dispatch Inbox, carries `judge_deciding: true`
