@@ -379,10 +379,10 @@ flag() {
 # loop of these fakes naps so, and its trap kills that nap before anything else: bash runs a trap
 # only once the command in front of it has returned, while wait returns at once on a trapped
 # signal, so a TERM runs the trap at once rather than after the nap. vm.sh's stops count on that,
-# as they do of the real programs: stub_embed_stop, tunnel_kill and a step's load_kill TERM theirs
-# over ssh and what follows each polls on the fake clock, which waits out no nap, and a step waits
-# for its sampler and its collector to end. nap_pid is global and starts empty because a TERM can
-# come before the first nap does.
+# as they do of the real programs: stub_embed_stop and tunnel_kill TERM theirs over ssh and what
+# follows each polls on the fake clock, which waits out no nap, and a step waits for its sampler
+# and its collector to end. nap_pid is global and starts empty because a TERM can come before the
+# first nap does.
 nap_pid=""
 nap() { "$REAL_SLEEP" 0.2 & nap_pid=$!; wait "$nap_pid"; }
 # Every credential file this loadgen was given, as it was at the moment loadgen read it: the

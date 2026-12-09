@@ -367,11 +367,11 @@
 #   cleared   every other variable: IOC_HISTORY_REF, IOC_OUR_TREE, every variable env.sh
 #             exports and every cache of its table among them, so the fixture reads its
 #             own history and keeps its caches in its own IOC_CACHE
-# A case of check.test.sh sets IOC_GITHUB_HEADER_AGE, the one entry of FIXTURE_INPUTS,
-# on its own command to shorten the time before header files are written again.
-# fixture_run passes it on; --self-test, and a shell that sources this script as check.test.sh
-# does, unset the caller's value first and clear the other environment inputs below,
-# so a fixture reads that override only from a case.
+# fixture_run passes IOC_GITHUB_HEADER_AGE on to the fixture when a case of check.test.sh sets
+# it on its own command, to shorten the time before header files are written again.
+# --self-test, and a shell that sources this script as check.test.sh does, clear the caller's
+# values of the environment inputs that the unset below names, IOC_GITHUB_HEADER_AGE among
+# them, so that none reaches the runs of gate_run, which inherit this shell's environment.
 # --published over the fixture reads the fixture's own Dispatch and not the caller's:
 # fixture_published sets DISPATCH_URL and DISPATCH_TOKEN_FILE on that one run to its address
 # and its token and puts its stub curl first on PATH, which answers the four reads the mode
@@ -677,13 +677,13 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The variables a fixture carries from its caller, and the header-age override a case of
-# check.test.sh sets on a fixture of its own (fixture_run; the header's "The fixture of
-# --self-test" says why each). A shell that runs fixtures, --self-test or one that sources
-# this script as check.test.sh does, first clears its caller's environment inputs, so that
-# a fixture reads the header-age override only from a case that sets it on its own command.
+# The variables a fixture carries from its caller (fixture_run; the header's "The fixture of
+# --self-test" says why each). fixture_run passes on IOC_GITHUB_HEADER_AGE too, when a case of
+# check.test.sh sets it on its own command. --self-test, and a shell that sources this script
+# as check.test.sh does, clear the caller's values of the environment inputs that the unset
+# below names, IOC_GITHUB_HEADER_AGE among them, so that none reaches the runs of gate_run,
+# which inherit this shell's environment.
 FIXTURE_CARRIED="PATH HOME TMPDIR DISPATCH_URL DISPATCH_TOKEN_FILE DISPATCH_HOST DISPATCH_SESSION_ID DISPATCH_STATE_DIR IOC_CLONES http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY GOPROXY GONOPROXY GOSUMDB GONOSUMDB GOPRIVATE GOINSECURE GOTOOLCHAIN"
-FIXTURE_INPUTS="IOC_GITHUB_HEADER_AGE"
 # The deployment repository a fixture's run is given as IOC_DEPLOYMENT_REPO, a placeholder
 # and never the caller's value: the fixture reads no deployment repository, and this tree
 # names the real one nowhere. A case of check.test.sh sets FIXTURE_DEPLOYMENT_REPO on its
@@ -693,9 +693,7 @@ FIXTURE_DEPLOYMENT_REPO=example-owner/deployment
 if [ "${BASH_SOURCE[0]}" != "$0" ] || [ "${1:-}" = --self-test ]; then
     unset IOC_HISTORY_REF IOC_CACHE IOC_OUR_TREE IOC_EVID IOC_TC_WORK IOC_PY \
         IOC_MASLAB_PY IOC_MASLAB_CTL IOC_MASLAB_WHEEL_CTL IOC_TC_PY \
-        UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS
-    # shellcheck disable=SC2086
-    unset $FIXTURE_INPUTS
+        UV_OFFLINE UV_NO_INDEX UV_FIND_LINKS IOC_GITHUB_HEADER_AGE
 fi
 ROOT="${IOC_ROOT:-$(cd "$HERE/../../.." && pwd)}"
 CLONES="${IOC_CLONES:-${TMPDIR:-/tmp}/ioc-clones}"
@@ -2893,7 +2891,7 @@ private_repository_read() {
 # file written once sends a dead token by the run's end. The pod's helper answers from a
 # bundle its daemon refreshes in place, so a file written again carries a live token. Ten
 # minutes keeps each file well inside its token's hour, at two calls of git credential fill
-# a time. IOC_GITHUB_HEADER_AGE, one of FIXTURE_INPUTS, is check.test.sh's case 118's alone,
+# a time. IOC_GITHUB_HEADER_AGE is check.test.sh's case 118's alone,
 # which sets 0 so that every row meets files written again; a value that is no whole number,
 # or is longer than GITHUB_HEADER_AGE, is read as GITHUB_HEADER_AGE. GITHUB_HEADERS_WRITTEN
 # is 1 once github_headers has written the files in this run.
@@ -8415,7 +8413,7 @@ fixture_run() {
     # of check.test.sh and --self-test read the run by ending_read. The fixture's own rows
     # read its own repository alone, so it needs nothing env.sh prepares and skips it. It
     # runs in an environment of its own, as the header's "The fixture of --self-test" states:
-    # FIXTURE_CARRIED and FIXTURE_INPUTS, each where it is set, the fixture's own tree,
+    # FIXTURE_CARRIED and IOC_GITHUB_HEADER_AGE, each where it is set, the fixture's own tree,
     # judgement and head, FIXTURE_DEPLOYMENT_REPO as IOC_DEPLOYMENT_REPO and
     # FIXTURE_OMP_MODELS as IOC_OMP_MODELS, each unless it is empty, FIXTURE_OMP_STUB first
     # on PATH unless it is empty, the run's own record, and the fixture's own cache/ as
@@ -8423,7 +8421,7 @@ fixture_run() {
     # on, under BOUND_RUN (the header's "Every child the gate waits on ends"): one that a
     # signal or its bound ended holds the record bound_record writes for it.
     local dir="$1" mode="$2" name carried=() run status
-    for name in $FIXTURE_CARRIED $FIXTURE_INPUTS; do
+    for name in $FIXTURE_CARRIED IOC_GITHUB_HEADER_AGE; do
         [ -n "${!name+set}" ] && carried+=("$name=${!name}")
     done
     [ -z "$FIXTURE_DEPLOYMENT_REPO" ] || carried+=("IOC_DEPLOYMENT_REPO=$FIXTURE_DEPLOYMENT_REPO")

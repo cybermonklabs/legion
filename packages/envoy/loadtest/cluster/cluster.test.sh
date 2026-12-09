@@ -384,7 +384,7 @@ case $verb in
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
-      pg_restore*) printf '%s\n' "$c" >>"$FAKE_DIR/restores" ;;
+      pg_restore*) ;;
       "rm -f /var/lib/postgresql/copy/replay-seed.dump") ;;
       # runner_has: the runner's file (FAKE_DIR/runner, which cp fills) when it passes the test.
       'sh -c test "$1" "$2" && sha256sum "$2" sh '*)
@@ -1090,7 +1090,7 @@ write_pods() {
 reset_fake() {
   rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/loadgen.log" \
     "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" \
-    "$fake/sleep.log" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
+    "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
     "$fake/identity-probes" "$fake/clock" \
