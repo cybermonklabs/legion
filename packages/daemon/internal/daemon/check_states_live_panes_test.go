@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -162,7 +163,7 @@ func (r *statesProof) startPanes() overrides {
 	p.home = filepath.Join(work, "omp-home")
 	p.profile = "legion-check-states-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, p.root, work, p.home, p.profile, omp)
-	p.tester = newCompletionStandin(t, statesTesterProvider)
+	p.tester = newCompletionStandin(t, statesTesterProvider, runtime.BackendOmp)
 	r.writeOmpProfile()
 	r.writeOverlays(work)
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, p.home, p.profile)

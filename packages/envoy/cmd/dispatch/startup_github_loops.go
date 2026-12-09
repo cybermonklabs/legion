@@ -96,6 +96,7 @@ func (startup *startupState) startGitHubLoops() {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
+		reconciler.PassDeadline = boot.CIReconcilePassDeadline
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {

@@ -355,19 +355,20 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Thirty migrations stand
-// above this one by stamp. The test migrates the store through 20261207134406_phase_return_to,
-// so it holds all of them, and a rollback to a release before this one runs their ways back
-// first, as the guide orders them, the newest to reach main first, regardless of migration
-// stamps: the three of the testing move's release, which reaches main last, first of all
-// (runTheTestingMoveWaysBack), 20261207134406_phase_return_to's, which drops phases.return_to,
+// the rows the release before cannot decode and keeps every other. Thirty-one migrations stand
+// above this one by stamp. The test migrates the store through 20261207134406_phase_return_to
+// by stamp, so it lacks only 20261208143936_step_commits. Stamps do not give release order. Of
+// the newer releases this fixture holds, a rollback to a release before this one runs their ways
+// back first, as the guide orders them, the newest to reach main first: the three of the testing
+// move's release, which reaches main last, first of all (runTheTestingMoveWaysBack),
+// 20261207134406_phase_return_to's, which drops phases.return_to,
 // 20261207134405_phase_verdict_gone's, which empties tester verdicts, reopens each tester whose
 // completion stands while its issue is in testing and drops phases.states_serial, and
 // 20261207134404_check_state_serials', which drops check_state_serials; then the check states'
 // two, whose release reaches main before it (runTheCheckStatesWaysBack), then
 // 20261207052802_status_write_ids, which gives queued next-change-todo status rows of the
-// project the kind ordinary, then 20261206053940_sign_off_wake, then the three
-// whose releases reached main before it, 20261203182606_release_suspends_claims, then
+// project the kind ordinary, then 20261206053940_sign_off_wake, then the three claim-token
+// releases, 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,
 // 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
@@ -375,13 +376,13 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261205174728_release_cyber_policy_holds', which deletes only its version row,
 // 20261205154717_claim_starting_since's, which drops claims.starting_since,
 // 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
-// kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes
-// only its version row, 20261204000400_tree_run's, which gives each pod row of the outbox
-// its root's generation, 3, those of the four below it, 20261204000300_delivery_branch's,
-// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's,
-// which take their keys off the queued supervise starts and drop their columns of plan_tasks
-// and pending_task_deliveries, 20261203110224_claim_session_agent's, which takes the key
-// agent off queued supervise rows and drops claims.session_agent and claim_agent_from_steps,
+// kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes only its
+// version row, 20261204000400_tree_run's, which gives each pod row of the outbox its root's
+// generation, 3, those of the four below it, 20261204000300_delivery_branch's,
+// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's, which
+// take their keys off the queued supervise starts and drop their columns of plan_tasks and
+// pending_task_deliveries, 20261203110224_claim_session_agent's, which takes the key agent off
+// queued supervise rows and drops claims.session_agent and claim_agent_from_steps,
 // 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again, the outbox
 // kinds' 20261203030347, which replaced outbox_kind_check with a foreign key and writes the check
 // again from its table, 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals'
@@ -507,9 +508,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // A, newest release first, as the guide orders them. It runs none of the ways back of the
 // testing move's release (20261207134404_check_state_serials, 20261207134405_phase_verdict_gone
 // and 20261207134406_phase_return_to), the check states (20261207134402_check_states and
-// 20261207134403_check_states_seq), 20261207052802_status_write_ids,
-// 20261206053940_sign_off_wake, the production check of each merge
-// (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt, and
+// 20261207134403_check_states_seq), 20261208143936_step_commits,
+// 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
+// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt, and
 // 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
 // with itself before block B.
 //
@@ -614,11 +615,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated
 // through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
 // migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go, migration_20261205154717_test.go and
-// migration_20261205212853_test.go build databases through the versions below
-// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
-// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
-// 20261205212853_claim_launch_failure_times and migrate them.
+// migration_20261204000300_test.go, migration_20261205154717_test.go,
+// migration_20261205212853_test.go and migration_20261208143936_test.go build databases through the
+// versions below 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
+// 20261204000300_delivery_branch, 20261205154717_claim_starting_since,
+// 20261205212853_claim_launch_failure_times and 20261208143936_step_commits and migrate them.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

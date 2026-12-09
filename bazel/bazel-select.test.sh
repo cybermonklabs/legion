@@ -1151,6 +1151,16 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
+# The step hashes the calling workflow (its `workflow` input, the caller's
+# job.workflow_file_path) and the two pin files into the test runtime identity; pin_fixtures
+# <root> writes a stand-in for each pin file the fixture repository lacks.
+pin_fixtures() {
+  local pins
+  for pins in ci-images ci-tools; do
+    [ -s "$1/.github/$pins.yaml" ] || echo "# $pins fixture" > "$1/.github/$pins.yaml"
+  done
+}
+pin_fixtures "$action_root"
 # run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [<whole-unit>]]]:
 # the step for daemon-go/legs on that leg, with RUNNER_TEMP at <run dir>, list-only and whole-unit
 # false and the download step's outcome success unless given; sets action_status, action_out
@@ -1167,7 +1177,7 @@ run_action_step() {
     env PATH="$action_bin:$PATH" BAZEL="$action_bin/bazel" STAND_IN="$work/bazel" STUB_LOG="$run/queries.log" \
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
-      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
+      GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test WORKFLOW_FILE=.github/workflows/ci.yaml \
       GO_CPU_EXEC= LIST_ONLY="$list_only" WHOLE_UNIT="$whole_unit" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
@@ -1264,6 +1274,7 @@ check "  naming the input, and running nothing" \
 
 echo "case: whole-unit bypasses reached and saved subsets and runs every declared target on one leg"
 action_root=$(repo action-whole-unit)
+pin_fixtures "$action_root"
 called "$action_root" ci-job-daemon-go.yaml daemon-go/legs \
   "//packages/daemon/internal/lookpath:lookpath_test //packages/daemon/internal/record:record_test"
 all_targets=$'//packages/daemon/internal/lookpath:lookpath_test\n//packages/daemon/internal/record:record_test'
