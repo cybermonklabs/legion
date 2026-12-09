@@ -80,7 +80,8 @@ func AddWorktree(ctx context.Context, repo, rev, dir string) error {
 }
 
 // RemoveWorktree removes the worktree at dir and its registration, whatever it holds, until ctx
-// ends. Deferred report cleanup supplies a bounded context independent of the report's deadline.
+// ends. Deferred report cleanup follows the live report/root context, allowing one shared
+// removal grace after cancellation before the command helper's session and pipe bounds.
 func RemoveWorktree(ctx context.Context, repo, dir string) error {
 	_, err := Run(ctx, repo, nil, "worktree", "remove", "--force", dir)
 	return err

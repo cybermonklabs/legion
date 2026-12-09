@@ -37,8 +37,8 @@ var toolSet = tools.All
 // upload and the check) and the job's own end.
 const jobMargin = 3 * time.Minute
 
-// reportCleanupTimeout is one shared budget for deferred worktree removals, independent of the
-// report's context. An expired removal then uses the command helper's session and pipe bounds.
+// reportCleanupTimeout is one shared grace for deferred worktree removals after the report's
+// context ends. An expired removal then uses the command helper's session and pipe bounds.
 const reportCleanupTimeout = 3 * time.Second
 
 // nowFunc is the clock the job's time left is read by. A test replaces it.
@@ -115,7 +115,19 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
-	defer cleanup.run(ctx)
+	var stop context.CancelFunc
+	var stopCancel func() bool
+	// Observe the final report/job context and keep it and its cancellation link live until
+	// worktree removal finishes. Early returns before jobLimits have neither stop function.
+	defer func() {
+		cleanup.run(ctx)
+		if stopCancel != nil {
+			stopCancel()
+		}
+		if stop != nil {
+			stop()
+		}
+	}()
 
 	out, err := outputDir(f.out)
 	if err != nil {
@@ -153,14 +165,11 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	}
 	skipped := map[string]string{}
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
-		var stop context.CancelFunc
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f, getenv, client, all, selected)
-		defer stop()
 		// Env's memoized Git reads own the original report context. End it when the job's
 		// narrower context ends too; that context keeps its own deadline status and cause.
-		stopCancel := context.AfterFunc(ctx, cancel)
-		defer stopCancel()
+		stopCancel = context.AfterFunc(ctx, cancel)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)
@@ -174,7 +183,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 }
 
 // cleanups removes what the report made, the last made first, logging a removal that fails.
-// External removals share a fresh bounded context; on a runner it removes nothing.
+// Removals follow the report's context with one shared cancellation grace; on a runner none run.
 type cleanups struct {
 	skip bool
 	list []func(context.Context)
@@ -195,10 +204,27 @@ func (c *cleanups) run(ctx context.Context) {
 	if len(c.list) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportCleanupTimeout)
-	defer cancel()
+	cleanupCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		timer := time.NewTimer(reportCleanupTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel(context.DeadlineExceeded)
+		case <-cleanupCtx.Done():
+		}
+	})
+	defer func() {
+		// Wake a running grace timer before joining it; AfterFunc's stop does not wait.
+		cancel(context.Canceled)
+		if !stop() {
+			<-stopped
+		}
+	}()
 	for i := len(c.list) - 1; i >= 0; i-- {
-		c.list[i](ctx)
+		c.list[i](cleanupCtx)
 	}
 }
 

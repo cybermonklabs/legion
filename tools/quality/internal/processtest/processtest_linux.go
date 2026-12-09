@@ -112,7 +112,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.members[len(f.members)-1] = m
 		seen[r.Role] = true
 		if r.Role == "parent" {
 			parent = m

@@ -1816,8 +1816,8 @@ where that limit, counted from the job's start, leaves less than 3 minutes for t
 check and the job's end; the summary names such a deadline, and with no time left each selected
 tool's row is FAILED, naming the job's limit.
 The narrowed deadline also cancels later uncached Git reads for classes and configuration files; already memoized answers need no Git process.
-If a class or configuration read fails after that context ends, its FAILED row names the report context's cause rather than Git's wrapper error.
-Other class and configuration failures keep their original error text.
+If a class read during selection or a configuration read fails after that context ends, its FAILED row names the report context's cause rather than Git's wrapper error.
+Other failures of those reads keep their original error text.
 
 On Linux, each context-bounded adapter, Git and artifact-reader command starts in its own session.
 SIGINT and SIGTERM cancel the CLI's root context, run the same command cleanup and make the CLI exit non-zero; Plan 9 uses its native interrupt note instead of numbered signals.
@@ -1831,9 +1831,10 @@ Adapters keep regular-file stdout and stderr capture.
 Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
 The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
 
-Outside CI, deferred Git worktree removals share a separate 3-second deadline created when teardown starts, independent of the report's cancellation or deadline.
-An expired removal then uses the existing 3-second session cleanup and one-second pipe-copy wait, for a 7-second external-cleanup budget.
-Later removals reuse that same context rather than starting another full budget.
+Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
+The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT and SIGTERM) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
+At its end, an unfinished removal uses the existing 3-second session cleanup and one-second pipe-copy wait, for a 7-second external-cleanup budget counted from cancellation (or teardown's start if already cancelled).
+Later removals reuse the same context rather than starting another grace.
 Removal failures are logged and the remaining local cleanup continues.
 
 The job's start is the `started_at` of the record the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
