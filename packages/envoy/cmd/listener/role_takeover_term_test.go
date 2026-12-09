@@ -26,8 +26,8 @@ const (
 
 // startTermTakeover stores one role message of termRole on termPrevious's own subject, has
 // termTaker claim the role, and writes the takeover record a claim's try writes for termPrevious,
-// with its floor already missed, so the record's next pass reads termPrevious's subject from the
-// hour before the claim and copies that message. It returns the message's event id and the record
+// with its floor already missed, so the record's next pass reads termPrevious's subject from
+// maxRoleKeepWindow (three hours) before the claim and copies that message. It returns the message's event id and the record
 // as the stream holds it.
 func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, bus.StoredTakeoverRecord) {
 	t.Helper()
