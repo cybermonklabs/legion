@@ -624,12 +624,19 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("the tester's own turn ended while the issue-lane lock remains held")
 	r.imp.endTurn()
 	r.note("the implementer's turn ended while the issue-lane lock remains held")
+	// The driver ends no turn it did not expect, so after a forbidden delivery the tester's Pending
+	// never empties: the wait checks the tester's prompts on each poll to fail at that delivery while
+	// the lock is held, and the check after it covers a prompt that arrives as Pending empties.
+	noTesterPrompt := func() {
+		if sent := r.test.drainPrompts(); len(sent) != 0 {
+			t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
+		}
+	}
 	testwait.Eventually(t, "the obsolete tester task retired unsent while entry 2's start stays locked", func() bool {
+		noTesterPrompt()
 		return r.d.claim(tester).Pending == nil
 	})
-	if sent := r.test.drainPrompts(); len(sent) != 0 {
-		t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
-	}
+	noTesterPrompt()
 	testwait.Eventually(t, "the implementer's task of the implementing phase dropped unsent", func() bool {
 		return r.d.claim(implementer).Pending == nil
 	})
