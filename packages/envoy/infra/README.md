@@ -6136,6 +6136,7 @@ It uses three TMPDIR paths: one with a space, one with a single quote, and one w
 The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
 Each path has one head sample that runs the same 12 named tests one after another, with GOTMPDIR unset.
 Each test runs in its own process with `-test.run` anchored to its name, `-test.timeout=90s`, `-test.count=1` and `-test.v`.
+The 90 s is set from envoy-infra-build CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
 The shell helpers reserve the last 30 s of each process's deadline to report failures, so each test has its own work cutoff about 60 s after its process starts.
 Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
 The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader on each test's native event stream alone, with a one-element test list.
