@@ -1,0 +1,741 @@
+{
+  "schema_version": 1,
+  "about": [
+    "Planning inventory of the capacity bundle's 32 file kinds (30 base kinds, job_time_metadata and workflow_event_runs), the raw directory kinds they replace, drop, compute or forbid, the 15 native collector routes that stay, the 13 capacity routes the cutover removes, and the local helpers and readers that stay.",
+    "It is data for review and for later tests. No test reads it, and a name in it proves nothing by being present: a row's proof is the behavior of the test it names, run against the real reader, writer or collector.",
+    "state present means the reader, test or capture exists in the tree that holds this file. state absent means it does not exist yet: an unmet prerequisite of the task that owns the row, never a passing, skipped or waived case.",
+    "cutover captured_source marks a kind whose existing captured file the cutover moves from a removed collector route to the kind; native_route marks a kind whose source is a native route that stays; later_bundle marks a kind with no capture or no reader yet, which the bundle work adds.",
+    "Rows of state present for cutover-applicable captures establish only the collection class. The bundle reader, the absent captures and the real-source proofs remain incomplete."
+  ],
+  "paths": {
+    "tests": "relative to packages/daemon",
+    "captures": "relative to packages/daemon/internal/sim/raw/testdata/captured",
+    "captured_provenance": "packages/daemon/internal/sim/raw/testdata/captured/CAPTURED.md, cited as CAPTURED.md:<lines>",
+    "planned_bundle_fixtures": "relative to packages/daemon/internal/sim/raw/testdata/bundle, which does not exist yet"
+  },
+  "captured_parser_control": {
+    "test": "TestTheParsersReadEveryCapturedShape",
+    "file": "internal/sim/raw/captured_test.go",
+    "subtest": "TestTheParsersReadEveryCapturedShape/<capture path>",
+    "expected_values": [
+      "capturedGitHubRows in internal/sim/raw/captured_test.go",
+      "capturedCapacityRows in internal/sim/raw/capacitycaptured_test.go",
+      "readCapturedCancelLog and readCapturedAnnotations in internal/sim/raw/cancelevidence_test.go"
+    ],
+    "holds": "each present capture is read by its real parser and compared whole with a reading written out by hand from the file",
+    "mapping_test": {
+      "test": "TestEveryCapturedShapeHasItsReading",
+      "file": "internal/sim/raw/captured_test.go",
+      "holds": "every capture has a reading and every route a capture; a mapping check, not a parser proof. The cutover changes it to accept a bundle kind in place of a removed route."
+    }
+  },
+  "kinds": [
+    {
+      "kind": "repository",
+      "path": "repository.json",
+      "writer": "/repos/{owner}/{repo}",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}",
+      "go_readers": [
+        {"name": "raw.ParseRepositoryName", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/repository-renamed.json", "provenance": "CAPTURED.md:152", "state": "present"},
+        {"file": "github/repository-legion.json", "command": "gh api --method GET repos/cybermonklabs/legion", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCollectorReadsARenamedRepositoryOnceUnderItsNewName", "file": "internal/sim/collect/collect_test.go", "state": "present"},
+        {"test": "TestTheBundleRepositoryMustBeTheOneItNames", "state": "absent"}
+      ],
+      "notes": [
+        "repository-renamed.json keeps full_name alone; the kind's default_branch reading has no capture yet."
+      ]
+    },
+    {
+      "kind": "pull",
+      "path": "pulls/<n>.json",
+      "writer": "/pulls/{number}",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}/pulls/{number}",
+      "go_readers": [
+        {"name": "raw.ParsePullRequest", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/pull.json", "provenance": "CAPTURED.md:163", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCollectorWritesAWindowThatBuilds", "file": "internal/sim/collect/collect_test.go", "state": "present"},
+        {"test": "TestTheGitHubWindowNeedsNoDaemonRecord", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "inventory",
+      "path": "inventory.jsonl",
+      "writer": "/pulls?state=all&sort=created&direction=asc&per_page=100, every page",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100",
+      "go_readers": [
+        {"name": "raw.ParsePulls", "state": "present"},
+        {"name": "raw.ParseCensusPageRecord", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/pulls-inventory.json", "provenance": "CAPTURED.md:230,261-262", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCapacityInputRoundTrips", "file": "internal/sim/capacity/inputs_test.go", "state": "present"},
+        {"test": "TestACompleteCoverageNeedsItsExhaustionEvidence", "state": "absent"}
+      ],
+      "notes": [
+        "pulls-inventory.json keeps pages 1 and 72 of a 72-page read, 182 rows: a two-page shape sample, never a complete or exhaustive inventory.",
+        "TestTheCapacityInputRoundTrips derives discovery from retained page records built in memory; no test found by name reads raw.ParseCensusPageRecord directly once the collector's acquisition tests are deleted."
+      ]
+    },
+    {
+      "kind": "timeline",
+      "path": "timelines/<n>.jsonl",
+      "writer": "/issues/{number}/timeline?per_page=100, every page",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}/issues/{number}/timeline",
+      "go_readers": [
+        {"name": "raw.ParseTimeline", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/timeline-4910-capacity.json", "provenance": "CAPTURED.md:248", "state": "present"},
+        {"file": "github/timeline-6097.json", "provenance": "CAPTURED.md:249", "state": "present"},
+        {"file": "github/timeline-7443-capacity.json", "provenance": "CAPTURED.md:253", "state": "present"},
+        {"file": "github/timeline-openssl-8479-dismissed.json", "provenance": "CAPTURED.md:256,291-293", "state": "present"},
+        {"file": "github/timeline-5150.json", "provenance": "CAPTURED.md:25-26", "state": "present"},
+        {"file": "github/timeline-4922.json", "provenance": "CAPTURED.md:25-26", "state": "present"},
+        {"file": "github/timeline-4910.json", "provenance": "CAPTURED.md:25-26", "state": "present"},
+        {"file": "github/timeline-6366.json", "provenance": "CAPTURED.md:164", "state": "present"},
+        {"file": "github/timeline-6469.json", "provenance": "CAPTURED.md:165", "state": "present"},
+        {"file": "github/timeline-3769.json", "provenance": "CAPTURED.md:166", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestAPendingReviewIsNoReview", "file": "internal/sim/raw/timeline_test.go", "state": "present"},
+        {"test": "TestAnEntryRemovalBeforeAnyGroupKeepsItsSourceActor", "state": "absent"}
+      ],
+      "notes": [
+        "The four capacity timeline samples keep the native timeline route, which stays; they are no capacity route's capture.",
+        "The kind's node_id retention is a later reader requirement, not checked by any test named here."
+      ]
+    },
+    {
+      "kind": "queue_events",
+      "path": "graphql/queue-events/<n>.jsonl",
+      "writer": "GraphQL timelineItems(itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,MERGED_EVENT]), every page",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseQueueEventsPage", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "graphql-queue-events-4910.json", "command": "gh api graphql --paginate -F owner=cybermonklabs -F name=legion -F number=4910 -f query=<the reader's F16 query, written whole in CAPTURED.md>", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheQueueEventsPageKeepsItsReasonAndActor", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "reviews",
+      "path": "graphql/reviews/<n>.jsonl",
+      "writer": "GraphQL reviews(states:[APPROVED]), every page",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseApprovedReviewsPage", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "graphql-reviews-4910.json", "command": "the queue_events command's form, with the reader's F09 query", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheApprovedReviewPagesAreReadWhole", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "check_suites",
+      "path": "graphql/check-suites/<sha>.jsonl",
+      "writer": "GraphQL object(oid){... on Commit{checkSuites}} with workflowRun{event createdAt workflow{name}}, every page",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseCheckSuitesPage", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "graphql-check-suites-15c113a7.json", "command": "the reader's F10 query at 15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCheckSuitePagesAreReadWhole", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "check_runs",
+      "path": "graphql/check-runs/<suite node id>.jsonl",
+      "writer": "GraphQL node(id){... on CheckSuite{checkRuns(filterBy:{checkType:ALL})}}, every page",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseSuiteCheckRunsPage", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "graphql-check-runs-<suite>.json", "command": "the reader's F11 query on one suite of commit 15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheSuiteCheckRunPagesAreReadWhole", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "runs",
+      "path": "runs.jsonl",
+      "writer": "/actions/runs?created={range}&per_page=100, every page of every slice",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100",
+      "go_readers": [
+        {"name": "raw.ParseRuns", "state": "present"}
+      ],
+      "reading": "capacityCapturedRuns",
+      "captures": [
+        {"file": "github/runs-all-events.json", "provenance": "CAPTURED.md:155,179-190", "state": "present"},
+        {"file": "github/runs-pending.json", "provenance": "CAPTURED.md:243", "state": "present"},
+        {"file": "github/runs-oh-my-pi.json", "provenance": "CAPTURED.md:239", "state": "present"},
+        {"file": "github/runs-oh-my-pi-active.json", "provenance": "CAPTURED.md:250", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestEveryRecordedWorkflowEventClassHasASource", "file": "internal/sim/capacity/inventory_test.go", "state": "present"}
+      ],
+      "notes": [
+        "runs-pending.json was read with status=pending, a query the writer does not send: a parser shape sample of the same listing."
+      ]
+    },
+    {
+      "kind": "run",
+      "path": "runs/<id>.json",
+      "writer": "/actions/runs/{run_id}",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/runs/{run_id}",
+      "go_readers": [
+        {"name": "raw.ParseRun", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/run-46195915320.json", "provenance": "CAPTURED.md:232", "state": "present"},
+        {"file": "github/run-45595123202.json", "provenance": "CAPTURED.md:233", "state": "present"},
+        {"file": "github/run-oh-my-pi-47613889484.json", "provenance": "CAPTURED.md:242", "state": "present"},
+        {"file": "github/run-47708988246.json", "provenance": "CAPTURED.md:318", "state": "present"},
+        {"file": "github/run-47708986669.json", "provenance": "CAPTURED.md:320", "state": "present"},
+        {"file": "github/run-47726720661.json", "provenance": "CAPTURED.md:322", "state": "present"},
+        {"file": "github/run-47710288684.json", "provenance": "CAPTURED.md:324", "state": "present"},
+        {"file": "github/run-45894967902.json", "provenance": "CAPTURED.md:342", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheRunProvenanceFieldsAreKept", "file": "internal/sim/raw/capacity_test.go", "state": "present"}
+      ]
+    },
+    {
+      "kind": "attempt",
+      "path": "attempts/<id>-<n>.json",
+      "writer": "/actions/runs/{run_id}/attempts/{n}",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseRun", "state": "present"}
+      ],
+      "captures": [
+        {"file": "attempt-47637618811-1.json", "command": "gh api --method GET repos/cybermonklabs/legion/actions/runs/47637618811/attempts/1", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheGitHubWindowNeedsNoDaemonRecord", "state": "absent"}
+      ],
+      "notes": [
+        "github/jobs-reported-44994579769.json is an attempt-scoped jobs listing (CAPTURED.md:258,278), a sample of the jobs kind, not this kind's attempt object."
+      ]
+    },
+    {
+      "kind": "jobs",
+      "path": "jobs/<run id>.jsonl",
+      "writer": "/actions/runs/{run_id}/jobs?filter=all&per_page=100, every page",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25",
+      "go_readers": [
+        {"name": "raw.ParseJobs", "state": "present"}
+      ],
+      "reading": "capacityCapturedJobs",
+      "captures": [
+        {"file": "github/jobs-legion-47635913693.json", "provenance": "CAPTURED.md:156,195,200", "state": "present"},
+        {"file": "github/jobs-oh-my-pi-47613889484.json", "provenance": "CAPTURED.md:157,196,201", "state": "present"},
+        {"file": "github/jobs-legion-47635160871.json", "provenance": "CAPTURED.md:231,270", "state": "present"},
+        {"file": "github/jobs-large-pr-47635886215.json", "provenance": "CAPTURED.md:240", "state": "present"},
+        {"file": "github/jobs-rerun-47637618811.json", "provenance": "CAPTURED.md:244,271", "state": "present"},
+        {"file": "github/jobs-provenance-46195915320.json", "provenance": "CAPTURED.md:245", "state": "present"},
+        {"file": "github/jobs-checkout-45595123202.json", "provenance": "CAPTURED.md:246", "state": "present"},
+        {"file": "github/jobs-large-hold-47679617585.json", "provenance": "CAPTURED.md:252,273", "state": "present"},
+        {"file": "github/jobs-reported-44994579769.json", "provenance": "CAPTURED.md:258,275-278", "state": "present"},
+        {"file": "github/jobs-actor-47708988246.json", "provenance": "CAPTURED.md:319", "state": "present"},
+        {"file": "github/jobs-actor-47708986669.json", "provenance": "CAPTURED.md:321", "state": "present"},
+        {"file": "github/jobs-actor-47726720661.json", "provenance": "CAPTURED.md:323", "state": "present"},
+        {"file": "github/jobs-actor-47710288684.json", "provenance": "CAPTURED.md:325", "state": "present"},
+        {"file": "github/jobs-actor-45894967902.json", "provenance": "CAPTURED.md:343", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestAJobRanOnlyWithARunnerAndSteps", "file": "internal/sim/raw/capacity_test.go", "state": "present"},
+        {"test": "TestTheJobStepsAreKept", "file": "internal/sim/raw/capacity_test.go", "state": "present"}
+      ]
+    },
+    {
+      "kind": "checks",
+      "path": "checks-all/<sha>.jsonl",
+      "writer": "/commits/{sha}/check-runs?filter=all&per_page=100",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25",
+      "go_readers": [
+        {"name": "raw.ParseCheckRuns", "state": "present"}
+      ],
+      "reading": "capacityCapturedChecks",
+      "captures": [
+        {"file": "github/check-runs-early.json", "provenance": "CAPTURED.md:254,287", "state": "present"},
+        {"file": "github/check-runs-reported-44994579769.json", "provenance": "CAPTURED.md:257,275-283,287", "state": "present"},
+        {"file": "github/check-runs-codeql.json", "provenance": "CAPTURED.md:235,285-288", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCensusFindsEachReadySecond", "state": "absent"}
+      ],
+      "notes": [
+        "check-runs-codeql.json was read with GitHub's default filter=latest: a shape sample of the page this kind's filter=all request returns, not an input."
+      ]
+    },
+    {
+      "kind": "statuses",
+      "path": "statuses/<sha>.jsonl",
+      "writer": "/commits/{sha}/statuses?per_page=100",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseCommitStatuses", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "statuses-legion.json", "command": "gh api --method GET --paginate --slurp 'repos/cybermonklabs/legion/commits/15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c/statuses?per_page=100'; its CAPTURED.md row says whether the page is empty", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCommitStatusesAreRead", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "commits",
+      "path": "commits/<n>.jsonl",
+      "writer": "/pulls/{number}/commits?per_page=100",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25",
+      "go_readers": [
+        {"name": "raw.ParsePullCommits", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/commits-6097.json", "provenance": "CAPTURED.md:247,290", "state": "present"},
+        {"file": "github/commits-1230-unlinked.json", "provenance": "CAPTURED.md:255,290", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCensusFindsEachReadySecond", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "activity",
+      "path": "activity/<source owner>__<repo>@<sha256 of ref>.jsonl",
+      "writer": "/activity?ref={ref}&per_page=100",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25",
+      "go_readers": [
+        {"name": "raw.ParseActivity", "state": "present"}
+      ],
+      "reading": "capacityCapturedActivity",
+      "captures": [
+        {"file": "github/activity-main.json", "provenance": "CAPTURED.md:237,267", "state": "present"},
+        {"file": "github/activity-pr-merge.json", "provenance": "CAPTURED.md:238,268", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheActivityRecordKeepsEveryBaseTip", "file": "internal/sim/raw/capacity_test.go", "state": "present"}
+      ],
+      "notes": [
+        "The collector's test of the same name in internal/sim/collect/capacity_test.go holds the acquisition, which the cutover deletes; the raw parser's test stays."
+      ]
+    },
+    {
+      "kind": "permission",
+      "path": "permissions/<login>.json",
+      "writer": "/collaborators/{login}/permission, with the journal's read time",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/collaborators/{login}/permission",
+      "go_readers": [
+        {"name": "raw.ParsePermission", "state": "present"},
+        {"name": "raw.ParsePermissionRead", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/permission.json", "provenance": "CAPTURED.md:251", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCensusFindsEachReadySecond", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "workflows",
+      "path": "workflows.jsonl",
+      "writer": "/actions/workflows?per_page=100",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25",
+      "go_readers": [
+        {"name": "raw.ParseWorkflows", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/workflows.json", "provenance": "CAPTURED.md:236", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheGitHubWindowNeedsNoDaemonRecord", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "branch_rules",
+      "path": "rules/branches/<branch>.json",
+      "writer": "/rules/branches/{branch}",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}/rules/branches/{branch}",
+      "go_readers": [
+        {"name": "raw.ParseBranchRules", "state": "present"},
+        {"name": "raw.ParseEntryGates", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "github/rules-branch-main.json", "provenance": "CAPTURED.md:158", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCollectorWritesAWindowThatBuilds", "file": "internal/sim/collect/collect_test.go", "state": "present"},
+        {"test": "TestThePullRequestEntryGatesAreRead", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "rulesets",
+      "path": "rules/rulesets.jsonl",
+      "writer": "/rulesets?includes_parents=true&per_page=100",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseRulesetList", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "rulesets-legion.json", "command": "gh api --method GET --paginate --slurp 'repos/cybermonklabs/legion/rulesets?includes_parents=true&per_page=100'", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheRulesetListIsRead", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "ruleset",
+      "path": "rules/rulesets/<id>.json",
+      "writer": "/rulesets/{id}",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}/rulesets/{id}",
+      "go_readers": [
+        {"name": "raw.ParseRuleset", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/ruleset.json", "provenance": "CAPTURED.md:159", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheRequiredCheckCourseIsBuiltFromTheCapturedRules", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "ruleset_history",
+      "path": "rules/rulesets/<id>/history.jsonl, or its refusal as .http",
+      "writer": "/rulesets/{id}/history and /history/{version}",
+      "cutover": "native_route",
+      "route_today": "/repos/{owner}/{repo}/rulesets/{id}/history and /repos/{owner}/{repo}/rulesets/{id}/history/{version}",
+      "go_readers": [
+        {"name": "raw.ParseRulesetHistory", "state": "present"},
+        {"name": "raw.ParseRulesetVersion", "state": "present"},
+        {"name": "raw.ParseRefusal", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/ruleset-history-refused.http", "provenance": "CAPTURED.md:160,172-174", "state": "present"},
+        {"file": "github/ruleset-version-refused.http", "provenance": "CAPTURED.md:161,172-174", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheQueueSettingsAreReadFromTheRulesetHistory", "file": "internal/sim/raw/settings_test.go", "state": "present"},
+        {"test": "TestARefusedRulesetHistoryKeepsItsRefusalAndAssumedTiming", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "checkout_log",
+      "path": "logs/checkout/<job>.json",
+      "writer": "/actions/jobs/{job_id}/logs, allowlisted extract",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+      "go_readers": [
+        {"name": "raw.FilterCheckoutLog", "state": "present"},
+        {"name": "raw.ParseCheckoutLog", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/checkout-139139044228.json", "provenance": "CAPTURED.md:234,296-299", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestOnlyTheCheckoutLinesOfAJobLogAreKept", "file": "internal/sim/raw/capacity_test.go", "state": "present"}
+      ]
+    },
+    {
+      "kind": "cancel_log",
+      "path": "logs/cancel/<job>.json",
+      "writer": "/actions/jobs/{job_id}/logs, allowlisted extract",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+      "go_readers": [
+        {"name": "raw.FilterCancelLog", "state": "present"},
+        {"name": "raw.ParseCancelLog", "state": "present"}
+      ],
+      "reading": "readCapturedCancelLog",
+      "captures": [
+        {"file": "github/cancel-log-146269995458.json", "provenance": "CAPTURED.md:311,327-330", "state": "present"},
+        {"file": "github/cancel-log-146269988295.json", "provenance": "CAPTURED.md:312,327-330", "state": "present"},
+        {"file": "github/cancel-log-146326592723.json", "provenance": "CAPTURED.md:313,327-330", "state": "present"},
+        {"file": "github/cancel-log-146274141799.json", "provenance": "CAPTURED.md:314,327-330", "state": "present"},
+        {"file": "github/cancel-log-140166518622.json", "provenance": "CAPTURED.md:340,345-349", "state": "present"},
+        {"file": "github/cancel-log-141150277357.json", "provenance": "CAPTURED.md:341,345-349", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCancellationEvidenceOfAnActorJobIsKept", "file": "internal/sim/raw/cancelevidence_test.go", "state": "present"}
+      ]
+    },
+    {
+      "kind": "filters_base_log",
+      "path": "logs/filters-base/<job id>.json",
+      "writer": "/actions/jobs/{job_id}/logs on a changes job, allowlisted extract of the CI_FILTERS_BASE and edited-migrations base lines",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseFiltersBaseLog", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "filters-base-<job>.json", "command": "gh api --method GET repos/cybermonklabs/legion/actions/jobs/<a changes job id>/logs, the id in its CAPTURED.md row", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheParsedFiltersBaseLogKeepsItsLines", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "annotations",
+      "path": "annotations/<check run>.jsonl",
+      "writer": "/check-runs/{check_run_id}/annotations?per_page=100",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100",
+      "go_readers": [
+        {"name": "raw.FilterCancelAnnotations", "state": "present"},
+        {"name": "raw.ParseCancelDiagnostics", "state": "present"}
+      ],
+      "reading": "readCapturedAnnotations",
+      "captures": [
+        {"file": "github/annotations-146327568936.json", "provenance": "CAPTURED.md:315,330", "state": "present"},
+        {"file": "github/annotations-146265029866.json", "provenance": "CAPTURED.md:316,330", "state": "present"},
+        {"file": "github/annotations-146324367019.json", "provenance": "CAPTURED.md:317,330", "state": "present"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheCancellationEvidenceOfAnActorJobIsKept", "file": "internal/sim/raw/cancelevidence_test.go", "state": "present"}
+      ]
+    },
+    {
+      "kind": "git_objects",
+      "path": "git/objects.bundle",
+      "writer": "git bundle create of every want",
+      "cutover": "captured_source",
+      "route_today": "/repos/{owner}/{repo}/contents/{path}?ref={sha}, removed: an immutable file becomes a blob of this kind, never a contents-network kind",
+      "go_readers": [
+        {"name": "collect.OpenBundleGit", "state": "absent"},
+        {"name": "raw.ParseContents", "state": "present"},
+        {"name": "raw.BlobSHA", "state": "present"},
+        {"name": "collect.LocalCapacitySources", "state": "present"}
+      ],
+      "captures": [
+        {"file": "github/large-pr-lanes.yaml", "provenance": "CAPTURED.md:241,300", "blob": "04b3427cad8a9e0a3a98addc52e9d2d84dcf39f3", "state": "present"},
+        {"file": "a bundle built in the test from internal/fixturegit repositories, reading git's own output", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "file": "internal/sim/collect/local_sources_test.go", "state": "present"},
+        {"test": "TestTheCollectorsGitTakesNoTransportFromTheProcesssEnvironment", "file": "internal/sim/collect/git_test.go", "state": "present"},
+        {"test": "TestOpenBundleGitFetchesNothing", "state": "absent"}
+      ],
+      "notes": [
+        "large-pr-lanes.yaml keeps its blob identity under the git_objects kind; the bundle reader that opens git/objects.bundle does not exist yet."
+      ]
+    },
+    {
+      "kind": "git_wants",
+      "path": "git/wants.json",
+      "writer": "each wanted or unavailable object, with its reason",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseGitWants", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "legion-small/git/wants.json", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheGitWantsRecordEachUnavailableObject", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "journal",
+      "path": "journal/requests.jsonl",
+      "writer": "one line for each physical request",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseJournalLine", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "legion-small/journal/requests.jsonl", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheRequestJournalBindsEachResponse", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "manifest",
+      "path": "bundle.json",
+      "writer": "assembled",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ReadBundle", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "legion-small/bundle.json", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestTheBundleManifestIsReadStrictly", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "job_time_metadata",
+      "path": "job-time.json",
+      "writer": "the same assembler as the bundle's manifest",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ReadJobTimeMetadata", "state": "absent"},
+        {"name": "the independent reader cmd/legion-sim-events/jobtime.go", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "job-time-b/", "state": "absent"},
+        {"file": "job-time-fallback/", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestJobTimeBundleMetadataAndBoundary", "state": "absent"},
+        {"test": "TestTheReaderChecksJobTimeSourcesIndependently", "state": "absent"},
+        {"test": "TestRsReaderBundleGolden", "state": "absent"},
+        {"test": "TestTheBundleReaderAcceptsThePythonGolden", "state": "absent"}
+      ]
+    },
+    {
+      "kind": "workflow_event_runs",
+      "path": "workflow-runs/<sha256 of canonical [workflow_path,event]>.jsonl, under the repository, one raw listing page a line",
+      "writer": "/actions/workflows/{workflow_id}/runs?event={event}&created={range}&per_page=100, workflow_id an evidenced numeric id or the URL-encoded workflow file name",
+      "cutover": "later_bundle",
+      "go_readers": [
+        {"name": "raw.ParseRuns", "state": "present"},
+        {"name": "the exact workflow and event query and the complete slice and page chain", "state": "absent"}
+      ],
+      "captures": [
+        {"file": "the reader's F28 capture of a workflow-scoped runs listing", "state": "absent"}
+      ],
+      "holding_tests": [
+        {"test": "TestJobTimeWindowNeedsAndFallbackRoundTrip", "state": "absent"},
+        {"test": "TestACompleteCoverageNeedsItsExhaustionEvidence", "state": "absent"}
+      ]
+    }
+  ],
+  "later_kinds_outside_this_table": [
+    {"kind": "job_time_needs", "path": "job-time-needs.json", "state": "not inventoried here; its row belongs to the task that adds it"},
+    {"kind": "job_time_counts", "path": "job-time-counts.json", "state": "not inventoried here; its row belongs to the task that adds it"},
+    {"kind": "final_head_needs", "path": "final-head-needs.json", "state": "not inventoried here; its row belongs to the task that adds it"}
+  ],
+  "replaced_raw_kinds": [
+    {"raw": "capacity/discovery.json", "known_by": "raw.CapacityFileKind", "disposition": "replaced", "by": "bundle.json repositories"},
+    {"raw": "capacity/<owner>__<repo>/coverage.json", "known_by": "raw.CapacityFileKind", "disposition": "replaced", "by": "bundle.json coverage"},
+    {"raw": "capacity/<owner>__<repo>/repository.json", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "repository"},
+    {"raw": "capacity/<owner>__<repo>/runs.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "runs"},
+    {"raw": "capacity/<owner>__<repo>/workflows.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "workflows"},
+    {"raw": "capacity/<owner>__<repo>/inventory.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "inventory"},
+    {"raw": "capacity/<owner>__<repo>/census/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "dropped", "reason": "a base-filtered listing cannot prove membership", "retained_sample": {"file": "github/pulls-census.json", "provenance": "CAPTURED.md:229,260", "holds": "a parser sample read by TestTheParsersReadEveryCapturedShape, never unfiltered inventory proof"}},
+    {"raw": "capacity/<owner>__<repo>/jobs/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "jobs"},
+    {"raw": "capacity/<owner>__<repo>/checks-all/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "checks"},
+    {"raw": "capacity/<owner>__<repo>/checks/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "dropped", "reason": "filter=latest supplies no input"},
+    {"raw": "capacity/<owner>__<repo>/commits/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "commits"},
+    {"raw": "capacity/<owner>__<repo>/activity/*.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "activity"},
+    {"raw": "capacity/<owner>__<repo>/permissions/*.json", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "permission"},
+    {"raw": "capacity/<owner>__<repo>/sources/*.json", "known_by": "raw.CapacityFileKind", "disposition": "replaced", "by": "git_objects blob in git/objects.bundle"},
+    {"raw": "capacity/<owner>__<repo>/checkout/*.json", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "checkout_log"},
+    {"raw": "capacity/<owner>__<repo>/cancel-logs/<job>.json", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "cancel_log"},
+    {"raw": "capacity/<owner>__<repo>/cancel-diagnostics/<run>.json", "known_by": "raw.CapacityFileKind", "disposition": "kind", "by": "annotations", "basis": "the kept annotations of one check run, which the annotations kind holds whole; no plan row names it explicitly"},
+    {"raw": "capacity/<owner>__<repo>/traced-runs/<run>.json", "known_by": "raw.CapacityFileKind", "disposition": "replaced", "by": "run"},
+    {"raw": "capacity/<owner>__<repo>/traced-jobs/<run>.jsonl", "known_by": "raw.CapacityFileKind", "disposition": "replaced", "by": "jobs"},
+    {"raw": "raw.json", "known_by": "native layout", "disposition": "unspecified", "basis": "the raw directory's own manifest; the plan's replacement list names no row for it"},
+    {"raw": "log.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "carried/gates.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "launcher/log.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "events/<KEY>.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "settings/events.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "signals/provider.jsonl", "known_by": "native layout", "disposition": "forbidden"},
+    {"raw": "pulls/<owner>__<repo>/<number>.json", "known_by": "native layout", "disposition": "kind", "by": "pull", "basis": "the same object and parser; no plan row names it explicitly"},
+    {"raw": "timelines/<owner>__<repo>/<number>.jsonl", "known_by": "native layout", "disposition": "kind", "by": "timeline", "basis": "the same pages and parser; no plan row names it explicitly"},
+    {"raw": "runs/<owner>__<repo>/merge_group.jsonl and pull_request.jsonl", "known_by": "native layout", "disposition": "unspecified", "candidate": "runs", "basis": "event-filtered listings the all-event runs kind also holds; the plan names no row for them"},
+    {"raw": "rulesets/<owner>__<repo>/<base>.json", "known_by": "native layout", "disposition": "kind", "by": "branch_rules, ruleset and ruleset_history", "basis": "the same reads; no plan row names it explicitly"},
+    {"raw": "merges/<owner>__<repo>.jsonl", "known_by": "native layout", "disposition": "computed", "by": "computed locally from git/objects.bundle"},
+    {"raw": "git/<owner>__<repo>.jsonl", "known_by": "native layout", "disposition": "computed", "by": "computed locally from git/objects.bundle"},
+    {"raw": "git-pairs/<owner>__<repo>.jsonl", "known_by": "native layout", "disposition": "computed", "by": "computed locally from git/objects.bundle"}
+  ],
+  "routes": {
+    "native": [
+      {"system": "dispatch", "pattern": "/api/v1/issues?project={project}&limit={limit}&offset={offset}", "sender": {"function": "listIssues", "file": "internal/sim/collect/dispatchread.go"}, "captures": ["dispatch/issues-page.json"]},
+      {"system": "dispatch", "pattern": "/api/v1/issues/{key}", "sender": {"function": "readIssue", "file": "internal/sim/collect/dispatchread.go"}, "captures": ["dispatch/issue.json"]},
+      {"system": "dispatch", "pattern": "/api/v1/issues/{key}/events?limit={limit}&after={seq}", "sender": {"function": "readIssue", "file": "internal/sim/collect/dispatchread.go"}, "captures": ["events/*.json", "dispatch/attribution-events.json"]},
+      {"system": "dispatch", "pattern": "/api/v1/events/log?after={id}&limit={limit}", "sender": {"function": "readProjectLog", "file": "internal/sim/collect/dispatchread.go"}, "captures": ["dispatch/events-log-page.json", "dispatch/settings-events.json"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}", "sender": {"function": "resolveName", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/repository-renamed.json"], "holding_tests": ["TestTheCollectorReadsARenamedRepositoryOnceUnderItsNewName"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/commits?sha={branch}&since={time}", "sender": {"function": "walkOf", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/commits.json"], "holding_tests": ["TestTheWalkReadsNoCommitPastTheMarginAfterTheInputsEnd"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/commits/{sha}/pulls", "sender": {"function": "mergeEvent", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/commit-pulls.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/pulls/{number}", "sender": {"function": "readPull", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/pull.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/issues/{number}/timeline", "sender": {"function": "readPullRequests, through timelineURL", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/timeline-*.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/actions/runs?event=merge_group&created={range}", "sender": {"function": "readRunRange, called by readRuns", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/runs-merge-group.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/actions/runs?event=pull_request&created={range}", "sender": {"function": "readRunRange, called by readRuns", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/runs-pull-request.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/rules/branches/{branch}", "sender": {"function": "readSettings", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/rules-branch-main.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/rulesets/{id}", "sender": {"function": "readSettings", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/ruleset.json"], "holding_tests": ["TestTheCollectorWritesAWindowThatBuilds"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/rulesets/{id}/history", "sender": {"function": "readHistory", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/ruleset-history-refused.http"], "holding_tests": ["TestTheQueueSettingsAreReadFromTheRulesetHistory"]},
+      {"system": "github", "pattern": "/repos/{owner}/{repo}/rulesets/{id}/history/{version}", "sender": {"function": "readHistory", "file": "internal/sim/collect/githubread.go"}, "captures": ["github/ruleset-version-refused.http"], "holding_tests": ["TestTheQueueSettingsAreReadFromTheRulesetHistory"]}
+    ],
+    "native_controls": [
+      {"test": "TestNoCapacityNetworkCallerRemains", "file": "internal/sim/collect/nocapacity_inventory_test.go", "holds": "a native collection of two repositories of two owners sends GitHub the native reads alone, writes no capacity file, and its directory and capacity input hold no capacity fact and no population"},
+      {"test": "TestTheCollectorSendsGetAlone", "file": "internal/sim/collect/collect_test.go", "holds": "every request is a GET of a raw.Routes route with the right credential; the cutover removes its census and page-size portion and keeps the rest"},
+      {"test": "TestEachGitHubReadCarriesTheTokenOfItsRepositorysOwner", "file": "internal/sim/collect/githubread_test.go", "holds": "each owner's reads carry that owner's token, and an owner with no token is read of nothing"},
+      {"test": "TestTheCollectorWritesAWindowThatBuilds", "file": "internal/sim/collect/collect_test.go", "holds": "the native collection builds the window's issue, pull requests, queue, settings and git verdicts"}
+    ],
+    "removed": [
+      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&base={branch}&sort=updated&direction=desc&per_page=100", "senders": [{"function": "readCensus", "file": "internal/sim/collect/capacity.go"}], "kind": null, "disposition": "dropped with the census raw kind", "captures": ["github/pulls-census.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
+      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100", "senders": [{"function": "readCensusInventory", "file": "internal/sim/collect/census.go"}], "kind": "inventory", "captures": ["github/pulls-inventory.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100", "senders": [{"function": "readCapacityRuns", "file": "internal/sim/collect/capacity.go"}, {"function": "readOccupancy", "file": "internal/sim/collect/capacity.go"}, {"function": "readRunRange's empty-event branch", "file": "internal/sim/collect/githubread.go"}], "kind": "runs", "captures": ["github/runs-all-events.json", "github/runs-pending.json", "github/runs-oh-my-pi.json", "github/runs-oh-my-pi-active.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAnOccupancyRepositoryIsReadForRunsAndJobsAlone"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}", "senders": [{"function": "readTracedRun", "file": "internal/sim/collect/traces.go"}], "kind": "run", "captures": ["github/run-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheRunsATraceManifestNames"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25", "senders": [{"function": "readCapacityJobs", "file": "internal/sim/collect/capacity.go"}, {"function": "readTracedJobs", "file": "internal/sim/collect/traces.go"}], "kind": "jobs", "captures": ["github/jobs-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAListingPageGitHubKeepsRefusingIsReadAtASmallerPageSize"]},
+      {"pattern": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25", "senders": [{"function": "readActivity", "file": "internal/sim/collect/capacity.go"}], "kind": "activity", "captures": ["github/activity-main.json", "github/activity-pr-merge.json"], "acquisition_tests_deleted_at_cutover": ["TestTheActivityRecordKeepsEveryBaseTip in internal/sim/collect/capacity_test.go"]},
+      {"pattern": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "checks", "captures": ["github/check-runs-early.json", "github/check-runs-reported-44994579769.json", "github/check-runs-codeql.json"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"]},
+      {"pattern": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "commits", "captures": ["github/commits-6097.json", "github/commits-1230-unlinked.json"], "acquisition_tests_deleted_at_cutover": []},
+      {"pattern": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "workflows", "captures": ["github/workflows.json"], "acquisition_tests_deleted_at_cutover": []},
+      {"pattern": "/repos/{owner}/{repo}/collaborators/{login}/permission", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "permission", "captures": ["github/permission.json"], "acquisition_tests_deleted_at_cutover": ["TestTheReviewerPermissionsAreRead"]},
+      {"pattern": "/repos/{owner}/{repo}/contents/{path}?ref={sha}", "senders": [{"function": "readSource's GitHub branch, called by readSources", "file": "internal/sim/collect/capacitysources.go"}], "kind": "git_objects", "captures": ["github/large-pr-lanes.yaml"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"], "boundary_control": "TestMissingLocalSourceNeverFallsBackToGitHub"},
+      {"pattern": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs", "senders": [{"function": "readJobLog, called by readJobLogs", "file": "internal/sim/collect/capacity.go"}], "kind": "checkout_log, cancel_log and later filters_base_log", "captures": ["github/checkout-139139044228.json", "github/cancel-log-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]},
+      {"pattern": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100", "senders": [{"function": "readCancelDiagnostics", "file": "internal/sim/collect/capacity.go"}], "kind": "annotations", "captures": ["github/annotations-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]}
+    ],
+    "removal_controls": [
+      {"test": "TestNoCapacityNetworkCallerRemains", "file": "internal/sim/collect/nocapacity_inventory_test.go", "holds": "no removed route is sent by a native collection"},
+      {"test": "TestTheRemovedCapacityFlagsAreRefused", "file": "cmd/legion-sim/collect_test.go", "holds": "the three removed flags exit 2 before any request"},
+      {"test": "TestLegionSimCollectResumeRefusesCapacityMarkers", "file": "cmd/legion-sim/collect_capacity_resume_test.go", "holds": "a marker naming a removed member is refused before any request or write"},
+      {"test": "TestMissingLocalSourceNeverFallsBackToGitHub", "file": "internal/sim/collect/local_sources_test.go", "holds": "readSource answers a file local git cannot read locally, with no request, though the collection holds a GitHub reader and the owner's token"},
+      {"test": "the file-only prepare and replay under network denial, and the deliberate-fetch trap", "state": "absent", "holds": "owned by the bundle reader's change, not by the cutover"}
+    ]
+  },
+  "local_helpers": [
+    {"name": "sourceRequests", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "calls sourcePath and needsCheckout, both defined in internal/sim/collect/capacity.go, which the cutover deletes whole; their behavior must move, not go"},
+    {"name": "candidateRevision", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "reads a held coverage.json through capacityPath, defined in internal/sim/collect/capacity.go"},
+    {"name": "sourcePath", "file": "internal/sim/collect/capacity.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"]},
+    {"name": "needsCheckout", "file": "internal/sim/collect/capacity.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "named among the capacity functions to delete, yet sourceRequests calls it for a pull request run's base tips"},
+    {"name": "workflowPath and referencedSource", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"]},
+    {"name": "readSource, local git branch", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "TestMissingLocalSourceNeverFallsBackToGitHub"]},
+    {"name": "LocalCapacitySources", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "TestTheReaderReadsTheRawDirectoryAsCollected"]},
+    {"name": "NewSelectionGit and SelectionGit", "file": "internal/sim/collect/selectiongit.go", "holding_tests": ["TestTheWorkflowRevisionOfEachEventIsProven in internal/sim/capacity/selection/provenance_test.go"]},
+    {"name": "gitClone.command and gitClone.read, the no-transport git runner", "file": "internal/sim/collect/git.go", "holding_tests": ["TestTheCollectorsGitTakesNoTransportFromTheProcesssEnvironment", "TestTheCollectorsGitReachesNoRemote"]},
+    {"name": "raw.ReadCapacity", "file": "internal/sim/raw/capacitydir.go", "holding_tests": ["TestNoCapacityNetworkCallerRemains", "TestTheReaderReadsTheRawDirectoryAsCollected"]},
+    {"name": "raw.CapacityFileKind and raw.ParseCapacityFileValue", "file": "internal/sim/raw/capacitydir.go", "holding_tests": [], "notes": "no test found by name calls either directly; ReadCapacity's callers reach them"},
+    {"name": "raw.RawManifest CensusRepository and OccupancyRepositories", "file": "internal/sim/raw/layout.go", "holding_tests": ["TestNoCapacityNetworkCallerRemains"], "notes": "kept as local readers of committed raw directories until the bundle reader replaces them"},
+    {"name": "raw.ParseRun, ParseJobs, ParseActivity, ParseCheckRuns, ParsePullCommits, ParseWorkflows, ParsePermission, FilterCheckoutLog, ParseCheckoutLog, FilterCancelLog, ParseCancelLog, FilterCancelAnnotations, ParseCancelDiagnostics, ParseContents", "file": "internal/sim/raw", "holding_tests": ["TestTheParsersReadEveryCapturedShape", "TestAJobRanOnlyWithARunnerAndSteps", "TestTheJobStepsAreKept", "TestTheRunProvenanceFieldsAreKept", "TestOnlyTheCheckoutLinesOfAJobLogAreKept", "TestTheActivityRecordKeepsEveryBaseTip", "TestTheCancellationEvidenceOfAnActorJobIsKept"]},
+    {"name": "raw.ParseCensusPageRecord and raw.ParseDiscoveryScope", "file": "internal/sim/raw", "holding_tests": [], "notes": "no test found by name reads either directly once the collector's acquisition tests are deleted"}
+  ]
+}
