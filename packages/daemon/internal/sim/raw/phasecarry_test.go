@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -23,7 +24,8 @@ func TestACarriedPhysicalPhaseStartsAtReachWithoutReplayingTheMove(t *testing.T)
 	t.Parallel()
 	manifest := shortWindow(t)
 	// Excluding phase messages from ordinary inputs must not discard initial state or add
-	// their types to the kept log. A same-phase move ordinarily creates a ready mark.
+	// their types to the kept log. A carried same-phase move seeds its ready mark at the reach
+	// and replays nothing else.
 	manifest.Lines = []string{"legion daemon started", "workflow: design gate registered"}
 	for _, phase := range []string{"implementing", "merging"} {
 		t.Run(phase, func(t *testing.T) {
@@ -45,18 +47,63 @@ func TestACarriedPhysicalPhaseStartsAtReachWithoutReplayingTheMove(t *testing.T)
 				t.Fatal(err)
 			}
 			in := w.Issues["ACME-1"].Timeline
-			if len(in.Segments) != 1 || in.Segments[0].Phase != phase || !in.Segments[0].Start.Equal(mustAt(t, "2001-03-05T09:00:00Z")) {
+			reach := mustAt(t, "2001-03-05T09:00:00Z")
+			if len(in.Segments) != 1 || in.Segments[0].Phase != phase || !in.Segments[0].Start.Equal(reach) {
 				t.Fatalf("initial phase lost or admitted work synthesized: %+v", in.Segments)
 			}
 			wantMove := window.PhaseMove{At: mustAt(t, "2001-03-05T08:40:00Z"),
 				From: phase, To: phase, RecordedFrom: phase, RecordedTo: phase, Trigger: "ready"}
-			if !reflect.DeepEqual(in.Moves, []window.PhaseMove{wantMove}) || len(in.Ready) != 0 ||
+			if !reflect.DeepEqual(in.Moves, []window.PhaseMove{wantMove}) || !reflect.DeepEqual(in.Ready, []time.Time{reach}) ||
 				len(in.Waits) != 0 || len(in.Workflow) != 0 || len(in.FreshRetries) != 0 {
-				t.Errorf("initial state replayed move effects or lost its start: %+v", in)
+				t.Errorf("initial state replayed move effects, lost its start or lost its ready mark at the reach: %+v", in)
 			}
 			if !reflect.DeepEqual(before.Caps, w.Caps) || !reflect.DeepEqual(before.Boots, w.Boots) ||
 				!reflect.DeepEqual(before.Parts, w.Parts) || !reflect.DeepEqual(before.DownSpans, w.DownSpans) {
 				t.Error("phase seed changed cap, part, boot or last-line observations")
+			}
+		})
+	}
+}
+
+// The reader reads a ready move in the log, the merger's merging to awaiting_merge, as merging
+// with a ready mark, and every reader of ready marks counts a mark from the start of the current
+// merging visit. So a carried ready move seeds its mark at the reach, where the seeded merging
+// visit starts. Under legion-v19.57.3, which gives the slot back at the ready mark, the merger's
+// turns after the issue's pre-reach slot went back and before the window's start are then no
+// sight of a slot at the start.
+func TestACarriedReadyMoveSeedsItsReadyMarkAtTheReach(t *testing.T) {
+	t.Parallel()
+	for _, carriedSlot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canonical slot carry=%v", carriedSlot), func(t *testing.T) {
+			t.Parallel()
+			manifest := shortWindow(t)
+			manifest.Parts[0].Release, manifest.Parts[0].Rule = "legion-v19.57.3", "legion-v19.57.3"
+			files := map[string]string{
+				RawLogFile: jsonLines(bootLine,
+					`{"time":"2001-03-05T09:20:00Z","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`,
+					`{"time":"2001-03-05T09:40:00Z","msg":"supervise: a turn started","claim":"legion-acme-acme-1-merger","generation":1}`,
+					`{"time":"2001-03-05T09:55:00Z","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-merger","generation":1}`),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "07:00:00", "todo", "", nil),
+				phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"merging","to":"awaiting_merge","trigger":"ready","status":"in_progress"}`)),
+			}
+			if carriedSlot {
+				files[slotCarryTestFile] = jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:20:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`))
+			}
+			w, err := Build(writeRawDir(t, manifest, files), BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			reach := mustAt(t, "2001-03-05T09:00:00Z")
+			if !reflect.DeepEqual(in.Ready, []time.Time{reach}) {
+				t.Errorf("carried ready move left the ready marks %v; want its mark at the reach %s", in.Ready, reach)
+			}
+			if len(in.Segments) != 1 || in.Segments[0].Phase != "merging" || !in.Segments[0].Start.Equal(reach) {
+				t.Errorf("carried ready move does not stand in merging from the reach: %+v", in.Segments)
+			}
+			if len(in.Slots) != 1 || in.Slots[0].Inferred || !in.Slots[0].Start.Equal(reach) ||
+				!in.Slots[0].End.Equal(mustAt(t, "2001-03-05T09:20:00Z")) {
+				t.Errorf("the slot the daemon gave back at the ready mark is inferred again at the start: %+v", in.Slots)
 			}
 		})
 	}

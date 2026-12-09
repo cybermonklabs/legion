@@ -30,7 +30,11 @@ func ParseCarriedPhaseLine(content []byte) (SourcedLine, PhaseChanged, error) {
 
 // seedCarriedPhases runs once after pre-reach Dispatch history, before ordinary lines. The
 // collector has fenced native exits; the reader also binds the observation to the retained
-// Dispatch generation. It changes only initial phase state, never ready marks, holds or boots.
+// Dispatch generation. It changes only initial phase state: the visit the issue stands in from
+// the reach and, for a carried ready move (a move whose phases fold to the same phase, which moved
+// reads as a ready mark), that mark at the reach, where the seeded visit enters. The mark is part
+// of the phase the reader normalizes, and every reader of ready marks counts one from the start of
+// the current visit. No other pre-reach effect is replayed: no transition, hold or boot.
 func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 	for index, phase := range phases {
 		iss := b.t.issues[phase.Issue]
@@ -87,6 +91,9 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 		}
 		iss.initialPhase = &phases[index]
 		iss.observePhase(phase)
+		if foldPhase(phase.From) == foldPhase(phase.To) {
+			iss.ready = append(iss.ready, b.t.start)
+		}
 		if v := iss.openVisit(); v != nil {
 			if v.enter.Equal(b.t.start) {
 				*v = visit{phase: foldPhase(phase.To), enter: b.t.start, before: true}

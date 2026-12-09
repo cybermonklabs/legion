@@ -15,8 +15,9 @@ body: |-
     holds. Slot carry preserves each grant's payload bytes and source digest, and the kind an
     admission pass gave it; it seeds only issues that ordinary inputs identify. Physical phase
     carry preserves its source bytes and digest, fences later exits and readmissions, and seeds
-    initial work once at the reach without replaying moves or ready marks.
-    Its original physical observation stays in the timeline as promotion proof, without an invented
+    initial work once at the reach without replaying moves. A carried ready move, the merger's
+    `merging` to `awaiting_merge`, also seeds its ready mark at the reach, where its visit starts.
+    The original physical observation stays in the timeline as promotion proof, without an invented
     handover timestamp or a pre-reach work stretch. A later native handover remains uncleared.
     Both work readers share that state. A resume or refresh recomputes it and collects git wants
     again, since corrected phases can change stretch ends. Cached verdicts remain valid for their

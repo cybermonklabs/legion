@@ -71,12 +71,13 @@ The reader seeds a carried slot at `From - Before`, with `Before=true`, after or
 A grant of an admission pass keeps the kind the pass gave it.
 A canonical `slot taken` line carries no kind: its kind comes from an earlier line that the carry does not keep.
 A grant whose issue is absent becomes an unreadable input with its identity, not an invented issue.
-The reader seeds a physical phase once at `From - Before`, before ordinary log lines, without replaying its transition or creating a ready mark.
+The reader seeds a physical phase once at `From - Before`, before ordinary log lines, without replaying its transition.
 It retains that sourced phase observation in `Timeline.Moves` at its original time, with its recorded phases and trigger but no derived execution cause.
 Its native tree membership applies from the observation's own time; earlier membership is not rewritten.
 An own-tree physical phase proves promotion by that observation, not the time of the earlier handover or workflow start.
 The initial work segment still begins at the reach.
-The retained pre-reach observation creates no ready mark, turn, slot grant, send-back round or earlier work stretch, and cannot clear a later native handover.
+A carried ready move, one whose recorded phases fold to the same phase as the merger's `merging` to `awaiting_merge` do, also seeds its ready mark at the reach, where the seeded visit starts, since the reader reads that move in the log as a ready mark and every reader of ready marks counts one from the start of the current visit.
+Beyond a ready move's mark at the reach, the retained pre-reach observation creates no ready mark, turn, slot grant, send-back round or earlier work stretch, and cannot clear a later native handover.
 `build` and the collector's work reader use the same phase state and stretch ends.
 The work reader still excludes slot carry.
 No other work before the reach enters the window, and no carry changes caps, parts, boots, down spans or kept-message types.
