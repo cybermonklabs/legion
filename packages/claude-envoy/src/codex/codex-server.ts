@@ -304,6 +304,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-message": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  "force-start": SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Codex plugin's `dispatch` tool runs `dispatch force-start`, which requests Force start as the
+  calling session and starts no process, changes no sign-in and writes no file the caller names.
+time: 2026-12-09T20:20:52Z
+custom:
+    Issue: pr8049
