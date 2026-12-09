@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,21 +35,36 @@ func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) u
 	return writeCursor(t, client, role, bus.KeptRoleCursor{Kept: keepUnended(t, client, role)}, expected)
 }
 
-// keepUnended stores a copy on role's kept lane as a listener's keep stores one, and returns its
-// sequence: no cursor passes it until a walk ends it (keepEnded writes the cursor past it too).
+// keepUnended stores a copy on role's default kept lane as a listener's keep stores one, and returns
+// its sequence: no cursor passes it until a walk ends it (keepEnded writes the cursor past it too).
 func keepUnended(t *testing.T, client *bus.Client, role string) uint64 {
+	t.Helper()
+	return keepUnendedOn(t, client, keptLane{role: role})
+}
+
+// keepUnendedOn stores a copy on lane as a listener's keep stores one (storeKeptRoleCopy): on the
+// lane's subject, with the keep headers of the lane's keep time (bus.KeepFor), which a copy on the
+// default lane carries none of. It returns the copy's sequence.
+func keepUnendedOn(t *testing.T, client *bus.Client, lane keptLane) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	item := listenerCopy(role, "", "a copy kept on the role's lane")
-	ack, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	item := listenerCopy(lane.role, "", "a copy kept on the role's lane")
+	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptMsgID(item.DedupeKey, lane.role), bus.KeepFor(lane.keepFor, item.DedupeKey))
 	if err != nil {
-		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
+		t.Fatalf("keep a copy on role %s's lane %s: %v", lane.role, lane.subject(), err)
 	}
 	return ack.Sequence
 }
 
 func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptRoleCursor, expected uint64) uint64 {
+	t.Helper()
+	return writeCursorOn(t, client, keptLane{role: role}, cursor, expected)
+}
+
+// writeCursorOn writes cursor as lane's drain cursor (keptLane.cursorSubject) over the one stored at
+// expected, and returns its sequence.
+func writeCursorOn(t *testing.T, client *bus.Client, lane keptLane, cursor bus.KeptRoleCursor, expected uint64) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -56,9 +72,9 @@ func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptR
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq, err := client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, expected)
+	seq, err := client.PublishCursorAt(ctx, lane.cursorSubject(), body, expected)
 	if err != nil {
-		t.Fatalf("write role %s's drain cursor %+v over the one at %d: %v", role, cursor, expected, err)
+		t.Fatalf("write role %s's drain cursor %+v on %s over the one at %d: %v", lane.role, cursor, lane.cursorSubject(), expected, err)
 	}
 	return seq
 }
@@ -683,17 +699,24 @@ func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uin
 	return cfg, aged
 }
 
-// keptCopiesAt is every copy the stream holds on the default kept lanes (bus.KeptRoleSubject), in
-// stream order, each logged with its role, its sequence and its age at now, by the clock a pass
-// reads a copy's age by.
+// keptCopiesAt is every kept copy the stream holds, on the default lanes (bus.KeptRoleSubject) and
+// on the keep-time lanes (bus.KeptRoleForSubjects), the two families walkKeptCopies reads, in stream
+// order, each logged with its role, its lane's subject and its age at now, by the clock a pass reads
+// a copy's age by.
 func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredMessage {
 	t.Helper()
-	copies, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(">"))
-	if err != nil {
-		t.Fatalf("read the kept copies: %v", err)
+	var copies []bus.StoredMessage
+	for _, family := range [...]string{bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")} {
+		stored, err := readStored(testwait.Context(t), client, family)
+		if err != nil {
+			t.Fatalf("read the kept copies on %s: %v", family, err)
+		}
+		copies = append(copies, stored...)
 	}
+	slices.SortFunc(copies, func(a, b bus.StoredMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	for _, stored := range copies {
-		t.Logf("role %s's copy at %d is %s old by the pass's clock", strings.TrimPrefix(stored.Subject, bus.KeptRoleSubjectPrefix), stored.Sequence, now.Sub(stored.Time).Round(time.Second))
+		lane, _ := keptLaneOf(stored.Subject)
+		t.Logf("role %s's copy at %d on %s is %s old by the pass's clock", lane.role, stored.Sequence, stored.Subject, now.Sub(stored.Time).Round(time.Second))
 	}
 	return copies
 }
@@ -703,15 +726,25 @@ func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredM
 // stream before the pass reads its lane's head (laneHasCopiesLeft, readKeptLaneHead). The lane then
 // reads the zero cursor - a lane whose every copy left reads as no lane at all, and a lane whose
 // cursor left with the copy reads no cursor - so every walked copy of it reads as past its cursor.
-// A copy the stream no longer holds holds no walk, since no handover can end it. Each copy here is
-// 72 hours and one minute old by the pass's clock. The pass walks every copy first; it then reads
-// the takeover records (takenRoles), where the row removes the oldest messages from the stream as
-// age removes them (ageOutAfterTheWalk); and it then reads each walked lane's head.
+// A copy the stream no longer holds holds no walk, since no handover can end it. The pass walks
+// every copy first; it then reads the takeover records (takenRoles), where the row removes the
+// oldest messages from the stream as age removes them (ageOutAfterTheWalk); and it then reads each
+// walked lane's head.
 //
-// In the first subtest the lane's cursor, stored after the copy, stays: the pass holds its walk
-// nowhere, and the next pass walks no copy, as nothing was stored after the first pass's bound. In
-// the second the lane's cursor left with the copy, and a newer copy no cursor passes stays on the
-// lane: the walk is held at that newer copy, which the stream holds, and not at the copy that left.
+// In the first subtest each copy is 72 hours and one minute old by the pass's clock, and the lane's
+// cursor, stored after the copy, stays: the pass holds its walk nowhere, and the next pass walks no
+// copy, as nothing was stored after the first pass's bound. The other subtests are one row each over
+// the role's lanes. A copy is kept on one lane, that lane's cursor passes it, and a newer copy, which
+// no cursor passes, is kept on the same lane or on another lane of the role. Each of the two lanes
+// is the role's default lane or its two-hour keep-time lane (keptLane.keepFor), in all four
+// combinations. The copy and its cursor leave the stream after the walk, and the newer copy stays.
+// The walk is held at that newer copy, which the stream holds, and not at the copy that left,
+// whichever lane holds either: the pass compares the copies of every lane it holds the walk at, on
+// every keep time, with the stream's first sequence (keptSweepHold.leaveOutCopiesThatLeft). The
+// hold-age gauge reads the newer copy's age, and the WARN follows that copy's keep window. In the
+// first row the pass's clock reads the copies as 72 hours and a minute old. In the others it reads
+// them as two and a half hours old, and the stream's removal stands in for their age. That is past
+// the two-hour warning age of a copy kept an hour, and short of the three hours of a copy kept two.
 func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.T) {
 	t.Parallel()
 	t.Run("the lane's cursor still stored", func(t *testing.T) {
@@ -759,36 +792,64 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 			t.Errorf("the next pass walked %d copies again from %d, want none: nothing was stored after the first pass's bound at %d, and a walk held at the copy that left starts again at the stream's oldest kept copies", again, from, last)
 		}
 	})
-	t.Run("the lane's cursor left with it, a newer copy on the lane", func(t *testing.T) {
-		t.Parallel()
-		harness := newListenerDeliveryHarness(t)
-		const role = "sweep-aged-out-cursor"
-		gone := keepUnended(t, harness.client, role)
-		cursor := writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: gone}, 0)
-		newer := keepUnended(t, harness.client, role)
-		keepEnded(t, harness.client, role+"-later", 0)
-		cfg, aged := ageOutAfterTheWalk(t, harness, cursor+1)
-		keptCopiesAt(t, harness.client, cfg.now())
-		t.Logf("role %s's cursor at %d passes its copy at %d, and both leave the stream after the walk; no cursor passes its copy at %d, which stays", role, cursor, gone, newer)
+	const keptFor = 2 * time.Hour
+	for _, row := range []struct {
+		name, role        string
+		goneFor, newerFor time.Duration
+		// ahead is how far the pass's clock runs ahead of the copies' store times, and warned
+		// whether the pass names the newer copy at WARN at that age, by its keep window.
+		ahead  time.Duration
+		warned bool
+	}{
+		{name: "the lane's cursor left with it, a newer copy on the lane", role: "sweep-aged-out-cursor", ahead: 72*time.Hour + time.Minute, warned: true},
+		{name: "a keep-time lane's cursor left with it, a newer copy on that lane", role: "sweep-aged-out-cursor-for", goneFor: keptFor, newerFor: keptFor, ahead: 2*time.Hour + 30*time.Minute},
+		{name: "the default lane's cursor left with it, a newer copy on a keep-time lane", role: "sweep-aged-out-cursor-to-for", newerFor: keptFor, ahead: 2*time.Hour + 30*time.Minute},
+		{name: "a keep-time lane's cursor left with it, a newer copy on the default lane", role: "sweep-aged-out-cursor-from-for", goneFor: keptFor, ahead: 2*time.Hour + 30*time.Minute, warned: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			role := row.role
+			goneLane, newerLane := keptLane{role: role, keepFor: row.goneFor}, keptLane{role: role, keepFor: row.newerFor}
+			gone := keepUnendedOn(t, harness.client, goneLane)
+			cursor := writeCursorOn(t, harness.client, goneLane, bus.KeptRoleCursor{Kept: gone}, 0)
+			newer := keepUnendedOn(t, harness.client, newerLane)
+			keepEnded(t, harness.client, role+"-later", 0)
+			cfg, aged := ageOutAfterTheWalk(t, harness, cursor+1)
+			cfg.now = func() time.Time { return time.Now().Add(row.ahead) }
+			keptCopiesAt(t, harness.client, cfg.now())
+			t.Logf("role %s's cursor at %d on %s passes its copy at %d on %s, and both leave the stream after the walk; no cursor passes its copy at %d on %s, which stays", role, cursor, goneLane.cursorSubject(), gone, goneLane.subject(), newer, newerLane.subject())
 
-		sweep := newKeptRoleSweep()
-		sweepAgain(t, cfg, sweep)
-		if !aged.Load() {
-			t.Fatalf("the pass never read the takeover records between its walk and its lane-head reads, so role %s's copy at %d and its cursor never left the stream", role, gone)
-		}
-		t.Logf("the next walk starts at %d", sweep.from)
-		switch {
-		case sweep.from == gone:
-			t.Errorf("the next walk starts at %d, role %s's copy that left the stream with its cursor before its lane head read; want %d, its copy no cursor passes, which the stream holds", sweep.from, role, newer)
-		case sweep.from != newer:
-			t.Errorf("the next walk starts at %d, want %d, role %s's copy no cursor passes, which the stream holds", sweep.from, newer, role)
-		}
-		for _, line := range linesIn(harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role}) {
-			if line["sequence"] != float64(newer) {
-				t.Errorf("the pass logged %v, want every line naming role %s to name its copy at %d, which the stream holds, and none its copy at %d, which left it", line, role, newer, gone)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			if !aged.Load() {
+				t.Fatalf("the pass never read the takeover records between its walk and its lane-head reads, so role %s's copy at %d and its cursor never left the stream", role, gone)
 			}
-		}
-	})
+			holdAge := counterValue(t, metricsBody(t, harness), sweepHoldAgeSeries)
+			t.Logf("the next walk starts at %d, and %s reads %d", sweep.from, sweepHoldAgeSeries, holdAge)
+			switch {
+			case sweep.from == gone:
+				t.Errorf("the next walk starts at %d, role %s's copy on %s that left the stream with its cursor before its lane head read; want %d, its copy on %s no cursor passes, which the stream holds", sweep.from, role, goneLane.subject(), newer, newerLane.subject())
+			case sweep.from != newer:
+				t.Errorf("the next walk starts at %d, want %d, role %s's copy on %s no cursor passes, which the stream holds", sweep.from, newer, role, newerLane.subject())
+			}
+			if low, high := int64(row.ahead/time.Second), int64((row.ahead+time.Minute)/time.Second); holdAge < low || holdAge >= high {
+				t.Errorf("%s is %d after the pass, want the age of role %s's copy at %d on %s by the pass's clock, at least %d and under %d", sweepHoldAgeSeries, holdAge, role, newer, newerLane.subject(), low, high)
+			}
+			lines := linesIn(harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role})
+			for _, line := range lines {
+				if line["sequence"] != float64(newer) {
+					t.Errorf("the pass logged %v, want every line naming role %s to name its copy at %d, which the stream holds, and none its copy at %d, which left it", line, role, newer, gone)
+				}
+			}
+			switch {
+			case row.warned && (len(lines) != 1 || lines[0]["level"] != "WARN"):
+				t.Errorf("the pass logged %v naming role %s, want one WARN naming its copy at %d on %s, %s old, past the warning age of its keep window", lines, role, newer, newerLane.subject(), row.ahead)
+			case !row.warned && len(lines) != 0:
+				t.Errorf("the pass logged %v naming role %s, want no line: its copy at %d on %s is %s old, short of the warning age of its keep window", lines, role, newer, newerLane.subject(), row.ahead)
+			}
+		})
+	}
 }
 
 // A copy that left the stream at its age holds no walk on a lane whose cursor the stream still
