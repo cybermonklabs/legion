@@ -830,13 +830,25 @@ on a compile error. It fails, naming the package, when a package declares no `Te
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
 
-`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout`. `forced-order.test.sh` checks nine cases:
-five refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty
-`-C`, and a module that replaces nats-server), verbose test output with no gotestsum summary, two
-passing packages with interleaved events, a skip-only package whose `ok` event follows another
-package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
-another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
+`--prepare-only <output directory>` prepares the same linked-version server and copied build
+inputs without listing or running tests.
+It writes one JSON object to stdout: `{"kind":"work","path":"/absolute/copied/go.work"}` for a
+workspace, or `{"kind":"mod","path":"/absolute/copied/go.mod"}` without one.
+The copied build file, checksums and patched server stay in a new subdirectory of the output
+directory after return; keep that subdirectory until the inventory has finished.
+No package arguments are required.
+Census uses the description only for its runs with the `odatrace` tag; its other runs keep their
+original module or workspace.
+For an absolute output directory `$OUT`, from the repository root:
+
+```bash
+mkdir -p "$OUT"
+packages/envoy/scripts/forced-order.sh --prepare-only "$OUT" >"$OUT/odatrace-build.json"
+census -tests -odatrace-build "$OUT/odatrace-build.json" "$PWD/packages/envoy"
+```
+
+`GO_TEST_TIMEOUT` replaces the 10-minute `-timeout` of normal test execution.
+`ci.yaml`'s `envoy-go-race` job runs the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on
 `./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
 `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that

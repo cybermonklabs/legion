@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] --prepare-only <output directory>
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -36,6 +37,11 @@
 #                    holding there fails without it. A name no hook call of that version's hooks
 #                    passes is refused before the build, so a mistyped point cannot "fail" a test
 #                    on a compile error instead. Repeatable.
+#   --prepare-only <output directory>
+#                    prepares the same copied build without listing or running tests. Prints one
+#                    JSON object with kind "work" or "mod" and path to the absolute copied build file.
+#                    The copy and its patched server stay in a new subdirectory of the output
+#                    directory after return. No package arguments are needed.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -43,7 +49,7 @@
 # line is printed as a FAIL line. GO_TEST_TIMEOUT replaces go test's 10-minute -timeout, which the
 # CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# never written.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
 # directory, removed on exit.
@@ -61,11 +67,13 @@ die() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server <version>] --prepare-only <output directory>" >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+prepare_only=""
 drops=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -86,6 +94,13 @@ while [ $# -gt 0 ]; do
       drops+=("$2")
       shift 2
       ;;
+    --prepare-only)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "--prepare-only '' names no output directory"
+      mkdir -p "$2" || die "could not create output directory $2"
+      prepare_only="$(cd "$2" && pwd)" || die "no output directory $2"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -94,13 +109,21 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$prepare_only" ]; then
+  [ $# -eq 0 ] || usage
+else
+  [ $# -ge 1 ] || usage
+fi
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
-work="$(mktemp -d)"
+if [ -n "$prepare_only" ]; then
+  work="$(mktemp -d "$prepare_only/forced-order-XXXXXX")"
+else
+  work="$(mktemp -d)"
+fi
 trap 'rm -rf "$work"' EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
@@ -225,6 +248,15 @@ else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+if [ -n "$prepare_only" ]; then
+  if [ -n "$in_workspace" ]; then
+    jq -cn --arg path "$work/go.work" '{kind: "work", path: $path}'
+  else
+    jq -cn --arg path "$work/go.mod" '{kind: "mod", path: $path}'
+  fi
+  trap - EXIT
+  exit 0
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

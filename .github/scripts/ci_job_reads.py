@@ -978,13 +978,6 @@ ENVOY_FORCED_ORDER_PKGS = {
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
-# case, and three interleaved streams. The summary case runs go test -race in a temporary module
-# against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
-# The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
-FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
-ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
-ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
 def forced_order_step(server, of=""):

@@ -3,7 +3,7 @@
 // packages/envoy's NATS requests. It reads only the standard library, and the compiler's export
 // data that go list writes, so it adds no module to the one it lives in.
 //
-//	census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>
+//	census [-callers | -requests] [-left-out] [-tests [-base-tags <list>] [-odatrace-build <description.json>]] <absolute module root>
 //
 // It runs `go list -e -deps -export -json ./...` in the root, -json naming the fields it reads,
 // and reads the packages of the root's own module (its go.mod's module path, neither standard nor
@@ -58,6 +58,9 @@
 //     tags, the tags its CI joins to every go test, which each run with a feature tag and the
 //     -race run then hold; a run with no feature tag is made both with no tag and with the base
 //     tags alone.
+//     -odatrace-build reads the JSON description that forced-order.sh --prepare-only writes
+//     (kind "work" or "mod", and the absolute copied path). Only runs with the odatrace tag use
+//     that workspace or modfile; every other run keeps the module's original build inputs.
 //   - -requests prints only the REQ set, one callee a line, sorted.
 //   - -callers prints only `CALL <file>:<line> <function> <helper>` for each call of a request
 //     helper (requestHelpers) in a non-test file of any package of the module, left-out ones
@@ -71,10 +74,19 @@
 //     type parameters), with function literals belonging to the function that holds them, and
 //     init for a package-level initializer.
 //
-// Its tests run only when ENVOY_CENSUS_ROOT names a module root (an absolute path), as c-census's
-// command sets it: each type-checks a whole module, once or six times, and #4278's tree among
-// them, which is heavy work that runs in a build Job rather than beside a package's other tests.
-// Without the variable each test skips, naming it.
+// Run the CLI directly on the audited module: census <absolute module root> for request sites,
+// census -callers <absolute module root> for recovery accounting, and census -tests
+// -odatrace-build <description.json> <absolute module root> for the complete test-file inventory.
+// These whole-module inventories run serially in a build Job.
+//
+// callers.json holds the recovery data in source order, one object per (Package, Function,
+// Helper). Package is the caller's directory relative to the module root; Function is Func or
+// Recv.Method as CALL names it; Helper is requestHelpers' label; Calls is the numeric call count.
+// RecoversIn names the function that acts on loss; Kind is read, write-twice-safe, write or
+// answers-loss; OnLoss is sends-again, reads-back or answers-loss; Holds names what is held until
+// recovery (none); Test is <package directory>.<TestName>; Source preserves the recovery's
+// provenance. Reconcile every CALL and its locations with these data, and account for each LEFT
+// separately. A helper's call inside another helper has no recovery row.
 package main
 
 import (
@@ -131,9 +143,7 @@ type helper struct {
 }
 
 // requestHelpers are the helpers that bind a request to its connection: each call of one of them
-// outside them is a caller that the table of callers_table_test.go gives its recovery. The
-// helpers that the routed sites go through join the list as they are written (Decision 13 of
-// INFRA-8447's plan), one line each.
+// outside them has its recovery in callers.json.
 var requestHelpers = []helper{
 	{pkg: busPackage, recv: "Client", name: "requestConfirmed", label: "requestConfirmed"},
 	{pkg: busPackage, recv: "Client", name: "requestConfirmedOn", label: "requestConfirmedOn"},
@@ -188,9 +198,15 @@ var wrapperTypes = []struct{ pkg, recv string }{
 	{busPackage, "refusalReads"},
 }
 
+// The direct constructor inventory reads LOCAL nats.Conn.JetStream and VALUE
+// (*nats.Conn).JetStream lines: in kept packages, only JetStreamOn in
+// internal/bus/reconnecting.go builds a legacy context. The loadtest tree and
+// internal/testnats/cmd/refillrig build their own contexts; neither serves a listener's or relay's
+// request. Read those source locations directly alongside -callers' wrapper accounting.
+
 // leftAlone are the calls of the places that the route leaves alone (t-bound-jetstream): a call
 // of a place in a function an entry names is printed LEFT with the entry's reason, and has no row
-// of callers_table_test.go. An entry's pkg is the package's directory relative to the module root,
+// of callers.json. An entry's pkg is the package's directory relative to the module root,
 // "dir/..." for it and each package under it; its function is the function as CALL lines name it,
 // "Recv.*" for each method of Recv and "*" for each function of the package. A call of the six
 // helpers of main is never left alone: it is a caller with its row.
@@ -236,6 +252,14 @@ type options struct {
 	callers, requests, leftOut, tests bool
 	// baseTags are the module's base tags (-base-tags), which each -tests run but one joins.
 	baseTags []string
+	// odatraceBuild is the prepared build used only by -tests runs with the odatrace tag.
+	odatraceBuild *preparedBuild
+}
+
+// preparedBuild is forced-order.sh --prepare-only's description of its copied build inputs.
+type preparedBuild struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
 }
 
 // diagnosticWriter forwards stderr unchanged and keeps its first write error, including a short
@@ -271,8 +295,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.leftOut, "left-out", false, "also type-check the non-test files of the packages left out, and print their lines after LEFTOUT")
 	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
 	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
+	odatraceBuild := flags.String("odatrace-build", "", "with -tests: the JSON build description from forced-order.sh --prepare-only, used only for odatrace runs")
 	flags.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
+		_, _ = fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>] [-odatrace-build <description.json>]] <absolute module root>")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -296,6 +321,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "census: -base-tags gives the tags of the -tests runs, and takes -tests")
 		flags.Usage()
 		return 2
+	}
+	if *odatraceBuild != "" {
+		if !o.tests {
+			_, _ = fmt.Fprintln(stderr, "census: -odatrace-build gives the build inputs of the odatrace -tests runs, and takes -tests")
+			flags.Usage()
+			return 2
+		}
+		data, err := os.ReadFile(*odatraceBuild)
+		var prepared preparedBuild
+		if err == nil {
+			err = json.Unmarshal(data, &prepared)
+		}
+		if err == nil && (prepared.Kind != "work" && prepared.Kind != "mod" || !filepath.IsAbs(prepared.Path)) {
+			err = errors.New(`expected a JSON object with kind "work" or "mod" and an absolute path`)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "census: -odatrace-build %s: %v\n", *odatraceBuild, err)
+			flags.Usage()
+			return 2
+		}
+		o.odatraceBuild = &prepared
 	}
 	root := flags.Arg(0)
 	if !filepath.IsAbs(root) {
@@ -501,7 +547,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 		// The plain build's world and its importer's cache are no longer reachable, and its file
 		// set goes with c.fset's: the test runs each make worlds of their own.
 		c.fset = token.NewFileSet()
-		c.testInventory(o.baseTags, requests, stdout, stderr)
+		c.testInventory(o.baseTags, o.odatraceBuild, requests, stdout, stderr)
 	}
 }
 
@@ -934,6 +980,8 @@ type testRun struct {
 	// cgo is its CGO_ENABLED: "1" under -race, "0" on a target other than linux/amd64, and "" to
 	// keep the census's own.
 	cgo string
+	// prepared replaces the build inputs only when this run carries odatrace.
+	prepared *preparedBuild
 }
 
 // firstTestRun is CI's own build, linux/amd64 with no tag: the listing -tests reports the
@@ -941,8 +989,9 @@ type testRun struct {
 var firstTestRun = testRun{goos: "linux", goarch: "amd64"}
 
 // targetOrder are the GOOS/GOARCH pairs that a test file no linux/amd64 run builds is tried on
-// first, in this order, before the rest of go tool dist list's, in its order.
-var targetOrder = []string{"darwin/arm64", "darwin/amd64", "windows/amd64"}
+// first, in this order, before the rest of go tool dist list's, in its order. Linux/riscv64 reads
+// unsupported-CPU branches in a 64-bit Linux build before trying another operating system.
+var targetOrder = []string{"linux/riscv64", "darwin/arm64", "darwin/amd64", "windows/amd64"}
 
 // String is r as READ and UNREAD lines name it: its GOOS/GOARCH, -race, and its tags.
 func (r testRun) String() string {
@@ -965,14 +1014,24 @@ func (r testRun) listArgs() []string {
 	if len(r.tags) > 0 {
 		args = append(args, "-tags", strings.Join(r.tags, ","))
 	}
+	if r.prepared != nil && r.prepared.Kind == "mod" {
+		args = append(args, "-modfile", r.prepared.Path)
+	}
 	return append(args, "./...")
 }
 
-// environ is the census's environment with r's GOOS, GOARCH and CGO_ENABLED.
+// environ is the census's environment with r's target, cgo setting and prepared build, if any.
 func (r testRun) environ() []string {
 	env := append(os.Environ(), "GOOS="+r.goos, "GOARCH="+r.goarch)
 	if r.cgo != "" {
 		env = append(env, "CGO_ENABLED="+r.cgo)
+	}
+	if r.prepared != nil {
+		work := r.prepared.Path
+		if r.prepared.Kind == "mod" {
+			work = "off"
+		}
+		env = append(env, "GOWORK="+work)
 	}
 	return env
 }
@@ -1236,7 +1295,7 @@ func testRuns(files []testFile, t *targets, baseTags []string, cgo bool) []testR
 // package. A run decides only for the test files of the packages it builds: another package's
 // error in it reads or leaves unread no file of the rest. It keeps, across the runs, only the text
 // of each TEST line written, which keeps each written once, and each file's first run and errors.
-func (c *census) testInventory(baseTags []string, requests map[string]string, stdout, stderr io.Writer) {
+func (c *census) testInventory(baseTags []string, odatraceBuild *preparedBuild, requests map[string]string, stdout, stderr io.Writer) {
 	files, err := testFilesOf(c.dir)
 	if err != nil {
 		c.unknownf("find the test files of %s: %v", c.dir, err)
@@ -1261,6 +1320,9 @@ func (c *census) testInventory(baseTags []string, requests map[string]string, st
 	readBy := map[string]string{}
 	failures := map[string][]string{}
 	for i, r := range runs {
+		if slices.Contains(r.tags, "odatrace") {
+			r.prepared = odatraceBuild
+		}
 		listing := c
 		if i > 0 {
 			listing = &census{root: c.root, module: c.module, dir: c.dir, fset: token.NewFileSet(), goarch: r.goarch, seen: map[string]bool{}}

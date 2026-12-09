@@ -178,9 +178,9 @@
 #     dispatch-two-builds 143670203053, respectively (cmd/dispatch, the same-build pair).
 # `log-<job>.kept.excerpt.txt`: `gh api --allow-escape-sequences .../jobs/<job>/logs` as above:
 #   both natslive jobs' callout step header and six verdicts; both skip counters' harness and
-#   backend-count step headers and verdicts; both race leg 6 jobs' forced-order harness header and
-#   verdicts; 46936024858's attempt-2 `test` job 143703254466, only the `go_cpu_record.test.sh`
-#   and `ci-router-outputs.test.sh` pool group boundaries, case headings and verdict lines.
+#   backend-count step headers and verdicts; 46936024858's attempt-2 `test` job 143703254466, only
+#   the `go_cpu_record.test.sh` and `ci-router-outputs.test.sh` pool group boundaries, case headings
+#   and verdict lines.
 #
 # `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
 # package skip), and the `kept` capture of the as-of message test in job 143658483116.
@@ -946,7 +946,7 @@ done <<< "$step_specs"
 echo "case R0 direct steps: each named workflow step runs its mapped harness"
 direct_pairs=$(
   yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
-    "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go,ci-job-envoy-go-race}.yaml |
+    "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go}.yaml |
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import json
 import sys
@@ -2429,13 +2429,6 @@ printf '%s::%s:2\tremoved\tduplicate shell case\n' "$skip_harness" "$description
 kept_read "$kept_skip_ranks" "$kept_changed_skip_harness" --changes "$kept_skip_ranks/changes.tsv"
 check "a change for shell case #2 excuses the case but not proof #2" \
   "$(is "$status:$err:$(contains "$out" 'removed listed: duplicate shell case')" "1:${expected%%$'\n'*}:true")"
-kept_variant="$work/kept-forced-order-proof-missing"
-cp -R "$kept_random" "$kept_variant"
-log="$kept_variant/logs/143658823241.txt"
-grep -vF 'PASS summary:' "$log" > "$log.new"
-mv "$log.new" "$log"
-kept_read "$kept_variant" "$kept_changed_go"
-kept_expect "a passing forced-order verdict missing from the head fails" 1 'forced-order.test.sh:summary #1: absent'
 
 kept_nats="$work/kept-nats"
 kept_stage "$kept_nats" 93001 143658482497 143658482497 "$kept_base"

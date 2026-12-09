@@ -2088,15 +2088,12 @@ POOL_GROUP = re.compile(r"([^ :]+\.test\.sh)(?: [^:]*)?: exit (\d+),")
 DIRECT_GROUP = re.compile(r"Run (?:exec )?(?:bash )?([^\s]+\.test\.sh)(?:\s|$)")
 DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+)\.?")
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
-FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
 CALLOUT_PROOF = "scripts/callout-check.sh"
-RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
 TEST_JOB = "test / test"
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 DIRECT_HARNESS_STEPS = {
     SKIP_HARNESS: SKIP_COUNTER_STEP,
-    FORCED_HARNESS: "Test forced-order.sh's refusals",
     ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
     ".github/scripts/dispatch-browser-run-reads.test.sh": "Test the browser lane's run reads",
     ".github/scripts/harness-pool.test.sh": "Test the harness pool",
@@ -2246,8 +2243,6 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
                     result.harnesses[direct] = result.harnesses.get(direct, True) and conclusion == "success"
                 if harness_is(SKIP_HARNESS, path):
                     proof = SKIP_HARNESS
-                elif harness_is(FORCED_HARNESS, path):
-                    proof = FORCED_HARNESS
             elif header == f"Run bash {CALLOUT_PROOF}":
                 proof = CALLOUT_PROOF
             elif re.match(rf"Run (?:bash )?(?:(?:{MODULE_DIR}/)?scripts/|\./)(?:database-skips|backend-count)\.sh\b", header):
@@ -2270,7 +2265,7 @@ def kept_log(log: str, harnesses: set[str], steps: list[dict]) -> KeptLog:
             case_ranks[key] += 1
             result.cases[(*key, case_ranks[key])] = verdict.lower()
         match = SHELL_CASE.fullmatch(line) if proof == SKIP_HARNESS else re.fullmatch(r"(PASS|FAIL) (.+)", line)
-        if proof in (SKIP_HARNESS, FORCED_HARNESS, CALLOUT_PROOF) and match:
+        if proof in (SKIP_HARNESS, CALLOUT_PROOF) and match:
             verdict, description = match.groups()
             separator = " — " if proof == SKIP_HARNESS else ":"
             key = (proof, "", description.split(separator, 1)[0].strip())
@@ -2425,7 +2420,7 @@ def compare_proofs(old_report: tuple[KeptLog, str | None], head_report: tuple[Ke
 def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> dict[str, list[KeptLog]]:
     by_harness = defaultdict(list)
     for name, job in cache.jobs[run].items():
-        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
+        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB) or any(
             step.get("name") == POOL_WAIT_STEP or ".test.sh" in step.get("name", "")
             for step in job.get("steps", ())
         )):
@@ -2444,7 +2439,7 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
     base_shells = defaultdict(list)
     for base in base_runs:
         if cache.metadata[base].get("event") != "merge_group" and any(
-            h not in (SKIP_HARNESS, FORCED_HARNESS) for h in cache.harnesses
+            h != SKIP_HARNESS for h in cache.harnesses
         ) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
         for harness, reports in kept_shell_reports(base, cache, verdicts).items():
@@ -2574,7 +2569,7 @@ def kept_command(args: argparse.Namespace) -> int:
                         where += f" (head source {head_run}: {head_name})"
                     before = verdicts.failed
                     compare_go_tests(old, head_events, where, moves, verdicts)
-                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, RACE_LEG_SIX):
+                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB):
                         compare_proofs(cache.log_at(base, jobs[base][name]),
                                        cache.log_at(head_run, jobs[head_run][head_name]), where, verdicts)
                     compared += len(old.tests)
