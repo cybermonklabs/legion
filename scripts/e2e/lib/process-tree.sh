@@ -399,31 +399,51 @@ names_dir() {
   return 1
 }
 
+# naming_bounds, run inside held_names_dir and procs_naming with their locals, assigns the bounds of
+# their reads within one exec: hold_seconds, how long a process may stay inside one exec
+# (procs_naming_hold_seconds, 300 where it is unset or empty), and exec_seconds, how long a process
+# whose bounds move under each read is read again (procs_naming_exec_seconds, 10 where it is unset
+# or empty).
+naming_bounds() {
+  hold_seconds=${procs_naming_hold_seconds:-300}
+  exec_seconds=${procs_naming_exec_seconds:-10}
+}
+
 # held_names_dir DIR NAME… PID answers what names_dir answers for PID, from a read of PID's
 # environment that falls within one exec, as procs_naming's own reads do: it reads the environment
 # between two reads of PID's bounds (exec_state), and takes the answer only when both show the same
 # bounds, set. A read across an exec comes back empty, or cut short at a page with the mark further
 # on, and the sweep that took one such read for an answer took a marked process for an unmarked one
-# and left it running (a reviewer's forcing: 3 of 25 sweeps). While PID is inside one exec it waits
-# (every 10 ms, up to procs_naming_hold_seconds, 300), and while its bounds move under each read it
-# reads again (up to procs_naming_exec_seconds, 10); past either, or when this user cannot open
-# PID's environment any more, it says why and fails with 2, so a check that could not read PID is
-# never taken for one that found no mark. An ended PID, and bounds set and equal after the exec (an
-# environment of no variable), answer 1. Where the kernel shows no bounds (bounds_shown) each read
-# is taken as it comes. PID comes last, so freeze_if can run it as a CHECK.
+# and left it running (3 of 25 sweeps, with the exec race forced). Each read starts with an open of
+# PID's environment, as procs_naming's reads do: a process this user may no longer inspect shows
+# its bounds as 0, which reads as inside an exec, so it is told by the open rather than waited for.
+# While PID is inside one exec it waits (every 10 ms, up to procs_naming_hold_seconds, 300), and
+# while its bounds move under each read it reads again (up to procs_naming_exec_seconds, 10:
+# naming_bounds); past either, or when this user cannot open PID's environment, it says why and
+# fails with 2, so a check that could not read PID is never taken for one that found no mark. An
+# ended PID, and bounds set and equal after the exec (an environment of no variable), answer 1.
+# Where the kernel shows no bounds (bounds_shown) each read is taken as it comes. PID comes last,
+# so freeze_if can run it as a CHECK.
 held_names_dir() {
-  local pid=${!#} before held again found shown hold='' deadline=''
+  local pid=${!#} before held again found shown hold='' deadline='' hold_seconds exec_seconds
   before=$(proc_start "$pid")
   [ -n "$before" ] || return 1
   bounds_shown shown
+  naming_bounds
   while :; do
+    { : <"/proc/$pid/environ"; } 2>/dev/null || {
+      exec_state "$pid" "$before" held "$shown"
+      [ "$held" != gone ] || return 1
+      echo "held_names_dir: the environment of process $pid can no longer be read, so whether it carries the run's mark was not checked" >&2
+      return 2
+    }
     exec_state "$pid" "$before" held "$shown"
     case $held in
       gone | empty*) return 1 ;;
       exec)
-        hold=${hold:-$((SECONDS + ${procs_naming_hold_seconds:-300}))}
+        hold=${hold:-$((SECONDS + hold_seconds))}
         [ "$SECONDS" -lt "$hold" ] || {
-          echo "held_names_dir: process $pid stayed inside one exec for ${procs_naming_hold_seconds:-300} s, so whether it carries the run's mark was not checked" >&2
+          echo "held_names_dir: process $pid stayed inside one exec for $hold_seconds s, so whether it carries the run's mark was not checked" >&2
           return 2
         }
         sleep 0.01
@@ -435,13 +455,9 @@ held_names_dir() {
     exec_state "$pid" "$before" again "$shown"
     [ "$again" != "$held" ] || [ "$found" = 2 ] || return "$found"
     [ "$again" != gone ] || return 1
-    { : <"/proc/$pid/environ"; } 2>/dev/null || {
-      echo "held_names_dir: the environment of process $pid can no longer be read, so whether it carries the run's mark was not checked" >&2
-      return 2
-    }
-    deadline=${deadline:-$((SECONDS + ${procs_naming_exec_seconds:-10}))}
+    deadline=${deadline:-$((SECONDS + exec_seconds))}
     [ "$SECONDS" -lt "$deadline" ] || {
-      echo "held_names_dir: process $pid gave no read of its environment within one exec for ${procs_naming_exec_seconds:-10} s, so whether it carries the run's mark was not checked" >&2
+      echo "held_names_dir: process $pid gave no read of its environment within one exec for $exec_seconds s, so whether it carries the run's mark was not checked" >&2
       return 2
     }
     sleep 0.01
@@ -582,10 +598,10 @@ proc_nspid() {
 # one this user made. So an init whose links this user cannot read is one whose namespace the run
 # could not enter: a rootful container's docker-init, below which only the container runtime puts
 # processes (`docker exec`), with the environment the runtime gives them, which holds the run's
-# mark only where a caller copied it in by name (`docker exec -e LEGION_E2E_RUN`). Tester4784-3 at
-# fe4ead44bb: another session's not-dumpable perl that docker-init adopted failed every walk with 2.
-# Such an init holds none of the run's orphans, and a process whose first older parent it is cannot
-# carry the mark. It may hold them, and this succeeds, where this user may read its links, and
+# mark only where a caller copied it in by name (`docker exec -e LEGION_E2E_RUN`). Such an init
+# holds none of the run's orphans, and a process whose first older parent it is cannot carry the
+# mark, so another session's not-dumpable process that docker-init adopted (a perl) does not fail
+# every walk with 2. It may hold them, and this succeeds, where this user may read its links, and
 # where this kernel shows no namespace links at all. Not covered: a privileged entry into a
 # namespace this user cannot enter that keeps the run's mark (`sudo -E nsenter`, `docker exec -e`
 # with the mark) and leaves a not-dumpable process there; no script of this repository does so.
@@ -613,53 +629,44 @@ ns_init_adopts() {
 # started after this shell. Its parent is the process that started it, or, once that one ended,
 # the nearest subreaper above it, or pid 1, which adopted it: each parent read up from it is one of
 # its ancestors, and for a process of the run every one below this shell, or below the ANCESTOR
-# that adopted it, started after this shell, so the first one older than this shell is an
-# ANCESTOR, or the init of this shell's pid namespace: a shell that entered a namespace from outside
-# (`docker exec`, `kubectl exec`, a step of a GitHub Actions `container:` job) has no parent there
-# (its parent reads 0), and the run's orphans go to the namespace's init. A subreaper that is none
-# of the ANCESTORs adopts none of the run's processes, since the kernel gives an orphan only to a
-# subreaper above its own dead parent. So PID cannot carry the mark when it runs nothing (it has
+# that adopted it, started after this shell, so its line reaches this shell itself, or the first
+# of its parents older than this shell is an ANCESTOR, or the init of this shell's pid namespace: a
+# shell that entered a namespace from outside (`docker exec`, `kubectl exec`, a step of a GitHub
+# Actions `container:` job) has no parent there (its parent reads 0), and the run's orphans go to
+# the namespace's init. A subreaper that is none of the ANCESTORs adopts none of the run's
+# processes, since the kernel gives an orphan only to a subreaper above its own dead parent. So PID
+# may carry the mark when its line reaches this shell itself (its pid and SHELL_START), as
+# run_descendant reads it, whatever is above this shell. It cannot when it runs nothing (it has
 # ended or is a zombie), when it started before this shell (a devbox's own ssh-agent, gpg-agent or
-# forward), and when the first of its parents older than this shell is none of the ANCESTORs and
-# no init of a pid namespace that may hold the run's orphans (pid 1 here, or the init of a namespace
-# below this shell's, as ns_init_adopts judges it): a process that ran outside the run before it,
-# below which nothing inherited the run's environment (another session's tool, a login session's
-# process, one that `docker exec` left in a rootful container's namespace). Any other may: a child
-# of the run, one double-forked away from it to a reaper, as an ssh-agent the run started is, and
-# one whose line of parents could not be read to its end (a parent that ended during the read),
-# unless it has ended since. A process of another session that double-forked away during the run
-# (a gpg-agent started for a new homedir), or that the init of this shell's own namespace adopted,
-# reads as one
-# of the run's: its parent is then a reaper too, and nothing readable tells the two apart, on a
-# devbox often enough to fail a long run's teardown (the tester of aec1fb77ff saw 13 of 60 walks
-# exit 2 on such processes). A shell that is a child subreaper (lib/subreaper.py) is judged by
-# run_descendant instead, which tells them apart. Each process on the way is read once, its parent
-# and its start from one read of its stat (as proc_start reads it), in this shell: a devbox holds
-# dozens of this user's zombies and not-dumpable processes, and a subshell for each read doubled the
-# time of a walk of its /proc.
-unread_may_carry() {
-  local pid=$1 shell=$2 at parent=$1 start='' stat ancestor i
-  local -a fields
+# forward), when its line reaches a process other than pid 1 whose parent reads 0 before it meets
+# this shell or a process older than this shell (one that `kubectl exec` or `docker exec` put in
+# from outside this pid namespace during the run, which no process of the run is), and when the
+# first of its parents older than this shell is none of the ANCESTORs and no init of a pid
+# namespace that may hold the run's orphans (pid 1 here, or the init of a namespace below this
+# shell's, as ns_init_adopts judges it): a process that ran outside the run before it, below which
+# nothing inherited the run's environment (another session's tool, a login session's process, one
+# that `docker exec` left in a rootful container's namespace). Any other may: a child of the run,
+# one double-forked away from it to a reaper, as an ssh-agent the run started is, and one whose
+# line of parents could not be read to its end (a parent that ended during the read), unless it
+# has ended since. A process of another session that double-forked away during the run (a
+# gpg-agent started for a new homedir), or that the init of this shell's own namespace adopted,
+# reads as one of the run's: its parent is then a reaper too, and nothing readable tells the two
+# apart, on a devbox often enough to fail a long run's teardown (13 of 60 walks there exited 2 on
+# such processes). A shell that is a child subreaper (lib/subreaper.py) is judged by
+# run_descendant instead, which tells them apart. Both walk PID's line through parents_may_carry,
+# each with its own judgment of the first parent older than this shell.
+unread_may_carry() { parents_may_carry "$1" "$2" unread_older_may_adopt "${@:3}"; }
+
+# unread_older_may_adopt PARENT START ANCESTOR… is unread_may_carry's judgment of PARENT, which
+# started at START, the first of PID's parents older than this shell: it may have adopted a
+# process of the run when it is one of the ANCESTORs, pid 1, or the init of a pid namespace below
+# this shell's that may hold the run's orphans (ns_init_adopts).
+unread_older_may_adopt() {
+  local parent=$1 at=$2 ancestor
   shift 2
-  for ((i = 0; i < 4096; i++)); do
-    stat=
-    { IFS= read -r -d '' stat <"/proc/$parent/stat"; } 2>/dev/null || :
-    [ -n "$stat" ] || break
-    read -r -a fields <<<"${stat##*) }"
-    [ "${fields[0]}" != Z ] || break
-    at=${fields[19]}
-    if [ -z "$start" ]; then
-      start=$at
-      [ "$start" -ge "$shell" ] || return 1
-    elif [ "$at" -lt "$shell" ]; then
-      for ancestor; do [ "$ancestor" != "$parent:$at" ] || return 0; done
-      [ "$parent" != 1 ] || return 0
-      ns_init_adopts "$parent" && return 0
-      return 1
-    fi
-    parent=${fields[1]}
-  done
-  [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]
+  for ancestor; do [ "$ancestor" != "$parent:$at" ] || return 0; done
+  [ "$parent" != 1 ] || return 0
+  ns_init_adopts "$parent"
 }
 
 # run_descendant PID SHELL_START succeeds when PID, a process of this user whose environment this
@@ -669,21 +676,44 @@ unread_may_carry() {
 # Every process of the run then stays below this shell for its whole life: one whose parent ends
 # goes to the nearest subreaper above that parent, which is this shell or one below it, never pid 1
 # or a reaper above this shell; except one in another pid namespace, which goes to that namespace's
-# init however far above it the subreaper is (a reviewer's forcing: the run nsenter'd a namespace
-# older than the shell, its sh exited, and that namespace's init adopted the run's not-dumpable
-# orphan). So PID may carry the mark when its line of parents reaches this shell itself (its pid
-# and SHELL_START, the start proc_start reads) before a process older than this shell, or meets
-# first an older process that is the init of a pid namespace below this shell's and that may hold
-# the run's orphans (ns_init_adopts), and one whose line could not be read to there (a parent that
-# ended during the read) may, unless it has ended since. PID cannot when it runs nothing (it has
-# ended or is a zombie), when it started before this shell, and when its line meets first another
-# process older than this shell, this namespace's pid 1 among them, and an init whose namespace
-# the run could not enter (a rootful container's docker-init): a process another session left
-# behind during the run, however young. Each process on the way is read once, as unread_may_carry
-# reads it, in this shell.
-run_descendant() {
-  local pid=$1 shell=$2 at parent=$1 start='' stat i
+# init however far above it the subreaper is (as when the run enters, with nsenter, a namespace
+# older than this shell, and the sh it runs there exits and leaves the run's not-dumpable orphan to
+# that namespace's init). So PID may carry the mark when its line of parents reaches this shell
+# itself (its pid and SHELL_START, the start proc_start reads) before a process older than this
+# shell, or meets first an older process that is the init of a pid namespace below this shell's
+# and that may hold the run's orphans (ns_init_adopts), and one whose line could not be read to
+# there (a parent that ended during the read) may, unless it has ended since. PID cannot when it
+# runs nothing (it has ended or is a zombie), when it started before this shell, when its line
+# reaches first a process other than pid 1 whose parent reads 0 (one put in from outside this pid
+# namespace), and when its line meets first another process older than this shell, this
+# namespace's pid 1 among them, and an init whose namespace the run could not enter (a rootful
+# container's docker-init): a process another session left behind during the run, however young.
+# It walks PID's line through parents_may_carry, as unread_may_carry does.
+run_descendant() { parents_may_carry "$1" "$2" subreaped_older_may_adopt; }
+
+# subreaped_older_may_adopt PARENT START is run_descendant's judgment of PARENT, the first of PID's
+# parents older than this shell: it may have adopted a process of the run only when it is the init
+# of a pid namespace below this shell's that may hold the run's orphans (ns_init_adopts), and never
+# when it is pid 1.
+subreaped_older_may_adopt() { [ "$1" != 1 ] && ns_init_adopts "$1"; }
+
+# parents_may_carry PID SHELL_START OLDER [ARG…] walks PID's line of parents, up from PID itself,
+# for unread_may_carry and run_descendant. It fails when PID runs nothing (it has ended or is a
+# zombie) or started before this shell (SHELL_START, the start of $$); succeeds when the line
+# reaches this shell itself (its pid and SHELL_START); fails when the line reaches a process other
+# than pid 1 whose parent reads 0 (one put in from outside this pid namespace); and at the first
+# parent older than this shell answers what OLDER PARENT START [ARG…] answers, the caller's
+# judgment of that parent. A line it cannot read to any of these (a parent that ended during the
+# read, or one past 4,096 parents) may carry, unless PID has ended since. Pid 1's parent reads 0
+# too: a pid 1 that started in this shell's clock tick, which the walk takes for a younger process,
+# is walked past, and the line then reads as one that could not be read to its end, the side a tie
+# falls on. Each process on the way is read once, its parent and its start from one read of its
+# stat (as proc_start reads it), in this shell: a devbox holds dozens of this user's zombies and
+# not-dumpable processes, and a subshell for each read doubled the time of a walk of its /proc.
+parents_may_carry() {
+  local pid=$1 shell=$2 older=$3 at parent=$1 start='' stat i
   local -a fields
+  shift 3
   for ((i = 0; i < 4096; i++)); do
     stat=
     { IFS= read -r -d '' stat <"/proc/$parent/stat"; } 2>/dev/null || :
@@ -697,10 +727,10 @@ run_descendant() {
     elif [ "$parent" = "$$" ] && [ "$at" = "$shell" ]; then
       return 0
     elif [ "$at" -lt "$shell" ]; then
-      [ "$parent" != 1 ] || return 1
-      ns_init_adopts "$parent" && return 0
-      return 1
+      "$older" "$parent" "$at" "$@"
+      return
     fi
+    [ "${fields[1]}" != 0 ] || [ "$parent" = 1 ] || return 1
     parent=${fields[1]}
   done
   [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]
@@ -779,16 +809,22 @@ bounds_shown() {
 # machine meets by the thousand, is no process of a run, and each would add a complaint below. One
 # of this user's that the kernel keeps from this user (/proc/<pid> is this user's and its environ
 # root's), or that grep could not read once the test had passed it (a process that made itself not
-# dumpable between), is judged once grep is done (unread_may_carry): one that may carry the run's
-# mark makes procs_naming name it and fail with 2, since whether it carries the mark was not
-# checked, and one that cannot is passed, a zombie or a devbox's ssh-agent from before this shell
-# among them. The start is read before and after the environment, and a process that ended or whose
-# start moved between is left out. A process grep matched, and one whose read by grep may have
-# fallen inside an exec (the bound where its environment starts, read from the stat before and after
-# grep, read 0 or moved), is read whole between two reads of its bounds, and the read decides only
-# when both show the same bounds, set (exec_state): a read across an exec comes back empty or cut
-# short. So a marked process caught inside an exec is still named, and one with no such read at the
-# walk's bound of 10 s makes procs_naming say so and fail with 2. Where the kernel places a new
+# dumpable between), is judged once grep is done (naming_may_carry: run_descendant from a shell that
+# is a child subreaper, which LEGION_E2E_SUBREAPER names by its pid and start, and unread_may_carry
+# from any other): one that may carry the run's mark makes procs_naming name it and fail with 2,
+# since whether it carries the mark was not checked, and one that cannot is passed, a zombie or a
+# devbox's ssh-agent from before this shell among them. The start is read before and after the
+# environment, and a process that ended or whose start moved between is left out. A process grep
+# matched, and one whose read by grep may have fallen inside an exec (the bound where its
+# environment starts, read from the stat before and after grep, read 0 or moved), is read whole
+# between two reads of its bounds, and the read decides only when both show the same bounds, set
+# (exec_state): a read across an exec comes back empty or cut short. So a marked process caught
+# inside an exec is still named. One inside an exec is waited for up to procs_naming_hold_seconds
+# (300), and one whose bounds move under each read is read again up to the walk's bound,
+# procs_naming_exec_seconds (10). Past the hold, and past the bound for one grep matched,
+# procs_naming says so and fails with 2; past the bound, one grep did not match is judged as an
+# unreadable environment is (naming_may_carry), passed where it cannot carry the run's mark, and
+# otherwise named in the walk's complaint, the walk failing with 2. Where the kernel places a new
 # stack where the old one was (address space randomization off), an exec that began and ended
 # between two reads of the bounds is not seen. xargs exits 123 both for a batch whose command exits
 # 1 and for one whose command exits 2, and grep exits 1 for no match in its batch, as most batches
@@ -808,7 +844,7 @@ bounds_shown() {
 # this shell and its line of parents would read that other process.
 procs_naming() {
   local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold deadline=
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline=
   # $0 is the batch's name and "$@" the patterns (-e PATTERN pairs) and the batch's entries. grep's
   # matches go out on fd 3, the walk's own output, and its complaints on stderr. Around grep the
   # batch reads the bound where each entry's environment starts (env_start, field 50 of its stat;
@@ -818,9 +854,8 @@ procs_naming() {
   # anew (address space randomization), and grep's read of it may have come back empty. An awk of
   # the bounds that fails (either read, or their comparison) leaves the batch no list of the entries
   # an exec met, so the batch says which and exits 2, as for a grep that failed: a walk that took
-  # its empty list for "none moved" read clean (a reviewer's forcing, status 0, named []). The list
-  # of failed reads starts empty in the batch itself, so no value from the caller's environment
-  # reads as one.
+  # its empty list for "none moved" read clean, status 0 with no process named. The list of failed
+  # reads starts empty in the batch itself, so no value from the caller's environment reads as one.
   local batch='awk_failed=
 before=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="the bounds read before grep (awk exited $?)"
 said=$(grep -lzF "$@" 2>&1 >&3 3>&- 4>&-)
@@ -938,13 +973,13 @@ exit 2'
   # of /proc/<pid>/environ reads the memory the process had at the open, and an exec gives it new
   # memory before the bounds of its arguments and environment, so a read across one comes back
   # empty, or cut short at a page where the mark sits further on, and the walk named nothing of a
-  # marked process in its exec (34 of 385 reads of a process re-exec'ing itself came back empty;
-  # the tester of b285526b59 had 4 of 1,000 cut short). While it is inside one exec (`exec`, its
-  # bounds 0 or its start_code not yet set: an exec sets the bounds equal for a moment, and a walk
-  # that took that for an environment of no variable missed a process re-exec'ing itself in 3 of
-  # 1,000 walks, and a process held there every time) it is waited for, every 10 ms, whatever the
-  # walk's bound and whatever its lineage: every exec ends, and a process a loaded machine holds
-  # inside one (10.8 s under the exec-window forcing) is no process that cannot be read. Only one
+  # marked process in its exec (34 of 385 reads of a process re-exec'ing itself came back empty,
+  # and 4 of 1,000 such reads came back cut short). While it is inside one exec (`exec`, its bounds
+  # 0 or its start_code not yet set: an exec sets the bounds equal for a moment, and a walk that
+  # took that for an environment of no variable missed a process re-exec'ing itself in 3 of 1,000
+  # walks, and a process held there every time) it is waited for, every 10 ms, whatever the walk's
+  # bound and whatever its lineage: every exec ends, and a process a loaded machine holds inside one
+  # (one stayed 10.8 s, its exec window held open) is no process that cannot be read. Only one
   # held inside one exec for procs_naming_hold_seconds (300) makes the walk print why and fail with
   # 2, never pass. Bounds set and equal after that (`empty`) end the reads: no mark is in an
   # environment of no variable. Where the kernel shows no bounds (bounds_shown), each read decides
@@ -956,6 +991,7 @@ exit 2'
   # namespace's environment cannot; its stat then shows the bounds as 0 as well) is no exec: it goes
   # to the judgment of this user's unreadable environments below, once. A process listed twice is
   # printed once.
+  naming_bounds
   for p in ${naming_files[@]+"${naming_files[@]}"}; do
     pid=${p%/environ}
     grepped[${pid##*/}]=1
@@ -979,9 +1015,9 @@ exit 2'
       case $held in
         gone) break ;;
         exec)
-          hold=${hold:-$((SECONDS + ${procs_naming_hold_seconds:-300}))}
+          hold=${hold:-$((SECONDS + hold_seconds))}
           [ "$SECONDS" -lt "$hold" ] || {
-            echo "procs_naming: process $pid stayed inside one exec for ${procs_naming_hold_seconds:-300} s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
+            echo "procs_naming: process $pid stayed inside one exec for $hold_seconds s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
             return 2
           }
           sleep 0.01
@@ -1001,13 +1037,13 @@ exit 2'
           fi
           ;;
       esac
-      deadline=${deadline:-$((SECONDS + ${procs_naming_exec_seconds:-10}))}
+      deadline=${deadline:-$((SECONDS + exec_seconds))}
       [ "$SECONDS" -lt "$deadline" ] || {
         if [ -z "${grepped[$pid]:-}" ]; then
           naming_lineage || return 2
           naming_may_carry "$pid" || break
         fi
-        echo "procs_naming: process $pid gave no read of its environment within one exec for ${procs_naming_exec_seconds:-10} s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
+        echo "procs_naming: process $pid gave no read of its environment within one exec for $exec_seconds s, so whether it carries the run's mark was not checked and the processes naming $dir were not read" >&2
         return 2
       }
       sleep 0.01
@@ -1108,19 +1144,25 @@ marked_processes() {
 # everything under each, and no other: each is stopped only through freeze_if, while it is the
 # process the walk read and still carries the run's mark, and then ended with its tree
 # (kill_frozen), so a child that cleared its environment goes with the process that started it.
-# A pid the kernel gave to another process since gets no signal. It prints why and fails with 2
-# when the run's processes could not be read, having signalled nothing, fails with 2 after its
-# signals when a process's tree below it could not be read (proc_children), and fails with 2,
-# naming it and leaving it running, when a process's check could not read its mark
-# (held_names_dir, a read within one exec, as kill_held's).
+# A pid the kernel gave to another process since gets no signal. A walk that could not read every
+# process (marked_processes' 2) still prints the processes of the run it named, and the sweep ends
+# each of them, so a process the walk could not read leaves no other running; the sweep then says so
+# and fails with 2. It also fails with 2 after its signals when a process's tree below it could not
+# be read (proc_children), and, naming it and leaving it running, when a process's check could not
+# read its mark (held_names_dir, a read within one exec, as kill_held's).
 stop_marked_processes() {
-  local dir=$1 pairs
-  pairs=$(marked_processes "$dir") || {
-    echo "stop_marked_processes: stopped no process of the run under $dir, since none could be named" >&2
+  local dir=$1 pairs walked=0 ended=0
+  pairs=$(marked_processes "$dir") || walked=$?
+  [ -z "$pairs" ] || kill_held "$dir" "${run_marks[@]}" <<<"$pairs" || ended=$?
+  if [ "$walked" != 0 ]; then
+    if [ -z "$pairs" ]; then
+      echo "stop_marked_processes: stopped no process of the run under $dir, since none could be named" >&2
+    else
+      echo "stop_marked_processes: not every process under $dir could be read, so the sweep ended only the processes of the run its walk named, and another may still be running" >&2
+    fi
     return 2
-  }
-  [ -n "$pairs" ] || return 0
-  kill_held "$dir" "${run_marks[@]}" <<<"$pairs"
+  fi
+  return "$ended"
 }
 
 # proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,

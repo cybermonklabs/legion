@@ -1455,21 +1455,26 @@ run_env_pids() { procs_naming "$1" SKILL_SCENARIO_RUN; }
 # that dropped the variable included, through kill_held (scripts/e2e/lib/process-tree.sh), the
 # run's sweep's own loop: each is frozen and read again, ended only while it is still the process
 # the walk read (its start time) and still names the run, and then ended with its tree, its own
-# parent not read again. When run_env_pids could not read the machine's environments, or a tree's
-# processes could not all be read (kill_held), it says so and returns 2: a process of the run may
-# still be running. The exit handler that runs it goes on with the rest of its cleanup and then
-# exits non-zero (stop_run, stop_batch), so no command reads a sweep that could not see as clean.
+# parent not read again. A walk that could not read every process (run_env_pids' 2) still prints
+# the processes of the run it named, and each is ended so: a process the walk could not read leaves
+# no other running. It says so and returns 2 when that walk could not read every process, when a
+# process's check could not read it (kill_held names it and leaves it running), and when a tree's
+# processes could not all be read: a process of the run may still be running. The exit handler
+# that runs it goes on with the rest of its cleanup and then exits non-zero (stop_run,
+# stop_batch), so no command reads a sweep that could not see as clean.
 # shellcheck disable=SC2329 # the exit traps run it
 stop_env_processes() {
-  local pairs
-  pairs=$(run_env_pids "$1") || {
+  local pairs walked=0 ended=0
+  pairs=$(run_env_pids "$1") || walked=$?
+  [ -z "$pairs" ] || kill_held "$1" SKILL_SCENARIO_RUN <<<"$pairs" || ended=$?
+  if [ "$walked" != 0 ] && [ -z "$pairs" ]; then
     echo "stop_env_processes: stopped no process of the run under $1, since none could be named" >&2
-    return 2
-  }
-  kill_held "$1" SKILL_SCENARIO_RUN <<<"$pairs" || {
-    echo "stop_env_processes: the processes under some process of the run under $1 could not be read" >&2
-    return 2
-  }
+  elif [ "$walked" != 0 ]; then
+    echo "stop_env_processes: not every process under $1 could be read, so the sweep ended only the processes of the run its walk named, and another may still be running" >&2
+  fi
+  [ "$ended" = 0 ] ||
+    echo "stop_env_processes: a process of the run under $1 that a check could not read was left running, or the processes under one could not all be read" >&2
+  [ "$walked" = 0 ] && [ "$ended" = 0 ] || return 2
 }
 
 # stop_panes SESSION stops, with stop_tree, each pane process of SESSION on the work directory's
