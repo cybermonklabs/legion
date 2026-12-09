@@ -1,0 +1,1928 @@
+---
+type: requirement
+id: claim-lifecycle-keeps-work-and-charges-its-source
+kind: property
+text:
+  - Claim starts resume a recorded session that can run, start a new one where it cannot, and keep owed work and waiting relaunches moving.
+  - Failures are charged where they start, retried on the failure policy's backoff and counted in the project's run, and a restart keeps the durable record.
+  - Death notes and relaunch sentences name the process that ended and are told only to the turn they belong to.
+---
+type: check
+id: claim-infrastructure-is-uncharged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim infraFailureChargesNothing
+  job: formal-models
+claim: A launch, registration or stop that fails because the runtime, the cluster or the launcher failed changes none of the claim's four budgets.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A failed runtime start consumes an agent launch attempt.
+---
+type: check
+id: claim-permanent-start-ends-at-once
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim permanentStartFailsAtOnce
+  job: formal-models
+claim: A permanent start refusal fails the claim at once, uncharged, with the refusal's boundary, class and code.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A permanent refusal queues another launch.
+---
+type: check
+id: claim-project-run-tells-once
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim controllerToldOnceAtTheSixthInARun
+  job: formal-models
+claim: Each infrastructure start failure adds one to the project's run, a registered launch ends the run, and only the sixth failure of a run tells the controller.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The seventh failure sends another notice, or a launch that succeeded leaves the run counting.
+---
+type: check
+id: claim-agent-failure-is-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim agentFailureCharged
+  job: formal-models
+claim: A process end the agent caused is charged as the daemon charges it today, with a death counted only after ready with a task or an open turn, the charged backoff, and the failure at the limit.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - An agent exit is waived, or a parked agent's death is counted.
+---
+type: check
+id: claim-load-memory-death-is-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim loadMemoryKillIsTheAgents
+  job: formal-models
+claim: A memory kill that a session's load caused is charged to the agent and keeps the launch budget.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The fresh recovery resets the launch budget after the kill.
+---
+type: check
+id: claim-reopen-resumes-recorded-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReopenResumesItsSession
+  job: formal-models
+claim: A reopen keeps the recorded session, and a start resumes it unless a reason for a new session applies.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A reopened claim starts a new session although its recorded one can run.
+---
+type: check
+id: claim-like-exits-start-new-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim twoLikeExitsStartNew
+  job: formal-models
+claim: Two exits of a resume before it registers, the same way and in a row, make the next launch start a new session.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The third launch resumes the session that exited twice.
+---
+type: check
+id: claim-load-memory-death-starts-new-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim loadMemoryKillStartsNew
+  job: formal-models
+claim: An attributed memory kill of a session's load makes the next launch start a new session.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The next launch loads the same session again.
+---
+type: check
+id: claim-registration-retried-in-deadline
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim registerRetriedInsideTheDeadline
+  job: formal-models
+claim: A registration attempt that fails by transport or with a server error leaves the claim ready for the next attempt before the deadline.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A failed attempt ends the boot and leaves the agent to the deadline.
+---
+type: check
+id: claim-memory-note-only-first-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim outOfMemoryNoteOnlyInItsPodsFirstTurn
+  job: formal-models
+claim: The out-of-memory note names its task and death's pod, generation and time, survives failed launches before that task's first turn in that pod, and is not sent to a later turn or another task.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A later generation's turn is told of an old pod's memory kill.
+---
+type: check
+id: claim-fresh-session-between-failures
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim freshSessionTakenBetweenFailedLaunches
+  job: formal-models
+claim: A fresh session request is taken for a launch in flight after a failure since ready and for a confirmed dead process whose relaunch waits, forgets the session without losing the abandoned one, and launches fresh.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A request is refused while the claim's launches keep failing.
+---
+type: check
+id: claim-one-live-generation
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim NoDuplicateLiveGeneration
+  job: formal-models
+claim: At most one process generation of the claim runs at a time.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A relaunch starts while the process whose stop was refused still runs.
+---
+type: check
+id: claim-owed-work-arrives
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim owedWorkReachesTheClaim
+  job: formal-models
+claim: Owed work reaches the claim within three scheduler opportunities that no hold covers.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - Owed work is never delivered.
+---
+type: check
+id: claim-relaunch-wake-launches
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim relaunchWakeReachesLaunch
+  job: formal-models
+claim: A paced or re-raised relaunch launches within three scheduler opportunities that no hold covers.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A relaunch whose wait and place have come never launches.
+---
+type: check
+id: claim-failure-fields-recorded
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim failureFieldsRecorded
+  job: formal-models
+claim: Each failed start, failed claim and death records its own boundary, class and code, with the pod and generation it belongs to.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A failure records another boundary's fields, or a class outside the four of the failure policy.
+---
+type: check
+id: claim-transient-retry-backs-off
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim transientRetryBackoff
+  job: formal-models
+claim: A transient launch or stop failure doubles its retry delay to 64 seconds, other transitions preserve that delay, and registration or daemon restart resets it.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The wait stays at one second, grows by one second, or passes 64 seconds.
+---
+type: check
+id: claim-intake-gives-up-by-class
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim intakeGivesUpByClass
+  job: formal-models
+claim: The intake gives up at once on a permanent handler error and keeps 21 deliveries and one hour for a transient one.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A permanent handler error is retried.
+---
+type: check
+id: claim-registration-refusal-stops-now
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim registration4xxStopsAtOnce
+  job: formal-models
+claim: A 4xx registration answer stops the agent immediately; a waiting launch keeps ownership of its replacement and a later sweep judges the end if that launch is cancelled.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The refused agent keeps running until the deadline.
+---
+type: check
+id: claim-memory-recovery-attributed
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim memoryRecoveryIsAttributed
+  job: formal-models
+claim: Only a matched memory kill of a session's load, before ready and with no other live role process, chooses a new session.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - An unmatched memory flag replaces the session.
+---
+type: check
+id: claim-fresh-session-refuses-unsafe
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim freshSessionRefusesUnsafeProcesses
+  job: formal-models
+claim: A fresh session request changes nothing for a turn whose process runs, an unknown process, a held suspension, a queued claim or a launch in flight with no failure.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A request cuts a running turn off.
+---
+type: check
+id: claim-memory-recovery-keeps-work
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim memoryRecoveryKeepsWorkAndSiblings
+  job: formal-models
+claim: Automatic memory recovery keeps the task identity, phase and budgets through its consuming launch, and changes none of the sibling's session, budget or process.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The recovery changes a sibling's session.
+---
+type: check
+id: claim-relaunch-sentence-first-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim relaunchSentenceOnlyInTheFirstTurn
+  job: formal-models
+claim: The relaunch's sentence names only the process that just ended, with its pod and generation, and goes only to the new process's first turn before it starts background work.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A later turn is told that its own work stopped.
+---
+type: check
+id: claim-stale-plugin-charge
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim stalePluginChargesOnlyARepeatedStaleRegistration
+  job: formal-models
+claim: A stale registration is charged only after a relaunch onto the current plugin ran, fails the claim at the launch limit, and raises nothing over a relaunch that already waits.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A plugin that stays behind is relaunched for free without end.
+---
+type: check
+id: claim-hold-time-excluded
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim holdTimeIsExcluded
+  job: formal-models
+claim: Time under the capacity hold, the running-work hold or a refused lifecycle neither ages nor delivers owed work or a relaunch.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - Held time counts toward the progress bound.
+---
+type: check
+id: claim-one-death-charged-once
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim oneDeathChargesOnce
+  job: formal-models
+claim: A death reported again counts no second death and charges its launch failure only once.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The repeated report counts the death again.
+---
+type: check
+id: claim-missing-session-starts-fresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aMissingSessionStartsFresh
+  job: formal-models
+claim: A start whose recorded session file is missing starts a new session and keeps the old one as abandoned.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The start resumes a session whose file is gone.
+---
+type: check
+id: claim-reraise-keeps-place
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReraiseKeepsItsOwedPlace
+  job: formal-models
+claim: A fresh session request over a waiting relaunch keeps its place, pacing, wait and kind.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A repeated request sends the relaunch to the back of the pacing.
+---
+type: check
+id: claim-session-store-failure-keeps-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim sessionStoreFailureKeepsItsSession
+  job: formal-models
+claim: A resume that the session store cannot answer starts nothing, keeps the session, charges nothing and is retried.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The store failure forgets the session.
+---
+type: check
+id: claim-restart-keeps-durable-state
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim restartKeepsDurableState
+  job: formal-models
+claim: A daemon restart keeps the claim's record and the project's run, drops what lived only in memory, and raises again each relaunch that waited.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The restart loses the project's run or a waiting relaunch.
+---
+type: check
+id: claim-stale-relaunch-waits-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim staleRelaunchWaitsOutTheTurn
+  job: formal-models
+claim: The stale-plugin relaunch waits for a turn to end, is dropped once the claim registered current or began a turn, and a current registration clears the relaunch mark.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - The refresh relaunch cuts a running turn off.
+---
+type: check
+id: claim-deadline-charges-connected-agent
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aDeadlineChargesOnlyAConnectedAgent
+  job: formal-models
+claim: An unowned registration deadline charges a connected agent; an owned deadline changes nothing, and a terminal deadline writes failure before requesting its stop.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A connected agent that never registers is never charged.
+---
+type: check
+id: claim-refused-prompt-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRefusedPromptIsChargedAsToday
+  job: formal-models
+claim: A refused prompt counts toward the prompt budget, retires the process in its own session at the limit, and fails the claim when retirements run out.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - Refused prompts are never counted.
+---
+type: check
+id: claim-displaced-or-held-end-uncharged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim heldOrDisplacedEndChargesNothing
+  job: formal-models
+claim: A process the daemon displaced, or one that ended under a held suspension, is charged nothing.
+procedure_text:
+  - Run the selected model property through the repository model command at the continuous integration depth.
+failing_example:
+  - A pod replacement charges a launch failure.
+---
+type: check
+id: claim-witness-infrastructure-start-fails
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anInfrastructureStartFails
+  job: formal-models
+claim: An execution reaches a transient start failure that is recorded, uncharged and waiting to retry.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No start of the claim can fail.
+---
+type: check
+id: claim-witness-permanent-start-fails
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPermanentStartFails
+  job: formal-models
+claim: An execution reaches a claim failed by a permanent start refusal with no charge.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A permanent refusal is never reached.
+---
+type: check
+id: claim-witness-six-failures
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRunReachesSix
+  job: formal-models
+claim: An execution reaches the sixth failure of a project run and its one notice.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The run is reset before six failures can occur.
+---
+type: check
+id: claim-witness-new-run-tells-again
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aNewRunTellsAgain
+  job: formal-models
+claim: An execution reaches a second notice after a launch succeeded and a new run reached six.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No launch can end a run.
+---
+type: check
+id: claim-witness-agent-failure-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anAgentFailureIsCharged
+  job: formal-models
+claim: An execution reaches an agent exit charged one launch failure with the charged backoff.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No agent exit is ever charged.
+---
+type: check
+id: claim-witness-load-memory-death-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLoadMemoryKillIsCharged
+  job: formal-models
+claim: An execution reaches a charged memory kill of a session's load that chose a new session.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No load-caused memory kill is reachable.
+---
+type: check
+id: claim-witness-reopen-keeps-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReopenKeepsItsSession
+  job: formal-models
+claim: An execution reaches a start after a close and a reopen that resumes the recorded session.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No closed claim is reopened.
+---
+type: check
+id: claim-witness-retired-session-new-after-two-exits
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRetiredSessionThatCannotRunStartsNewAfterTwoExits
+  job: formal-models
+claim: An execution reaches a new session started after a reopened session exited twice the same way before it registered.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - Two like exits are never reached.
+---
+type: check
+id: claim-witness-load-memory-death-starts-fresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLoadMemoryKillStartsFresh
+  job: formal-models
+claim: An execution reaches the new session that replaced a session whose load was killed for memory.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The launch after the kill is never reached.
+---
+type: check
+id: claim-witness-register-retried
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRegisterIsRetried
+  job: formal-models
+claim: An execution reaches a registered claim after two failed registration attempts.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A failed registration attempt cannot be followed by another.
+---
+type: check
+id: claim-witness-memory-note-names-death
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anOomNoteNamesItsDeath
+  job: formal-models
+claim: An execution reaches a turn that receives the note of the previous process's memory kill.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No note is ever sent.
+---
+type: check
+id: claim-witness-new-pod-gets-no-old-note
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aNewPodsTurnHasNoOldNote
+  job: formal-models
+claim: An execution reaches a task turn in a replacement pod that is not told the old pod's memory kill.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The pod is never replaced while a note waits.
+---
+type: check
+id: claim-witness-fresh-replaces-failed-launch
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFreshRequestReplacesAFailedLaunch
+  job: formal-models
+claim: An execution reaches a fresh session request that stopped a launch in flight after a failure.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A launch in flight is never stopped for a fresh session.
+---
+type: check
+id: claim-witness-fresh-replaces-delayed-resume
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFreshRequestReplacesADelayedResume
+  job: formal-models
+claim: An execution reaches a fresh session request that replaced the waiting resume of a dead process.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A waiting resume is never replaced.
+---
+type: check
+id: claim-witness-live-generation-replaced
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLiveGenerationIsReplaced
+  job: formal-models
+claim: An execution reaches a new generation that replaced a process the daemon stopped while it ran.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No running process is ever replaced.
+---
+type: check
+id: claim-witness-owed-work-arrives
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim owedWorkArrives
+  job: formal-models
+claim: An execution reaches owed work delivered to the claim.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - Owed work is never delivered.
+---
+type: check
+id: claim-witness-reraised-wake-launches
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReraisedWakeLaunches
+  job: formal-models
+claim: An execution reaches the launch of a relaunch that a fresh session request re-raised.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A re-raised relaunch never launches.
+---
+type: check
+id: claim-witness-first-launch-records-error
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFirstLaunchRecordsItsError
+  job: formal-models
+claim: An execution reaches a claim failed at its first launch with the start's fields recorded.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A first launch never fails.
+---
+type: check
+id: claim-witness-transient-failure-waits
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aTransientFailureWaits
+  job: formal-models
+claim: An execution reaches a relaunch waiting a doubled backoff after a second transient failure.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The backoff never doubles.
+---
+type: check
+id: claim-witness-transient-retry-cap
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aTransientRetryReachesItsCap
+  job: formal-models
+claim: An execution reaches the 64 second ceiling of the transient backoff.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The backoff never reaches its ceiling.
+---
+type: check
+id: claim-witness-permanent-handler-gives-up
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPermanentHandlerGivesUp
+  job: formal-models
+claim: An execution reaches an intake message given up on a permanent handler error.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A permanent handler error is never reached.
+---
+type: check
+id: claim-witness-transient-handler-old-bound
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aTransientHandlerReachesItsOldBound
+  job: formal-models
+claim: An execution reaches a transient handler error given up after 21 deliveries and one hour.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The intake's old bound is never reached.
+---
+type: check
+id: claim-witness-registration-refusal-stops
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRegister4xxStops
+  job: formal-models
+claim: An execution reaches an agent stopped by a 4xx registration answer with its relaunch raised.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No registration is ever refused.
+---
+type: check
+id: claim-witness-live-sibling-prevents-recovery
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLiveSiblingPreventsMemoryRecovery
+  job: formal-models
+claim: An execution reaches a memory kill of a session's load that keeps the session because a sibling runs.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No sibling is live at a memory kill.
+---
+type: check
+id: claim-witness-unmatched-memory-keeps-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anUnmatchedMemoryFlagKeepsTheSession
+  job: formal-models
+claim: An execution reaches an unmatched memory flag that keeps the recorded session.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No unmatched memory flag is reachable.
+---
+type: check
+id: claim-witness-live-process-refuses-fresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLiveProcessRefusesFreshSession
+  job: formal-models
+claim: An execution reaches a fresh session request refused for a turn whose process runs.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No request arrives during a turn.
+---
+type: check
+id: claim-witness-load-recovery-keeps-task
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLoadRecoveryKeepsItsPendingTask
+  job: formal-models
+claim: An execution reaches memory recovery over a pending task with a sibling whose own session changed.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - Recovery is never reached with a task pending.
+---
+type: check
+id: claim-witness-later-turn-no-sentence
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLaterTurnHasNoRelaunchSentence
+  job: formal-models
+claim: An execution reaches a turn after the new process started background work that gets no relaunch sentence.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The new process never starts background work.
+---
+type: check
+id: claim-witness-relaunch-tells-first-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRelaunchTellsItsFirstTurn
+  job: formal-models
+claim: An execution reaches a relaunched process's first turn that gets the sentence naming the process before it.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No relaunch sentence is ever sent.
+---
+type: check
+id: claim-witness-repeated-stale-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRepeatedStaleRegistrationIsCharged
+  job: formal-models
+claim: An execution reaches a stale registration charged after a relaunch onto the current plugin.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No stale registration follows a relaunch.
+---
+type: check
+id: claim-witness-hold-excludes-time
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHoldExcludesTime
+  job: formal-models
+claim: An execution reaches owed work that keeps its age through a scheduler opportunity under the capacity hold.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - Owed work never waits under a hold.
+---
+type: check
+id: claim-witness-hold-keeps-relaunch-waiting
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHoldKeepsTheRelaunchWaiting
+  job: formal-models
+claim: An execution reaches a relaunch that keeps its age through a scheduler opportunity under the running-work hold.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A relaunch never waits under a hold.
+---
+type: check
+id: claim-witness-repeated-death-charge
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRepeatedDeathKeepsItsCharge
+  job: formal-models
+claim: An execution reaches a repeated report of one death that charges its launch failure once and counts one death.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - A death is never reported twice.
+---
+type: check
+id: claim-witness-missing-session-replaced
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aMissingSessionIsReplaced
+  job: formal-models
+claim: An execution reaches a new session started in place of a missing session file.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No session file goes missing.
+---
+type: check
+id: claim-witness-reraise-keeps-waiting
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReraiseKeepsWaiting
+  job: formal-models
+claim: An execution reaches a fresh session request that kept a relaunch's place after it had waited.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No request arrives while a relaunch waits.
+---
+type: check
+id: claim-witness-unreadable-store-keeps-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anUnreadableStoreKeepsTheSession
+  job: formal-models
+claim: An execution reaches a resume refused by an unreadable session store that keeps the session and retries.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The session store never fails.
+---
+type: check
+id: claim-witness-restart-keeps-run
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRestartKeepsTheRun
+  job: formal-models
+claim: An execution reaches a restart that keeps the project's run and raises the waiting relaunch again.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The daemon never restarts while a retry waits.
+---
+type: check
+id: claim-witness-refresh-waits-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRefreshWaitsOutTheTurn
+  job: formal-models
+claim: An execution reaches a stale-plugin pass that holds its relaunch for the turn in progress.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The pass never meets a claim in a turn.
+---
+type: check
+id: claim-witness-connected-deadline-charged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aConnectedAgentsDeadlineIsCharged
+  job: formal-models
+claim: An execution reaches a registration deadline charged to an agent whose launcher connected.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No deadline passes after the launcher connects.
+---
+type: check
+id: claim-witness-unconnected-deadline-uncharged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anUnconnectedDeadlineIsTheInfrastructures
+  job: formal-models
+claim: An execution reaches a registration deadline of a launcher that never connected, recorded and uncharged.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No deadline passes before the launcher connects.
+---
+type: check
+id: claim-witness-prompt-retirement-relaunches
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPromptRetirementRelaunches
+  job: formal-models
+claim: An execution reaches a process retired for refused prompts and relaunched with its task.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - The prompt limit is never reached.
+---
+type: check
+id: claim-witness-displaced-end-uncharged
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aDisplacedEndIsUncharged
+  job: formal-models
+claim: An execution reaches a process displaced by a pod replacement and relaunched at once, uncharged.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No pod is replaced under a running process.
+---
+type: check
+id: claim-witness-held-suspension-ends-death
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHeldSuspensionEndsTheDeath
+  job: formal-models
+claim: An execution reaches a death under a held suspension that leaves the claim suspended and uncharged.
+procedure_text:
+  - Search for the selected model witness through the repository model command at the continuous integration depth.
+failing_example:
+  - No process dies while a suspension is held.
+---
+type: check
+id: claim-permanent-registration-and-stop-end-at-once
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim permanentInfrastructureFailsAtOnce
+  job: formal-models
+claim: A permanent infrastructure registration or stop failure fails the claim immediately with its record and no budget charge.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A permanent registration failure is retried.
+---
+type: check
+id: claim-waiting-launch-keeps-observation
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aWaitingLaunchOwnsItsObservation
+  job: formal-models
+claim: An end or deadline-stop event during a waiting launch keeps that launch's charge, kind and place, except that the deadline completes an explicitly held suspension before reaching the probe guard.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A death observation replaces an uncharged refresh with a charged ordinary relaunch.
+---
+type: check
+id: claim-ready-and-failure-clear-causes
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim readyAndFailureClearTheirCauses
+  job: formal-models
+claim: Ready clears the last start failure and pending cause, and a terminal failure clears its pending cause.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - An old failed start remains recorded after ready.
+---
+type: check
+id: claim-fresh-request-is-fenced
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim freshDecisionIsFenced
+  job: formal-models
+claim: A fresh-session decision refuses a change of its captured pod, generation or state.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A request read before a newer launch forgets the newer launch's session.
+---
+type: check
+id: claim-fresh-restarts-only-worker-phase
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim freshSessionRestartsOnlyItsWorkerPhase
+  job: formal-models
+claim: Fresh recovery restarts an eligible failed or retired phase worker even while it owes a task; the resumed path restarts only when owing none, and architects or workers outside the issue's current role restart no phase.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - Fresh recovery restarts an architect through a phase.
+---
+type: check
+id: claim-final-stop-refusal-is-not-retried
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFinalStopRefusalIsNotRetried
+  job: formal-models
+claim: A refused terminal stop leaves the claim failed and raises no retry.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A refused stop of a failed claim queues a relaunch.
+---
+type: check
+id: claim-witness-permanent-registration
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPermanentRegistrationFails
+  job: formal-models
+claim: A run reaches an uncharged permanent registration failure.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - No registration failure reaches a failed claim.
+---
+type: check
+id: claim-witness-permanent-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPermanentStopFails
+  job: formal-models
+claim: A run reaches an uncharged permanent stop failure.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Every permanent stop failure keeps retrying.
+---
+type: check
+id: claim-witness-load-keeps-phase
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLoadRecoveryKeepsItsPhase
+  job: formal-models
+claim: A memory recovery starts fresh while keeping a non-default phase and its pending task.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Memory recovery is reachable only in the initial phase.
+---
+type: check
+id: claim-witness-architect-no-phase
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anArchitectFreshSessionRestartsNoPhase
+  job: formal-models
+claim: An architect takes a fresh session without a phase restart.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The model has no architect recovery.
+---
+type: check
+id: claim-witness-worker-restarts-phase
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aWorkerFreshSessionRestartsItsPhase
+  job: formal-models
+claim: A worker owing no task takes a fresh session and owes its phase's restarted task.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A worker returns in a new session with no work.
+---
+type: check
+id: claim-witness-dead-shim-fresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aDeadShimWaitTakesFresh
+  job: formal-models
+claim: A dead recorded process still reading shim_connected takes a fresh session over its waiting relaunch.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The named dead shim-connected case cannot occur.
+---
+type: check
+id: claim-witness-dead-launch-fresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aDeadLaunchingWaitTakesFresh
+  job: formal-models
+claim: A dead recorded process still reading launching takes a fresh session over its waiting relaunch.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A dead launching process cannot be recovered until the wake runs.
+---
+type: check
+id: claim-witness-newer-launch-refuses-old-request
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aNewerLaunchRefusesTheOldRequest
+  job: formal-models
+claim: A fresh request read before a newer launch is refused without forgetting the session.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - No launch can interleave between a request's read and decision.
+---
+type: check
+id: claim-witness-registration-refuses-old-request
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRegistrationRefusesTheOldRequest
+  job: formal-models
+claim: A registration between the fresh request's read and decision keeps its session.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - No registration can interleave between the request's two windows.
+---
+type: check
+id: claim-witness-late-transient-delivery
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLateTransientDeliveryGivesUp
+  job: formal-models
+claim: A delivery after twenty-one earlier failures and the hour gives up.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Saturating the count disables the later delivery.
+---
+type: check
+id: claim-witness-current-registration-overturns-refresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aCurrentRegistrationOverturnsRefresh
+  job: formal-models
+claim: A current registration during a refresh wait keeps the process when the wake's turn arrives.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Only the working-turn cancellation is reachable.
+---
+type: check
+id: claim-witness-single-exit-keeps-session
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aSingleDifferentExitKeepsItsSession
+  job: formal-models
+claim: One resumed exit with a different cause keeps the recorded session.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A first resumed signal exit selects a new session.
+---
+type: check
+id: claim-witness-load-keeps-nondefault-budget
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLoadStartKeepsNondefaultBudgets
+  job: formal-models
+claim: A fresh start after a load kill keeps an earlier prompt retirement and a nonzero launch budget.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The budget preservation example has only zero budgets.
+---
+type: check
+id: claim-witness-last-retirement-refused-lifecycle
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aLastRetirementFailsWithoutLifecycle
+  job: formal-models
+claim: The last prompt retirement fails a claim even while its lifecycle refuses launches.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - No refusal can occur at the last retirement.
+---
+type: check
+id: claim-witness-end-inside-refresh
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anEndInsideRefreshKeepsItsWake
+  job: formal-models
+claim: An end during a queued refresh keeps that uncharged refresh.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Every observed end replaces the refresh with a charged launch.
+---
+type: check
+id: claim-witness-ready-clears-start-failure
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aReadyClearsAnEarlierStartFailure
+  job: formal-models
+claim: A later ready has cleared the last start failure and pending cause.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - No ready after an earlier failed launch is reachable.
+---
+type: check
+id: claim-witness-failure-clears-pending-cause
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFailureClearsItsPendingCause
+  job: formal-models
+claim: A death exhausts the launch budget and the failed claim keeps no pending cause.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The failed claim retains the death as a pending cause.
+---
+type: check
+id: claim-witness-refused-final-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFinalStopRefusalStaysFailed
+  job: formal-models
+claim: A final stop is refused and the claim stays failed without a queued launch.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The terminal-stop refusal is absent from the event space.
+---
+type: check
+id: claim-witness-six-unregistered-launches
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim sixUnregisteredLaunchesTellOnce
+  job: formal-models
+claim: Six actual launches fail before registration, tell the controller once, and reach a seventh launch.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Only sibling failures can reach a run of six.
+---
+type: check
+id: claim-deferred-end-reaches-sweep
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim deferredEndIsJudgedOnSweep
+  job: formal-models
+claim: A physical end deferred by a waiting launch retains its identity, and the next unowned sweep judges it through the normal death or displacement decision.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - Cancelling a refresh permanently strands its dead process without a judgement.
+---
+type: check
+id: claim-held-refresh-runs-at-turn-end
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHeldRefreshRunsAtTurnEnd
+  job: formal-models
+claim: The end of a turn raises its held stale-plugin refresh when the contract is still stale and the lifecycle permits it.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - The turn ends and its held refresh is discarded.
+---
+type: check
+id: claim-terminal-budget-record-precedes-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim terminalBudgetFailureStopsAfterRecord
+  job: formal-models
+claim: A registration deadline or stale registration that exhausts the launch budget writes the failed claim over its live process before requesting its terminal stop.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A terminal deadline stops its process before recording failure and cannot represent the refused stop.
+---
+type: check
+id: claim-stop-retry-keeps-wait
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim deadlineStopRespectsItsWait
+  job: formal-models
+claim: A retryable deadline stop cannot be called again before its retry wait ends.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - A permanent stop answer bypasses the wait left by a transient stop failure.
+---
+type: check
+id: claim-witness-cancelled-refresh-exit
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aCancelledRefreshsEndIsJudged
+  job: formal-models
+claim: A refresh is cancelled after its process exits in a turn, and a later sweep charges and relaunches that death.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The cancelled refresh leaves a dead working claim with no path to recovery.
+---
+type: check
+id: claim-witness-cancelled-refresh-registration-exit
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aCancelledRefreshs4xxIsJudged
+  job: formal-models
+claim: A registration-4xx exit deferred during refresh is judged by the sweep after a current registration overturns that refresh.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Deferring the 4xx exit erases it permanently.
+---
+type: check
+id: claim-witness-cancelled-refresh-displacement
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aCancelledRefreshsDisplacementIsJudged
+  job: formal-models
+claim: A deferred pod displacement is judged uncharged after refresh cancellation, and its end still names the old pod.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The displaced process is charged as an ordinary death.
+---
+type: check
+id: claim-witness-owned-deadline
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aDeadlineKeepsTheOwnedRefresh
+  job: formal-models
+claim: A registration deadline occurs while a refresh owns the replacement and leaves its wake and charges unchanged.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The timer input is disabled instead of representing its no-op.
+---
+type: check
+id: claim-witness-owned-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aStopRetryKeepsTheOwnedRefresh
+  job: formal-models
+claim: Stop-failure inputs during an owned refresh leave its wake and charge unchanged.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A permanent stop input fails the claim during the refresh wait.
+---
+type: check
+id: claim-witness-intake-clock-origin
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anIntakeHourFollowsItsFirstFailure
+  job: formal-models
+claim: The intake's hour follows its first failed delivery, and does not itself give up without another delivery.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The hour is measured before any failure exists.
+---
+type: check
+id: claim-witness-restart-clears-delay
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRestartDropsTheRetryDelay
+  job: formal-models
+claim: A restart keeps the project's recorded run and drops the failed operation's in-memory retry delay.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The restart's delay was zero before it ran.
+---
+type: check
+id: claim-witness-note-after-failed-launch
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anOomNoteSurvivesAFailedLaunch
+  job: formal-models
+claim: The task's first turn receives its OOM note after an intermediate launch failed without a task turn.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A generation increment consumes the task's note obligation.
+---
+type: check
+id: claim-witness-sentence-after-unstarted-try
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aSentenceSurvivesAnUnstartedTry
+  job: formal-models
+claim: A relaunch sentence names its actual predecessor process despite an intervening runtime-refused start generation.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Generation adjacency is substituted for the predecessor's identity.
+---
+type: check
+id: claim-witness-failed-worker-phase-retry
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFailedWorkersFreshSessionRestartsItsOwedPhase
+  job: formal-models
+claim: An eligible failed worker restarts its phase on fresh recovery while already holding a pending task.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The failed-worker path incorrectly applies the resumed worker's owes-task gate.
+---
+type: check
+id: claim-witness-fresh-outside-current-role
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aFreshSessionOutsideTheIssuesRoleRestartsNoPhase
+  job: formal-models
+claim: Fresh recovery outside the issue's current role starts the machine without restarting that worker's phase.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Every worker is assumed to work the issue's current phase.
+---
+type: check
+id: claim-witness-terminal-deadline-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aTerminalDeadlineKeepsItsProcessForTheStop
+  job: formal-models
+claim: The deadline exhausts the launch budget and records failure before its live process's terminal stop answers.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Every deadline removes physical liveness before writing failure.
+---
+type: check
+id: claim-witness-terminal-stale-stop
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aTerminalStaleRegistrationKeepsItsProcessForTheStop
+  job: formal-models
+claim: Repeated stale registration exhausts the budget and records failure before the live process's terminal stop answers.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The stale-limit path has no possible refused terminal stop.
+---
+type: check
+id: claim-witness-held-refresh-turn-end
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHeldRefreshStartsAfterTurn
+  job: formal-models
+claim: A working turn ends and raises the refresh it held.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Coverage stops at holding the refresh and never reaches its release.
+---
+type: check
+id: claim-witness-sibling-budget-at-load-start
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aSiblingBudgetSurvivesLoadRecovery
+  job: formal-models
+claim: A load-recovery launch keeps a sibling's nonzero failure budget, changed session and process state.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Sibling preservation is tested only with default budgets.
+---
+type: check
+id: claim-witness-fresh-after-uncharged-start
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim anUnchargedFailureAllowsFresh
+  job: formal-models
+claim: A recorded uncharged start failure permits a fresh recovery of its next live attempt despite a zero launch-failure budget.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Only charged failures make failed-launch recovery reachable.
+---
+type: check
+id: claim-witness-pod-only-request-fence
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aPodChangeRefusesTheOldRequest
+  job: formal-models
+claim: A changed pod refuses a fresh request while generation and claim state remain unchanged.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Pod identity is asserted only in a generation-changing case.
+---
+type: check
+id: claim-witness-stop-wait
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aStopRetryWaits
+  job: formal-models
+claim: A retryable stop failure keeps its live process and a wait that has not elapsed.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A second stop answer is enabled immediately after the first refusal.
+---
+type: check
+id: claim-witness-note-task-identity
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aNewPhaseTaskDoesNotInheritAnOldNote
+  job: formal-models
+claim: A new task from a restarted phase does not inherit the earlier task's unused OOM note.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Pending-work presence is substituted for task identity.
+---
+type: check
+id: claim-capacity-hold-preserves-running-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim capacityHoldPreservesRunningTurn
+  job: formal-models
+claim: Installing or removing a capacity hold preserves an already-running role's process, generation, session and confirmed task turn.
+procedure_text:
+  - Run this model property at the continuous integration depth.
+failing_example:
+  - Installing the capacity hold stops a process that is already working.
+---
+type: check
+id: claim-witness-capacity-hold-running-turn
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aCapacityHoldPreservesAnOngoingTurn
+  job: formal-models
+claim: A capacity hold is installed and removed while the same live role continues its confirmed task turn.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - The frame condition is sampled only on an idle claim with no task.
+---
+type: check
+id: claim-witness-real-death-under-capacity-hold
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aRealDeathCanEndATurnUnderCapacityHold
+  job: formal-models
+claim: A separate real death ends and charges a working role's process while the capacity hold remains installed.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - Preserving the turn at hold installation incorrectly prevents all subsequent deaths.
+---
+type: check
+id: claim-witness-held-suspension-precedes-deadline-probe
+serves: claim-lifecycle-keeps-work-and-charges-its-source
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: m-claim aHeldDeadlineOverridesTheQueuedRefresh
+  job: formal-models
+claim: A deadline completes an explicitly held suspension before reaching the queued launch's probe guard, without charging the claim.
+procedure_text:
+  - Search for this model witness at the continuous integration depth.
+failing_example:
+  - A blanket owned-timer no-op prevents the held suspension from completing.

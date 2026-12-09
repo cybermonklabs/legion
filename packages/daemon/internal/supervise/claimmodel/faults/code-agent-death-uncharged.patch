@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/supervise/outcome.go
++++ b/packages/daemon/internal/supervise/outcome.go
+@@ -73,5 +73,5 @@
+ 	case runtime.OutcomeProviderError:
+ 		return false
+ 	case runtime.OutcomeProcessDied:
+-		return true
++		return false
+ 	case runtime.OutcomeLaunchFailed:

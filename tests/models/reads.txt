@@ -3,6 +3,11 @@ go.work
 go.work.sum
 packages/daemon/go.mod
 packages/daemon/go.sum
+packages/daemon/internal/api/claimstart.go
+packages/daemon/internal/api/freshsession.go
+packages/daemon/internal/intake/giveup.go
+packages/daemon/internal/runtime/runtime.go
+packages/daemon/internal/supervise/**
 packages/envoy/go.mod
 packages/envoy/go.sum
 packages/envoy/internal/cipher/proxyrules/**

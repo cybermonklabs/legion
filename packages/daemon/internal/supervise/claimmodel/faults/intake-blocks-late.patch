@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/supervise/claimmodel/protocol.qnt
++++ b/packages/daemon/internal/supervise/claimmodel/protocol.qnt
+@@ -8,3 +8,3 @@
+   const MAX_EVENTS: int
+-  pure val FAULT = ""
++  pure val FAULT = "intake-blocks-late"
+   // supervise.Limits of the shipped daemon: launch failures (which bound deaths too), prompt

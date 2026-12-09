@@ -249,6 +249,638 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "m-claim",
+      "kind": "quint",
+      "protocol": "The claim lifecycle: starts and resumes, launch and registration outcomes, charges and the project's failure run, process ends, restarts and fresh sessions.",
+      "owner": "INFRA-6266",
+      "dir": "packages/daemon/internal/supervise/claimmodel",
+      "code": [
+        "packages/daemon/internal/supervise",
+        "packages/daemon/internal/runtime/runtime.go",
+        "packages/daemon/internal/api/freshsession.go",
+        "packages/daemon/internal/api/claimstart.go",
+        "packages/daemon/internal/intake/giveup.go"
+      ],
+      "quint": { "main": "ci.qnt", "module": "claim_ci", "tests": ["ci.qnt"] },
+      "properties": [
+        { "name": "infraFailureChargesNothing", "kind": "hold" },
+        { "name": "permanentStartFailsAtOnce", "kind": "hold" },
+        { "name": "controllerToldOnceAtTheSixthInARun", "kind": "hold" },
+        { "name": "agentFailureCharged", "kind": "hold" },
+        { "name": "loadMemoryKillIsTheAgents", "kind": "hold" },
+        { "name": "aReopenResumesItsSession", "kind": "hold" },
+        { "name": "twoLikeExitsStartNew", "kind": "hold" },
+        { "name": "loadMemoryKillStartsNew", "kind": "hold" },
+        { "name": "registerRetriedInsideTheDeadline", "kind": "hold" },
+        { "name": "outOfMemoryNoteOnlyInItsPodsFirstTurn", "kind": "hold" },
+        { "name": "freshSessionTakenBetweenFailedLaunches", "kind": "hold" },
+        { "name": "NoDuplicateLiveGeneration", "kind": "hold" },
+        { "name": "owedWorkReachesTheClaim", "kind": "hold" },
+        { "name": "relaunchWakeReachesLaunch", "kind": "hold" },
+        { "name": "failureFieldsRecorded", "kind": "hold" },
+        { "name": "transientRetryBackoff", "kind": "hold" },
+        { "name": "intakeGivesUpByClass", "kind": "hold" },
+        { "name": "registration4xxStopsAtOnce", "kind": "hold" },
+        { "name": "memoryRecoveryIsAttributed", "kind": "hold" },
+        { "name": "freshSessionRefusesUnsafeProcesses", "kind": "hold" },
+        { "name": "memoryRecoveryKeepsWorkAndSiblings", "kind": "hold" },
+        { "name": "relaunchSentenceOnlyInTheFirstTurn", "kind": "hold" },
+        { "name": "stalePluginChargesOnlyARepeatedStaleRegistration", "kind": "hold" },
+        { "name": "holdTimeIsExcluded", "kind": "hold" },
+        { "name": "oneDeathChargesOnce", "kind": "hold" },
+        { "name": "aMissingSessionStartsFresh", "kind": "hold" },
+        { "name": "aReraiseKeepsItsOwedPlace", "kind": "hold" },
+        { "name": "sessionStoreFailureKeepsItsSession", "kind": "hold" },
+        { "name": "restartKeepsDurableState", "kind": "hold" },
+        { "name": "staleRelaunchWaitsOutTheTurn", "kind": "hold" },
+        { "name": "aDeadlineChargesOnlyAConnectedAgent", "kind": "hold" },
+        { "name": "aRefusedPromptIsChargedAsToday", "kind": "hold" },
+        { "name": "heldOrDisplacedEndChargesNothing", "kind": "hold" },
+        { "name": "permanentInfrastructureFailsAtOnce", "kind": "hold" },
+        { "name": "aWaitingLaunchOwnsItsObservation", "kind": "hold" },
+        { "name": "readyAndFailureClearTheirCauses", "kind": "hold" },
+        { "name": "freshDecisionIsFenced", "kind": "hold" },
+        { "name": "freshSessionRestartsOnlyItsWorkerPhase", "kind": "hold" },
+        { "name": "aFinalStopRefusalIsNotRetried", "kind": "hold" },
+        { "name": "deferredEndIsJudgedOnSweep", "kind": "hold" },
+        { "name": "aHeldRefreshRunsAtTurnEnd", "kind": "hold" },
+        { "name": "terminalBudgetFailureStopsAfterRecord", "kind": "hold" },
+        { "name": "deadlineStopRespectsItsWait", "kind": "hold" },
+        { "name": "capacityHoldPreservesRunningTurn", "kind": "hold" },
+        { "name": "anInfrastructureStartFails", "kind": "witness" },
+        { "name": "aPermanentStartFails", "kind": "witness" },
+        { "name": "aRunReachesSix", "kind": "witness" },
+        { "name": "aNewRunTellsAgain", "kind": "witness" },
+        { "name": "anAgentFailureIsCharged", "kind": "witness" },
+        { "name": "aLoadMemoryKillIsCharged", "kind": "witness" },
+        { "name": "aReopenKeepsItsSession", "kind": "witness" },
+        { "name": "aRetiredSessionThatCannotRunStartsNewAfterTwoExits", "kind": "witness" },
+        { "name": "aLoadMemoryKillStartsFresh", "kind": "witness" },
+        { "name": "aRegisterIsRetried", "kind": "witness" },
+        { "name": "anOomNoteNamesItsDeath", "kind": "witness" },
+        { "name": "aNewPodsTurnHasNoOldNote", "kind": "witness" },
+        { "name": "aFreshRequestReplacesAFailedLaunch", "kind": "witness" },
+        { "name": "aFreshRequestReplacesADelayedResume", "kind": "witness" },
+        { "name": "aLiveGenerationIsReplaced", "kind": "witness" },
+        { "name": "owedWorkArrives", "kind": "witness" },
+        { "name": "aReraisedWakeLaunches", "kind": "witness" },
+        { "name": "aFirstLaunchRecordsItsError", "kind": "witness" },
+        { "name": "aTransientFailureWaits", "kind": "witness" },
+        { "name": "aTransientRetryReachesItsCap", "kind": "witness" },
+        { "name": "aPermanentHandlerGivesUp", "kind": "witness" },
+        { "name": "aTransientHandlerReachesItsOldBound", "kind": "witness" },
+        { "name": "aRegister4xxStops", "kind": "witness" },
+        { "name": "aLiveSiblingPreventsMemoryRecovery", "kind": "witness" },
+        { "name": "anUnmatchedMemoryFlagKeepsTheSession", "kind": "witness" },
+        { "name": "aLiveProcessRefusesFreshSession", "kind": "witness" },
+        { "name": "aLoadRecoveryKeepsItsPendingTask", "kind": "witness" },
+        { "name": "aLaterTurnHasNoRelaunchSentence", "kind": "witness" },
+        { "name": "aRelaunchTellsItsFirstTurn", "kind": "witness" },
+        { "name": "aRepeatedStaleRegistrationIsCharged", "kind": "witness" },
+        { "name": "aHoldExcludesTime", "kind": "witness" },
+        { "name": "aHoldKeepsTheRelaunchWaiting", "kind": "witness" },
+        { "name": "aRepeatedDeathKeepsItsCharge", "kind": "witness" },
+        { "name": "aMissingSessionIsReplaced", "kind": "witness" },
+        { "name": "aReraiseKeepsWaiting", "kind": "witness" },
+        { "name": "anUnreadableStoreKeepsTheSession", "kind": "witness" },
+        { "name": "aRestartKeepsTheRun", "kind": "witness" },
+        { "name": "aRefreshWaitsOutTheTurn", "kind": "witness" },
+        { "name": "aConnectedAgentsDeadlineIsCharged", "kind": "witness" },
+        { "name": "anUnconnectedDeadlineIsTheInfrastructures", "kind": "witness" },
+        { "name": "aPromptRetirementRelaunches", "kind": "witness" },
+        { "name": "aDisplacedEndIsUncharged", "kind": "witness" },
+        { "name": "aHeldSuspensionEndsTheDeath", "kind": "witness" },
+        { "name": "aPermanentRegistrationFails", "kind": "witness" },
+        { "name": "aPermanentStopFails", "kind": "witness" },
+        { "name": "aLoadRecoveryKeepsItsPhase", "kind": "witness" },
+        { "name": "anArchitectFreshSessionRestartsNoPhase", "kind": "witness" },
+        { "name": "aWorkerFreshSessionRestartsItsPhase", "kind": "witness" },
+        { "name": "aDeadShimWaitTakesFresh", "kind": "witness" },
+        { "name": "aDeadLaunchingWaitTakesFresh", "kind": "witness" },
+        { "name": "aNewerLaunchRefusesTheOldRequest", "kind": "witness" },
+        { "name": "aRegistrationRefusesTheOldRequest", "kind": "witness" },
+        { "name": "aLateTransientDeliveryGivesUp", "kind": "witness" },
+        { "name": "aCurrentRegistrationOverturnsRefresh", "kind": "witness" },
+        { "name": "aSingleDifferentExitKeepsItsSession", "kind": "witness" },
+        { "name": "aLoadStartKeepsNondefaultBudgets", "kind": "witness" },
+        { "name": "aLastRetirementFailsWithoutLifecycle", "kind": "witness" },
+        { "name": "anEndInsideRefreshKeepsItsWake", "kind": "witness" },
+        { "name": "aReadyClearsAnEarlierStartFailure", "kind": "witness" },
+        { "name": "aFailureClearsItsPendingCause", "kind": "witness" },
+        { "name": "aFinalStopRefusalStaysFailed", "kind": "witness" },
+        { "name": "sixUnregisteredLaunchesTellOnce", "kind": "witness" },
+        { "name": "aCancelledRefreshsEndIsJudged", "kind": "witness" },
+        { "name": "aCancelledRefreshs4xxIsJudged", "kind": "witness" },
+        { "name": "aCancelledRefreshsDisplacementIsJudged", "kind": "witness" },
+        { "name": "aDeadlineKeepsTheOwnedRefresh", "kind": "witness" },
+        { "name": "aStopRetryKeepsTheOwnedRefresh", "kind": "witness" },
+        { "name": "anIntakeHourFollowsItsFirstFailure", "kind": "witness" },
+        { "name": "aRestartDropsTheRetryDelay", "kind": "witness" },
+        { "name": "anOomNoteSurvivesAFailedLaunch", "kind": "witness" },
+        { "name": "aSentenceSurvivesAnUnstartedTry", "kind": "witness" },
+        { "name": "aFailedWorkersFreshSessionRestartsItsOwedPhase", "kind": "witness" },
+        { "name": "aFreshSessionOutsideTheIssuesRoleRestartsNoPhase", "kind": "witness" },
+        { "name": "aTerminalDeadlineKeepsItsProcessForTheStop", "kind": "witness" },
+        { "name": "aTerminalStaleRegistrationKeepsItsProcessForTheStop", "kind": "witness" },
+        { "name": "aHeldRefreshStartsAfterTurn", "kind": "witness" },
+        { "name": "aSiblingBudgetSurvivesLoadRecovery", "kind": "witness" },
+        { "name": "anUnchargedFailureAllowsFresh", "kind": "witness" },
+        { "name": "aPodChangeRefusesTheOldRequest", "kind": "witness" },
+        { "name": "aStopRetryWaits", "kind": "witness" },
+        { "name": "aNewPhaseTaskDoesNotInheritAnOldNote", "kind": "witness" },
+        { "name": "aCapacityHoldPreservesAnOngoingTurn", "kind": "witness" },
+        { "name": "aRealDeathCanEndATurnUnderCapacityHold", "kind": "witness" },
+        { "name": "aHeldDeadlineOverridesTheQueuedRefresh", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "infra-charge",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/infra-charge.patch",
+          "violates": "infraFailureChargesNothing"
+        },
+        {
+          "name": "permanent-retry",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/permanent-retry.patch",
+          "violates": "permanentStartFailsAtOnce"
+        },
+        {
+          "name": "run-notice",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/run-notice.patch",
+          "violates": "controllerToldOnceAtTheSixthInARun"
+        },
+        {
+          "name": "run-not-reset",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/run-not-reset.patch",
+          "violates": "controllerToldOnceAtTheSixthInARun"
+        },
+        {
+          "name": "agent-uncharged",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/agent-uncharged.patch",
+          "violates": "agentFailureCharged"
+        },
+        {
+          "name": "death-uncounted",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/death-uncounted.patch",
+          "violates": "agentFailureCharged"
+        },
+        {
+          "name": "parked-death-counted",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/parked-death-counted.patch",
+          "violates": "agentFailureCharged"
+        },
+        {
+          "name": "charged-no-backoff",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/charged-no-backoff.patch",
+          "violates": "agentFailureCharged"
+        },
+        {
+          "name": "memory-budget-reset",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/memory-budget-reset.patch",
+          "violates": "loadMemoryKillIsTheAgents"
+        },
+        {
+          "name": "reopen-new-session",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/reopen-new-session.patch",
+          "violates": "aReopenResumesItsSession"
+        },
+        {
+          "name": "repeat-like-exits",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/repeat-like-exits.patch",
+          "violates": "twoLikeExitsStartNew"
+        },
+        {
+          "name": "repeat-memory-load",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/repeat-memory-load.patch",
+          "violates": "loadMemoryKillStartsNew"
+        },
+        {
+          "name": "load-mark-ignored",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/load-mark-ignored.patch",
+          "violates": "loadMemoryKillStartsNew"
+        },
+        {
+          "name": "register-no-retry",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/register-no-retry.patch",
+          "violates": "registerRetriedInsideTheDeadline"
+        },
+        {
+          "name": "repeat-oom-note",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/repeat-oom-note.patch",
+          "violates": "outOfMemoryNoteOnlyInItsPodsFirstTurn"
+        },
+        {
+          "name": "fresh-refused",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-refused.patch",
+          "violates": "freshSessionTakenBetweenFailedLaunches"
+        },
+        {
+          "name": "fresh-forgets-abandoned",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-forgets-abandoned.patch",
+          "violates": "freshSessionTakenBetweenFailedLaunches"
+        },
+        {
+          "name": "duplicate-generation",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/duplicate-generation.patch",
+          "violates": "NoDuplicateLiveGeneration"
+        },
+        {
+          "name": "lose-owed-work",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/lose-owed-work.patch",
+          "violates": "owedWorkReachesTheClaim"
+        },
+        {
+          "name": "lose-relaunch-wake",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/lose-relaunch-wake.patch",
+          "violates": "relaunchWakeReachesLaunch"
+        },
+        {
+          "name": "failure-record",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/failure-record.patch",
+          "violates": "failureFieldsRecorded"
+        },
+        {
+          "name": "failure-class",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/failure-class.patch",
+          "violates": "failureFieldsRecorded"
+        },
+        {
+          "name": "retry-backoff",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-backoff.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "retry-constant",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-constant.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "retry-linear",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-linear.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "retry-uncapped",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-uncapped.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "retry-not-reset",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-not-reset.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "intake-retry-permanent",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/intake-retry-permanent.patch",
+          "violates": "intakeGivesUpByClass"
+        },
+        {
+          "name": "intake-transient-early",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/intake-transient-early.patch",
+          "violates": "intakeGivesUpByClass"
+        },
+        {
+          "name": "register-4xx-waits",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/register-4xx-waits.patch",
+          "violates": "registration4xxStopsAtOnce"
+        },
+        {
+          "name": "memory-attribution",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/memory-attribution.patch",
+          "violates": "memoryRecoveryIsAttributed"
+        },
+        {
+          "name": "unsafe-fresh-session",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/unsafe-fresh-session.patch",
+          "violates": "freshSessionRefusesUnsafeProcesses"
+        },
+        {
+          "name": "sibling-session-change",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/sibling-session-change.patch",
+          "violates": "memoryRecoveryKeepsWorkAndSiblings"
+        },
+        {
+          "name": "repeat-relaunch-sentence",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/repeat-relaunch-sentence.patch",
+          "violates": "relaunchSentenceOnlyInTheFirstTurn"
+        },
+        {
+          "name": "ended-new-pod",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/ended-new-pod.patch",
+          "violates": "relaunchSentenceOnlyInTheFirstTurn"
+        },
+        {
+          "name": "stale-uncharged",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/stale-uncharged.patch",
+          "violates": "stalePluginChargesOnlyARepeatedStaleRegistration"
+        },
+        {
+          "name": "stale-limit",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/stale-limit.patch",
+          "violates": "stalePluginChargesOnlyARepeatedStaleRegistration"
+        },
+        {
+          "name": "stale-over-wait",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/stale-over-wait.patch",
+          "violates": "stalePluginChargesOnlyARepeatedStaleRegistration"
+        },
+        {
+          "name": "count-held-time",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/count-held-time.patch",
+          "violates": "holdTimeIsExcluded"
+        },
+        {
+          "name": "double-death-charge",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/double-death-charge.patch",
+          "violates": "oneDeathChargesOnce"
+        },
+        {
+          "name": "missing-session-resume",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/missing-session-resume.patch",
+          "violates": "aMissingSessionStartsFresh"
+        },
+        {
+          "name": "fresh-resets-wake",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-resets-wake.patch",
+          "violates": "aReraiseKeepsItsOwedPlace"
+        },
+        {
+          "name": "store-forgets-session",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/store-forgets-session.patch",
+          "violates": "sessionStoreFailureKeepsItsSession"
+        },
+        {
+          "name": "restart-loses-run",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/restart-loses-run.patch",
+          "violates": "restartKeepsDurableState"
+        },
+        {
+          "name": "restart-drops-relaunch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/restart-drops-relaunch.patch",
+          "violates": "restartKeepsDurableState"
+        },
+        {
+          "name": "refresh-over-turn",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/refresh-over-turn.patch",
+          "violates": "staleRelaunchWaitsOutTheTurn"
+        },
+        {
+          "name": "mark-kept",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/mark-kept.patch",
+          "violates": "staleRelaunchWaitsOutTheTurn"
+        },
+        {
+          "name": "deadline-waived",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/deadline-waived.patch",
+          "violates": "aDeadlineChargesOnlyAConnectedAgent"
+        },
+        {
+          "name": "prompt-uncounted",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/prompt-uncounted.patch",
+          "violates": "aRefusedPromptIsChargedAsToday"
+        },
+        {
+          "name": "displaced-charged",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/displaced-charged.patch",
+          "violates": "heldOrDisplacedEndChargesNothing"
+        },
+        {
+          "name": "held-death-relaunched",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/held-death-relaunched.patch",
+          "violates": "heldOrDisplacedEndChargesNothing"
+        },
+        {
+          "name": "permanent-stop-retried",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/permanent-stop-retried.patch",
+          "violates": "permanentInfrastructureFailsAtOnce"
+        },
+        {
+          "name": "permanent-registration-retried",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/permanent-registration-retried.patch",
+          "violates": "permanentInfrastructureFailsAtOnce"
+        },
+        {
+          "name": "load-start-resets-budget",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/load-start-resets-budget.patch",
+          "violates": "memoryRecoveryKeepsWorkAndSiblings"
+        },
+        {
+          "name": "load-restarts-phase",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/load-restarts-phase.patch",
+          "violates": "memoryRecoveryKeepsWorkAndSiblings"
+        },
+        {
+          "name": "one-exit-forgets",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/one-exit-forgets.patch",
+          "violates": "twoLikeExitsStartNew"
+        },
+        {
+          "name": "old-death-time",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/old-death-time.patch",
+          "violates": "failureFieldsRecorded"
+        },
+        {
+          "name": "note-send-time",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/note-send-time.patch",
+          "violates": "outOfMemoryNoteOnlyInItsPodsFirstTurn"
+        },
+        {
+          "name": "sentence-send-time",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/sentence-send-time.patch",
+          "violates": "relaunchSentenceOnlyInTheFirstTurn"
+        },
+        {
+          "name": "last-retirement-obeys-lifecycle",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/last-retirement-obeys-lifecycle.patch",
+          "violates": "aRefusedPromptIsChargedAsToday"
+        },
+        {
+          "name": "architect-restarts-phase",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/architect-restarts-phase.patch",
+          "violates": "freshSessionRestartsOnlyItsWorkerPhase"
+        },
+        {
+          "name": "fresh-chases-launch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-chases-launch.patch",
+          "violates": "freshDecisionIsFenced"
+        },
+        {
+          "name": "fresh-after-registration",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-after-registration.patch",
+          "violates": "freshDecisionIsFenced"
+        },
+        {
+          "name": "discard-owed-work",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/discard-owed-work.patch",
+          "violates": "owedWorkReachesTheClaim"
+        },
+        {
+          "name": "discard-relaunch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/discard-relaunch.patch",
+          "violates": "relaunchWakeReachesLaunch"
+        },
+        {
+          "name": "refresh-ignores-current",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/refresh-ignores-current.patch",
+          "violates": "staleRelaunchWaitsOutTheTurn"
+        },
+        {
+          "name": "intake-blocks-late",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/intake-blocks-late.patch",
+          "violates": "intakeGivesUpByClass"
+        },
+        {
+          "name": "ready-keeps-failure",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/ready-keeps-failure.patch",
+          "violates": "readyAndFailureClearTheirCauses"
+        },
+        {
+          "name": "fail-keeps-cause",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fail-keeps-cause.patch",
+          "violates": "readyAndFailureClearTheirCauses"
+        },
+        {
+          "name": "judge-during-wait",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/judge-during-wait.patch",
+          "violates": "aWaitingLaunchOwnsItsObservation"
+        },
+        {
+          "name": "final-stop-retried",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/final-stop-retried.patch",
+          "violates": "aFinalStopRefusalIsNotRetried"
+        },
+        {
+          "name": "drop-deferred-end",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/drop-deferred-end.patch",
+          "violates": "deferredEndIsJudgedOnSweep"
+        },
+        {
+          "name": "deadline-over-refresh",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/deadline-over-refresh.patch",
+          "violates": "aWaitingLaunchOwnsItsObservation"
+        },
+        {
+          "name": "intake-hour-before-failure",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/intake-hour-before-failure.patch",
+          "violates": "intakeGivesUpByClass"
+        },
+        {
+          "name": "retry-reset-at-relaunch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/retry-reset-at-relaunch.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "restart-keeps-delay",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/restart-keeps-delay.patch",
+          "violates": "transientRetryBackoff"
+        },
+        {
+          "name": "note-skips-failed-launch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/note-skips-failed-launch.patch",
+          "violates": "outOfMemoryNoteOnlyInItsPodsFirstTurn"
+        },
+        {
+          "name": "sentence-skips-failed-launch",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/sentence-skips-failed-launch.patch",
+          "violates": "relaunchSentenceOnlyInTheFirstTurn"
+        },
+        {
+          "name": "failed-retry-keeps-owed-phase",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/failed-retry-keeps-owed-phase.patch",
+          "violates": "freshSessionRestartsOnlyItsWorkerPhase"
+        },
+        {
+          "name": "restart-other-role-phase",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/restart-other-role-phase.patch",
+          "violates": "freshSessionRestartsOnlyItsWorkerPhase"
+        },
+        {
+          "name": "deadline-stops-before-fail",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/deadline-stops-before-fail.patch",
+          "violates": "terminalBudgetFailureStopsAfterRecord"
+        },
+        {
+          "name": "stale-stops-before-fail",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/stale-stops-before-fail.patch",
+          "violates": "terminalBudgetFailureStopsAfterRecord"
+        },
+        {
+          "name": "stop-before-wait",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/stop-before-wait.patch",
+          "violates": "deadlineStopRespectsItsWait"
+        },
+        {
+          "name": "drop-held-refresh",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/drop-held-refresh.patch",
+          "violates": "aHeldRefreshRunsAtTurnEnd"
+        },
+        {
+          "name": "sibling-budget-change",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/sibling-budget-change.patch",
+          "violates": "memoryRecoveryKeepsWorkAndSiblings"
+        },
+        {
+          "name": "sibling-process-change",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/sibling-process-change.patch",
+          "violates": "memoryRecoveryKeepsWorkAndSiblings"
+        },
+        {
+          "name": "ignore-uncharged-start",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/ignore-uncharged-start.patch",
+          "violates": "freshSessionTakenBetweenFailedLaunches"
+        },
+        {
+          "name": "fresh-ignores-pod",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/fresh-ignores-pod.patch",
+          "violates": "freshDecisionIsFenced"
+        },
+        {
+          "name": "note-for-new-task",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/note-for-new-task.patch",
+          "violates": "outOfMemoryNoteOnlyInItsPodsFirstTurn"
+        },
+        {
+          "name": "capacity-hold-stops-turn",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/capacity-hold-stops-turn.patch",
+          "violates": "capacityHoldPreservesRunningTurn"
+        },
+        {
+          "name": "held-deadline-ignored",
+          "patch": "packages/daemon/internal/supervise/claimmodel/faults/held-deadline-ignored.patch",
+          "violates": "aDeadlineChargesOnlyAConnectedAgent"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x626601", "samples": 1000, "steps": 32 },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G",
+            "timeout": "60s",
+            "timeouts": { "hold": "150s", "transpile": "90s" }
+          }
+        },
+        "sim": { "limit": "5m" },
+        "deep": {
+          "simulate": {
+            "main": "deep.qnt",
+            "module": "claim_deep",
+            "samples": 10000,
+            "steps": 128
+          },
+          "exhaustive": {
+            "main": "deep.qnt",
+            "module": "claim_deep",
+            "workers": 1,
+            "heap": "4G",
+            "timeout": "120s",
+            "timeouts": { "transpile": "90s" }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }
