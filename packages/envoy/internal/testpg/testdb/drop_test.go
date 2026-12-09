@@ -64,7 +64,7 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 	// connection, and the cleanup's drop is a drop span (packages/envoy/testdbcost), as databaseOn
 	// records its own. Neither span sends a statement.
 	create := testdbcost.Start(t, "create", "testdb.TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements",
-		testdbcost.String("database", "test"), testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("database", "test"), testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	setup, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		create.End(err)
@@ -72,7 +72,7 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 	}
 	t.Cleanup(func() { setup.Close(context.Background()) })
 	err = create.Statement(func() error {
-		return adminExec(setup, server.Host, "create database "+name+" strategy file_copy")
+		return adminExec(setup, server.Host, "create database "+name+" strategy wal_log")
 	})
 	if err == nil {
 		t.Cleanup(func() {

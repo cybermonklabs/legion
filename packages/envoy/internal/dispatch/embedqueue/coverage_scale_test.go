@@ -435,9 +435,9 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	}
 	name := "coverage_scale_" + strings.ReplaceAll(scale.text, ".", "_") + "_" + hex.EncodeToString(suffix[:])
 	create := testdbcost.Start(t, "create", "embedqueue.measureCoverageAtScale", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		create.End(err)
@@ -956,7 +956,7 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 }
 
 // copyForServerStart copies name, a scale's database whose pool has closed, to name_serve (create
-// database ... template ... strategy file_copy) once no session is connected to name
+// database ... template ... strategy wal_log) once no session is connected to name
 // (awaitNoSessionOn: a backend of the closed pool can still be being torn down), the copy made
 // once, and prints the copy's name on a line that starts `coverage-scale-database:`, which
 // scripts/coverage-scale.sh reads to start the server on it and drop it. It is the database a
@@ -981,9 +981,9 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	copied := name + "_serve"
 	awaitNoSessionOn(t, admin, name, "so Postgres copies it to "+copied)
 	create := testdbcost.Start(t, "create", "embedqueue.copyForServerStart", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(copied))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(copied))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		create.End(err)

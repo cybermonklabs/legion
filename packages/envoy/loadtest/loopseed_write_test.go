@@ -953,7 +953,7 @@ func loopTestDBAt(t *testing.T, configure func(*pgxpool.Config)) (*pgxpool.Pool,
 	}
 	name := "loopseed_test_" + hex.EncodeToString(suffix[:])
 	create := testdbcost.Start(t, "create", "loadtest.loopTestDBAt", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	admin, err := testpool.NewPoolConfiguredForTest(ctx, loopTestPG(t), configure)
 	if err != nil {
 		create.End(err)
@@ -961,7 +961,7 @@ func loopTestDBAt(t *testing.T, configure func(*pgxpool.Config)) (*pgxpool.Pool,
 	}
 	defer admin.Close()
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		create.End(err)

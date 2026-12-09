@@ -71,7 +71,7 @@ func emptyStore(t *testing.T) *Store {
 	}
 	name := "legion_store_test_" + randomSuffix(t)
 	span := testdbcost.Start(t, "create", "store.emptyStore", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	adminURL := *base
 	adminURL.Path = "/postgres"
 	admin, err := pgxpool.New(ctx, adminURL.String())
@@ -81,9 +81,9 @@ func emptyStore(t *testing.T) *Store {
 	}
 	t.Cleanup(admin.Close)
 
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A WAL_LOG copy of template1 on this diagnostic branch (docs/testing/a-database-a-go-test-creates.md).
 	if err := span.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		span.End(err)

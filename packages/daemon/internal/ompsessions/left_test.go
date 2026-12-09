@@ -203,7 +203,7 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
 // login locked out of every table; and the two databases, each made as docs/testing.md asks
-// (strategy file_copy, then testdb.WithoutJIT), and each timed as a create span of its own, on the
+// (strategy wal_log, then testdb.WithoutJIT), and each timed as a create span of its own, on the
 // server the test started (testdbcost.Server). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
@@ -244,15 +244,15 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	}
 	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut))
 	database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
-	err := exec(database, s.maintenance, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
+	err := exec(database, s.maintenance, "create database "+n.database+" strategy wal_log", testdb.WithoutJIT(n.database))
 	database.End(err)
 	if err != nil {
 		t.Fatal(err)
 	}
 	readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
-	err = exec(readOnly, s.maintenance, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
+	err = exec(readOnly, s.maintenance, "create database "+n.readOnly+" strategy wal_log", testdb.WithoutJIT(n.readOnly))
 	readOnly.End(err)
 	if err != nil {
 		t.Fatal(err)

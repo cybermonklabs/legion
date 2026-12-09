@@ -227,7 +227,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // such a build: one whose step failed gave it up, and the steps that end a build (endSessionsOn,
 // the close to connections and the rename) run on the maker's template connection, which a stopped
 // or disconnected maker no longer has, so the drop ends no build that could still finish. It then
-// creates a build named s.buildPrefix and 16 random hex, a file copy of template1 with JIT off,
+// creates a build named s.buildPrefix and 16 random hex, a WAL_LOG copy of template1 with JIT off,
 // has migrate bring it to the schema through a connection string bounded by end
 // (testdb.WithConnectEnd), ends any session still on it, closes it to connections, renames it to
 // the template's name and releases the build lock.
@@ -361,17 +361,17 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	return true, nil
 }
 
-// makeBuild makes build on c's server, a file copy of template1 with JIT off, has migrate bring it
+// makeBuild makes build on c's server, a WAL_LOG copy of template1 with JIT off, has migrate bring it
 // to the schema through a connection string bounded by end (testdb.WithConnectEnd), ends any
 // session still on it (endSessionsOn) and closes it to connections: buildUnderLock's build of the
 // template, whose rename then gives it the template's name. It is timed as a create span of no
 // test's, from the create until the build is closed, with migrate's spans inside it.
 func (c *templateConn) makeBuild(build string, migrate func(databaseURL string) error, end time.Time, bounded bool) (err error) {
 	create := testdbcost.Start(nil, "create", "storetest.serverTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(build))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(build))
 	defer func() { create.End(err) }()
 	ctx := context.Background()
-	// A file copy of template1, for the reason each clone is one (the package comment).
+	// A WAL_LOG copy of template1 on this diagnostic branch (the package comment).
 	if err := create.Statement(func() error {
 		_, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate))
 		return err

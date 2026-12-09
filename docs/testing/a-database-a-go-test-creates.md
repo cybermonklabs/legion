@@ -1,10 +1,14 @@
 # A database a Go test creates
 
-A Go test that creates a Postgres database writes `create database … strategy file_copy`, as `packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
-Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
-4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
+This diagnostic WAL_LOG branch is never a merge candidate: every real database creation in the two Go modules uses explicit `strategy wal_log` instead of the before side's `strategy file_copy`.
+It selects no method, and source preparation alone gives no completed-trial or admission credit.
+PostgreSQL 15 and later can copy the source database through the write-ahead log, every page of it, without the two checkpoints a file copy requests; a drop requests its checkpoint under either strategy.
+The earlier observation was 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
-`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+Each existing create span for a changed statement names `strategy=wal_log`; pre-existing unrecorded creates remain gaps.
+The two modules' `TestEveryCreatedDatabaseIsAFileCopy` guards keep their names so both sides run the same tests, but require `strategy wal_log` and reject `strategy file_copy` on each line that opens a database creation in a string.
+`storetest`'s `TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate` also keeps its name, but on this branch rejects a clone that writes no more than a hundredth of its template's size into the log, with no new upper bound.
+All later descriptions of file-copy helpers below describe the before side; this branch changes their creation strategy only, not their JIT settings, migrations, cleanup, census or recorder/reader semantics.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:

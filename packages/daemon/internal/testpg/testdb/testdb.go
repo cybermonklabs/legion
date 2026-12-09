@@ -129,16 +129,16 @@ func create(t testing.TB, dsn, prefix string) (string, func(context.Context) err
 	}
 	ctx := context.Background()
 	span := testdbcost.Start(t, "create", "testdb.Database", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		span.End(err)
 		return "", nil, fmt.Errorf("connect to the admin database: %w", err)
 	}
-	// A copy of template1's files. Created the default way, from PostgreSQL 15, every page of
-	// template1 goes into the write-ahead log: 4.4 MB of log for each empty database.
+	// This diagnostic branch copies template1 through the write-ahead log instead of copying its
+	// files (docs/testing/a-database-a-go-test-creates.md).
 	if err := span.Statement(func() error {
-		_, err := conn.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := conn.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		span.End(err)

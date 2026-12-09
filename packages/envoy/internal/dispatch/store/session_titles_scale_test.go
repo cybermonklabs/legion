@@ -130,8 +130,8 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	ctx := context.Background()
 	name := "dispatch_titles_scale_" + randomDatabaseSuffix(t)
 	create := testdbcost.Start(t, "create", "store.runSessionTitlesBootScale", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" strategy file_copy", create)
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
+	adminExec(t, admin, "create database "+name+" strategy wal_log", create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.runSessionTitlesBootScale", testdbcost.String("database", "test"), testdbcost.DB(name))
 		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)

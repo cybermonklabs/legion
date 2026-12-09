@@ -14,24 +14,23 @@ import (
 	"testing"
 )
 
-// Every database a Go file of this module creates is a copy of its source's files: a string
-// literal that opens a database's creation holds `strategy file_copy` on the same line, beside it
-// or in a literal after it (docs/testing.md, "A database a Go test creates"). The check reads every
-// Go file of the module, tests included, since most such statements live in a test's own helper,
-// so a new helper written without the clause, or an edit that drops it, fails here naming its file
-// and line, with no database needed. storetest's own test measures what one clone writes.
+// This diagnostic WAL_LOG branch requires every database creation to name strategy wal_log and
+// rejects strategy file_copy on the same line. The test keeps its before-side name so both sides
+// run the same guards (docs/testing/a-database-a-go-test-creates.md).
+// The check reads every Go file of the module, tests included, since most such statements live in
+// a test's own helper. Comments are not read. storetest's own test measures what one clone writes.
 func TestEveryCreatedDatabaseIsAFileCopy(t *testing.T) {
-	if offences := creationsWithoutFileCopy(t, "../.."); len(offences) > 0 {
-		t.Fatalf("%d database creations copy their source through the write-ahead log:\n\t%s\n"+
-			"write `strategy file_copy` on the line that opens each one (docs/testing.md, \"A database a Go test creates\")",
+	if offences := creationsWithoutWALLog(t, "../.."); len(offences) > 0 {
+		t.Fatalf("%d database creations do not use the diagnostic branch's WAL_LOG strategy:\n\t%s\n"+
+			"write `strategy wal_log`, and no `strategy file_copy`, on the line that opens each one (docs/testing/a-database-a-go-test-creates.md)",
 			len(offences), strings.Join(offences, "\n\t"))
 	}
 }
 
-// creationsWithoutFileCopy names, as file:line, every line under root that holds a string literal
-// opening a database's creation and no literal holding `strategy file_copy`. Comments are not
-// literals, so prose about the statement is not read.
-func creationsWithoutFileCopy(t *testing.T, root string) []string {
+// creationsWithoutWALLog names, as file:line, every line under root that holds a string literal
+// opening a database's creation and either no literal holding strategy wal_log or a literal
+// holding strategy file_copy. Comments are not literals, so prose about the statement is not read.
+func creationsWithoutWALLog(t *testing.T, root string) []string {
 	t.Helper()
 	opening := "create" + " database" // written apart so this file holds no opening of its own
 	var offences []string
@@ -56,7 +55,7 @@ func creationsWithoutFileCopy(t *testing.T, root string) []string {
 		file := files.AddFile(path, files.Base(), len(source))
 		var lex scanner.Scanner
 		lex.Init(file, source, nil, 0)
-		opens, copies := map[int]bool{}, map[int]bool{}
+		opens, logs, copies := map[int]bool{}, map[int]bool{}, map[int]bool{}
 		for {
 			position, kind, literal := lex.Scan()
 			if kind == token.EOF {
@@ -74,12 +73,15 @@ func creationsWithoutFileCopy(t *testing.T, root string) []string {
 			if strings.Contains(text, opening) {
 				opens[line] = true
 			}
+			if strings.Contains(text, "strategy wal_log") {
+				logs[line] = true
+			}
 			if strings.Contains(text, "strategy file_copy") {
 				copies[line] = true
 			}
 		}
 		for line := range opens {
-			if !copies[line] {
+			if !logs[line] || copies[line] {
 				offences = append(offences, filepath.ToSlash(path)+":"+strconv.Itoa(line))
 			}
 		}

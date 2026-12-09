@@ -18,7 +18,7 @@ import (
 )
 
 // scratchTemplate is the database one boot of this process's Dispatch binary migrated, which every
-// scratch Dispatch of that binary takes a file copy of (scratchDispatchClone), because a boot on an
+// scratch Dispatch of that binary takes a WAL_LOG copy of (scratchDispatchClone), because a boot on an
 // empty database runs every one of Dispatch's migrations before it serves.
 var scratchTemplate scratchDispatchTemplate
 
@@ -35,7 +35,7 @@ type scratchDispatchTemplate struct {
 	err error
 }
 
-// scratchDispatchClone answers the URL of a new database on LEGION_TEST_PG_DSN's server: a file
+// scratchDispatchClone answers the URL of a new database on LEGION_TEST_PG_DSN's server: a WAL_LOG
 // copy of the process's one template (scratchDispatchTemplateOf), with JIT off, as a URL with no
 // pgxpool key (a child process reads it). root is the checkout the scratch Dispatch runs in
 // (scratchDispatchOptions.root), which the template's boot, when this call makes it, runs in too.
@@ -62,14 +62,14 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	}
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "scratchDispatchClone", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		create.End(err)
 		t.Fatalf("connect to the admin database: %v", err)
 	}
 	if err := create.Statement(func() error {
-		_, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy file_copy")
+		_, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy wal_log")
 		return err
 	}); err != nil {
 		create.End(err)
@@ -126,7 +126,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	}
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "scratchDispatchTemplate.build", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		create.End(err)
@@ -134,7 +134,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	if err := create.Statement(func() error {
-		_, err := conn.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := conn.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		create.End(err)

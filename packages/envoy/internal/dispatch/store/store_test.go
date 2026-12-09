@@ -1419,7 +1419,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	return name
 }
 
-// build makes rung's template: once base's build has ended, a file copy of base's template (of an
+// build makes rung's template: once base's build has ended, a WAL_LOG copy of base's template (of an
 // empty database when base is nil), moved forward by the set's migrations above base's version up
 // to rung's, then closed to connections and published. A failure ends t (t.Fatalf), and the
 // deferred publish still ends the build, marked failed, so no ask waiting for it hangs. The build
@@ -1438,14 +1438,14 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		from, copied, source = base.version, " template "+base.name, "template"
 	}
 	create := testdbcost.Start(t, "create", "store.templateLadder", testdbcost.String("database", "template"),
-		testdbcost.String("from", source), testdbcost.DB(rung.name))
+		testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(rung.name))
 	// A migration or its callback can end the test before it returns to this helper.
 	defer func() {
 		if !published {
 			create.End(errors.New("the test ended before the template build completed"))
 		}
 	}()
-	adminExec(t, admin, "create database "+rung.name+copied+" strategy file_copy", create)
+	adminExec(t, admin, "create database "+rung.name+copied+" strategy wal_log", create)
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
@@ -1526,14 +1526,14 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 	return store
 }
 
-// copyOfTemplate creates name as a copy of template's files (strategy file_copy, as
-// testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns its URL.
+// copyOfTemplate creates name as a WAL_LOG copy of template on this diagnostic branch, as
+// testdb.DatabaseOn does, drops it when the test ends, and returns its URL.
 // The create and the drop are timed as spans of t's.
 func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Helper()
 	create := testdbcost.Start(t, "create", "store.copyOfTemplate", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy", create)
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
+	adminExec(t, admin, "create database "+name+" template "+template+" strategy wal_log", create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.copyOfTemplate", testdbcost.String("database", "test"), testdbcost.DB(name))
 		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)

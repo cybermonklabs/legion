@@ -32,7 +32,7 @@ import (
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
 // test ends, and returns a URL of that database with each of set added (DatabaseURL: adminURL with
 // its path replaced by it, and its query's pairs kept byte for byte but for any dbname or database
-// and those set replaces). The database is a copy of template's files, or of template1's where
+// and those set replaces). This diagnostic branch copies template through WAL, or template1 where
 // template is "", Postgres's own default. The name is prefix, an underscore and eight random bytes
 // in hex (NewDatabaseName): it is random because every test of every package sharing one server
 // takes a name there. Each statement quotes the name, as the URL names it: Postgres folds a bare
@@ -80,14 +80,14 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 		from, source = " template "+pgx.Identifier{template}.Sanitize(), "template"
 	}
 	create := testdbcost.Start(t, "create", "testdb.DatabaseOn", testdbcost.String("database", "test"),
-		testdbcost.String("from", source), testdbcost.DB(name))
+		testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
 	if err == nil {
 		defer conn.release()
-		// A copy of the source's files: created the default way, through the write-ahead log, an
-		// empty database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
+		// This diagnostic branch copies the source through WAL instead of copying its files
+		// (docs/testing/a-database-a-go-test-creates.md).
 		err = create.Statement(func() error {
-			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy wal_log")
 		})
 	}
 	if err == nil {

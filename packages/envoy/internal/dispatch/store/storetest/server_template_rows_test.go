@@ -157,7 +157,7 @@ func currentLogin(t *testing.T, conn *pgx.Conn) string {
 	return login
 }
 
-// createRowDatabase makes, on conn, a database named name by hand, as a file copy of template1
+// createRowDatabase makes, on conn, a database named name by hand, as a WAL_LOG copy of template1
 // (cloneStatement) that runs with JIT off, as every database a test makes is (docs/testing.md, "A
 // database a Go test creates"). The create and the turn of JIT off are one create span of t's
 // (testdbcost).
@@ -165,7 +165,7 @@ func createRowDatabase(t testing.TB, conn *pgx.Conn, name string) {
 	t.Helper()
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "storetest_test.createRowDatabase", testdbcost.String("database", "test"),
-		testdbcost.String("from", "empty"), testdbcost.DB(name))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	if err := create.Statement(func() error {
 		_, err := conn.Exec(ctx, cloneStatement(name, emptyTemplate))
 		return err
@@ -190,7 +190,7 @@ func cloneRowTemplate(t testing.TB, conn *pgx.Conn, s scheme, template string) s
 	ctx := context.Background()
 	clone := randomName(t, s.prefix+"clone_")
 	create := testdbcost.Start(t, "create", "storetest_test.cloneRowTemplate", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(clone))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(clone))
 	if err := create.Statement(func() error {
 		_, err := conn.Exec(ctx, cloneStatement(clone, template))
 		return err

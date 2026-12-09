@@ -109,7 +109,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 	dropped := false
 	for i := range names {
 		names[i] = randomName(t, "dispatch_test_")
-		if _, err := shared.admin.Exec(ctx, "create database "+names[i]+" strategy file_copy"); err != nil {
+		if _, err := shared.admin.Exec(ctx, "create database "+names[i]+" strategy wal_log"); err != nil {
 			t.Fatalf("create a database to drop: %v", err)
 		}
 		if _, err := shared.admin.Exec(ctx, testdb.WithoutJIT(names[i])); err != nil {

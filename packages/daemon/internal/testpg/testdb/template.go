@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Template migrates one database and gives every test a separate file-copy clone. The caller
+// Template migrates one database and gives every test a separate WAL_LOG clone. The caller
 // supplies the migration because this package must not import internal/store: the store's own
 // tests import this package, so that import would be a cycle.
-// A file copy avoids writing the schema into WAL for every test; asynchronous drops share
-// checkpoints without making the next test wait behind all of its predecessors' drops.
+// This diagnostic branch copies the schema through WAL instead of copying its files.
+// Asynchronous drops share checkpoints without making the next test wait behind all of its predecessors' drops.
 type Template struct {
 	prefix    string
 	migrate   func(context.Context, string) error
@@ -67,9 +67,9 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 		t.Fatal(err)
 	}
 	span := testdbcost.Start(t, "create", "testdb.Template", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	if err := span.Statement(func() error {
-		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy")
+		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy wal_log")
 		return err
 	}); err != nil {
 		span.End(err)
@@ -155,7 +155,7 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 // inside it, and each migration the store applies there a store run of its own.
 func (s *Template) prepare(dsn string) (err error) {
 	span := testdbcost.Start(nil, "create", "testdb.Template", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"))
 	defer func() { span.End(err) }()
 	s.server = dsn
 	config, err := templateAdminConfig(dsn)
@@ -185,7 +185,7 @@ func (s *Template) prepare(dsn string) (err error) {
 		return err
 	}
 	if err := span.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+name+" strategy wal_log")
 		return err
 	}); err != nil {
 		return fmt.Errorf("create the template database: %w", err)

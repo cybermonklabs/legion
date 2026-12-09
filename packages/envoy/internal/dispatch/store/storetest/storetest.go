@@ -32,10 +32,12 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too; any other template is made by the first test that asks.
 //
-// A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
-// wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
-// 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
-// a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
+// This diagnostic WAL_LOG branch is never a merge candidate. A clone copies the template through
+// the write-ahead log (strategy wal_log), instead of the before side's file copy. It requests no
+// checkpoint for the create, where a file copy requests one before and one after; either drop
+// requests its checkpoint. The earlier observation was 6.4 MB of log for a clone of the 12.7 MB
+// template, 16 GiB over one run of the api and docs packages, where a file copy writes a few hundred
+// bytes. Each existing create span names strategy=wal_log so the reader attributes it correctly.
 //
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
@@ -785,7 +787,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 	}
 	start := func() *testdbcost.Span {
 		return testdbcost.Start(t, "create", key, testdbcost.String("database", "test"),
-			testdbcost.String("from", source), testdbcost.DB(name))
+			testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	}
 	span := start()
 	// created is the error of the last create, which ends its span where again resolves template.
@@ -892,7 +894,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // whoever makes it: RunEager, where the package's TestMain names the Filled, otherwise the first
 // test that asks, as OpenFrom's templates are.
 //
-// The template is a file copy of Open's (cloneStatement), resolved again where a sweep dropped it
+// The template is a WAL_LOG copy of Open's (cloneStatement), resolved again where a sweep dropped it
 // (makeFilled), so it holds every migration and runs none again, and it runs with JIT off
 // (testdb.WithoutJIT). Fill writes through database, a store opened on the template whose connects
 // end by the maker's connect end (testdb.WithConnectEnd); ctx has no deadline, as a migrate's
@@ -1137,8 +1139,8 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 
 // makeTemplate answers the template of key, which it makes once per key in the test binary,
 // through the entries OpenFrom, OpenFilled, OpenBuilt and RunEager share (templates), where no
-// caller has made it yet: a new database that copies from's files (cloneStatement), or, where from
-// is gone and again is not nil, the files of what again answers (createFrom: OpenFilled's from is
+// caller has made it yet: a new database copied through WAL from from (cloneStatement), or, where from
+// is gone and again is not nil, from what again answers (createFrom: OpenFilled's from is
 // Open's template, the server's, and so is a Built's with no From; OpenFrom's is template1, and
 // another Built's is the binary's own, and those take none), runs with JIT off, is brought to what
 // the template holds by fill, given its name and its connection string, and is then closed to
@@ -1173,7 +1175,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		start := func() *testdbcost.Span {
 			return testdbcost.Start(nil, "create", "storetest.makeTemplate", testdbcost.String("database", "template"),
-				testdbcost.String("from", source), testdbcost.DB(name))
+				testdbcost.String("from", source), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 		}
 		span := start()
 		// Deferred, so the span ends with what the making ended with, a fill that ended its test
@@ -1192,7 +1194,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 				return resolved, err
 			}
 		}
-		// The template is a file copy of from, for the reason each clone of it is one.
+		// The template is a WAL_LOG copy of from, as each clone of it is (cloneStatement).
 		if _, err := createFrom(from, resolve, func(from string) error {
 			created = adminExecUntil(end, bounded, cloneStatement(name, from), nil, span)
 			return created
@@ -1226,10 +1228,10 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 	return entry.name, entry.err
 }
 
-// cloneStatement returns the create database that makes name a copy of template's files rather
-// than a copy through the write-ahead log (the package comment says why).
+// cloneStatement returns the create database that copies template through the write-ahead log,
+// the strategy this diagnostic branch uses instead of a file copy (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + name + " template " + template + " strategy wal_log"
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of

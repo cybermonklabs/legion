@@ -400,7 +400,7 @@ var productionTemplate struct {
 
 // buildProductionTemplate builds productionTemplate on server, the URL of a server's postgres
 // database, and answers what migrateProductionTemplate answers: the migrations it applied and
-// 20261203111020, which it did not. It creates the database as a file copy of template1 with JIT
+// 20261203111020, which it did not. It creates the database as a WAL_LOG copy of template1 with JIT
 // off, as testdb.DatabaseOn creates a test's (docs/testing/a-database-a-go-test-creates.md),
 // migrates it (migrateProductionTemplate), closes it to connections, since Postgres copies no
 // database a session is connected to, and writes one line to stderr, with how long the build took.
@@ -421,7 +421,7 @@ func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPers
 		return nil, Migration{}, err
 	}
 	create := testdbcost.Start(nil, "create", "pgmigrate.productionTemplate", testdbcost.String("database", "template"),
-		testdbcost.String("from", "empty"))
+		testdbcost.String("from", "empty"), testdbcost.String("strategy", "wal_log"))
 	defer func() { create.End(err) }()
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
@@ -434,7 +434,7 @@ func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPers
 	}
 	create.Set(testdbcost.DB(name))
 	if err := create.Statement(func() error {
-		_, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy")
+		_, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy wal_log")
 		return err
 	}); err != nil {
 		return nil, Migration{}, fmt.Errorf("create the template database %s: %w", name, err)

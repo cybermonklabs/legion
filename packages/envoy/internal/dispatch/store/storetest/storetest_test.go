@@ -98,9 +98,10 @@ func migrateRowSet(databaseURL, gate string) error {
 	return nil
 }
 
-// Open clones the template by copying its files (the package comment says why). The test reads
-// the write-ahead log of the one backend that runs a clone (pg_stat_get_backend_wal, Postgres 18),
-// so what other sessions on the server write does not count.
+// This diagnostic WAL_LOG branch keeps the before-side test name but rejects a clone that writes
+// no more than a hundredth of the template's size, as a file copy does. It sets no new upper bound.
+// The test reads the write-ahead log of the one backend that runs a clone
+// (pg_stat_get_backend_wal, Postgres 18), so other sessions' writes do not count.
 func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	// TestMain found or made Open's template on the server, and Open's entry names it; Open skips
 	// the test where no server is named.
@@ -122,7 +123,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	name := randomName(t, "dispatch_test_")
 	before := backendWALBytes(t, conn)
 	span := testdbcost.Start(t, "create", "storetest_test.clone", testdbcost.String("database", "test"),
-		testdbcost.String("from", "template"), testdbcost.DB(name))
+		testdbcost.String("from", "template"), testdbcost.String("strategy", "wal_log"), testdbcost.DB(name))
 	err = span.Statement(func() error {
 		_, err := conn.Exec(ctx, cloneStatement(name, template))
 		return err
@@ -134,8 +135,8 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	dropDatabase(name)
 	written := backendWALBytes(t, conn) - before
 
-	if written > templateBytes/100 {
-		t.Fatalf("one clone wrote %d bytes of write-ahead log, more than a hundredth of the %d-byte template: it went through the log", written, templateBytes)
+	if written <= templateBytes/100 {
+		t.Fatalf("one clone wrote %d bytes of write-ahead log, no more than a hundredth of the %d-byte template: it copied the template's files rather than writing them through the log", written, templateBytes)
 	}
 	t.Logf("one clone wrote %d bytes of write-ahead log; the template holds %d bytes", written, templateBytes)
 }
