@@ -32,7 +32,7 @@ func ParseCarriedPhaseLine(content []byte) (SourcedLine, PhaseChanged, error) {
 // collector has fenced native exits; the reader also binds the observation to the retained
 // Dispatch generation. It changes only initial phase state, never ready marks, holds or boots.
 func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
-	for _, phase := range phases {
+	for index, phase := range phases {
 		iss := b.t.issues[phase.Issue]
 		if iss == nil || iss.project != b.t.project {
 			b.unplaced("phase", phase.Issue, "pre-reach physical phase at %s has no applicable Dispatch issue", phase.Time.Format(time.RFC3339Nano))
@@ -85,15 +85,15 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 		if entry := iss.entry(); entry.At.After(phase.Time) && entry.At.Before(b.t.start) {
 			continue
 		}
+		iss.initialPhase = &phases[index]
+		iss.observePhase(phase)
 		if v := iss.openVisit(); v != nil {
 			if v.enter.Equal(b.t.start) {
 				*v = visit{phase: foldPhase(phase.To), enter: b.t.start, before: true}
-				iss.movedInto(phase.Tree, b.t.start)
 				continue
 			}
 			v.exit = b.t.start
 		}
 		iss.visits = append(iss.visits, visit{phase: foldPhase(phase.To), enter: b.t.start, before: true})
-		iss.movedInto(phase.Tree, b.t.start)
 	}
 }

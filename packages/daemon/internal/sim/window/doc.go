@@ -15,6 +15,10 @@
 // IssueTimeline.Handovers preserves native handover evidence and a later bound proving
 // promotion cleared its mark. Ownership changes alone cannot establish that clear, so a
 // judgement that needs it is incomplete input (UnknownInitialHandover).
+// IssueTimeline.Moves also retains a carried physical phase's source observation at its
+// original time, without a derived execution cause. It proves native phase and membership,
+// not an earlier work segment, workflow start or handover timestamp. A pre-reach observation
+// cannot open or end a stretch before the first work segment.
 //
 // IssueTimeline.Workflow separates positive pre-workflow history, unknown
 // start/lifecycle intervals, and unknown first-run anchors, without executable segments.

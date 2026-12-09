@@ -413,6 +413,18 @@ func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
 func issueWork(iss *issueTrace) ([]window.PhaseMove, []window.WorkSegment) {
 	var moves []window.PhaseMove
 	var segments []window.WorkSegment
+	if initial := iss.initialPhase; initial != nil {
+		// Keep the actual source observation for ownership proof, without deriving
+		// an execution cause or replaying it through a visit's out transition.
+		moves = append(moves, window.PhaseMove{
+			At:           initial.Time,
+			From:         string(foldPhase(initial.From)),
+			To:           string(foldPhase(initial.To)),
+			RecordedFrom: string(initial.From),
+			RecordedTo:   string(initial.To),
+			Trigger:      string(initial.Trigger),
+		})
+	}
 	for _, v := range iss.visits {
 		if v.out != nil {
 			moves = append(moves, window.PhaseMove{

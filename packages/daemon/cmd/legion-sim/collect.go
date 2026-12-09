@@ -289,21 +289,25 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 	}
 	flags.bind(cmd)
 	cmd.Flags().BoolVar(&flags.resume, "resume", false,
-		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
+		"carry on the collection --out holds, finished or not: every file of it that is whole is reused except physical phase carry, and "+
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds; the "+
-			"merge queue's settings of each base branch are read again. What git failed to give, each merge a "+
+			"merge queue's settings of each base branch are read again. Every resume, including a finished collection, "+
+			"requires the gathered daemon source logs and their manifests to recompute generation-fenced physical phase carry. "+
+			"Changed phase carry can change stretch ends and git wants. What git failed to give, each merge a "+
 			"collection run with --merges none or a smaller --merges cap left, each commit the clone did not hold "+
 			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
 			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same, "+
 			"but the gathered logs and their manifests under --refresh-logs")
 	cmd.Flags().BoolVar(&flags.refreshLogs, "refresh-logs", false,
-		"with --resume, read the daemon and launcher files and their manifests again. "+
+		"with --resume, read the configured daemon and launcher files and their manifests again. "+
+			"The gathered daemon source logs and their manifests are required for physical phase recomputation. "+
 			"Within the log reach, add and correct pod starts, teardowns and UID-specific replacement or absence observations. "+
 			"Keep every other log line unchanged. Refuse files whose other lines differ, or whose pod lines change the "+
 			"issues named by the log. A refusal leaves the log and collect.json unchanged. "+
-			"Also recompute outstanding pre-reach slot grants and carry earlier gate registrations and changes in separate files. "+
-			"They change no git want. "+
+			"Also recompute outstanding pre-reach slot grants and generation-fenced physical phases with their lifecycle fences, "+
+			"and carry earlier gate registrations and changes in separate files. "+
+			"Physical phase carry can change stretch ends and git wants. "+
 			"Write the launcher lines again. Keep the provider record, cached Dispatch and GitHub answers and git verdicts")
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
 		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+

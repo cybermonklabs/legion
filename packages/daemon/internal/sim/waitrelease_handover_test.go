@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -609,4 +610,141 @@ func buildNativeHandoverFixture(t *testing.T, manifest raw.RawManifest, files ma
 		t.Fatal(err)
 	}
 	return w
+}
+
+func TestNativeCarriedOwnTreePromotionSurvivesWindowRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, before := range []time.Duration{time.Hour, 0} {
+		for _, carriedSlot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("lookback=%s/canonical slot carry=%v", before, carriedSlot), func(t *testing.T) {
+				t.Parallel()
+				reach := at(t, "10:00").Add(-before)
+				built := nativeCarriedPhaseFixture(t, before, carriedSlot,
+					`{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`)
+				path := filepath.Join(t.TempDir(), "window.json.gz")
+				sum, _, err := window.Write(path, built)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w, _, err := window.Read(path, sum)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(built.Issues["ACME-1"].Timeline, w.Issues["ACME-1"].Timeline) {
+					t.Fatal("window write/read changed the carried proof or execution timeline")
+				}
+				root := w.Issues["ACME-1"]
+				wantMove := window.PhaseMove{At: at(t, "08:50"), From: "planning", To: "implementing",
+					RecordedFrom: "planning", RecordedTo: "implementing", Trigger: "planner_completed"}
+				if !reflect.DeepEqual(root.Timeline.Moves, []window.PhaseMove{wantMove}) ||
+					len(root.Timeline.Handovers) != 0 || len(root.Timeline.Turns) != 0 ||
+					len(root.Timeline.Ready) != 0 || len(root.Timeline.Workflow) != 0 {
+					t.Errorf("promotion proof lost its source observation or invented native history: %+v", root.Timeline)
+				}
+				// Reader and run must independently accept the proof. Dropping Unreadable is
+				// not sufficient: rootHandover reads the serialized source observation again.
+				for _, admission := range recordedReleases[1:] {
+					r, err := prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if handover, known := r.rootHandover(r.issues[root.Key]); !known || !handover.At.IsZero() {
+						t.Errorf("%s lost initial promotion proof after serialization: handover %+v, known %v",
+							admission, handover, known)
+					}
+					if _, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1}); err != nil {
+						t.Errorf("%s refused the built, serialized carried phase: %v", admission, err)
+					}
+					// A native mark after the source observation is a different fact,
+					// even when it occurs exactly where initial state is seeded.
+					putNativeHandover(t, root, reach.Format("15:04"), "ACME-9", "")
+					r, err = prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					handover, known := r.rootHandover(r.issues[root.Key])
+					if !handover.At.Equal(reach) || known != (before == 0) ||
+						window.HandoverCleared(root.Key, handover, root.Timeline.Entries, root.Timeline.Slots, w.From) {
+						t.Errorf("%s applied old physical proof to a newer mark: %+v, known %v", admission, handover, known)
+					}
+					if before > 0 {
+						got, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+						if err == nil || !strings.Contains(err.Error(), "unknown-initial-handover") || !reflect.DeepEqual(got, Result{}) {
+							t.Errorf("%s returned numeric output for the newer unproved mark: result %+v, error %v", admission, got, err)
+						}
+					}
+					putNativeHandover(t, root, "", "", "")
+				}
+			})
+		}
+	}
+}
+
+func nativeCarriedPhaseFixture(t *testing.T, before time.Duration, carriedSlot bool, initial string, lines ...string) window.Window {
+	t.Helper()
+	reach := at(t, "10:00").Add(-before)
+	manifest := raw.RawManifest{
+		Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+		Before: window.Duration(before), TickInterval: window.Duration(5 * time.Minute),
+		Parts: []raw.RawPart{{Start: reach, Release: "legion-v22.14.1",
+			Rule: "legion-v22.14.1", Commit: strings.Repeat("a", 40)}},
+		Files: map[string]string{},
+	}
+	log := append([]string{fmt.Sprintf(`{"time":%q,"msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+		reach.Add(5*time.Second).Format(time.RFC3339))}, lines...)
+	files := map[string]string{
+		raw.RawLogFile:                     strings.Join(log, "\n") + "\n",
+		raw.RawEventsDir + "/ACME-9.jsonl": `{"id":1,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":[],"changed":["status"]}}` + "\n",
+		raw.RawEventsDir + "/ACME-1.jsonl": `{"id":2,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T08:10:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}` + "\n",
+		raw.RawCarriedPhasesFile:           fmt.Sprintf(`{"sourceSha256":"%s","line":%s}`+"\n", strings.Repeat("a", 64), initial),
+	}
+	if carriedSlot {
+		files[raw.RawCarriedSlotsFile] = fmt.Sprintf(`{"sourceSha256":"%s","issues":["ACME-1"],"line":{"time":"2001-03-05T08:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}}`+"\n",
+			strings.Repeat("a", 64))
+	}
+	return buildNativeHandoverFixture(t, manifest, files)
+}
+
+func TestNativeCarriedPhaseObservationDoesNotReplaySendBacks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ from, trigger string }{
+		{"reviewing", "review_rejected"},
+		{"merging", "conflict"},
+	} {
+		t.Run(row.trigger, func(t *testing.T) {
+			t.Parallel()
+			initial := fmt.Sprintf(`{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":%q,"to":"implementing","trigger":%q,"status":"in_progress"}`, row.from, row.trigger)
+			w := nativeCarriedPhaseFixture(t, time.Hour, false, initial,
+				`{"time":"2001-03-05T10:15:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+				`{"time":"2001-03-05T10:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+				`{"time":"2001-03-05T10:45:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"implementing","trigger":"review_rejected","status":"in_progress"}`)
+			root := w.Issues["ACME-1"]
+			loops := recordLoops(root, w.End())
+			if len(loops) != 1 || loops[0].Cause != raw.CauseReviewChanges || !loops[0].Start.Equal(at(t, "10:45")) {
+				t.Errorf("initial observation created a round or changed the real send-back: %+v", loops)
+			}
+			if got := WindowLoops(w); len(got) != 0 {
+				t.Errorf("pre-reach conflict observation created a fitted conflict loop: %+v", got)
+			}
+			stages := stagesOf(root, arrivalOf(root), w.End(), nil)
+			var sendBacks int
+			for _, stage := range stages {
+				for _, piece := range stage.pieces {
+					if piece.back != "" {
+						sendBacks++
+						if piece.back != raw.CauseReviewChanges || piece.backMove == nil || !piece.backMove.At.Equal(at(t, "10:45")) {
+							t.Errorf("initial observation created rework or changed its real source: %+v", piece)
+						}
+					}
+				}
+			}
+			if sendBacks != 1 {
+				t.Errorf("executable send-backs = %d; want only the real review rejection", sendBacks)
+			}
+			ends := raw.StretchEnds(root)
+			if len(ends) != 1 || !ends[0].Opened.Equal(at(t, "10:15")) || !ends[0].Move.At.Equal(at(t, "10:45")) || ends[0].Conflict {
+				t.Errorf("pre-reach observation changed the actual ending read: %+v", ends)
+			}
+		})
+	}
 }

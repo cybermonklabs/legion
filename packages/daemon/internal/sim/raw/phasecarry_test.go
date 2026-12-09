@@ -48,7 +48,10 @@ func TestACarriedPhysicalPhaseStartsAtReachWithoutReplayingTheMove(t *testing.T)
 			if len(in.Segments) != 1 || in.Segments[0].Phase != phase || !in.Segments[0].Start.Equal(mustAt(t, "2001-03-05T09:00:00Z")) {
 				t.Fatalf("initial phase lost or admitted work synthesized: %+v", in.Segments)
 			}
-			if len(in.Moves) != 0 || len(in.Ready) != 0 || len(in.Waits) != 0 || len(in.Workflow) != 0 || len(in.FreshRetries) != 0 {
+			wantMove := window.PhaseMove{At: mustAt(t, "2001-03-05T08:40:00Z"),
+				From: phase, To: phase, RecordedFrom: phase, RecordedTo: phase, Trigger: "ready"}
+			if !reflect.DeepEqual(in.Moves, []window.PhaseMove{wantMove}) || len(in.Ready) != 0 ||
+				len(in.Waits) != 0 || len(in.Workflow) != 0 || len(in.FreshRetries) != 0 {
 				t.Errorf("initial state replayed move effects or lost its start: %+v", in)
 			}
 			if !reflect.DeepEqual(before.Caps, w.Caps) || !reflect.DeepEqual(before.Boots, w.Boots) ||
@@ -199,5 +202,206 @@ func TestCarriedMultilinePhaseIsReadableByBuildAndReadWork(t *testing.T) {
 	}
 	if _, err := ReadWork(dir, manifest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestACarriedOwnTreePhaseProvesPromotionWithoutInventingAHandover(t *testing.T) {
+	t.Parallel()
+	for _, carriedSlot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canonical slot carry=%v", carriedSlot), func(t *testing.T) {
+			t.Parallel()
+			manifest := shortWindow(t)
+			files := map[string]string{
+				RawLogFile:                     jsonLines(bootLine),
+				RawEventsDir + "/ACME-9.jsonl": stateEvent("ACME-9", 1, "08:00:00", "todo", "", nil),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:10:00", "todo", "ACME-9", nil),
+				phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`)),
+			}
+			if carriedSlot {
+				files[slotCarryTestFile] = jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`))
+			}
+			dir := writeRawDir(t, manifest, files)
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			reach := mustAt(t, "2001-03-05T09:00:00Z")
+			if len(in.Entries) != 1 || in.Entries[0].Tree != "ACME-9" ||
+				in.Entries[0].TreeAt(mustAt(t, "2001-03-05T08:49:00Z")) != "ACME-9" ||
+				in.Entries[0].TreeAt(mustAt(t, "2001-03-05T08:50:00Z")) != "ACME-1" ||
+				in.Entries[0].TreeAt(reach) != "ACME-1" {
+				t.Fatalf("carry erased earlier membership or lost its own tree: %+v", in.Entries)
+			}
+			wantMove := window.PhaseMove{At: mustAt(t, "2001-03-05T08:50:00Z"),
+				From: "planning", To: "implementing", RecordedFrom: "planning", RecordedTo: "implementing", Trigger: "planner_completed"}
+			if !reflect.DeepEqual(in.Moves, []window.PhaseMove{wantMove}) {
+				t.Errorf("carry lost or attributed its source observation: %+v", in.Moves)
+			}
+			if len(in.Handovers) != 0 || len(in.Ready) != 0 || len(in.Turns) != 0 ||
+				len(in.Workflow) != 0 || len(in.Waits) != 0 || len(in.Slots) != 1 || in.Slots[0].Kind != "" ||
+				in.Slots[0].Inferred == carriedSlot || !in.Slots[0].Start.Equal(reach) {
+				t.Errorf("initial phase invented a native mark, transition, start or slot grant: %+v", in)
+			}
+			if len(in.Segments) != 1 || in.Segments[0].Phase != "implementing" || !in.Segments[0].Start.Equal(reach) {
+				t.Errorf("carry changed initial work: %+v", in.Segments)
+			}
+			if slices.ContainsFunc(w.Unreadable, func(input window.UnreadableInput) bool {
+				return input.Kind == "queued-root" && input.Subject == "ACME-1"
+			}) {
+				t.Errorf("proved promotion became unknown: %+v", w.Unreadable)
+			}
+			work, err := ReadWork(dir, manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ends := StretchEnds(w.Issues["ACME-1"]); len(ends) != 0 ||
+				!reflect.DeepEqual(work.Ends["ACME-1"], ends) {
+				t.Errorf("phase seed invented a completed stretch: work %+v; built %+v", work.Ends["ACME-1"], ends)
+			}
+		})
+	}
+}
+
+func TestCarriedPromotionProofDoesNotClearLaterOrUnprovedHandovers(t *testing.T) {
+	t.Parallel()
+	ownPhase := `{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`
+	ownership := `{"time":"2001-03-05T09:10:00Z","msg":"workflow: root waits on a person and keeps its admission slot","issue":"ACME-1","tree":"ACME-1","reason":"question q-1 is awaiting an answer","since_seq":1}`
+	for _, row := range []struct {
+		name, carried, events string
+		lines                 []string
+	}{
+		{
+			name:    "admitted is not promotion",
+			carried: `{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"awaiting_person","to":"admitted","trigger":"gate_opened","status":"todo"}`,
+		},
+		{
+			name:    "member phase does not prove own-tree promotion",
+			carried: strings.Replace(ownPhase, `"tree":"ACME-1"`, `"tree":"ACME-9"`, 1),
+			lines:   []string{ownership},
+		},
+		{name: "ownership alone", lines: []string{ownership}},
+		{
+			name: "inferred phase before a future move",
+			lines: []string{ownership,
+				`{"time":"2001-03-05T10:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`},
+		},
+		{
+			name: "native handover exactly at reach", carried: ownPhase,
+			lines: []string{`{"time":"2001-03-05T09:00:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`},
+		},
+		{
+			name: "native handover after reach", carried: ownPhase,
+			lines: []string{`{"time":"2001-03-05T09:30:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`},
+		},
+		{
+			name: "old generation phase", carried: ownPhase,
+			events: stateEvent("ACME-1", 2, "08:51:00", "backlog", "ACME-9", nil) +
+				stateEvent("ACME-1", 3, "08:55:00", "todo", "ACME-9", nil) +
+				stateEvent("ACME-1", 4, "09:04:00", "todo", "ACME-9", nil),
+			lines: []string{
+				`{"time":"2001-03-05T09:00:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`,
+				`{"time":"2001-03-05T09:05:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`,
+				ownership,
+			},
+		},
+		{
+			name: "later exit and readmission", carried: ownPhase,
+			events: stateEvent("ACME-1", 2, "09:15:00", "backlog", "ACME-9", nil) +
+				stateEvent("ACME-1", 3, "09:40:00", "todo", "ACME-9", nil),
+			lines: []string{
+				`{"time":"2001-03-05T09:15:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
+				`{"time":"2001-03-05T09:45:00Z","msg":"admission hand-over","issue":"ACME-1","tree":"ACME-9","linger":1}`,
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{
+				RawLogFile:                     jsonLines(append([]string{bootLine}, row.lines...)...),
+				RawEventsDir + "/ACME-9.jsonl": stateEvent("ACME-9", 1, "08:00:00", "todo", "", nil),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:10:00", "todo", "ACME-9", nil) + row.events,
+				slotCarryTestFile:              jsonLines(slotCarryRecord(t, []string{"ACME-1"}, `{"time":"2001-03-05T08:30:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)),
+			}
+			if row.carried != "" {
+				files[phaseCarryTestFile] = jsonLines(phaseCarryRecord(row.carried))
+			}
+			w, err := Build(writeRawDir(t, shortWindow(t), files), BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.name == "old generation phase" {
+				in := w.Issues["ACME-1"].Timeline
+				if len(in.Entries) != 2 || in.Entries[1].Generation != 2 ||
+					!in.Entries[1].At.Equal(mustAt(t, "2001-03-05T09:00:00Z")) ||
+					in.Entries[1].TreeAt(mustAt(t, "2001-03-05T09:05:00Z")) != "ACME-1" ||
+					in.Entries[1].TreeAt(w.From) != "ACME-1" || len(in.Moves) != 0 {
+					t.Errorf("fixture lost native readmission or carried the old generation's phase: %+v", in)
+				}
+				if len(in.Handovers) != 1 || !in.Handovers[0].At.Equal(mustAt(t, "2001-03-05T09:05:00Z")) ||
+					in.Handovers[0].From != "ACME-9" || !in.Handovers[0].RunningBy.IsZero() {
+					t.Errorf("fixture lost the newer unproved native mark: %+v", in.Handovers)
+				}
+				want := window.UnknownInitialHandover("ACME-1", mustAt(t, "2001-03-05T09:05:00Z"), w.From)
+				if !slices.ContainsFunc(w.Unreadable, func(input window.UnreadableInput) bool {
+					return reflect.DeepEqual(input, want)
+				}) {
+					t.Errorf("new generation lost its exact incomplete-history interval: want %+v; got %+v", want, w.Unreadable)
+				}
+			}
+			if !slices.ContainsFunc(w.Unreadable, func(input window.UnreadableInput) bool {
+				return input.Kind == "queued-root" && input.Subject == "ACME-1" && input.Reason == "unknown-initial-handover"
+			}) {
+				t.Errorf("unproved promotion became readable: timeline %+v; unreadable %+v", w.Issues["ACME-1"].Timeline, w.Unreadable)
+			}
+		})
+	}
+}
+
+func TestCarriedPhaseObservationDoesNotAddAPreReachStretch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ from, trigger string }{
+		{"reviewing", "review_rejected"},
+		{"merging", "conflict"},
+	} {
+		t.Run(row.trigger, func(t *testing.T) {
+			t.Parallel()
+			manifest := shortWindow(t)
+			dir := writeRawDir(t, manifest, map[string]string{
+				RawLogFile: jsonLines(bootLine,
+					`{"time":"2001-03-05T10:15:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+					`{"time":"2001-03-05T10:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+					`{"time":"2001-03-05T10:45:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"implementing","trigger":"review_rejected","status":"in_progress"}`),
+				RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "08:10:00", "todo", "", nil),
+				phaseCarryTestFile: jsonLines(phaseCarryRecord(fmt.Sprintf(
+					`{"time":"2001-03-05T08:50:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":%q,"to":"implementing","trigger":%q,"status":"in_progress"}`,
+					row.from, row.trigger))),
+			})
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := ReadWork(dir, manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := w.Issues["ACME-1"]
+			if len(in.Timeline.Moves) != 4 || in.Timeline.Moves[0].Cause != "" ||
+				in.Timeline.Moves[3].Cause != CauseReviewChanges {
+				t.Errorf("initial observation gained an execution cause or changed the real send-back: %+v", in.Timeline.Moves)
+			}
+			withoutWork := *in
+			withoutWork.Timeline.Segments = nil
+			if got := StretchEnds(&withoutWork); len(got) != 0 {
+				t.Errorf("phase observations created stretches without work: %+v", got)
+			}
+			ends := StretchEnds(w.Issues["ACME-1"])
+			if len(ends) != 1 || !ends[0].Opened.Equal(mustAt(t, "2001-03-05T10:15:00Z")) ||
+				!ends[0].Move.At.Equal(mustAt(t, "2001-03-05T10:45:00Z")) || ends[0].Conflict ||
+				!reflect.DeepEqual(work.Ends["ACME-1"], ends) {
+				t.Errorf("pre-reach observation replayed work or changed later git wants: build %+v; work %+v",
+					ends, work.Ends["ACME-1"])
+			}
+		})
 	}
 }

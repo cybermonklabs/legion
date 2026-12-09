@@ -40,8 +40,6 @@ type StretchEnd struct {
 // segment, the moment its recorded work began; an issue the record holds no work segment of
 // has no such stretch.
 func StretchEnds(iss *window.Issue) []StretchEnd {
-	moves := slices.Clone(iss.Timeline.Moves)
-	slices.SortStableFunc(moves, func(a, b window.PhaseMove) int { return a.At.Compare(b.At) })
 	entered := time.Time{}
 	for _, segment := range iss.Timeline.Segments {
 		if entered.IsZero() || segment.Start.Before(entered) {
@@ -49,8 +47,18 @@ func StretchEnds(iss *window.Issue) []StretchEnd {
 		}
 	}
 	var out []StretchEnd
+	if entered.IsZero() {
+		return nil
+	}
+	moves := slices.Clone(iss.Timeline.Moves)
+	slices.SortStableFunc(moves, func(a, b window.PhaseMove) int { return a.At.Compare(b.At) })
 	open, in := time.Time{}, Phase("")
 	for _, move := range moves {
+		// A carried source observation establishes initial state, not work before
+		// the first segment. It cannot end a stretch or move that segment's anchor.
+		if move.At.Before(entered) {
+			continue
+		}
 		from := Phase(move.From)
 		switch {
 		case StretchPhase(from):

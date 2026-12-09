@@ -143,6 +143,8 @@ type issueTrace struct {
 	podUID string
 
 	handovers []window.RootHandover
+	// initialPhase is the sourced pre-reach observation, not an executable visit transition.
+	initialPhase *PhaseChanged
 	// named is each tree a daemon line names the issue under, in line order. An entry's
 	// tree can be inferred from Dispatch; only these observations show the daemon's record.
 	named []window.TreeAt
@@ -402,9 +404,13 @@ func (b *traceBuilder) unreadHandoverHistory() {
 // A later own-tree phase move can prove promotion; ownership alone cannot say when it happened.
 func (iss *issueTrace) ownershipHandover(entry *window.Entry, until time.Time) window.RootHandover {
 	handover := window.OwnershipHandover(iss.key, iss.entries, entry, until)
+	if initial := iss.initialPhase; !handover.At.IsZero() && initial != nil &&
+		!initial.Time.Before(handover.At) && !initial.Time.After(until) && iss.ownTreePhase(initial.Tree, initial.To) {
+		return window.RootHandover{}
+	}
 	for _, visit := range iss.visits {
 		if move := visit.out; !handover.At.IsZero() && move != nil && !move.at.Before(handover.At) && !move.at.After(until) &&
-			treeOf(iss, move.at) == iss.key && move.to != PhaseAdmitted && move.to != PhaseDone {
+			iss.ownTreePhase(treeOf(iss, move.at), move.to) {
 			return window.RootHandover{}
 		}
 	}
@@ -1202,6 +1208,26 @@ func (b *traceBuilder) generationIs(iss *issueTrace, generation uint64) {
 	}
 }
 
+func (iss *issueTrace) ownTreePhase(tree string, to Phase) bool {
+	return tree == iss.key && to != PhaseAdmitted && to != PhaseDone
+}
+
+// observePhase records native membership and an own-tree phase's promotion proof.
+// The observation bounds the clear; it never timestamps the earlier promotion itself.
+func (iss *issueTrace) observePhase(l PhaseChanged) {
+	iss.movedInto(l.Tree, l.Time)
+	if !iss.ownTreePhase(l.Tree, l.To) {
+		return
+	}
+	if n := len(iss.handovers); n > 0 {
+		// The mark survives a root's re-admission of itself, so any later own-tree move
+		// proves it was cleared by then.
+		if handover := &iss.handovers[n-1]; !handover.At.After(l.Time) && handover.RunningBy.IsZero() {
+			handover.RunningBy = l.Time
+		}
+	}
+}
+
 func (b *traceBuilder) moved(l PhaseChanged) {
 	at := l.Time
 	iss := b.issue(l.Issue)
@@ -1236,18 +1262,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
 	}
 	v = iss.openVisit()
-	iss.movedInto(l.Tree, at)
-	// A phase move in this tree is evidence that its promotion has happened, not a
-	// timestamp for that earlier promotion. No worker runs a queued tree before it opens.
-	if l.Tree == iss.key && l.To != PhaseAdmitted && l.To != PhaseDone {
-		if n := len(iss.handovers); n > 0 {
-			// The mark survives a root's re-admission of itself, so any later own-tree move
-			// proves it was cleared by then.
-			if handover := &iss.handovers[n-1]; !handover.At.After(at) && handover.RunningBy.IsZero() {
-				handover.RunningBy = at
-			}
-		}
-	}
+	iss.observePhase(l)
 	if from == to {
 		iss.ready = append(iss.ready, at)
 		return

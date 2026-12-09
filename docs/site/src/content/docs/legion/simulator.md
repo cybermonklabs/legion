@@ -72,6 +72,11 @@ A grant of an admission pass keeps the kind the pass gave it.
 A canonical `slot taken` line carries no kind: its kind comes from an earlier line that the carry does not keep.
 A grant whose issue is absent becomes an unreadable input with its identity, not an invented issue.
 The reader seeds a physical phase once at `From - Before`, before ordinary log lines, without replaying its transition or creating a ready mark.
+It retains that sourced phase observation in `Timeline.Moves` at its original time, with its recorded phases and trigger but no derived execution cause.
+Its native tree membership applies from the observation's own time; earlier membership is not rewritten.
+An own-tree physical phase proves promotion by that observation, not the time of the earlier handover or workflow start.
+The initial work segment still begins at the reach.
+The retained pre-reach observation creates no ready mark, turn, slot grant, send-back round or earlier work stretch, and cannot clear a later native handover.
 `build` and the collector's work reader use the same phase state and stretch ends.
 The work reader still excludes slot carry.
 No other work before the reach enters the window, and no carry changes caps, parts, boots, down spans or kept-message types.
@@ -374,7 +379,10 @@ The collector writes that metadata before the dependent events file becomes reus
 A resume sends neither a detail request nor an events request for an issue whose events file it reuses.
 An issue with no reusable events file still gets a full detail and events read, and a 404 still records a missing issue.
 The merge queue's settings are read again.
-A resume that takes `log.jsonl` and finds either carried file missing, as a run that stopped before writing it leaves, reads the gathered lines again, held to their manifests, for the missing pre-reach carry alone.
+Every resume, including one of a finished collection, requires the gathered daemon source logs and their manifests at the configured paths.
+It reads and digest-checks those files again to recompute physical phase carry and its lifecycle fences, even when `log.jsonl` and all carried files are whole.
+It reuses gate and slot carry where present and recovers either missing file from those gathered sources.
+Reused in-reach work lines stay unchanged; this scan does not replace them.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
@@ -482,7 +490,9 @@ It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken
 A pod's lifetime ends at its teardown, at UID-specific proof that it is absent or replaced, or at the issue's leave.
 A launch in another pod also ends the old lifetime.
 Without those lines, the reader can charge a dead pod until a later launch or the window's end.
-Gather the missing pod lines, earlier gate history and earlier slot grants and releases, then resume with `--refresh-logs` beside `--resume`:
+Gather the missing pod lines, earlier gate history, earlier slot grants and releases, physical phase changes and their lifecycle fences, then resume with `--refresh-logs` beside `--resume`.
+Include the leaves, lingers, readmissions and hold releases that can invalidate an older phase, as well as the physical observations themselves.
+Keep the original in-reach work lines: ordinary refresh corrects pod lines, not arbitrary work lines.
 
 ```sh
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded window' collect \
@@ -508,6 +518,8 @@ It also recomputes `carried/phases.jsonl` from the supplied gathered files under
 Each retained payload keeps its exact bytes and the digest of the complete source file.
 An existing carried file remains owned and manifested even if recomputation leaves it empty.
 Physical phase carry can change stretch ends and therefore git wants, which are collected again.
+Run the resume or refresh before `collect git-wants --raw raw/w1`: that read uses the raw directory's saved phase carry and does not replace it.
+Then follow step 3 for any new wants, fetch the missing commits or blobs, and resume again with the same gathered sources.
 Cached git verdicts remain valid for their commit pairs, but new wants may require new reads or merges.
 The reader seeds gates, slot holdings and physical phases without changing caps, parts, boots, down spans, last-line observations or kept-message types.
 
