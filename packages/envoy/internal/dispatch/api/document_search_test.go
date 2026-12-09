@@ -407,9 +407,8 @@ type documentSearchPlanNode struct {
 // filter of the lateral's Nested Loop, which names no relation of its own, so the condition is
 // matched against the relations below it rather than against the node's own. The page's lateral
 // still reads artifact_versions for the snippet's markdown, and tests no tsquery there, so the
-// assertion is about the match and not about the table. The meaning candidates read no
-// artifact_versions at all: a document's date comes from document_search
-// (TestNoMeaningDocumentArmReadsArtifactVersions).
+// assertion is about the match and not about the table. The meaning arms read no
+// artifact_versions at all (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
 func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var root documentSearchPlanNode

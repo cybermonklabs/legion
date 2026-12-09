@@ -634,13 +634,17 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 // A delete clears a post's body, so the keyword arm drops the post at once, and it drops the
 // post's windows in the same transaction (TestDeleteDropsThePostsWindowsBeforeAnyTick). A
 // hit of a deleted post is what the mark is the backstop for, which this row makes by writing
-// the post's windows back: the meaning arm then returns the deleted comment or message with an
+// back what the delete dropped: the search then returns the deleted comment or message with an
 // empty snippet, the hit carries the post's delete mark so its reader can say the post is
-// deleted, and a hit of a post that stands carries none (stampSearchPostMarks). The windows are written and embedded as the package's
-// meaning rows seed them; after the delete each deleted post's windows are written back as
-// they stood and the post is marked owed its windows, which is what a delete that dropped no
-// window would leave (refs.recordItemIndexed), and the tick is not run between that and the
-// search.
+// deleted, and a hit of a post that stands carries none (stampSearchPostMarks).
+//
+// The messages are meaning hits. Their windows are written and embedded as the package's meaning
+// rows seed them; after the delete the deleted message's windows are written back as they stood
+// and the message is marked owed its windows, which is what a delete that dropped no window would
+// leave (refs.recordItemIndexed), and the tick is not run between that and the search. The
+// comments are keyword hits, since the present's meaning statement reads no comment window
+// (searchMeaningUnindexedKinds): after the delete the deleted comment's search vector is written
+// back as it stood, which is what a delete that left the vector would leave.
 func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -651,44 +655,51 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
 	// A distinct axis each, as angledVector requires of vectors answering one query.
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
-	left := map[string]string{}
-	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
-		left[ownerKey] = postWindowRows(t, database, ownerKey)
-	}
+	leftWindows := postWindowRows(t, database, "message/"+deletedMessage)
+	leftVector := commentSearchVector(t, database, deletedComment)
 
 	comment := deleteThreadComment(t, handler, deletedComment, "alice")
 	message := deleteIssueMessage(t, handler, deletedMessage, "alice")
 	if comment.DeletedAt == nil || message.DeletedAt == nil {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
-	writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedComment, left["comment/"+deletedComment])
-	writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage, left["message/"+deletedMessage])
-	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
-		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
-			t.Fatalf("%s holds no window after its windows were written back, so no meaning hit can be what this row reads", ownerKey)
-		}
+	// Both comments hold the word, and the keyword leg finds the one that stands and not the one
+	// whose delete cleared its vector, so the deleted comment's hit below is the written-back
+	// vector's.
+	const commentQuery = "q=remark&keywords_only=true"
+	if cleared := searchResponse(t, handler, commentQuery); searchResultOf(cleared, "comment", deletedComment) != nil ||
+		searchResultOf(cleared, "comment", keptComment) == nil {
+		t.Fatalf("before the write-back, results = %#v, want the comment %s that stands and not the deleted %s",
+			cleared.Results, keptComment, deletedComment)
+	}
+	writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage, leftWindows)
+	if windows := postEmbeddingWindows(t, database, "message/"+deletedMessage); windows == 0 {
+		t.Fatalf("message/%s holds no window after its windows were written back, so no meaning hit can be what this row reads", deletedMessage)
+	}
+	if tag, err := database.Pool.Exec(context.Background(),
+		`update comments set search = $2::tsvector where id = $1`, deletedComment, leftVector); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write back the search vector of %s: %v", deletedComment, err)
 	}
 
-	// The keyword leg alone finds none of the four posts, so each hit below, the two standing
-	// posts' among them, is the meaning leg's: a search that fell back to keywords alone, the one
-	// that answers Degraded, would find none of them.
+	// The keyword leg alone finds none of the four posts for the messages' query, so each message
+	// hit below, the standing one's among them, is the meaning leg's: a search that fell back to
+	// keywords alone, the one that answers Degraded, would find neither.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	page := searchResponse(t, handler, "q=wibbleflorp")
+	commentPage, messagePage := searchResponse(t, handler, commentQuery), searchResponse(t, handler, "q=wibbleflorp")
 	for _, want := range []struct {
 		kind, id string
+		page     model.SearchResponse
 		at       *time.Time
 	}{
-		{"comment", deletedComment, comment.DeletedAt},
-		{"comment", keptComment, nil},
-		{"message", deletedMessage, message.DeletedAt},
-		{"message", keptMessage, nil},
+		{"comment", deletedComment, commentPage, comment.DeletedAt},
+		{"comment", keptComment, commentPage, nil},
+		{"message", deletedMessage, messagePage, message.DeletedAt},
+		{"message", keptMessage, messagePage, nil},
 	} {
-		hit := searchHit(t, page, want.kind, want.id)
+		hit := searchHit(t, want.page, want.kind, want.id)
 		if want.at == nil {
 			if hit.DeletedAt != nil || hit.DeletedBy != nil {
 				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
@@ -706,13 +717,10 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 
-	// The tick then drops the windows left behind, and the meaning arm no longer finds them.
+	// The tick then drops the message's windows left behind, and the meaning arm no longer finds it.
 	windowOwedItems(t, database)
-	after := searchResponse(t, handler, "q=wibbleflorp")
-	for _, gone := range []struct{ kind, id string }{{"comment", deletedComment}, {"message", deletedMessage}} {
-		if searchResultOf(after, gone.kind, gone.id) != nil {
-			t.Fatalf("after the tick, results = %#v still hold the deleted %s %s", after.Results, gone.kind, gone.id)
-		}
+	if after := searchResponse(t, handler, "q=wibbleflorp"); searchResultOf(after, "message", deletedMessage) != nil {
+		t.Fatalf("after the tick, results = %#v still hold the deleted message %s", after.Results, deletedMessage)
 	}
 }
 
@@ -750,10 +758,12 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 
 // A delete drops the post's embedding windows in its own transaction (clearDeletedPostBody,
 // refs.TombstoneItem), so the moment the delete answers, with no block-index tick run since,
-// a deleted comment and a deleted message hold no window and the meaning arm of search returns
-// neither. The windows are written and embedded as the package's meaning rows seed them, and
-// the same query finds all four posts before the delete, so the arm reached the two it then
-// loses; a comment and a message that stand are the control after it, found as before.
+// a deleted comment and a deleted message hold no window, and the meaning arm of search returns
+// no deleted message. The windows are written and embedded as the package's meaning rows seed
+// them, and the same query finds both messages before the delete, so the arm reached the one it
+// then loses; a comment and a message that stand are the control after it, each keeping its
+// windows and the message found as before. A comment is held by its windows alone: the present's
+// meaning statement reads no comment window (searchMeaningUnindexedKinds).
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -770,44 +780,40 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, angledVector(0.9, 5))
 	processAllPending(t, database, embedder)
 
-	deleted := []struct{ kind, id, ownerKey string }{
-		{"comment", deletedComment, "comment/" + deletedComment},
-		{"message", deletedMessage, "message/" + deletedMessage},
-	}
-	kept := []struct{ kind, id string }{{"comment", keptComment}, {"message", keptMessage}}
+	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage}
+	kept := []string{"comment/" + keptComment, "message/" + keptMessage}
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	before := searchResponse(t, handler, "q=wibbleflorp")
-	for _, post := range deleted {
-		searchHit(t, before, post.kind, post.id)
-		if windows := postEmbeddingWindows(t, database, post.ownerKey); windows == 0 {
-			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", post.ownerKey)
+	for _, ownerKey := range deleted {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
+			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", ownerKey)
 		}
 	}
-	for _, post := range kept {
-		searchHit(t, before, post.kind, post.id)
-	}
+	searchHit(t, before, "message", deletedMessage)
+	searchHit(t, before, "message", keptMessage)
 
 	deleteThreadComment(t, handler, deletedComment, "alice")
 	deleteIssueMessage(t, handler, deletedMessage, "alice")
 
-	for _, post := range deleted {
-		if windows := postEmbeddingWindows(t, database, post.ownerKey); windows != 0 {
+	for _, ownerKey := range deleted {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {
 			t.Fatalf("%s keeps %d windows after its delete answered: a meaning search reaches it until a tick drops them",
-				post.ownerKey, windows)
+				ownerKey, windows)
+		}
+	}
+	for _, ownerKey := range kept {
+		if windows := postEmbeddingWindows(t, database, ownerKey); windows == 0 {
+			t.Fatalf("%s, which stands, holds no window after the other posts' deletes", ownerKey)
 		}
 	}
 	// The keyword leg alone finds none of the four posts (requireNoKeywordHit above), so the
-	// standing posts found here are the meaning leg's: this search reached that leg, where a
+	// standing message found here is the meaning leg's: this search reached that leg, where a
 	// search that fell back to keywords alone, the one that answers Degraded, would miss the
-	// deleted posts whatever became of their windows.
+	// deleted message whatever became of its windows.
 	after := searchResponse(t, handler, "q=wibbleflorp")
-	for _, post := range kept {
-		searchHit(t, after, post.kind, post.id)
-	}
-	for _, post := range deleted {
-		if hit := searchResultOf(after, post.kind, post.id); hit != nil {
-			t.Fatalf("the meaning arm still returns the deleted %s %s after its delete: %#v", post.kind, post.id, hit)
-		}
+	searchHit(t, after, "message", keptMessage)
+	if hit := searchResultOf(after, "message", deletedMessage); hit != nil {
+		t.Fatalf("the meaning arm still returns the deleted message %s after its delete: %#v", deletedMessage, hit)
 	}
 }
 

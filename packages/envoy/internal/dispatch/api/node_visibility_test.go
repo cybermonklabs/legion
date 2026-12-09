@@ -154,10 +154,12 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		t.Errorf("the author reads %d block link, want the two the chain holds", count)
 	}
 
-	// 2. Search, with an embedder configured, so the meaning body runs and its window of the
-	// private block is a candidate. The document matches for both people, because its own body
-	// holds the phrase; for the second person no result is either private node and none names
-	// the private block as the block it matched, and the author finds both.
+	// 2. Search, with an embedder configured, so the meaning body runs. The document matches for
+	// both people, because its own body holds the phrase; for the second person no result is
+	// either private node and none names the private block as the block it matched, and the
+	// author finds her private comment. The present's meaning body reads no document window
+	// (searchMeaningUnindexedKinds), so a document hit of the present names no block at all, and
+	// no search here can show the author the private block's window.
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]model.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -189,10 +191,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 				result.Kind, result.ID, block, result.Href)
 		}
 	}
-	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
-		return result.Kind == "document" && result.ID == held.specID && namesPrivateBlock(result, held)
+	if slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
+		return result.Kind == "document" && result.BlockID != nil
 	}) {
-		t.Errorf("the author's search names no hit of the document at the private block: %+v", searches["alice"].Results)
+		t.Errorf("the author's search names a document block, which the present's meaning body never reads: %+v", searches["alice"].Results)
 	}
 	if !slices.ContainsFunc(searches["alice"].Results, func(result model.SearchResult) bool {
 		return result.Kind == "comment" && result.ID == held.privateComment
@@ -842,8 +844,8 @@ func dispatchReferences(t *testing.T, handler http.Handler, reference, login str
 // person reads of the one has to be what they read of the other.
 //
 // The server runs with an embedder configured, and the document's blocks are windowed and
-// embedded, the private block's window among them, so a search runs its meaning body over a
-// window that covers the private block.
+// embedded, the private block's window among them, as the document's writer leaves them; the
+// present's meaning body reads no document window (searchMeaningUnindexedKinds).
 func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
