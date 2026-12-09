@@ -11,11 +11,22 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and vet only the packages you touched (`go vet ./internal/<package>/`).
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
+- Bazel in the pod: `bazel` is bazelisk, running the image's `.bazelversion` Bazel.
+  Run one small target at a time with bounded resources, then stop the server:
+
+  ```sh
+  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target
+  bazel --output_user_root="$TMPDIR/bazel" shutdown
+  ```
+
+  Run the Bazel commands the repository's own documents name, such as its Gazelle run after a Go change, the same way.
+  Never compile a whole Go module in the pod; keep the output root under `$TMPDIR`.
+
 - In the pod, one compile, test run or build runs at a time across your role and its subagents, and a role that runs subagents at the same time gives a compile, test run or build to at most one of them at a time: the agents of an issue share one pod's memory, and a few compiles at once fill it.
 
 - No command starts many processes at once, such as a loop that ends each step with `&`: the agents of an issue share one pod's memory, and many processes at once fill it.
 
-- A whole module's test run (`go test ./...`), vet (`go vet ./...`) and build (`go build ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
+- A whole module's test run (`go test ./...`), vet (`go vet ./...`) and build (`go build ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
   Every other heavy run goes where your deployment's instructions say.
 
 ## The disk your pod works on
