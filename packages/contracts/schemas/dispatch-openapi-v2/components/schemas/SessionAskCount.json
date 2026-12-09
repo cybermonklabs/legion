@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue_keys": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "waiting_on_agent": {
+      "type": "integer"
+    },
+    "waiting_on_you": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "waiting_on_you",
+    "waiting_on_agent",
+    "issue_keys"
+  ],
+  "type": "object"
+}

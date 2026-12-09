@@ -21,10 +21,9 @@ Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of building this checkout.
 
-The existing `envoy-session-stall` job typechecks this program after its contracts build and queues the runner in the step **Count filters against the real Dispatch**.
-The pool entry is `packages/envoy/scripts/count-filters/run.ts`.
-The existing **Wait for the script harnesses and judge them** step waits for it, prints its full output, and fails when it fails.
-The gate's TypeScript program inventory derives the imported web rules and their dependencies, so a change to them selects the same job.
+The existing `envoy-session-stall` job runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in its step **Run the reached session-stall suites with Bazel**: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts`.
+The step fails when one fails and prints the log of each target that failed; the job keeps each target's `test.log`.
+Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects the same job.
 
 ## Seed, reads and verdict
 

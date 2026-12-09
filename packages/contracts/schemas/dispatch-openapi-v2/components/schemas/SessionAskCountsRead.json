@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "sessions": {
+      "items": {
+        "$ref": "#/components/schemas/SessionAskCount"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "sessions"
+  ],
+  "type": "object"
+}
