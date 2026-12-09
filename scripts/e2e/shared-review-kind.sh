@@ -426,6 +426,67 @@ observe_resume retired-review-clone "$workspace" "$moved" yes "$session_retired"
 observe_resume retired-review-clone-without-option "$workspace" "$moved" no "$session_retired"
 pass
 
+begin pod-missing-commit
+# The tester's stage (never merged): a real reviewer launch told a recorded head the shared store
+# lacks. The head is that of a closed octocat/Hello-World pull request whose fork is deleted; its
+# parent is the master tip the workspace stands on. The reviewer's role-init must fetch it from
+# GitHub before the agent starts. Then a launch told an id GitHub does not hold must stop in
+# role-init with its cause, and no agent of that generation may start.
+missing_evidence=$pod_evidence/missing-commit
+mkdir -p "$missing_evidence"
+missing_head=58160206eef3b206f4ac14f4fa47d3c6de93a9e2
+missing_base=7fd1a60b01f91b314f59955a4e4d4e80d8edf11d
+absent_head=1234567890123456789012345678901234567890
+if as_role implementer "$workspace" git cat-file -e "$missing_head" 2>/dev/null; then
+  fail "the shared store already holds $missing_head, so the launch would fetch nothing"
+fi
+echo absent >"$missing_evidence/missing-head-before"
+as_role implementer "$workspace" git cat-file -t "$missing_base" >"$missing_evidence/base-before" ||
+  fail "the shared store lacks the base $missing_base"
+hand_to_driver "$resume_dir/missing-commit-ready" ready
+await_driver_file "$resume_dir/missing-commit" 'the reviewer launch at a head the store lacks'
+cp "$resume_dir/missing-commit" "$missing_evidence/driver-launch"
+await_agent "$pod" reviewer 7 "$missing_evidence/proc"
+sed -n 's/^cwd=//p' "$missing_evidence/proc" >"$missing_evidence/cwd"
+as_role reviewer - git rev-parse HEAD >"$missing_evidence/head" 2>"$missing_evidence/head.err" ||
+  fail "git rev-parse HEAD in the reviewer's directory failed; see $missing_evidence/head.err"
+# shellcheck disable=SC2016 # expanded by the reviewer's shell
+as_role reviewer - sh -c 'printf "LEGION_REVIEW_HEAD=%s\nLEGION_REVIEW_BASE=%s\n" "$LEGION_REVIEW_HEAD" "$LEGION_REVIEW_BASE"' >"$missing_evidence/told"
+as_role reviewer - git cat-file -t "$missing_head" >"$missing_evidence/fetched-type" 2>"$missing_evidence/fetched-type.err" ||
+  fail "the reviewer's store lacks $missing_head after its launch; see $missing_evidence/fetched-type.err"
+as_role reviewer - git show --stat --format='commit %H%nparents %P%nauthor %an%nsubject %s' "$missing_head" >"$missing_evidence/fetched-show" ||
+  fail "git show $missing_head as the reviewer failed"
+as_role reviewer - cat "$workspace/.c53-reviewer-agent" >"$missing_evidence/agent-record"
+kind_k -n legion logs "$pod" -c roles >"$missing_evidence/roles.log" 2>&1 || true
+grep -F "recorded review commits verified in $workspace: head $missing_head, base $missing_base" "$missing_evidence/roles.log" >"$missing_evidence/verified-line" || true
+[ "$(cat "$missing_evidence/cwd")" = "$workspace" ] ||
+  fail "the reviewer launched at the missing head runs in $(cat "$missing_evidence/cwd"), not $workspace"
+grep -qx "LEGION_REVIEW_HEAD=$missing_head" "$missing_evidence/told" && grep -qx "head=$missing_head" "$missing_evidence/agent-record" ||
+  fail "the reviewer was not told $missing_head; see $missing_evidence/told and agent-record"
+[ "$(cat "$missing_evidence/fetched-type")" = commit ] || fail "$missing_head is a $(cat "$missing_evidence/fetched-type") in the reviewer's store"
+grep -qx "parents $missing_base" "$missing_evidence/fetched-show" || fail "$missing_head's parent is not $missing_base; see $missing_evidence/fetched-show"
+echo "PASS missing-commit: generation 7 told $missing_head, absent from the store before its launch, runs in $workspace, and the store holds the commit" |
+  tee "$missing_evidence/verdict"
+hand_to_driver "$resume_dir/missing-commit.done" observed
+await_driver_file "$resume_dir/missing-commit-absent" 'the reviewer launch at an id GitHub does not hold'
+cp "$resume_dir/missing-commit-absent" "$missing_evidence/absent-driver-launch"
+absent_deadline=$((SECONDS + 90))
+while [ "$SECONDS" -lt "$absent_deadline" ]; do
+  if agent_proc_in "$pod" reviewer >"$missing_evidence/absent-proc" 2>"$missing_evidence/absent-proc.err" &&
+    grep -qx generation=8 "$missing_evidence/absent-proc"; then
+    fail "an agent of generation 8 runs although its recorded head $absent_head is absent; see $missing_evidence/absent-proc"
+  fi
+  sleep 5
+done
+kind_k -n legion logs "$pod" -c roles >"$missing_evidence/absent-roles.log" 2>&1 || true
+grep -F "$absent_head" "$missing_evidence/absent-roles.log" >"$missing_evidence/absent-cause" || true
+[ -s "$missing_evidence/absent-cause" ] || grep -q 'resume=refused' "$missing_evidence/absent-driver-launch" ||
+  fail "neither the roles log nor the driver's Resume names why generation 8 stopped; see $missing_evidence/absent-roles.log"
+echo "PASS missing-commit-absent: generation 8 told $absent_head started no agent in 90 s; cause: $(head -c 400 "$missing_evidence/absent-cause") $(sed -n 's/.*\(resume=.*\)/\1/p' "$missing_evidence/absent-driver-launch" | head -c 400)" |
+  tee "$missing_evidence/absent-verdict"
+hand_to_driver "$resume_dir/missing-commit-absent.done" observed
+pass
+
 begin pod-unsupported-route
 # A second issue pod, made by a runtime whose contract is one below the review-shared-workspace
 # entry, is resumed by a restarted runtime with the daemon's own contracts configured on the same

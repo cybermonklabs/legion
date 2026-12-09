@@ -142,7 +142,8 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	}
 	second := roots.launchInPod(pod, claim.RoleReviewer, 2, moved[0], base, &first, moved[1])
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved[0]+" Resume generation=2 session="+moved[1])
-	roots.resumeDirectoryInPod(env["LEGION_E2E_RESUME_DIRECTORY"], pod, second, moved[0], base)
+	last := roots.resumeDirectoryInPod(env["LEGION_E2E_RESUME_DIRECTORY"], pod, second, moved[0], base)
+	roots.missingCommitInPod(env["LEGION_E2E_RESUME_DIRECTORY"], pod, last, moved[1])
 	roots.unsupportedResumeDirectory(cfg, log, env["LEGION_E2E_RESUME_DIRECTORY"], env["LEGION_E2E_IMAGE"])
 	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the final reviewer observation at B")
 }
@@ -229,7 +230,7 @@ func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locat
 // agent's /proc and HEAD as the reviewer. The former workspace is resumed first without the
 // option, the negative control that must run there, then with it; the retired clone with the
 // option and then without it, both of which run in the workspace.
-func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runtime.Locator, head, base string) {
+func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runtime.Locator, head, base string) runtime.Locator {
 	l.t.Helper()
 	sessions := filepath.Join(dir, "sessions")
 	recorded := strings.Fields(awaitLiveFile(l.ctx, l.t, sessions, sharedReviewLiveWait,
@@ -259,6 +260,41 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 		l.handshake(dir, stage.name, fmt.Sprintf("%s/%s generation=%d session=%s mode=%s", pod.Namespace, pod.Name, generation, stage.session, stage.mode))
 		prev = loc
 	}
+	return prev
+}
+
+// The tester's missing-commit stage (missingCommitInPod): the head of a closed octocat/Hello-World
+// pull request whose fork is deleted, whose parent is the repository's master tip, which the
+// issue pod's workspace stands on; and an id GitHub does not hold.
+const (
+	sharedReviewMissingHead = "58160206eef3b206f4ac14f4fa47d3c6de93a9e2"
+	sharedReviewMissingBase = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+	sharedReviewAbsentHead  = "1234567890123456789012345678901234567890"
+)
+
+// missingCommitInPod is the tester's missing-commit stage, once the script has read that the
+// shared store lacks sharedReviewMissingHead and has written missing-commit-ready: a Resume of the
+// stand-in reviewer by its session at generation 7, told that head over sharedReviewMissingBase,
+// whose role-init must fetch the head from GitHub before the agent starts; then a Resume at
+// generation 8 told sharedReviewAbsentHead, whose role-init must stop with its cause. The driver
+// hands the script each launch and what Resume answered, and waits for its observation.
+func (l *liveRoots) missingCommitInPod(dir string, pod *corev1.Pod, prev runtime.Locator, session string) {
+	l.t.Helper()
+	awaitLiveFile(l.ctx, l.t, filepath.Join(dir, "missing-commit-ready"), sharedReviewLiveWait, "the script's read that the store lacks the missing head")
+	loc, err := l.startInPod(pod, podLaunch{rt: l.rt, issue: sharedReviewLiveIssue, role: claim.RoleReviewer, generation: 7,
+		head: sharedReviewMissingHead, base: sharedReviewMissingBase, prev: &prev, session: session})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.handshake(dir, "missing-commit", fmt.Sprintf("%s/%s generation=7 session=%s head=%s base=%s", pod.Namespace, pod.Name, session,
+		sharedReviewMissingHead, sharedReviewMissingBase))
+	answer := "resume=started"
+	if _, err := l.startInPod(pod, podLaunch{rt: l.rt, issue: sharedReviewLiveIssue, role: claim.RoleReviewer, generation: 8,
+		head: sharedReviewAbsentHead, base: sharedReviewMissingBase, prev: &loc, session: session}); err != nil {
+		answer = "resume=refused error=" + strings.Join(strings.Fields(err.Error()), " ")
+	}
+	l.handshake(dir, "missing-commit-absent", fmt.Sprintf("%s/%s generation=8 session=%s head=%s base=%s %s", pod.Namespace, pod.Name, session,
+		sharedReviewAbsentHead, sharedReviewMissingBase, answer))
 }
 
 // unsupportedResumeDirectory shows the unsupported route once: an Oh My Pi resume into a kept pod
