@@ -98,6 +98,7 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
   `POST /api/v1/artifacts/{id}/_test/emptied-task` appends, with no editor, a task item whose first paragraph is empty and that holds a list, as a document already stored holds one;
   `POST /api/v1/artifacts/{id}/_test/stored-version` `{markdown, yjs_update_v1_b64}` appends, with no event, a version whose stored markdown is `markdown` byte for byte and records the issue's task count from it, after seeding the tree of a browser's whole Yjs state, when given, into the document's empty live tree;
+  `POST /api/v1/artifacts/{id}/_test/block-cut` `{block_id, excerpt, text, text_gone}` sets, with no event, the cut a reference read shows for one block of the document to `excerpt` byte for byte, with `text` as the block's text and its sum, or with every text recorded of the block deleted;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
@@ -8244,6 +8245,13 @@ Each item below names a path with its method and identity, then its purpose.
   Take `{"markdown": "<text>", "yjs_update_v1_b64": "<base64>"}` and append, with no event, a version whose stored markdown is `markdown` byte for byte, recording the issue's task count from it in the same transaction; with `yjs_update_v1_b64`, a browser's whole Yjs state of the document, first write its tree, read inside the schema, into the document's live tree, which must hold nothing.
   `200 {"version": {...}}`, `400 INVALID_BODY` for markdown whose task items the reader cannot count (nested past its bounds) and for a tree that does not decode, depends on state it does not carry, or is outside the schema, and `409 PRECONDITION_FAILED` for a document whose live tree holds anything; a refusal stores nothing.
   A fixture writer: what it stores says nothing of what a writer accepts.
+  Not mounted otherwise.
+
+- `/api/v1/artifacts/{id}/_test/block-cut` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Take `{"block_id": "<id>", "excerpt": "<cut>", "text": "<text>", "text_gone": true}` and set, with no event and no version, the cut a reference read shows for that block of the document's latest indexed version to `excerpt` byte for byte; with `text`, the block's text the cut was made from, write it as the block's latest recorded text and its SHA-256 as the block's `text_sha256`; with `text_gone`, delete every text recorded of the block.
+  `200 {"block_id": "<id>", "text_sha256": "<hex>"}`, `404 TARGET_NOT_FOUND` (`BLOCK_NOT_FOUND` at `/api/v2`) for a block the document's index holds no row of, and `400 INVALID_BODY` for a body with no `block_id` or no `excerpt`, or with `text` beside `text_gone`; a refusal stores nothing.
+  A fixture writer: a cut that is no prefix of its block's text, and a block with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment answers all the same.
   Not mounted otherwise.
 
 - `/api/v1/artifacts/{id}/_test/room-counters` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)

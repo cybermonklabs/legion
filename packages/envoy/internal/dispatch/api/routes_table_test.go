@@ -200,6 +200,7 @@ var testHookNames = []string{
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/stored-version",
+	"POST /api/v1/artifacts/{id}/_test/block-cut",
 	"POST /api/v1/agents/{session_id}/stream/_test/publish",
 	"GET /api/v1/artifacts/_test/rooms",
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes",

@@ -200,25 +200,28 @@ func (s *server) readReferences(
 		}
 		query.Through = &safe
 	}
+	trees := wantsDisplayTrees(r)
 	edges := []model.GraphEdge{}
+	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query)
+		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		edges = read
+		listed, edges = read, read.edges
 	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
-	// edge's excerpt is a cut, read where it stands (graphEdgeReads). The node's text and its
-	// pin's are read with the prefix of the block's containers taken off (readGraphPrefixes), and
-	// each text of a document's block with the footnotes it calls that its document defines
-	// outside it (readGraphFootnotes). The prefixes are read first, from the block index and the
-	// graph store's parent tuples, and that read reads no document. The read of the footnotes then
-	// reads each document the request reads, within the request's bound of documents, and sets the
-	// prefix of an ambiguous or an unplaced text from the parse of its document, which it reads for
-	// the text's notes too.
-	trees := wantsDisplayTrees(r)
+	// edge's excerpt is a cut, read where it stands (graphEdgeReads), without each task-form
+	// comment its cut or the whole text it was cut from shows to be a task's empty paragraph,
+	// which is decided here, once the list read's transaction is over (graphExcerptsHidden). The
+	// node's text and its pin's are read with the prefix of the block's containers taken off
+	// (readGraphPrefixes), and each text of a document's block with the footnotes it calls that its
+	// document defines outside it (readGraphFootnotes). The prefixes are read first, from the block
+	// index and the graph store's parent tuples, and that read reads no document. The read of the
+	// footnotes then reads each document the request reads, within the request's bound of
+	// documents, and sets the prefix of an ambiguous or an unplaced text from the parse of its
+	// document, which it reads for the text's notes too.
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -226,7 +229,11 @@ func (s *server) readReferences(
 	}
 	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: graphEdgeReads(edges, trees, footnotes.excerpts), UnknownKinds: unknownKinds}
+	answer := graphReferencesRead{
+		Node:         graphNodeRead{GraphNode: node},
+		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
+		UnknownKinds: unknownKinds,
+	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
@@ -1203,31 +1210,41 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	return query, ref, unknownKinds, nil
 }
 
-// inReferencesListRead is getReferences's list: query's edges (refs.Edges), with, on an inbound
-// read, the excerpts stored on the document mentions among them (documentMentionExcerpts), all
-// read in a read transaction of its own whose first statement sets jit off (inJITOffRead).
+// inReferencesListRead is getReferences's list: query's edges with what each excerpt was cut from
+// (refs.EdgesAndSources), with, on an inbound read, the excerpts stored on the document mentions
+// among them (documentMentionExcerpts), and, for a caller given trees, the whole texts of the
+// document blocks whose stored cuts may need one to draw their task-form comments
+// (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
+// jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
+// decided once it is over (graphExcerptsHidden).
 //
 // JIT is off because compiling the read's statement over graph_edges (readEdgeRows) costs more
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
 // own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone.
-// TestTheReferencesListReadRunsWithJITOff holds the route's read to it on a session that starts at
-// jit = on.
-func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query) ([]model.GraphEdge, error) {
-	edges := []model.GraphEdge{}
+// carries none either. The read has no budget: referencesClosureBound is the closure's alone, and
+// the statement of whole texts, the read's last, runs under a statement_timeout of its own
+// (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
+// it on a session that starts at jit = on.
+func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
+	list := graphEdgeList{edges: []model.GraphEdge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, list.sources, err = refs.EdgesAndSources(ctx, tx, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
-			return documentMentionExcerpts(ctx, tx, who, query, edges)
+			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges, list.sources); err != nil {
+				return err
+			}
 		}
-		return nil
+		if trees {
+			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges, list.sources)
+		}
+		return err
 	})
-	return edges, err
+	return list, err
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the
@@ -1238,8 +1255,10 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
 // stale excerpt whose version is still set is served until the reconciliation marks it owed
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none.
-func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
+// not see is none. Each excerpt it replaces is cut from a text the read does not hold, so its
+// source under the edge's index becomes none (refs.ExcerptSource): the stored cut carries no proof
+// of the text it was cut from, which can be live text no version holds.
+func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge, sources []refs.ExcerptSource) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
@@ -1251,6 +1270,7 @@ func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Acto
 		}
 		if excerpt, found := stored[edge.Node.ID]; found {
 			edge.Excerpt = &excerpt
+			sources[index] = refs.ExcerptSource{}
 		}
 	}
 	return nil
