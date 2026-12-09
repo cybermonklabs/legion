@@ -7,4 +7,4 @@ body: |-
   the patches it applies or refuses, its own messages and its exit status are the same.
 time: 2026-12-09T21:40:40Z
 custom:
-  Issue: pr0000
+  Issue: pr8516
