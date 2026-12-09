@@ -9,6 +9,12 @@ export type TextareaEdit =
    *  or the command declined it. The caller retains its existing state-update path. */
   | "unavailable";
 
+/** Whether `field` takes no typing now: disabled, read-only, or held under `aria-disabled`. An
+ *  edit the host would make in it is refused as a key is (`replaceInTextarea`). */
+export function refusesTyping(field: HTMLTextAreaElement): boolean {
+  return field.disabled || field.readOnly || field.closest('[aria-disabled="true"]') !== null;
+}
+
 /**
  * Replaces `[start, end)` of `field`'s text with `text` as an edit of the browser's own
  * (`insertText`), so the browser's undo takes it back in one step, as it takes back a paste: a
@@ -28,9 +34,7 @@ export function replaceInTextarea(
   end: number,
   text: string
 ): TextareaEdit {
-  if (field.disabled || field.readOnly || field.closest('[aria-disabled="true"]') !== null) {
-    return "refused";
-  }
+  if (refusesTyping(field)) return "refused";
   const owner = field.ownerDocument;
   if (!field.isConnected || typeof owner.execCommand !== "function") return "unavailable";
   const { selectionDirection, selectionEnd, selectionStart } = field;

@@ -1,7 +1,8 @@
 /** @stack real a run of typing in a Dispatch box comes back in one step of the browser's own
- *  undo, as in a plain textarea in the same browser, and a row picked from the reference list is a
- *  step of its own: each row drives one cause that cut a run short, in a box the server seeds. */
-import { requestApproval } from "./api";
+ *  undo, as in a plain textarea in the same browser, and a row picked from the reference list or
+ *  the slash list is a step of its own, as the same edit is in a plain textarea: each row drives
+ *  one cause that cut a run short, in a box the server seeds. */
+import { publishAgentStreamFrame, requestApproval } from "./api";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { OFF_ISSUE_PERSON, SESSION, seedWritingBoxes } from "./writing-boxes";
@@ -54,6 +55,37 @@ async function expectPlainUndo(browser: Browser, field: Locator): Promise<void> 
   await expect(field).toHaveValue("");
   const plain = await inPlainTextarea(browser);
   expect(await typeAndUndo(field)).toEqual(plain);
+}
+
+/** The edit a pick makes, made in a plain textarea on a blank page with no script of its own, in
+ *  the same browser: `typed` a key at a time, then the browser's own `insertText` of `text` over
+ *  `[start, end)`, then one undo, the box read after the edit and after the undo. */
+async function plainEdit(
+  browser: Browser,
+  typed: string,
+  edit: { readonly end: number; readonly start: number; readonly text: string }
+): Promise<Reading[]> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><textarea id="plain"></textarea>');
+    const field = page.locator("#plain");
+    await field.pressSequentially(typed);
+    await field.evaluate((node, { end, start, text }) => {
+      if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      node.setSelectionRange(start, end);
+      if (!node.ownerDocument.execCommand("insertText", false, text)) {
+        throw new Error("The browser made no insertText edit");
+      }
+    }, edit);
+    const edited = await reading(field);
+    await field.press("ControlOrMeta+z");
+    const undone = await reading(field);
+    expect(undone.value).toBe(typed);
+    return [edited, undone];
+  } finally {
+    await context.close();
+  }
 }
 
 function commentBox(page: Page): Locator {
@@ -156,3 +188,63 @@ for (const box of ["comment", "agent live composer"] as const) {
     await expect(field).toHaveValue(typed);
   });
 }
+
+// A pick wrote the composer's text from script, which the browser's undo cannot take back.
+// SLOW(>=2s): opens the session's live view, types a command's start, picks it and undoes the pick.
+test("agent live composer: a picked command is an undo step of its own", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await publishAgentStreamFrame(
+    SESSION.session_id,
+    {
+      frames: [
+        {
+          commands: [{ description: "Compact the context", name: "compact", source: "builtin" }],
+          kind: "commands",
+          seq: 1,
+          v: 1,
+        },
+      ],
+      session_id: SESSION.session_id,
+      v: 1,
+    },
+    "replay"
+  );
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  const field = liveComposer(page);
+  await expect(field).toBeVisible();
+  await field.pressSequentially("/com");
+  const list = page.getByRole("listbox", { name: "Slash commands" });
+  await list.getByRole("option", { name: /^\/compact/ }).click();
+  await expect(field).toHaveValue("/compact ");
+  const edited = await reading(field);
+  await field.press("ControlOrMeta+z");
+  const plain = await plainEdit(browser, "/com", { end: 4, start: 0, text: "/compact " });
+  expect([edited, await reading(field)]).toEqual(plain);
+});
+
+// A mode pick dropped the typed `/name` from script, which the browser's undo cannot take back.
+// SLOW(>=2s): opens the session's live view, types a mode's start, picks it with Enter and undoes.
+test("agent live composer: a picked delivery mode is an undo step of its own", async ({
+  browser,
+  page,
+}) => {
+  await seedWritingBoxes();
+  await page.goto(`/agents/${SESSION.session_id}/live`);
+  const field = liveComposer(page);
+  await expect(field).toBeVisible();
+  const mode = page.getByRole("combobox", { name: "Delivery mode" });
+  await expect(mode).toHaveValue("steer");
+  await field.pressSequentially("/bt");
+  const list = page.getByRole("listbox", { name: "Slash commands" });
+  await expect(list.getByRole("option")).toHaveText([/^BTW/]);
+  await field.press("Enter");
+  await expect(mode).toHaveValue("btw");
+  await expect(field).toHaveValue("");
+  const edited = await reading(field);
+  await field.press("ControlOrMeta+z");
+  const plain = await plainEdit(browser, "/bt", { end: 3, start: 0, text: "" });
+  expect([edited, await reading(field)]).toEqual(plain);
+});

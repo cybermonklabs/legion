@@ -74,6 +74,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+import { refusesTyping, replaceInTextarea, type TextareaEdit } from "../conversation/textarea-edit";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -598,18 +599,51 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
 }
 
 /**
- * A mode pick writes nothing into the message: it is the "Send as" pick made from the list. The
- * popover takes one behaviour child, and that is the directive the session's own commands need,
- * so the mode rows take a selection override instead - which drops the `/name` the person
- * typed, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
- * around it. The span it drops is the open popover's own `/` token, wherever in the message
- * that sits (`triggerOffset`, written by the matcher).
+ * Writes `text` over `[start, end)` of the composer's box as an edit of the browser's own
+ * (`replaceInTextarea`), which one undo takes back apart from what was typed before it:
+ * assistant-ui's own write of the composer's text is no step the browser's undo sees. Only while
+ * the box holds the focus, since the browser edits the box that holds it: a pick made while the
+ * focus is on another element or on none moves no focus to the box, so this answers
+ * "unavailable" and the pick keeps the composer's own write. A box that takes no typing refuses
+ * the pick wherever the focus is.
  */
-function ModePicks({
-  onPick,
+function slashEdit(
+  box: HTMLTextAreaElement | null,
+  start: number,
+  end: number,
+  text: string
+): TextareaEdit {
+  if (box === null) return "unavailable";
+  if (box.ownerDocument.activeElement !== box && !refusesTyping(box)) return "unavailable";
+  return replaceInTextarea(box, start, end, text);
+}
+
+/**
+ * A pick from the list, made in the box as an edit of the browser's own where it can be
+ * (`slashEdit`). The popover takes one selection override, so this one serves both kinds of row,
+ * over the open popover's own `/` token, wherever in the message that sits (`triggerOffset`,
+ * written by the matcher). A box that takes no typing takes neither kind of pick.
+ *
+ * A command row writes what the directive's formatter writes over the whole token, with a space
+ * after it unless one follows already, and leaves the caret after that space, as assistant-ui's
+ * own pick does. Where the browser makes no edit, that pick writes the command.
+ *
+ * A mode row writes nothing into the message: it is the "Send as" pick made from the list. The
+ * popover takes one behaviour child, and that is the directive the session's own commands need,
+ * so a mode row is this override's alone: it drops the `/name` the person typed and one space
+ * after it, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
+ * around it. Where the browser makes no edit, the composer's text is written instead.
+ */
+function SlashPicks({
+  formatter,
+  input,
+  onPickMode,
   triggerOffset,
 }: {
-  onPick: (mode: MessageDeliveryMode) => void;
+  formatter: Unstable_DirectiveFormatter;
+  /** The composer's box, which a pick writes into. */
+  input: RefObject<HTMLTextAreaElement | null>;
+  onPickMode: (mode: MessageDeliveryMode) => void;
   triggerOffset: RefObject<number>;
 }): ReactNode {
   const { registerSelectItemOverride, setCursorPosition } =
@@ -618,18 +652,42 @@ function ModePicks({
   useEffect(
     () =>
       registerSelectItemOverride((item) => {
-        const mode = itemMode(item);
-        if (mode === undefined) return false;
+        const box = input.current;
         const text = aui.composer.getState().text;
         const offset = triggerOffset.current;
         const end = commandNameEnd(text, offset, SLASH);
+        const mode = itemMode(item);
+        if (mode === undefined) {
+          if (box === null) return false;
+          const written = formatter.serialize(item);
+          const spaced = text.startsWith(" ", end);
+          const edit = slashEdit(box, offset, end, spaced ? written : `${written} `);
+          if (edit === "unavailable") return false;
+          if (edit === "made" && spaced) {
+            const after = offset + written.length + 1;
+            box.setSelectionRange(after, after);
+          }
+          return true;
+        }
         const resume = text[end] === " " ? end + 1 : end;
-        aui.composer.setText(text.slice(0, offset) + text.slice(resume));
-        setCursorPosition(offset);
-        onPick(mode);
+        const edit = slashEdit(box, offset, resume, "");
+        if (edit === "refused") return true;
+        if (edit === "unavailable") {
+          aui.composer.setText(text.slice(0, offset) + text.slice(resume));
+          setCursorPosition(offset);
+        }
+        onPickMode(mode);
         return true;
       }),
-    [aui, onPick, registerSelectItemOverride, setCursorPosition, triggerOffset]
+    [
+      aui,
+      formatter,
+      input,
+      onPickMode,
+      registerSelectItemOverride,
+      setCursorPosition,
+      triggerOffset,
+    ]
   );
   return null;
 }
@@ -637,15 +695,19 @@ function ModePicks({
 /** The delivery modes the session takes and its own slash commands, offered for the `/` token
  *  the caret sits in. A mode pick sets "Send as" and writes nothing; a command pick writes the
  *  command at the start of a message and the bare name inside a sentence (`slashFormatter`),
- *  and sending it is the composer's ordinary Send. A typed `/btw ` or `/aside ` is sent as
- *  typed, not stripped as the mention composer strips it (`deliveryPlan`): the mode belongs to
- *  the delivery picker, so the message goes in the picked mode as written (`pickedDelivery`). */
+ *  and sending it is the composer's ordinary Send. Each pick is one step of the browser's undo
+ *  (`SlashPicks`). A typed `/btw ` or `/aside ` is sent as typed, not stripped as the mention
+ *  composer strips it (`deliveryPlan`): the mode belongs to the delivery picker, so the message
+ *  goes in the picked mode as written (`pickedDelivery`). */
 function SlashCommands({
   commands,
+  input,
   modes,
   onPickMode,
 }: {
   commands: readonly AgentStreamCommand[];
+  /** The composer's box, which a pick writes into. */
+  input: RefObject<HTMLTextAreaElement | null>;
   modes: readonly MessageDeliveryMode[];
   onPickMode: (mode: MessageDeliveryMode) => void;
 }): ReactNode {
@@ -671,7 +733,12 @@ function SlashCommands({
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
-      <ModePicks onPick={onPickMode} triggerOffset={triggerOffset} />
+      <SlashPicks
+        formatter={formatter}
+        input={input}
+        onPickMode={onPickMode}
+        triggerOffset={triggerOffset}
+      />
       <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
         {(items) =>
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
@@ -1200,7 +1267,12 @@ export function AgentThread({
           }}
           ref={composerRef}
         >
-          <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
+          <SlashCommands
+            commands={commands ?? NO_COMMANDS}
+            input={inputRef}
+            modes={modes}
+            onPickMode={onPickMode}
+          />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
           <ReferenceTriggers input={inputRef} keys={referenceKeys} />
           <input
