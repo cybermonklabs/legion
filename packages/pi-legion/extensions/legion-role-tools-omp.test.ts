@@ -1,5 +1,6 @@
 import { afterEach, test } from "bun:test";
 import { type Cleanup, ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { assertRoleToolsWorkload, observeRoleToolsWorkload } from "../test/role-tools-pane";
 
 // Acceptance 1 of LEGION-630, and LEGION-631's deletion of the tool_call hook, on the real Oh My
@@ -32,10 +33,23 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
+/** This file as a timing driver names its rows, from the repository's root. Each case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-role-tools-omp.test.ts";
+
 test.skipIf(skip)(
   "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
-    assertRoleToolsWorkload(await observeRoleToolsWorkload(setup(), "architect", cleanup));
+    const run = setup();
+    const observation = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
+      },
+      () => observeRoleToolsWorkload(run, "architect", cleanup)
+    );
+    assertRoleToolsWorkload(observation);
   },
   COLD_PANE_GUARD_MS
 );
@@ -43,7 +57,12 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a reviewer writes, reads and edits a file; jj undo --help runs",
   async () => {
-    assertRoleToolsWorkload(await observeRoleToolsWorkload(setup(), "reviewer", cleanup));
+    const run = setup();
+    const observation = await observeAction(
+      { file: THIS_FILE, name: "a reviewer writes, reads and edits a file; jj undo --help runs" },
+      () => observeRoleToolsWorkload(run, "reviewer", cleanup)
+    );
+    assertRoleToolsWorkload(observation);
   },
   COLD_PANE_GUARD_MS
 );
@@ -51,7 +70,12 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a merger writes, reads and edits a file; jj undo --help runs",
   async () => {
-    assertRoleToolsWorkload(await observeRoleToolsWorkload(setup(), "merger", cleanup));
+    const run = setup();
+    const observation = await observeAction(
+      { file: THIS_FILE, name: "a merger writes, reads and edits a file; jj undo --help runs" },
+      () => observeRoleToolsWorkload(run, "merger", cleanup)
+    );
+    assertRoleToolsWorkload(observation);
   },
   COLD_PANE_GUARD_MS
 );

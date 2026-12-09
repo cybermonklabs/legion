@@ -11,6 +11,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  type OmpNatsRun,
   ompRoot,
   type Request,
   sendRelayFrame,
@@ -18,6 +19,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
@@ -171,8 +173,11 @@ interface Worker {
  * claim boot's first-turn bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so a case drives that bound
  * rather than waiting out the 30 seconds a deployment runs on.
  */
-async function startWorker(options: { readonly boundMs: number }): Promise<Worker> {
-  const { binary, nats } = setup();
+async function startWorker(
+  run: OmpNatsRun,
+  options: { readonly boundMs: number }
+): Promise<Worker> {
+  const { binary, nats } = run;
   const { root, home, workspace, sessions } = await ompRoot(
     binary,
     "claim-boot-order-omp-",
@@ -456,15 +461,128 @@ function conversation(request: Request): string {
  * The request of the running turn that carries `text`, the run kept going meanwhile: each
  * request before it is answered with a tool call the host runs to its end, so a message the
  * session took while a request was in flight reaches the model at one of the steps that follow.
- * An aside the host never put into this run reaches none of them, and the search fails.
+ * An aside the host never put into this run reaches none of them, and the search ends with the
+ * sentence that says so, which the case fails on where it reads the turn.
  */
-async function stepUntilRead(worker: Worker, text: string, steps: number): Promise<Turn> {
+async function stepUntilRead(
+  worker: Worker,
+  text: string,
+  steps: number
+): Promise<Turn | { readonly missed: string }> {
   for (let step = 0; step < steps; step += 1) {
     const turn = await worker.nextTurn(`the run's model request carrying ${text}`);
     if (conversation(turn.request).includes(text)) return turn;
     turn.replyBlocks([call("read", { path: "." })]);
   }
-  throw new Error(`${text} reached no model request within ${steps} steps of the task's run`);
+  return { missed: `${text} reached no model request within ${steps} steps of the task's run` };
+}
+
+/** This file as a timing driver names its rows, from the repository's root. Each case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/claim-boot-order-omp.test.ts";
+
+/** What the first case's worker showed, each part read where the case reads it: what the case
+ * asserts on, and all it asserts on. */
+interface TaskTurn {
+  /** The session's first model request. */
+  readonly task: Request;
+  /** Oh My Pi's own refusal of the daemon's prompt, as it stood once that request had come. */
+  readonly refusal: string | undefined;
+  /** Undefined once a model request of the task's run carried the kept message; otherwise the
+   * sentence that says none within the search's steps did (`stepUntilRead`). */
+  readonly missed: string | undefined;
+  /** How many runs of the session had ended once the search ended. */
+  readonly runsEnded: number;
+  /** How the host handed the kept card over (`handOverOf`), or the error that read threw. */
+  readonly handOver: { readonly value: string } | { readonly error: unknown };
+  /** The claim boot's own record of its deferred step, read after the hand-over. */
+  readonly claimSteps: readonly z.infer<typeof ClaimStepSchema>[];
+  /** Whether the record held the bound's arming when the boot's own ready came, read last. */
+  readonly armedBeforeReady: boolean | undefined;
+}
+
+/**
+ * The whole action of the first case: starts the worker with a bound past every wait of the case,
+ * delivers the daemon's task, takes the task's model request, waits for the session to take the
+ * kept message, steps the run until a request carries it, and reads the runs ended, the host's
+ * hand-over of the card, the boot's record and its arming before ready. It asserts nothing.
+ */
+async function observeTaskTurn(run: OmpNatsRun): Promise<TaskTurn> {
+  // Past every wait of this case, so only the first turn can take the name.
+  const worker = await startWorker(run, { boundMs: 120_000 });
+  worker.deliver(TASK);
+
+  const task = await worker.nextTurn("the task's model request");
+  const refusal = worker.refusal();
+
+  await worker.handedOver("the session to take the message kept for its role");
+  task.replyBlocks([call("read", { path: "." })]);
+  const read = await stepUntilRead(worker, worker.kept, 3);
+  const runsEnded = worker.runsEnded();
+  const handOver = await worker.handOverOf(worker.kept).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error })
+  );
+  const claimSteps = await worker.claimSteps();
+  const armedBeforeReady = worker.armedBeforeReady();
+  if (!("missed" in read)) read.reply("Read the task and the message.");
+  return {
+    task: task.request,
+    refusal,
+    missed: "missed" in read ? read.missed : undefined,
+    runsEnded,
+    handOver,
+    claimSteps,
+    armedBeforeReady,
+  };
+}
+
+/** What the second case's worker showed, each part read where the case reads it: what the case
+ * asserts on, and all it asserts on. */
+interface BoundClaim {
+  /** The summary of the message the stand-in listener kept for the worker's role. */
+  readonly kept: string;
+  /** The model request of the turn the kept message started. */
+  readonly woken: Request;
+  /** The boot's two daemon-facing events in the order the stand-in took them, once that turn
+   * came. */
+  readonly bootOrder: readonly string[];
+  /** Whether the record held the bound's arming when the boot's own ready came. */
+  readonly armedBeforeReady: boolean | undefined;
+  /** The claim boot's own record of its deferred step. */
+  readonly claimSteps: readonly z.infer<typeof ClaimStepSchema>[];
+  /** When the host stamped the role claim's transcript entry, in `Date.now()` time. */
+  readonly roleClaimedAt: number;
+  /** The model request of every turn the stand-in took, once all of the above was read. */
+  readonly turns: readonly Request[];
+}
+
+/**
+ * The whole action of the second case: starts the worker with `boundMs` as its first-turn bound
+ * and sends it no task, takes the turn the kept message starts, and reads the boot's order, its
+ * arming before ready, its record, the moment the host stamped the role claim and every turn so
+ * far. It asserts nothing.
+ */
+async function observeBoundClaim(run: OmpNatsRun, boundMs: number): Promise<BoundClaim> {
+  const worker = await startWorker(run, { boundMs });
+
+  const woken = await worker.nextTurn("the turn the kept message started");
+  const bootOrder = [...worker.bootOrder()];
+  const armedBeforeReady = worker.armedBeforeReady();
+  const claimSteps = await worker.claimSteps();
+  const roleClaimedAt = await worker.roleClaimedAt();
+  const turns = worker.turns.map((turn) => turn.request);
+  woken.reply("Read the message.");
+  return {
+    kept: worker.kept,
+    woken: woken.request,
+    bootOrder,
+    armedBeforeReady,
+    claimSteps,
+    roleClaimedAt,
+    turns,
+  };
 }
 
 // The first state the issue's third check names: the stand-in daemon answers `claims/ready` and
@@ -489,28 +607,32 @@ test.skipIf(skip)(
   "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    // Past every wait of this case, so only the first turn can take the name.
-    const worker = await startWorker({ boundMs: 120_000 });
-    worker.deliver(TASK);
+    const run = setup();
+    const { task, refusal, missed, runsEnded, handOver, claimSteps, armedBeforeReady } =
+      await observeAction(
+        {
+          file: THIS_FILE,
+          name: "the daemon's task is the session's first turn, and the message kept for its role arrives inside that turn",
+        },
+        () => observeTaskTurn(run)
+      );
 
-    const task = await worker.nextTurn("the task's model request");
-    expect(conversation(task.request)).toContain(TASK);
-    expect(worker.refusal()).toBeUndefined();
+    expect(conversation(task)).toContain(TASK);
+    expect(refusal).toBeUndefined();
 
-    await worker.handedOver("the session to take the message kept for its role");
-    task.replyBlocks([call("read", { path: "." })]);
-    const read = await stepUntilRead(worker, worker.kept, 3);
+    // The run's requests after the task's: one of them carried the kept message.
+    if (missed !== undefined) throw new Error(missed);
     // Inside the task's own turn: no run of this session has ended since it started, and the
     // host wrote the card as one taken while a run was active.
-    expect(worker.runsEnded()).toBe(0);
-    expect(await worker.handOverOf(worker.kept)).toBe("run-active");
+    expect(runsEnded).toBe(0);
+    if ("error" in handOver) throw handOver.error;
+    expect(handOver.value).toBe("run-active");
     // The boot's own record: the first turn took the name, not the bound, and the bound was not
     // armed before the boot's own `claims/ready` reached the stand-in.
-    expect(
-      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
-    ).toEqual(["first-turn"]);
-    expect(worker.armedBeforeReady()).toBe(false);
-    read.reply("Read the task and the message.");
+    expect(claimSteps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
+      "first-turn",
+    ]);
+    expect(armedBeforeReady).toBe(false);
   },
   COLD_PANE_GUARD_MS
 );
@@ -529,31 +651,41 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const boundMs = 5_000;
-    const worker = await startWorker({ boundMs });
+    const run = setup();
+    const {
+      kept,
+      woken,
+      bootOrder,
+      armedBeforeReady,
+      claimSteps: steps,
+      roleClaimedAt,
+      turns,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
+      },
+      () => observeBoundClaim(run, boundMs)
+    );
 
-    const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
+    expect(bootOrder).toEqual(["ready", "claim"]);
     // The bound counts from the boot's own `claims/ready`: when the stand-in took it, the boot's
     // record held no arming of the bound yet, so it was armed after that ready, by no clock.
-    expect(worker.armedBeforeReady()).toBe(false);
+    expect(armedBeforeReady).toBe(false);
     // At the bound, by the program's own records of when it acted, never the test's clock: the
     // boot recorded the moment it armed the bound and that the bound's timer took the name, and
     // the host stamped the role claim's transcript entry once the listener granted it. A timer
     // fires no sooner than its delay, and both moments are the pane's own clock, so no load can
     // bring the two closer than `boundMs`; load only pushes the claim later.
-    const steps = await worker.claimSteps();
     const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
     expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
     expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
       "bound",
     ]);
-    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
-      boundMs
-    );
-    expect(conversation(woken.request)).toContain(worker.kept);
+    expect(roleClaimedAt - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(boundMs);
+    expect(conversation(woken)).toContain(kept);
     // This session was sent nothing, so the turn it ran is the kept message's own.
-    expect(worker.turns).toHaveLength(1);
-    woken.reply("Read the message.");
+    expect(turns).toHaveLength(1);
   },
   COLD_PANE_GUARD_MS
 );

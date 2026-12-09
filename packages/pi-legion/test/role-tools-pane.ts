@@ -23,14 +23,40 @@ const TREE = "TOOLS-1";
 /** The roles the deleted gate refused tools to (LEGION-630). */
 export type Role = "architect" | "reviewer" | "merger";
 
+/**
+ * What reading `scratch.txt` gave once the pane settled: its text, or the code and message of the
+ * error the read threw. A refused or failed write or edit leaves no file, and the case names that
+ * failure by its tool results first, so the read's error is part of what the pane left rather than
+ * an end of the action.
+ */
+export type ScratchRead =
+  | { readonly text: string }
+  | { readonly error: { readonly code: string | undefined; readonly message: string } };
+
 /** What one settled pane left: what `assertRoleToolsWorkload` reads, and all it reads. */
 export interface RoleToolsObservation {
   /** The role the pane ran as; an architect's pane is the tree's root. */
   readonly role: Role;
   /** Every `tool_result` the host sent back to the gateway, in conversation order. */
   readonly toolResults: readonly ToolResult[];
-  /** The text of `scratch.txt` in the pane's workspace, read once the pane settled. */
-  readonly scratchText: string;
+  /** The read of `scratch.txt` in the pane's workspace, made once the pane settled. */
+  readonly scratch: ScratchRead;
+}
+
+/** Reads the file at `file` as text, keeping the error a failed read throws as its outcome. */
+async function readScratch(file: string): Promise<ScratchRead> {
+  try {
+    return { text: await readFile(file, "utf8") };
+  } catch (error) {
+    const code =
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      typeof error.code === "string"
+        ? error.code
+        : undefined;
+    return { error: { code, message: error instanceof Error ? error.message : String(error) } };
+  }
 }
 
 /** Runs `jj` with a test identity, so it commits in CI too, failing loudly on a non-zero exit. */
@@ -120,8 +146,9 @@ const SCRATCH_TURNS: readonly Reply[] = [
 /**
  * The whole action of one case: runs a pane of `role` on the real Oh My Pi until it settles (an
  * architect's as the tree's root, on `TOOLS-1`, with `ARCHITECT_TURNS` first; a reviewer's or a
- * merger's on the child issue `TOOLS-2`), then reads its tool results and the scratch file's text.
- * The steps that end the pane go on `cleanup`, which the caller runs after the case.
+ * merger's on the child issue `TOOLS-2`), then reads its tool results and the scratch file, whose
+ * text or read error it keeps (`ScratchRead`). The steps that end the pane go on `cleanup`, which
+ * the caller runs after the case.
  */
 export async function observeRoleToolsWorkload(
   run: { readonly binary: string; readonly nats: string },
@@ -132,8 +159,8 @@ export async function observeRoleToolsWorkload(
   const replies = root ? [...ARCHITECT_TURNS, ...SCRATCH_TURNS] : SCRATCH_TURNS;
   const pane = await toolsPane(run, { role, root }, replies, cleanup);
   const toolResults = pane.toolResults();
-  const scratchText = await readFile(path.join(pane.workspace, "scratch.txt"), "utf8");
-  return { role, toolResults, scratchText };
+  const scratch = await readScratch(path.join(pane.workspace, "scratch.txt"));
+  return { role, toolResults, scratch };
 }
 
 /** The words any refusal carries. */
@@ -142,19 +169,19 @@ const REFUSALS = ["block", "refused"];
 /**
  * Asserts what one pane left: its tool results, six for a root architect and four otherwise, are
  * each a success that names no refusal, the control (the last) is jj's own usage text for
- * `jj undo`, and the edit landed on disk; a root architect's `jj log` is its workspace's and its
- * cgroup read is a cgroup line. It reads `observation` alone: it runs no pane, waits for nothing
- * and reads no file.
+ * `jj undo`, and the edit landed on disk, the scratch file read back as the edited text; a root
+ * architect's `jj log` is its workspace's and its cgroup read is a cgroup line. It reads
+ * `observation` alone: it runs no pane, waits for nothing and reads no file.
  */
 export function assertRoleToolsWorkload(observation: RoleToolsObservation): void {
-  const { role, toolResults: results, scratchText } = observation;
+  const { role, toolResults: results, scratch } = observation;
   expect(results).toHaveLength(role === "architect" ? 6 : 4);
   for (const result of results) {
     expect(result.is_error).toBe(false);
     for (const refusal of REFUSALS) expect(result.text).not.toContain(refusal);
   }
   expect(results.at(-1)?.text).toContain("Usage: jj undo");
-  expect(scratchText).toBe("edited line\n");
+  expect(scratch).toEqual({ text: "edited line\n" });
   if (role !== "architect") return;
   const [jjLog, cgroup] = results;
   // The commit the test described, so the log is the workspace's and not an error's text.
