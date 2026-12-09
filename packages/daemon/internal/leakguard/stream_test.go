@@ -110,7 +110,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "the first line was scanned")
 	guard := gitFirst(t, "case \" $* \" in\n*\" --raw \"*)\n  "+
 		entry("f.md", "the runner answers at "+leakguardtest.RulesHost+"\n")+
-		"  while [ ! -e "+shQuote(seen)+" ]; do\n    kill -0 "+strconv.Itoa(os.Getpid())+" 2>/dev/null || exit 1\n    sleep 0.1\n  done\n  "+
+		"  "+awaitFile(seen)+"\n  "+
 		entry("g.md", "a second line of nothing\n")+
 		"  exit ;;\nesac\nexec '"+fixturegit.CompiledGit(t)+"' \"$@\"\n")
 	ctx := testwait.Context(t)
@@ -170,6 +170,11 @@ func holdUntilEnd(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.Remove(held) })
 	return "while [ -e '" + held + "' ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
+}
+
+// awaitFile is a shell loop that waits for path to exist while the owning test binary is alive.
+func awaitFile(path string) string {
+	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
 }
 
 // No holder outlives its test: five loops of holdUntilEnd, each started by a subtest, have all
@@ -529,10 +534,16 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", holderPID))
 		return err == nil && bytes.Contains(cmdline, []byte("\x00"+holder+"\x00"))
 	}
+	pidIn := func(path string) (int, error) {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return 0, err
+		}
+		return strconv.Atoi(strings.TrimSpace(string(text)))
+	}
 	stopHolder := func() {
 		if holderPID == 0 {
-			text, _ := os.ReadFile(pids)
-			holderPID, _ = strconv.Atoi(strings.TrimSpace(string(text)))
+			holderPID, _ = pidIn(pids)
 		}
 		if !holderIsOurs() {
 			return
@@ -545,14 +556,14 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 		if err := syscall.Kill(-holderPID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			t.Errorf("stop the escaped holder's process group %d: %v", holderPID, err)
 		}
-		ctx, cancel := testwait.TeardownContext(t)
-		defer cancel()
+		teardown, stopTeardown := testwait.TeardownContext(t)
+		defer stopTeardown()
 		ticker := time.NewTicker(testwait.Poll)
 		defer ticker.Stop()
 		for holderIsOurs() {
 			select {
-			case <-ctx.Done():
-				t.Errorf("the escaped holder %d did not end during cleanup: %v", holderPID, ctx.Err())
+			case <-teardown.Done():
+				t.Errorf("the escaped holder %d did not end during cleanup: %v", holderPID, teardown.Err())
 				return
 			case <-ticker.C:
 			}
@@ -560,25 +571,25 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	}
 	guard := gitFirst(t, "case \" $* \" in\n"+
 		"*\" --raw \"*) echo $$ > "+shQuote(entered)+"\n  setsid sh -c "+shQuote(holder)+" 2>/dev/null &\n"+
-		"  while [ ! -e "+shQuote(ready)+" ]; do\n    kill -0 "+strconv.Itoa(os.Getpid())+" 2>/dev/null || exit 1\n    sleep 0.1\n  done\n"+
+		"  "+awaitFile(ready)+"\n"+
 		"  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
 		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	hang := testwait.Context(t)
-	ctx, deadline, cancel := testwait.StandInDeadline(hang)
+	ctx, pass, cancel := testwait.StandInDeadline(hang)
 	var pushErr error
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
 		// Release even a read that regressed into waiting for the escaped writer's pipe end.
 		stopHolder()
-		ctx, cancel := testwait.TeardownContext(t)
-		defer cancel()
+		teardown, stopTeardown := testwait.TeardownContext(t)
+		defer stopTeardown()
 		select {
 		case <-done:
-		case <-ctx.Done():
-			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", ctx.Err())
+		case <-teardown.Done():
+			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", teardown.Err())
 		}
 	})
 	go func() {
@@ -597,13 +608,9 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	})
 	readPID := func(path string) int {
 		t.Helper()
-		text, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+		pid, err := pidIn(path)
 		if err != nil || pid < 2 {
-			t.Fatalf("the process id in %s is %q: %v", path, text, err)
+			t.Fatalf("the process id in %s is %d: %v", path, pid, err)
 		}
 		return pid
 	}
@@ -623,7 +630,7 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	if hang.Err() != nil {
 		t.Fatalf("the hang guard ended before the listing's deadline event: %v", hang.Err())
 	}
-	deadline(nil)
+	pass(nil)
 	testwait.Receive(t, "the push whose listing an escaped process holds", done)
 	if !seen.saw {
 		t.Fatalf("the push answered %v without waiting for the --raw listing", pushErr)
@@ -634,7 +641,7 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	}
 	var stop *stoppedError
 	if !errors.As(failed.Err, &stop) || stop.program != "git" || stop.cancelled ||
-		!errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
+		!errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("the push-record read answered %v under context %v, want git stopped by its deadline, not a cancel", failed.Err, ctx.Err())
 	}
 	says(t, failed, "was stopped by its bound")
