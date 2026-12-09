@@ -1,10 +1,12 @@
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+
 import { entryNames, pageStorage, readEntry, removeEntry, shape } from "../writes/tab-storage";
 import type { StreamPosition } from "./conversation";
 
 /** The most takes one session's view keeps, as many as the replay holds messages
  *  (`AGENT_STREAM_LIMITS.historyMessages`) and more than the stored read's window of recent
  *  messages. The oldest take goes first. */
-const KEPT_TAKES = 200;
+const KEPT_TAKES = AGENT_STREAM_LIMITS.historyMessages;
 
 const ENTRY_PREFIX = "dispatch.agents.takes:";
 

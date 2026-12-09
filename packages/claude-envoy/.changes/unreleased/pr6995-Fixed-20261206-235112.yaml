@@ -18,9 +18,10 @@ body: |-
     Codex got, with the file that holds all of it shown as `[local path]`. Every other user
     message is the person's own, with all of its words, also when it holds a whole Envoy card or
     the lines of a hook context. A realtime delegation shows under Codex only when Codex
-    submitted it with no client ID, in a session that `codex exec` did not start. A rollout line
-    written before this change has no record: its hook context shows as one hook row, and its
-    queued messages show as the person's.
+    submitted it with no client ID, in a session that `codex exec` did not start, and not as the
+    first message of a turn that starts directly after Codex applies settings, as each turn of
+    `codex exec resume` does. A rollout line written before this change has no record: its hook
+    context shows as one hook row, and its queued messages show as the person's.
     A message that bundles several items of Codex instructions or user context, such as the
     AGENTS.md instructions and the environment, shows one row per item in message order, each
     under its own sender. Only the prompt-bearing items hide their words; the other items in the

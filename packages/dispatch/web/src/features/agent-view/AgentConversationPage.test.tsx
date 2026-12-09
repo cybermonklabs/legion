@@ -2690,8 +2690,9 @@ test.each([
 });
 
 // A session also replies on an attempt before the turn it takes (a `/force` command's output,
-// say), so only the moved reply's own text ends the wait: after any other reply the Send stays
-// below each streamed row until its tagged turn arrives, and a row after that turn goes below it.
+// say), so only the moved reply's own text can end the wait, and only before the Send is bound: a
+// bound Send waits for an observed take. After any other reply the Send stays below each streamed
+// row until its tagged turn arrives, and a row after that turn goes below it.
 test("a waiting Send that the session answered with other text waits for its tagged turn", async () => {
   const body = "try the other branch";
   const forced = "The forced tool ran before the turn.";
@@ -2815,8 +2816,9 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   view.frame(reply);
   await screen.findByText("Reply after the card");
   const live = drawnTurns();
-  expect(live.indexOf(beforeCard.message.id)).toBeLessThan(live.indexOf(`dispatch:${id}`));
-  expect(live.indexOf(`dispatch:${id}`)).toBeLessThan(live.indexOf(reply.message.id));
+  // Each of the three rows is drawn once, in this order, before the reload is held to `live`.
+  const order = [beforeCard.message.id, `dispatch:${id}`, reply.message.id];
+  expect(live.filter((turn) => order.includes(turn))).toEqual(order);
   expect(screen.getByText(body)).toBe(text);
   expect(text.closest("[data-message-id]")).toBe(row);
   expect(screen.queryByTestId("agent-message-event")).toBeNull();

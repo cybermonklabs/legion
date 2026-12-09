@@ -1483,6 +1483,32 @@ describe("a user turn a Dispatch message became", () => {
   });
 });
 
+// A host's `streamId` keys a message across its live and persisted copies. An empty one names no
+// message: two that carry it take the timestamp slot a message with no id takes, so the second
+// does not replace the first.
+describe("a message whose host stream id is empty", () => {
+  test.each(["user", "assistant"] as const)(
+    "keeps two %s messages of different times apart",
+    (role) => {
+      const { publisher } = harness();
+      publisher.noteViewer();
+      const message = (timestamp: number, text: string) => ({
+        content: [{ text, type: "text" }],
+        role,
+        streamId: "",
+        timestamp,
+      });
+      publisher.record(SUBJECT, message(10, "first"), false);
+      publisher.record(SUBJECT, message(20, "second"), false);
+
+      const frames = publisher.replay("s1").frames.filter((frame) => frame.kind === "message");
+      expect(frames.map(textOf)).toEqual(["first", "second"]);
+      const ids = frames.map((frame) => (frame.kind === "message" ? frame.message.id : undefined));
+      expect(new Set(ids).size).toBe(2);
+    }
+  );
+});
+
 // The provider/model that produced an assistant turn (LEGION-548), read off the host's own
 // assistant message, so the live view's header and transcript can show it without guessing.
 describe("the model that produced an assistant turn", () => {

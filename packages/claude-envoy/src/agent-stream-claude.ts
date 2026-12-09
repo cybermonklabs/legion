@@ -375,14 +375,16 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
 }
 
 /** Keep Dispatch event cards whole. For a plain Envoy message, show the sender's words and
- *  notes instead of the model's envelope and suggested reply tool call. */
-function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard?: string) {
+ *  notes instead of the model's envelope and suggested reply tool call. `claimedCard` is the text
+ *  of the card this session claimed the row as (`appendMessages`): the pane inbox's, or the card
+ *  the mod wrote. */
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedCard?: string) {
   // In a notice, `from` and `summary` can describe the failed delivery, not this row.
-  // Check the notice field only after the pane inbox has claimed the row.
-  if (paneCard?.startsWith("envoy:\n  notice: ")) {
-    return { origin: "Envoy message", content: paneCard }
+  // Check the notice field only in a card this session claimed the row as.
+  if (claimedCard?.startsWith("envoy:\n  notice: ")) {
+    return { origin: "Envoy message", content: claimedCard }
   }
-  const text = paneCard ?? blocks.find((block) => block.type === "text")?.["text"]
+  const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
     typeof text === "string"
       ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
@@ -393,9 +395,9 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard
   return {
     origin: projected?.origin ?? "Envoy message",
     content:
-      paneCard === undefined
+      claimedCard === undefined
         ? eventText(blocks, projected?.content)
-        : (projected?.content ?? paneCard),
+        : (projected?.content ?? claimedCard),
   }
 }
 

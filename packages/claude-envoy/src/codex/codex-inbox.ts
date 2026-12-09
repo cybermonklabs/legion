@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { writeAtomicStateFile } from "../session-state"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -279,12 +280,10 @@ function readRecord(file: string): unknown {
 /** Keeps the messages `items` that one hook context handed Codex, as `inboxContext` wrote them,
  *  under the digest of that text. Two contexts of the same text hold the same messages. */
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
-  const contexts = join(directory, "contexts")
-  await mkdir(contexts, { recursive: true, mode: 0o700 })
-  const file = join(contexts, `${digestOf(inboxContext(items))}.json`)
-  const temporary = join(contexts, `.${randomBytes(4).toString("hex")}.tmp`)
-  await writeFile(temporary, JSON.stringify({ items }), { mode: 0o600 })
-  await rename(temporary, file)
+  await writeAtomicStateFile(
+    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
+    JSON.stringify({ items }),
+  )
 }
 
 /**
@@ -358,6 +357,9 @@ export function uuidV7Time(id: string): number | undefined {
 export function inboxDeliveries(directory: string): CodexDeliveries {
   return {
     context(text) {
+      // Every context `inboxContext` writes opens with its header, so a text that does not is
+      // none of this session's, and no record is read for it.
+      if (!text.startsWith(INBOX_CONTEXT_HEADER)) return undefined
       const items = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))?.[
         "items"
       ]

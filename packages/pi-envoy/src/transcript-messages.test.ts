@@ -29,7 +29,8 @@ test("a message another agent sends over IRC names that agent and carries its wo
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
-// Oh My Pi itself writes this reminder after a compaction; no plug-in or hook sends it.
+// Oh My Pi itself writes this reminder after a compaction; no plug-in or hook sends it, so the row
+// names the runtime's feature.
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",
@@ -48,19 +49,20 @@ test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or h
   }) as Projected;
 
   expect(projected).toBeDefined();
-  expect(projected?.origin).not.toBe(GENERIC);
+  expect(projected?.origin).toBe("Oh My Pi eval state context");
 });
 
-// These kinds have named writers: Oh My Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`),
-// `memory-backend/recall-entry.ts` (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts`
-// (`todo-error-reminder`), and Legion's `packages/pi-legion/src/cyber-policy-ladder.ts`
-// (`CYBER_POLICY_RETRY_ENTRY`). The kind names the sender, so the row names it too.
-for (const customType of [
-  "model-fallback-notice",
-  "memory-recall",
-  "todo-error-reminder",
-  "legion-cyber-policy-retry",
-]) {
+// These kinds have named writers, and the row names the sender as the code names it today: Oh My
+// Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`), `memory-backend/recall-entry.ts`
+// (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts` (`todo-error-reminder`). Nothing in this
+// tree or in Oh My Pi 18.18.6 writes `legion-cyber-policy-retry` now: the kind is kept for the
+// journals an older pi-legion wrote, whose cyber-policy retry ladder sent it.
+for (const [customType, origin] of [
+  ["model-fallback-notice", "Oh My Pi turn recovery"],
+  ["memory-recall", "Oh My Pi memory"],
+  ["todo-error-reminder", "Oh My Pi todo error reminder"],
+  ["legion-cyber-policy-retry", "Legion cyber policy retry"],
+] as const) {
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({
       content: `Fixture words for ${customType}.`,
@@ -73,7 +75,7 @@ for (const customType of [
     }) as Projected;
 
     expect(projected).toBeDefined();
-    expect(projected?.origin).not.toBe(GENERIC);
+    expect(projected?.origin).toBe(origin);
     expect(JSON.stringify(projected?.content ?? null)).toContain(
       `Fixture words for ${customType}.`
     );

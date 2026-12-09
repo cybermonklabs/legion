@@ -293,8 +293,10 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
 
 /** A person's Send or Aside becomes the session's own tagged user turn, and a BTW never does
  *  (`packages/pi-envoy/README.md`, "A person's message from Dispatch"). A refused Send reaches no
- *  session at all. A Send that takes a turn waits for it, until the turn arrives or its stored
- *  message shows that none will (`TranscriptSend.awaitsTurn`). */
+ *  session at all. A Send that takes a turn waits for it until the turn arrives. Before the Send
+ *  is bound, its stored message can end the wait by showing that none will come (the session's
+ *  moved reply, or a Stop's withdrawal); a bound Send waits for an observed take
+ *  (`TranscriptSend.awaitsTurn`). */
 export function takesTurn(slot: SendSlot): boolean {
   if (slot.kind === "held" && slot.send.status === "refused") return false;
   return slot.delivery === "steer" || slot.delivery === "aside";
@@ -606,11 +608,11 @@ export function placeSendRows(
     // passes the waiting Send only to follow such a later turn in stream order.
     let last = sends.length;
     if (prior !== undefined) last = group < survivingSends ? group : firstNewPress;
-    let waiting = last;
+    let firstWaiting = last;
     if (row.storedAt === undefined) {
       for (let i = group; i < last; i++) {
         if (sends[i]?.send.awaitsTurn) {
-          waiting = i;
+          firstWaiting = i;
           break;
         }
       }
@@ -620,7 +622,7 @@ export function placeSendRows(
       if (entry === undefined) continue;
       const turn = entry.send.stream;
       if (
-        i > waiting
+        i > firstWaiting
           ? row.stream !== undefined && turn !== undefined && compareStream(row.stream, turn) > 0
           : isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
       ) {

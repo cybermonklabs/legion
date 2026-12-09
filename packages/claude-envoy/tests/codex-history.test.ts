@@ -411,6 +411,85 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
+// `codex exec resume` on an interactive session's thread opens its turn with
+// `thread_settings_applied` directly before `task_started`, and its person's prompt carries no
+// client id: the live view draws that prompt as the person's even where its words read as a
+// realtime delegation, and a block steered into the same turn after it as Codex's. A page reads
+// only each row's own line, never the lines that opened its turn.
+test("a page and a restarted host's page name the prompt that opened a turn of codex exec resume, and a delegation after it, as the live view did", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const inbox = join(directory, "inbox")
+  const block = "<realtime_delegation>\n  <input>Answer it.</input>\n</realtime_delegation>"
+  const line = (index: number, type: string, payload: object): string =>
+    JSON.stringify({ timestamp: new Date(AFTER_KINDS - 10 + index).toISOString(), type, payload })
+  const userMessage = (index: number, id: string): string =>
+    line(index, "event_msg", {
+      type: "item_completed",
+      item: {
+        type: "UserMessage",
+        id,
+        content: [{ type: "text", text: block, text_elements: [] }],
+      },
+    })
+  await writeFile(
+    path,
+    rollout([
+      line(0, "session_meta", { cwd: "/w", source: "cli" }),
+      line(1, "event_msg", {
+        type: "thread_settings_applied",
+        thread_settings: { approval_policy: "never", cwd: "/w" },
+      }),
+      line(2, "event_msg", { type: "task_started", turn_id: "resumed-turn" }),
+      userMessage(3, "resumed-prompt"),
+      userMessage(4, "steered-delegation"),
+      line(5, "event_msg", { type: "task_complete", turn_id: "resumed-turn" }),
+      // Enough newer rows that both are older than the replay and reach a viewer only on a page.
+      ...padding(210),
+    ]),
+  )
+  const byKey = (frames: readonly RowFrame[]): Map<string, RowFrame> =>
+    new Map(frames.map((frame): [string, RowFrame] => [keyOf(frame), frame]))
+  const named = (frames: Map<string, RowFrame>): unknown[] =>
+    ["resumed-prompt", "e:steered-delegation"].map((key) => {
+      const frame = frames.get(key)
+      return frame === undefined ? undefined : shown(frame)
+    })
+  /** What a host that follows the rollout draws: live, where a viewer watches from its start,
+   *  and on the pages before its replay. */
+  const drawn = async (watchFirst: boolean) => {
+    const host = viewer()
+    try {
+      if (watchFirst) await host.watch()
+      await host.follow(path, inbox)
+      if (!watchFirst) await host.watch()
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      return {
+        live: byKey(rows(host.frames())),
+        paged: byKey(older(await host.pages(replay.earlier))),
+        warnings: [...host.warnings],
+      }
+    } finally {
+      await host.stop()
+    }
+  }
+  const first = await drawn(true)
+  // A host started again reads the same rollout, and a viewer opens after it has.
+  const restarted = await drawn(false)
+
+  expect(first.live.get("resumed-prompt")).toMatchObject({
+    kind: "message",
+    message: { role: "user" },
+  })
+  expect(heading(first.live.get("e:steered-delegation"))).toEqual({
+    text: `Codex realtime delegation${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+    type: "text",
+  })
+  expect(named(first.paged)).toEqual(named(first.live))
+  expect(named(restarted.paged)).toEqual(named(first.live))
+  expect([...first.warnings, ...restarted.warnings]).toEqual([])
+})
+
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
   const directory = directories()
   const before = join(directory, "before.jsonl")

@@ -3878,9 +3878,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
         const followsSessionId = configuredValue(overrideSessionId) === undefined
-        const nativeSessionId = followsSessionId
-          ? identity.id
-          : (link.sessionId() ?? configuredValue(process.env["CLAUDE_CODE_SESSION_ID"]))
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
@@ -3896,15 +3893,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          ...(nativeSessionId === undefined
-            ? {}
-            : {
-                transcript: {
-                  configDir:
-                    configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
-                  sessionId: nativeSessionId,
-                },
-              }),
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
             configDir:

@@ -528,6 +528,59 @@ describe("the sender of a row this plugin delivered", () => {
         : { at, content: delegation, id: "delegation", kind: "event", origin },
     ])
   })
+
+  // `codex exec resume` on an interactive session's thread starts each turn with settings, which
+  // Codex writes as `thread_settings_applied` directly before the turn's `task_started`, and
+  // submits the person's prompt with no client id; Codex's own delegation carries no settings.
+  // So the block is the person's as the first UserMessage of a turn that opened so, and Codex's
+  // anywhere else.
+  const eventLine = (payload: object): string =>
+    JSON.stringify({ payload, timestamp: "2026-11-14T00:00:00.000Z", type: "event_msg" })
+  const settingsApplied = eventLine({
+    thread_settings: { approval_policy: "never", cwd: "/w" },
+    type: "thread_settings_applied",
+  })
+  const taskStarted = eventLine({ turn_id: "turn-1", type: "task_started" })
+  const personRow: CodexTranscriptEvent = {
+    at,
+    attachments: [],
+    id: "delegation",
+    kind: "user",
+    text: delegation,
+    texts: [delegation],
+  }
+  const delegationRow: CodexTranscriptEvent = {
+    at,
+    content: delegation,
+    id: "delegation",
+    kind: "event",
+    origin: "Codex realtime delegation",
+  }
+  test.each([
+    [
+      "the person's, as the first UserMessage of a turn that opened with its settings applied",
+      [settingsApplied, taskStarted],
+      personRow,
+    ],
+    ["Codex's, in a turn that opened with no settings applied", [taskStarted], delegationRow],
+    [
+      "Codex's, steered into a turn that opened with its settings applied, after the turn's first UserMessage",
+      [settingsApplied, taskStarted, userMessageLine("prompt", "Check the build.")],
+      delegationRow,
+    ],
+    [
+      "Codex's, in a turn whose settings were applied after it started, as a compaction applies them",
+      [taskStarted, settingsApplied],
+      delegationRow,
+    ],
+  ] as const)(
+    "in an interactive session, a realtime delegation block with no client id is %s",
+    (_label, before, expected) => {
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      for (const line of [sessionMeta("cli"), ...before]) read(line)
+      expect(read(userMessageLine("delegation", delegation))).toEqual([expected])
+    },
+  )
 })
 
 describe("followTranscript", () => {

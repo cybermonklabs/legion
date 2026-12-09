@@ -364,8 +364,10 @@ function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
   }
-  const id = message.host.streamId;
-  if ((message.role === "user" || message.role === "assistant") && typeof id === "string") {
+  // A non-empty id is the slot verbatim; an empty one names nothing, so the message takes the
+  // timestamp (and tag) slot below, as one with no id does.
+  const id = stringField(message.host, "streamId");
+  if ((message.role === "user" || message.role === "assistant") && id !== undefined) {
     return `m:${id}`;
   }
   if (message.role === "assistant") return `m:a${message.timestamp}`;
@@ -935,8 +937,6 @@ export class AgentStreamPublisher {
     this.#historyEvicted = false;
     this.#conversation = undefined;
     this.#cleared = undefined;
-    this.#order.reset();
-    this.#pendingOrder = undefined;
   }
 
   /**
@@ -948,7 +948,6 @@ export class AgentStreamPublisher {
    */
   reset(): void {
     this.resetConversation();
-    this.#cleared = undefined;
     this.#watchedUntil = 0;
     this.#listedCommands = undefined;
     this.#commands = undefined;
@@ -1822,8 +1821,6 @@ export class AgentStreamPublisher {
             {
               ...entry,
               committed: true,
-              order: entry.order,
-              sortAt: entry.sortAt,
               dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
               message,
               seq: AGENT_STREAM_TRANSCRIPT_SEQ,
