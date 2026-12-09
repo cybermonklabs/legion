@@ -900,6 +900,8 @@ export function ProofDocument({
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
+    let retryPending = false;
+    let admitting = false;
     setConnection("connecting");
     setPending(undefined);
     setLoadError(undefined);
@@ -1041,6 +1043,13 @@ export function ProofDocument({
     // timer's admission is a person's read, as the mount's and a re-admission's are, and as every
     // `fetchQuery` of the app is by default.
     const admit = () => {
+      if (!mounted || admitting || document !== undefined) {
+        return;
+      }
+      admitting = true;
+      retryPending = false;
+      window.clearTimeout(refusalTimer);
+      refusalTimer = undefined;
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
         .then(
@@ -1080,7 +1089,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(admit, delay);
+            refusalTimer = window.setTimeout(retryAdmission, delay);
             return;
           }
           if (block !== undefined) {
@@ -1101,12 +1110,15 @@ export function ProofDocument({
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
             onAdmission: (readOnly) => {
+              if (!mounted) {
+                return;
+              }
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
               construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => {
-              if (!mounted) {
+              if (!mounted || document !== connection) {
                 return;
               }
               teardown();
@@ -1122,10 +1134,10 @@ export function ProofDocument({
                 return;
               }
               setConnection("connecting");
-              refusalTimer = window.setTimeout(admit, delay);
+              refusalTimer = window.setTimeout(retryAdmission, delay);
             },
             onStatus: (status) => {
-              if (!failed) {
+              if (mounted && !failed) {
                 setConnection(status);
               }
             },
@@ -1136,6 +1148,9 @@ export function ProofDocument({
               }
             },
             onSynced: () => {
+              if (!mounted || document !== connection) {
+                return;
+              }
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1273,13 +1288,45 @@ export function ProofDocument({
           document = connection;
           connectionRef.current = connection;
         })
-        .catch(reportLoadFailure);
+        .catch(reportLoadFailure)
+        .finally(() => {
+          admitting = false;
+        });
     };
+    // Both automatic schedules leave one due admission pending while the browser document is
+    // hidden. Showing it queues that admission after ordinary work, without another backoff.
+    const retryAdmission = () => {
+      refusalTimer = undefined;
+      if (!mounted) {
+        return;
+      }
+      if (globalThis.document.visibilityState === "hidden") {
+        retryPending = true;
+        return;
+      }
+      retryPending = false;
+      admit();
+    };
+    const onVisibilityChange = () => {
+      if (
+        !mounted ||
+        !retryPending ||
+        globalThis.document.visibilityState === "hidden" ||
+        refusalTimer !== undefined
+      ) {
+        return;
+      }
+      refusalTimer = window.setTimeout(retryAdmission, 0);
+    };
+    globalThis.document.addEventListener("visibilitychange", onVisibilityChange);
     admit();
 
     return () => {
       mounted = false;
       window.clearTimeout(refusalTimer);
+      refusalTimer = undefined;
+      retryPending = false;
+      globalThis.document.removeEventListener("visibilitychange", onVisibilityChange);
       readmitRef.current = undefined;
       teardown();
     };
