@@ -5787,6 +5787,68 @@
     }
   },
   {
+    "name": "callout-holding-two-paragraphs",
+    "markdown": ":::callout{kind=\"note\"}\nSTANDALONE-LINK\n\nCITING-SENTENCE\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "",
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "STANDALONE-LINK"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "CITING-SENTENCE"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMJcGFyYWdyYXBoBwABAQYEAAECD1NUQU5EQUxPTkUtTElOSygAAQEHYmxvY2tJZAF3CGItMDAwMDAyhwEBAwlwYXJhZ3JhcGgHAAETBgQAARQPQ0lUSU5HLVNFTlRFTkNFKAABEwdibG9ja0lkAXcIYi0wMDAwMDMoAAEABGtpbmQBdwRub3RlKAABAAV0aXRsZQF3ACgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": ":::callout{#b-000001 kind=\"note\" title}\nSTANDALONE-LINK\n\nCITING-SENTENCE\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "STANDALONE-LINK"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "CITING-SENTENCE"
+        }
+      ]
+    }
+  },
+  {
     "name": "callout-nested",
     "markdown": "::::callout{#callout-nested-1 kind=\"note\" title=\"Outer\"}\nOuter text.\n\n:::callout{#callout-nested-2 kind=\"warning\" title=\"Inner\"}\nInner text.\n:::\n::::\n\n::::callout{#callout-nested-3 kind=\"note\" title=\"Code\"}\n```text\na\n:::\nb\n```\n::::\n\nAfter.\n\nA callout whose opening line is indented, holding code:\n\n  ::::callout{#ind kind=\"note\" title=\"T\"}\n      b\n  ::::\n\nAnd one holding a callout its closing line, indented past the outer opener's column, closes:\n\n  ::::callout{#ino kind=\"note\" title=\"T\"}\n  :::callout{#inn kind=\"note\" title=\"T\"}\n  a\n     :::\n  ::::\n",
     "pm_json": {
