@@ -666,8 +666,6 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
 // caller is given offers none of them rather than a comment telling it which to leave alone. The
-// two transitions a writer makes, RetireVerify's stop and ClearVerifyStop's clear, go through
-// casRecord on the writer's own handle and write no cache. The
 // one watch a writer reads through is its process's watch of the verify requests (requests,
 // VerifyWatch), which every writer the process binds shares.
 type Writer struct {
