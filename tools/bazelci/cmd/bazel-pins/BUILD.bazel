@@ -5,10 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-pins",
     visibility = ["//visibility:private"],
-    deps = [
-        "//tools/bazelci/pins",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    deps = ["//tools/bazelci/pins"],
 )
 
 go_binary(

@@ -273,9 +273,8 @@
 // packages/envoy/scripts/dispatch-previous-build-commit.txt, so the previous build's key follows
 // the commit. A group whose command fails leaves the others to run.
 //
-// Bazel's test result has only pass and fail, so a target that can say neither, as ShellCheck's
-// check of a plan with no base (.github/scripts/check-shellcheck.sh), passes and marks itself
-// incomplete beside its exit status, in its test annotations: a *.part file it writes into
+// Bazel's test result has only pass and fail, so a target that can say neither passes and marks
+// itself incomplete beside its exit status, in its test annotations: a *.part file it writes into
 // TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR holding a line that starts with INCOMPLETE:, the rest of
 // the line its reason. Bazel joins the *.part files into the test's
 // test.outputs_manifest/ANNOTATIONS, which the TestResult names test.outputs_manifest__ANNOTATIONS

@@ -460,10 +460,10 @@ cmd_collect() {
   stage=$(mktemp -d "$(dirname "$out")/.lint-inputs-stage.XXXXXX")
   mkdir -p "$stage/sources/blobs"
 
-  # Write every unique H blob once into sources/blobs/<oid>.
+  # Write and verify every unique H blob once into sources/blobs/<oid>. The projections link
+  # the blobs they name from here; no check reads this store, so inputs.json does not list it.
   "$jq_bin" -r '[.[].blob] | unique[]' "$scratch/head_entries_raw.json" > "$scratch/head_blobs"
   write_blobs "$scratch/head_blobs" "$stage/sources/blobs"
-  awk '{ printf "sources/blobs/%s\tsources\n", $0 }' "$scratch/head_blobs" >> "$scratch/manifest_rows.tsv"
 
   # Attach committed symlink targets (mode 120000).
   local oid link_map="$scratch/symlinks.json"
@@ -596,8 +596,13 @@ cmd_collect() {
   local pin_changed=0
 
   if [ -n "$shell_base" ]; then
-    git_priv ls-tree -r -z --full-tree "$shell_base" > "$scratch/shell_base.lstree"
-    parse_lstree_to_json "$shell_base" "$scratch/shell_base.lstree" "$scratch/shell_base_entries.json"
+    if [ "$shell_base" = "$fallback" ] && [ "$fallback" != "$head" ]; then
+      # The census listing above read the same commit with the same command.
+      cp "$scratch/base_entries.json" "$scratch/shell_base_entries.json"
+    else
+      git_priv ls-tree -r -z --full-tree "$shell_base" > "$scratch/shell_base.lstree"
+      parse_lstree_to_json "$shell_base" "$scratch/shell_base.lstree" "$scratch/shell_base_entries.json"
+    fi
 
     # Read all .gitattributes files at S.
     while IFS=$'\t' read -r ga_path ga_blob; do
@@ -873,7 +878,8 @@ cmd_collect() {
   cp "$git_dir/config" "$stage/git-config"
   printf 'tree.tar\ttree\ngit-index\ttree\ngit-head\ttree\ngit-config\ttree\n' >> "$scratch/manifest_rows.tsv"
 
-  # Write sources.json.
+  # Write sources.json and, below, provenance.json: records of the collection that no check
+  # reads, so inputs.json lists neither.
   "$jq_bin" -n \
     --argjson schema "$SCHEMA" \
     --arg head "$head" \
@@ -886,7 +892,6 @@ cmd_collect() {
       files: $files[0]
     }
   ' > "$stage/sources.json"
-  printf 'sources.json\tsources\n' >> "$scratch/manifest_rows.tsv"
 
   # Write provenance.json.
   local git_sha
@@ -911,7 +916,6 @@ cmd_collect() {
       git: {version: $git_version, sha256: $git_sha}
     }
   ' > "$stage/provenance.json"
-  printf 'provenance.json\tprovenance\n' >> "$scratch/manifest_rows.tsv"
 
   # Write inputs.json (sorted, deduplicated by path with merged purposes).
   "$jq_bin" -Rn --argjson schema "$SCHEMA" '

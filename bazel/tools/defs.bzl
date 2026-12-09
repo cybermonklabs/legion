@@ -37,7 +37,6 @@ load("//bazel/bun:inputs.bzl", "bun_install_inputs")
 TOOLS = {
     "actionlint": struct(path = ["@actionlint//:actionlint"], resolution = "@actionlint//:resolution.v1.json"),
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
-    "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
     "biome": struct(path = ["@bun_deps//:biome"], data = ["@bun_deps//:biome_runtime", "@bun_deps//:files"], native_kind = "bun_package"),
     "browser_inputs": struct(
