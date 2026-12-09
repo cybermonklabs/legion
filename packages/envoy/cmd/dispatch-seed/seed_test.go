@@ -81,14 +81,21 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the five tests of an older schema seed at
-// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable,
-// TestSeedOnTheSchemaBeforeTheExcerptOwedTable). At this scale every table, graph arm, size band
-// and anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
-// asserts (assertSeedKeepsItsShapes), the third's seed writes the issues it counts, and the
-// fourth's and the fifth's the issues and the recorded mentions they count.
+// oldSchemaScale is the scale a test of an older schema seeds at: a test that makes that schema
+// from the head's (as dropBeforeSearchTable does) and seeds it once, then counts what the seed
+// wrote there. It is small enough to keep each such test short, and large enough that every table,
+// graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
+// them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
+// test counts.
 const oldSchemaScale = 0.001
+
+// dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
+// the head's: their trigger functions, whose triggers go with them, and their three tables. A test
+// process has no checkout of that release to migrate from.
+const dropBeforeSearchTable = `
+	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+	              document_search_items_queue cascade;
+	drop table search_items_queue, search_items, search_items_fill`
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
@@ -399,9 +406,8 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
 // it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
 // nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
-// the test drops what those migrations made from a database migrated to the head, since a test
-// process has no checkout of that release to migrate from: their trigger functions, whose
-// triggers go with them, and their three tables.
+// the test drops what those migrations made from a database migrated to the head
+// (dropBeforeSearchTable).
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -409,10 +415,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-		              document_search_items_queue cascade;
-		drop table search_items_queue, search_items, search_items_fill`); err != nil {
+	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
 		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -448,10 +451,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 		// drop makes the row's schema from the head's.
 		drop string
 	}{
-		{"the schema before the search table", `
-			drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-			              document_search_items_queue cascade;
-			drop table search_items_queue, search_items, search_items_fill`},
+		{"the schema before the search table", dropBeforeSearchTable},
 		{"the search table with none of its indexes", "drop index " + strings.Join(names, ", ")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
