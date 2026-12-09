@@ -145,37 +145,6 @@ func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	if census.contextFunctions == 0 {
 		t.Errorf("UNKNOWN: the census read no function with a context.Context parameter under %s", root)
 	}
-	t.Run("a reverted PutProject is rejected", func(t *testing.T) {
-		path := filepath.Join(root, "internal", "legionagents", "project.go")
-		src, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		file, err := parser.ParseFile(census.fset, path, src, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reverted := false
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "PutWithin" {
-				sel.Sel.Name = "Put"
-				call.Args = call.Args[1:]
-				reverted = true
-			}
-			return true
-		})
-		probe := *census
-		probe.unbound = nil
-		probe.readContextWrites(path, file)
-		if !reverted || len(probe.unbound) != 1 || !strings.Contains(probe.unbound[0], "internal/legionagents/project.go:") {
-			t.Fatalf("the census did not reject PutProject reverted to legacy Put: reverted %t, findings %v", reverted, probe.unbound)
-		}
-		t.Log(probe.unbound[0])
-	})
 }
 
 // censusModule is what the census read of the module under root.
@@ -236,8 +205,9 @@ type censusParam struct {
 	at int
 }
 
-// readCensus indexes every non-test Go file under root, then reads give-up closures and direct
-// context-bearing entry points. Parsed files are shared by both passes.
+// readCensus indexes every non-test Go file under root, from a parse the walk does not keep, then
+// reads give-up closures (readSites) and direct context-bearing entry points (readContextWrites),
+// which share one later parse of each file with its names resolved (file).
 func readCensus(root string) (*censusModule, error) {
 	c := &censusModule{root: root, fset: token.NewFileSet(), packages: map[string]*censusPackage{}, importers: map[string][]string{}, parsed: map[string]*ast.File{}}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))

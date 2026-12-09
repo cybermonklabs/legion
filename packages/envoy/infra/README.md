@@ -5007,9 +5007,10 @@ It publishes to:
   `STREAM.INFO` on a bucket write or stored publish so a lagging assigned member is distinguished
   from a deleted stream; if refused by a hub or callout predating the grant, the write falls back
   to stop as gone and logs one WARN per client. `HostPermissions`, `DispatchPermissions` and
-  `EdgePermissions` hold both through those same base entries; `SessionPermissions` and
-  `DaemonPermissions` do not, so a session holding that set alone reads no stored message itself
-  and takes its own from the consumer its listener relays;
+  `EdgePermissions` hold both through those same base entries. `SessionPermissions` holds
+  neither, so a session holding that set alone reads no stored message itself and takes its own
+  from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
+  `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
   `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of

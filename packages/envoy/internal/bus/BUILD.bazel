@@ -238,7 +238,12 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
+        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
+    ],
     embed = [":bus"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [

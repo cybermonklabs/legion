@@ -190,9 +190,11 @@ stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (a read-only re
 message at a time; it can create, change or delete nothing), and `$JS.API.STREAM.NAMES` (read from
 the meta leader after a stream-not-found answer to `STREAM.INFO` on a bucket write or stored
 publish so a lagging assigned member is distinguished from a deleted stream). `SessionPermissions`
-and `DaemonPermissions` hold neither, so no session reads the stream's stored messages itself; each
-takes its own from the consumer its listener relays. The same sets (except `EdgePermissions`) hold,
-for each key-value bucket they open, the update of the bucket's stream,
+holds neither, so a session holding that set alone reads no stored message itself and takes its
+own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
+`legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`. The same
+sets (except `EdgePermissions`) hold, for each key-value bucket they open, the update of the
+bucket's stream,
 `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info and create: a start, and the program's keeper
 every 30 seconds after, raises a bucket with fewer copies than `ENVOY_NATS_REPLICAS` with that
 update. This hub is one server, which refuses a replica count above 1, so the programs that use it

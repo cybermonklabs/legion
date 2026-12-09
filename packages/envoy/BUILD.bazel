@@ -817,8 +817,9 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
-# targets of //.github/ci/jobs, whose setup-go reads it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the step
+# targets of //.github/ci/jobs, whose setup-go reads it, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -826,6 +827,7 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
