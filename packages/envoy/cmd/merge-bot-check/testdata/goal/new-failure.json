@@ -104,16 +104,12 @@
             "global_names": [],
             "global_suffixes": [],
             "global_dirs": [],
-            "packages": [
-              "tests"
-            ],
+            "packages": ["tests"],
             "targets": [
               {
                 "label": "//tests:new",
                 "status": "FAILED",
-                "inputs": [
-                  "tests/new.go"
-                ],
+                "inputs": ["tests/new.go"],
                 "failed_input_keys": [
                   "1111111111111111111111111111111111111111111111111111111111111111"
                 ]

@@ -69,9 +69,7 @@
     {
       "head_sha": "group-1",
       "tree": "part-1",
-      "members": [
-        1
-      ],
+      "members": [1],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -84,10 +82,7 @@
     {
       "head_sha": "group-2",
       "tree": "part-2",
-      "members": [
-        1,
-        2
-      ],
+      "members": [1, 2],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -100,11 +95,7 @@
     {
       "head_sha": "group-3",
       "tree": "part-3",
-      "members": [
-        1,
-        2,
-        3
-      ],
+      "members": [1, 2, 3],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -117,12 +108,7 @@
     {
       "head_sha": "group-4",
       "tree": "part-4",
-      "members": [
-        1,
-        2,
-        3,
-        4
-      ],
+      "members": [1, 2, 3, 4],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -135,13 +121,7 @@
     {
       "head_sha": "group-5",
       "tree": "part-5",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5
-      ],
+      "members": [1, 2, 3, 4, 5],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -154,14 +134,7 @@
     {
       "head_sha": "group-6",
       "tree": "part-6",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6
-      ],
+      "members": [1, 2, 3, 4, 5, 6],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -174,15 +147,7 @@
     {
       "head_sha": "group-7",
       "tree": "part-7",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7
-      ],
+      "members": [1, 2, 3, 4, 5, 6, 7],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -195,16 +160,7 @@
     {
       "head_sha": "group-8",
       "tree": "part-8",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8
-      ],
+      "members": [1, 2, 3, 4, 5, 6, 7, 8],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -217,17 +173,7 @@
     {
       "head_sha": "group-9",
       "tree": "part-9",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9
-      ],
+      "members": [1, 2, 3, 4, 5, 6, 7, 8, 9],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [
@@ -240,18 +186,7 @@
     {
       "head_sha": "group-10",
       "tree": "different-tree",
-      "members": [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10
-      ],
+      "members": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
       "check_conclusion": "failure",
       "check_at": "2026-12-09T01:09:00Z",
       "checks": [

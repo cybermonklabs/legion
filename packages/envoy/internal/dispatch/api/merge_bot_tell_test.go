@@ -86,7 +86,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			if strings.Contains(body, "The merge bot is in stage mode:") != (tc.mode == mergebot.ModeStage) {
 				t.Errorf("wrong stage notice: %s", body)
 			}
-			node, held, err := graphstore.ReadNode(t.Context(), database.Pool, graphstore.KindComment, commentID)
+			node, held, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, graphstore.KindComment, commentID)
 			if err != nil || !held || node.Visibility != graphstore.VisibilityProject {
 				t.Fatalf("comment node = %+v, held %t: %v", node, held, err)
 			}

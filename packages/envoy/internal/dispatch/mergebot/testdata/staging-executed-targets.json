@@ -1,1 +1,16 @@
-{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cache_hit":false}]}]}
+{
+  "version": 1,
+  "complete": true,
+  "targets": [
+    {
+      "label": "//pkg:x_test",
+      "status": "PASSED",
+      "spawns": [
+        {
+          "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cache_hit": false
+        }
+      ]
+    }
+  ]
+}
