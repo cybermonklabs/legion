@@ -42,7 +42,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: typecheck/typecheck
       BAZEL_TARGETS: >-
-        //packages/daemon:go_vet_e2e
+        //packages/daemon:go_vet_linux
         //packages/daemon:go_vet_darwin
         //.github/ci/jobs:typecheck_steps
     steps:
@@ -74,9 +74,11 @@ jobs:
           job: typecheck
           export-go-env: 'true'
 
-      # Runs //packages/daemon:go_vet_e2e and :go_vet_darwin through Bazel (each runs `go vet`
-      # with its analyzers, GOOS and build tags in the checkout).
-      - name: Vet the Go daemon for linux (e2e) and darwin
+      # Runs //packages/daemon:go_vet_linux and :go_vet_darwin through Bazel: each runs `go vet`
+      # with its analyzers in the checkout, for its GOOS and each tag set
+      # .github/scripts/go_build_tags.py prints, and the linux vet then runs `go vet -race` over
+      # the packages of the files only a -race build compiles (bazel/go/defs.bzl, go_vet_linux).
+      - name: Vet the Go daemon for linux and darwin
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

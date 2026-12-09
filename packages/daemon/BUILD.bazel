@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin", "go_vet_linux")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -75,33 +75,15 @@ step_test(
     ],
 )
 
-# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon for linux (e2e) and darwin"):
-# `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
-# analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
-# in every Go compile of every job. The host go reads this module, the envoy module it imports
-# through go.work, the workspace files and the module cache, so its data are both modules' trees
-# and the workspace files.
+# Job typecheck (unit typecheck/typecheck, step "Vet the Go daemon for linux and darwin",
+# .github/workflows/ci-job-typecheck.yaml): the module's linux vet, its e2e-tagged live proofs and
+# any file only a -race build compiles included (bazel/go/defs.bzl, go_vet_linux). The host
+# go reads this module, the envoy module it imports through go.work, the workspace files and the
+# module cache, so its data add the envoy module's tree.
 # keep
-step_test(
-    name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+go_vet_linux(
+    name = "go_vet_linux",
+    data = ["//packages/envoy:tree"],
 )
 
 # Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs

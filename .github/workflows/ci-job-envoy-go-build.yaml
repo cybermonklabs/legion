@@ -23,7 +23,7 @@ name: CI job envoy-go-build
 # their verdict, with each command's log, exit status and wall and CPU seconds in its log and the
 # job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
+# tests, builds and linux and darwin vets are targets of its four units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
@@ -120,6 +120,9 @@ jobs:
         //packages/envoy/internal/dispatch/envoy:envoy
         //packages/envoy/internal/testnats/cmd/refillrig:refillrig
         //packages/envoy/loadtest/listenerclient:listenerclient
+      # The linux vet's unit: a step of its own, outside the darwin vet step's GOCACHE.
+      BAZEL_UNIT_4: envoy-go-build/vet-linux
+      BAZEL_TARGETS_4: //packages/envoy:go_vet_linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -316,6 +319,19 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
+          flags: --test_timeout=1800
+      # The linux vet a native go test runs before a package's tests: every tag set, then, under
+      # -race, the packages of the files only a -race build compiles (packages/envoy/BUILD.bazel,
+      # go_vet_linux). No env sets GOCACHE here, so it reads the job's host cache, which the
+      # go-envoy restore fills.
+      - name: Vet envoy for linux, its tagged and race files included
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-linux'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: vet-linux
           flags: --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each

@@ -2648,9 +2648,9 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
-compiles it, the check that no migration a database may have run is edited, and the build and pack
-of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+generated-code checks, the pmdoc fixture check and differential, the vets of the module as linux
+and darwin compile it, the check that no migration a database may have run is edited, and the build
+and pack of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
 cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
 check over this repository's own .dispatch/architecture through the composite action

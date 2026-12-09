@@ -161,9 +161,10 @@ jobs:
         run: |
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
-      # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
-      # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names.
+      # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/... (the
+      # tools module's linux vet, //tools:go_vet_linux, among them), the Dispatch API's static
+      # source guards, the supervise table's two pure pins, and the whole-tree tests the header
+      # names.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin", "go_vet_linux")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -1075,6 +1075,13 @@ step_test(
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
+
+# Job envoy-go-build (unit envoy-go-build/vet-linux): its step "Vet envoy for linux, its tagged and
+# race files included" (.github/workflows/ci-job-envoy-go-build.yaml), the vet a native go test runs
+# before a package's tests (bazel/go/defs.bzl, go_vet_linux). Its step sets no GOCACHE, so the unit
+# passes the job's host one (--test_env=GOCACHE), which the go-envoy restore fills.
+# keep
+go_vet_linux(name = "go_vet_linux")
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tag sets a vet of a Go module for another platform runs under, so that between them they
+"""The tag sets a vet of a Go module for a platform runs under, so that between them they
 compile every file of the module that platform builds under some choice of tags.
 
 A tag adds files to a package and a negated tag takes them out, so no one `-tags` list compiles
@@ -19,9 +19,19 @@ over the rest, and the first one under which the file compiles is added as a set
 file compiles is never decided here: `go list -find`, run with the module's own toolchain for
 the target platform and the set, says so, so Go's own constraint grammar, file-name suffixes
 and toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The darwin vets (the go_vet_darwin
-targets of packages/daemon, packages/envoy and packages/envoy/infra) loop over the sets it prints,
-so a tag a file is built under is a set they vet.
+(constraint_names) and which of those are tags (is_tag). The vets of bazel/go/defs.bzl (the
+go_vet_darwin targets of packages/daemon, packages/envoy and packages/envoy/infra, and the
+go_vet_linux targets of those modules and tools) loop over the sets it prints, so a tag a file
+is built under is a set they vet.
+
+With --race first, it prints instead the -race vets the module needs beside those of the sets:
+race is the toolchain's to set (NOT_TAGS), so no set compiles a file only a -race build compiles,
+such as a `//go:build race` one. For each set in order that compiles such a file no earlier line
+took, one line: the set's flag, then the packages that hold those files, as `-tags=A,B ./x ./y`.
+go list says which files they are, as for the sets: those it lists with -race and not without,
+both run with CGO_ENABLED=1, which a linux -race build needs. Each such file is so vetted once,
+under the first set that compiles it, and nothing is printed when the module holds none. The
+linux vets (go_vet_linux) run one `go vet -race` per line.
 """
 
 import itertools
@@ -162,19 +172,20 @@ def decode_stream(text: str) -> list:
         out.append(obj)
 
 
-def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, **env) -> set:
+def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, race: bool = False, **env) -> set:
     """The files, as resolved paths, that go list compiles in `dirs` (each named as a directory,
     not a pattern, so a directory whose every file is excluded is still listed) for goos/goarch
-    under `tags`: a package's files and its test files, which a vet reads too. `-find` keeps go
-    list from loading the packages these import; in module mode go still resolves each import,
-    which would download every module a cold runner's cache lacks. So it runs with GOPROXY=off:
-    such an import is then a load error -e keeps, and the file lists, which go reads off each
-    directory under the build context, are the same. `env` adds to the environment, as
-    CGO_ENABLED=1 does for a listing of a native runner's build from a machine of another GOARCH,
-    where go would otherwise turn cgo off."""
+    under `tags`, as a -race build where race is set: a package's files and its test files, which
+    a vet reads too. `-find` keeps go list from loading the packages these import; in module mode
+    go still resolves each import, which would download every module a cold runner's cache lacks.
+    So it runs with GOPROXY=off: such an import is then a load error -e keeps, and the file lists,
+    which go reads off each directory under the build context, are the same. `env` adds to the
+    environment, as CGO_ENABLED=1 does for a listing of a native runner's build from a machine of
+    another GOARCH, where go would otherwise turn cgo off."""
     base = module.resolve()
     patterns = ["." if d.resolve() == base else f"./{d.resolve().relative_to(base).as_posix()}" for d in dirs]
-    out = go(module, ["list", "-e", "-find", f"-json=Dir,{','.join(LISTED)}", "-tags", ",".join(tags), *patterns],
+    out = go(module, ["list", "-e", "-find", *(["-race"] if race else []), f"-json=Dir,{','.join(LISTED)}",
+                      "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
     return {str((Path(package["Dir"]) / name).resolve())
             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
@@ -215,6 +226,28 @@ def tag_sets(module: Path, goos: str, goarch: str) -> list:
     return sets
 
 
+def tags_flag(tags: list) -> str:
+    return f"-tags={','.join(tags)}"
+
+
+def race_vets(module: Path, goos: str, goarch: str) -> list:
+    """(flag, packages) for each -race vet the module needs (the header's --race): for each tag
+    set in order, the files compiled with -race and not without that no earlier vet took, and the
+    packages that hold them, as `./<dir>` patterns (`.` for the module's root)."""
+    sets = tag_sets(module, goos, goarch)
+    base = module.resolve()
+    dirs = sorted({path.parent for path in go_files(module)})
+    vets, taken = [], set()
+    for tags in sets:
+        only = (compiled(module, goos, goarch, tags, dirs, race=True, CGO_ENABLED="1")
+                - compiled(module, goos, goarch, tags, dirs, CGO_ENABLED="1") - taken)
+        if only:
+            taken |= only
+            packages = sorted({Path(path).parent.relative_to(base).as_posix() for path in only})
+            vets.append((tags_flag(tags), ["." if package == "." else f"./{package}" for package in packages]))
+    return vets
+
+
 def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> set:
     """The files, as resolved paths, that goos/goarch compiles in `dirs` (package directories of
     `module`) under the tag sets that cover the *_test.go files of `dirs` (_cover): every file go
@@ -230,7 +263,14 @@ def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> s
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH>")
-    for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
-        print(f"-tags={','.join(chosen)}")
+    race = sys.argv[1:2] == ["--race"]
+    args = sys.argv[2:] if race else sys.argv[1:]
+    if len(args) != 3:
+        raise SystemExit("usage: go_build_tags.py [--race] <module directory> <GOOS> <GOARCH>")
+    module, goos, goarch = Path(args[0]), args[1], args[2]
+    if race:
+        for flag, packages in race_vets(module, goos, goarch):
+            print(" ".join([flag, *packages]))
+    else:
+        for chosen in tag_sets(module, goos, goarch):
+            print(tags_flag(chosen))

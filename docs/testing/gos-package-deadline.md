@@ -114,7 +114,7 @@ The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` checks test-target cove
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs it only under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit, whose step is "Test internal/daemon under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
-The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
+The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and the `typecheck` job's linux vet (`//packages/daemon:go_vet_linux`, which runs `go vet -tags=e2e ./...`, the one tag set `.github/scripts/go_build_tags.py` prints for the module) still compiles it without the detector.
 The unit's three targets split the package's tests by name:
 `daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.

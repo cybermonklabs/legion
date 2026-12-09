@@ -1,3 +1,5 @@
+load("//bazel/go:defs.bzl", "go_vet_linux")  # keep
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -33,6 +35,12 @@ exports_files(
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
+
+# Job text-checks (unit text-checks/text-checks, .github/workflows/ci-job-text-checks.yaml, whose
+# //tools/... holds it): the linux vet of the tools module (bazel/go/defs.bzl, go_vet_linux). It
+# imports no other module of go.work, so its data add no other tree.
+# keep
+go_vet_linux(name = "go_vet_linux")
 
 # The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
 # //tools/bazelci's packages read beside their own directory (`../testdata` or

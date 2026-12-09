@@ -6,7 +6,8 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in what order
 
-The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
+The job's tests, its service and helper builds and its linux and darwin vets are the targets of its four Bazel units (`envoy-go-build`, `services`, `vet-linux` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
+The linux vet's step sets no GOCACHE, so it reads the host build cache the go-envoy restore fills; the darwin vet's step sets the go-envoy-darwin-vet cache as its GOCACHE.
 Three commands are no Bazel target, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential.
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
