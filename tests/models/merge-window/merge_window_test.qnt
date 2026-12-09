@@ -524,6 +524,36 @@ module merge_window_test {
     }
   }
 
+  // Like TestAPullRequestWhoseReviewsAreUnreadIsNotJudged in window_test.go: 1 has no approval and its reviews
+  // were not read; 2 is ready at the same head. With no conflicts, 1 still keeps Not judged on its own reviews.
+  run unreadReviewsWithoutApprovalIsASubjectTest = {
+    val f = { ...initialFacts, conflicts: Set(), prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(), unread: Set("reviews") })
+      .setBy(2, p => { ...p, head: 1, factsHead: 1, checksHead: 1, approvals: Set(1) })
+      .setBy(3, p => { ...p, status: "closed" })
+      .setBy(4, p => { ...p, status: "closed" }) }
+    val v = evaluateHead(f, 1)
+    all {
+      assert(ready(f.prs.get(2))),
+      assert(v.members.keys() == Set(1, 2)),
+      assert(v.members.get(1) == verdict(1, "not-judged", Set(), Set("reviews"))),
+      assert(v.members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(not(v.passes)),
+    }
+  }
+
+  // The ordinary start reaches an unapproved subject through a dismissal followed by a failed reviews read.
+  run dismissedPullRequestWithUnreadReviewsIsPostedTest = init
+    .then(dismiss(2, true))
+    .then(failedRead(2, "reviews", 1))
+    .then(evaluate)
+    .then(inspect(and {
+      state.facts.prs.get(2).approvals == Set(), state.posted.get(2).present, current(state, 2),
+      state.posted.get(2).verdict.members.keys().contains(2),
+      state.posted.get(2).verdict.members.get(2) == verdict(2, "not-judged", Set(), Set("reviews")),
+      not(state.posted.get(2).verdict.passes),
+    }))
+
   // The deadlock the model found under R6 before the decision: 1 closed, every pair of distinct heads conflicts,
   // 4 shares 2's head, and 3 ranks between 2 and 4. Under the decided rule the head is judged at 2's rank, so 2
   // enters; under the old rule (each member keeps its own verdict) 2's head fails and 2 holds 3, so nothing enters.

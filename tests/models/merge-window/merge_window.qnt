@@ -184,10 +184,10 @@ module merge_window {
   pure def queueHolds(p: PullRequest): bool = p.queued and holds(p)
   pure def unreadHolder(p: PullRequest): bool =
     mayHold(p) and (unreadState(p) or (ready(p) and not(trunkKnown(p))))
-  // plan-window:399 and Decision 4: a subject is open, not a draft, approved at some commit or
-  // queued, and lands on the default branch or on a trunk that was not read.
+  // plan-window:399 and Decision 4: a subject is open, not a draft, queued or approved at some commit
+  // or with reviews not read, and lands on the default branch or on a trunk that was not read.
   pure def subject(p: PullRequest): bool = and {
-    p.status == "open", not(p.draft), p.queued or p.approvals != Set(),
+    p.status == "open", not(p.draft), p.queued or p.approvals != Set() or p.unread.contains("reviews"),
     not(trunkKnown(p)) or trunkOf(p) == TRUNK,
   }
   // plan-window:399, `Evaluate` step 1: the branch a pull request lands on. A stack read at its
