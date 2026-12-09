@@ -1849,7 +1849,7 @@ func daemonPlan() dispatch.PlanWrite {
 // writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
 // each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
 // record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it, and
-// PutPlan writes a fresh default plan of the run, which the six canonical-work calls after it are
+// PutPlan writes a fresh default plan of the run, which the canonical-work calls after it are
 // built from (daemonWorkScript). PutProjectController publishes P's controller
 // as the daemon's boot with none registered publishes it, no session at revision 0
 // (TestBrokerDaemonPublishesProjectController); a credential that is no daemon's sends the same
@@ -1955,8 +1955,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 }
 
 // daemonWorkScript is the canonical-work part of daemonScript, made just after its PutPlan wrote
-// plan under planID on the daemon's issue of P: one call of each of the client's six
-// canonical-work methods, on the rig's Dispatch, which starts with canonical-work entry on, each
+// plan under planID on the daemon's issue of P: calls to all six canonical-work methods, on the
+// rig's Dispatch, which starts with canonical-work entry on, each
 // built from that plan and from what the script reads back. WorkCapabilities reads the entry the
 // setting grants. IssueWork reads the issue's control state before the selection, for the
 // composition's revision, and again after it, for the originals' WorkIDs and revisions.
@@ -2093,10 +2093,9 @@ func committedWork(receipt dispatch.WorkReceipt, err error) error {
 // ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its canonical-work
 // selection, reservation and transition are refused 403 WORK_UNAUTHORIZED, because it is no
 // source writer of P's originals and its token holds no legion-status. The table names each
-// request that names no issue,
-// which this control cannot tell apart: the conversation file's upload to the caller's own session
-// among them. Its upload to the role of P's session, another session's conversation, is refused
-// 403 SESSION_SCOPE, which the control shows too.
+// request that names no issue, which this control cannot tell apart: the conversation file's
+// upload to the caller's own session among them. Its upload to the role of P's session, another
+// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -2167,7 +2166,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the five records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the five records only a Legion daemon's session writes. The control's three canonical-work writes are also refused, since Dispatch takes them only from a caller with source authority. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2193,8 +2192,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// The control's three canonical-work writes, and the code each is refused with: Dispatch takes
 	// a canonical-work write only from the source writer of the originals it changes, the session of
 	// P's daemon proven by a token that holds legion-status, and other-project-worker is neither.
-	// Their paths name a WorkID or no object at all, which names reads no issue of, so they are
-	// read here before the check of what a write names.
+	// Their paths identify a WorkID or no object, rather than an issue.
+	// Check them here before classifying each write by the issue it names.
 	refusedWork := map[string]string{"PostWorkSelection": "WORK_UNAUTHORIZED", "PostWorkReservation": "WORK_UNAUTHORIZED", "PostWorkTransition": "WORK_UNAUTHORIZED"}
 	for _, write := range withQ {
 		if write.read {

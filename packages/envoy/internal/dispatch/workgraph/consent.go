@@ -339,7 +339,7 @@ func AcknowledgeOperation(ctx context.Context, tx pgx.Tx, in AcknowledgementInpu
 			(binding != nil && binding.SourceWriter != participant.Session)) {
 			return Operation{}, ErrRevisionConflict
 		}
-		if held.Status == StatusPending && (participant.Kind == ReservationManagement || participant.Kind == ReservationExecution) {
+		if held.Status == StatusPending && slices.Contains(ReservationKinds, participant.Kind) {
 			reservation, err := latestReservation(ctx, tx, participant.WorkID, participant.Kind)
 			if err != nil {
 				return Operation{}, err

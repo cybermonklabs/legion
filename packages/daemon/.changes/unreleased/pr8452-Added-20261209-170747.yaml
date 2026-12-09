@@ -1,7 +1,14 @@
 kind: Added
 body: |-
-    The daemon's Dispatch client reads `GET /api/v2/work-capabilities` and sends canonical-work selections, reservations and transitions through a guard that sends nothing unless Dispatch grants protocol version 1 with the setting on.
-    No daemon path calls the guard yet.
+    The daemon's Dispatch client has three new canonical-work reads.
+    `WorkCapabilities` reads `GET /api/v2/work-capabilities`: Dispatch's canonical-work protocol version and entry setting.
+    `IssueWork` reads `GET /api/v2/issues/{key}/work`: the issue's work view.
+    `WorkOperation` reads `GET /api/v2/work-operations/{operation}`: the operation's receipt.
+    `HTTPClient` also has the raw writes of selections, reservations and transitions.
+    These writes do not read the capability.
+    A separate `WorkGuard` reads the capability before each write.
+    It sends the write only when Dispatch answers protocol version 1 with the entry setting on.
+    This change adds no production caller of the guard.
 time: 2026-12-09T17:07:47Z
 custom:
     Issue: pr8452

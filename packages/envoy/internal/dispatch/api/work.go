@@ -866,7 +866,7 @@ func (s *server) ensureCanonicalSources(ctx context.Context, tx pgx.Tx, resolved
 	}
 	for _, registration := range resolved.Built.Sources {
 		source := registration.Source
-		if source.Kind != workgraph.KindWorkflow && source.Kind != workgraph.KindTask || source.Issue == "" || source.Generation < 0 ||
+		if !slices.Contains(workgraph.WorkKinds, source.Kind) || source.Issue == "" || source.Generation < 0 ||
 			source.Kind == workgraph.KindWorkflow && source.Block != "" || source.Kind == workgraph.KindTask && source.Block == "" {
 			return workgraph.ErrInvalidInput
 		}
