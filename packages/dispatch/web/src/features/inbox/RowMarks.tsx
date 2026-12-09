@@ -16,13 +16,15 @@ import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
 
-/** One character per kind, in place of the word the row used to spend a badge on. */
+/** One character per type, in place of the word the row used to spend a badge on. The message's
+ *  envelope carries the text-presentation selector, so no platform draws it as a colour emoji. */
 const TYPE_GLYPHS: Record<InboxRowType, string> = {
   agent: "✦",
   approval: "✓",
+  comment: "❝",
   decision: "◆",
+  message: "✉\uFE0E",
   question: "?",
-  reply: "↩",
 };
 
 /** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where

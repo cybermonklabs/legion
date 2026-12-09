@@ -1,8 +1,4 @@
-import {
-  awaitsDecision,
-  INBOX_DISMISSED_PAGE,
-  INBOX_THREAD_KINDS,
-} from "@legion/contracts/dispatch-api-constants";
+import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -3368,14 +3364,11 @@ function InboxBody({
           // A count is drawn only once the read of the rows it counts has answered. In the
           // Dismissed view those rows are the pages read so far, the rows the list holds and a
           // filter narrows, so a count there counts those pages while **Show more** has more to
-          // read. A Type value names the one read its rows come from: an ask kind's, the Inbox's
-          // own read, which answered before this panel was drawn; a thread kind's, the thread read.
-          // Every other field counts asks and threads together. So while the thread read is out or
-          // refused (`threads.answered`), the ask kinds keep their count and every other value is
-          // offered with no count, never a 0 or an asks-only count.
-          const counted = (value: string) =>
-            threads.answered ||
-            (field === "type" && !(INBOX_THREAD_KINDS as readonly string[]).includes(value));
+          // read. Every field counts asks and threads together - a Type value too, since an ask's
+          // thread takes its ask's type - so while the thread read is out or refused
+          // (`threads.answered`) every value is offered with no count, never a 0 or an asks-only
+          // count.
+          const counted = threads.answered;
           return (
             <MultiSelect
               {...filterPanel(field)}
@@ -3383,9 +3376,9 @@ function InboxBody({
               key={field}
               label={DIMENSION_LABELS[field]}
               onChange={(next) => chooseField(field, next)}
-              optionDetail={(value) => (counted(value) ? `${counts.get(value) ?? 0}` : undefined)}
+              optionDetail={(value) => (counted ? `${counts.get(value) ?? 0}` : undefined)}
               optionDetailLabel={(value) =>
-                counted(value) ? `${counts.get(value) ?? 0} rows` : undefined
+                counted ? `${counts.get(value) ?? 0} rows` : undefined
               }
               optionLabel={(value) => dimensionValueLabel(field, value)}
               options={fieldOptions(field, candidates, viewer, chosen)}

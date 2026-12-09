@@ -91,18 +91,20 @@ export function dimensionValue(
 const TYPE_GROUP_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Replies",
 };
 
 /** The singular name of each row type, as the Filter control and a row's own icon name it. */
 export const TYPE_LABELS: Record<(typeof INBOX_ROW_TYPES)[number], string> = {
   agent: "Agent message",
   approval: "Approval",
+  comment: "Comment",
   decision: "Decision",
+  message: "Message",
   question: "Question",
-  reply: "Reply",
 };
 
 /** What a value of one dimension is called where the reader reads it: a Filter row, a filter
