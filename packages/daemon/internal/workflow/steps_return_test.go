@@ -288,11 +288,10 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
 		refusals := plan.Refusals(given, record.BuiltinDeployment)
 		want := []plan.Refusal{
-			{Task: "a", Reason: "task a has no step implementer. This release of Legion does not carry it out yet."},
-			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."},
+			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read. This release of Legion does not carry it out yet."},
 		}
 		if !reflect.DeepEqual(refusals, want) {
-			t.Fatalf("the plan `tester` is refused with %+v, want the two reasons %+v", refusals, want)
+			t.Fatalf("the plan `tester` is refused with %+v, want the no-work refusal %+v", refusals, want)
 		}
 	})
 

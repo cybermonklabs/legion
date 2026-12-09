@@ -238,6 +238,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			run := claimRunOf(t, pool, silenceIssue, 1, silenceToken(t, claim.RoleTester))
 			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", silenceClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+				ctx = engine.OpenFact(ctx)
 				records := record.NewStore()
 				issue, err := records.Issue(ctx, tx, silenceIssue)
 				if err != nil {
@@ -262,6 +263,9 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := records.MoveTask(ctx, tx, run.Ref.Task(), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 						return err
 					}
+					if err := engine.WriteIssue(ctx, tx, *issue); err != nil {
+						return err
+					}
 				case "left workflow":
 					issue.Status = "backlog"
 					if err := records.PutIssue(ctx, tx, *issue); err != nil {
@@ -279,6 +283,11 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					}
 				case "run ended":
 					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						return err
+					}
+				}
+				if name == "phase changed" {
+					if err := engine.SettleFact(ctx, tx); err != nil {
 						return err
 					}
 				}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -68,6 +70,27 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		return nil
 	})
 	standAsRows(t, pool, key)
+}
+
+// addTasksBesideChildWait applies the owner's next plan fact, as register_plan does, without
+// changing the existing owner's held start.
+func addTasksBesideChildWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, added ...plan.Task) {
+	t.Helper()
+	before := issueOf(t, pool, engine, key)
+	if before.Phase != phase.AwaitingChildren || before.ChildrenWait == nil || before.ChildrenWait.Owner == (record.TaskID{}) {
+		t.Fatalf("before adding unrelated tasks, %s stands in %s under %+v, want awaiting_children with its owner", key, before.Phase, before.ChildrenWait)
+	}
+	stored := planStandingOf(t, pool, engine, key, before.Generation).plan
+	next := heldPlan(stored, intake.HeldPlan{})
+	next.Version++
+	next.Tasks = append(next.Tasks, added...)
+	applyRefusingNothing(t, pool, engine, laterVersion(t, key, before.Generation, next.Version, next.Tasks...))
+	joinsEnd(t, pool, engine, key)
+	after := issueOf(t, pool, engine, key)
+	if after.Phase != phase.Implementing || !reflect.DeepEqual(after.ChildrenWait, before.ChildrenWait) {
+		t.Fatalf("after adding unrelated tasks, %s stands in %s under %+v, want their implementing phase and the unchanged wait %+v",
+			key, after.Phase, after.ChildrenWait, before.ChildrenWait)
+	}
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key

@@ -204,6 +204,16 @@ func (s *pullReads) PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref record.
 	return s.Store.PullRequestOfRun(ctx, tx, ref)
 }
 
+func (s *pullReads) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task record.TaskID) (*record.PullRequest, error) {
+	s.read(task.Issue())
+	return s.Store.PullRequestRowOfTask(ctx, tx, task)
+}
+
+func (s *pullReads) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (*record.PullRequest, error) {
+	s.read(ref.Issue())
+	return s.Store.PullRequestRowOfRun(ctx, tx, ref)
+}
+
 func (s *pullReads) MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
 	s.read(issue)
 	return s.Store.MergePullRequest(ctx, tx, issue)
@@ -303,6 +313,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 	t.Run("a completion of an issue with no plan rows", func(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Testing)
+		seedAt(t, pool, root, phase.Testing)
 		reads := countsPullReads(engine, root.Key)
 
 		completes(t, pool, engine, claim.RoleTester, "test", 1)
@@ -314,7 +325,7 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-		seedIssue(t, pool, root)
+		seedAt(t, pool, root, phase.Held)
 		reads := countsPullReads(engine, root.Key)
 
 		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision,

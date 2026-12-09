@@ -270,6 +270,8 @@ func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren
 		}
 		return engine.store.PutIssue(ctx, tx, next)
 	})
+	seedRunAt(t, pool, root.Key, root.Generation+1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+		wakeTokenOf(t, root.Key, claim.RoleReviewer), record.RunEntry{}, stepClock, true)
 	at := fmt.Sprintf("f at %d", root.Generation+1)
 
 	t.Run("an unrelated task at a new generation joins and starts while the child is open", func(t *testing.T) {

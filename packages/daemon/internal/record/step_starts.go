@@ -560,13 +560,13 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // RunOfEntry resolves the run a claim's entry reports, even after that claim starts another run:
-// the run of issue at generation that names token (Run.Claim, as RunOfClaim reads it) whose start
-// raised entry, the latest start of such runs first. Entry numbers count per issue and role.
-func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error) {
+// the run of issue at generation that names token and role whose start raised entry. Entry
+// numbers count per issue and role, so a keyed claim can hold the same entry in several roles.
+func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
-		where issue = $1 and generation = $3 and claim = $2 and entry = $4
+		where issue = $1 and generation = $3 and claim = $2 and role = $5 and entry = $4
 		order by started_at desc nulls last, starts desc, task, kind, place limit 1`,
-		issue, string(token), int64(generation), entry))
+		issue, string(token), int64(generation), entry, string(role)))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s at generation %d that %s reports at entry %d: %w", issue, generation, token, entry, err)
 	}

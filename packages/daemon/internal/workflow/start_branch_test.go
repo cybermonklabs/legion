@@ -164,6 +164,10 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				return nil
 			})
 			standAsRows(t, pool, key)
+			if kind == "claim ready" || kind == "relaunch" {
+				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},
+					wakeTokenOf(t, key, role), record.RunEntry{Entry: 1}, stepClock, true)
+			}
 			switch kind {
 			case "transition":
 				seedTaskPRs(t, pool, key, "b")

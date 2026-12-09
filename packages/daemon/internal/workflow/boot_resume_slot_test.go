@@ -176,6 +176,8 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				token := agentClaim(t, root.Key, tc.agents[i])
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: token,
 					StepTask: task, StepPlace: 1, Entry: int64(i + 1), EntryTask: "work of " + task})
+				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}, token,
+					record.RunEntry{Entry: int64(i + 1), Task: "work of " + task}, stepClock, true)
 				if !slices.ContainsFunc(want, func(other resumed) bool { return other.token == token }) {
 					seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, tc.agents[i])
 					want = append(want, resumed{token: token, task: task})

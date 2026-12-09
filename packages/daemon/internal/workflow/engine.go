@@ -1366,7 +1366,7 @@ func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact i
 	var err error
 	if token := factClaim(s.issue, fact.Role, fact.Claim); token != "" {
 		if fact.Entry > 0 {
-			run, ran, err = e.store.RunOfEntry(ctx, tx, s.issue.Key, s.issue.Generation, token, fact.Entry)
+			run, ran, err = e.store.RunOfEntry(ctx, tx, s.issue.Key, s.issue.Generation, token, fact.Role, fact.Entry)
 			if err != nil {
 				return "", run.Ref, err
 			}

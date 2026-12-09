@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"testing"
@@ -15,6 +16,8 @@ import (
 // real insert. Their phase-row entries describe the run to seed, not a second worker resolver.
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
+	rows = slices.Clone(rows)
+	slices.SortStableFunc(rows, func(a, b record.PhaseRow) int { return cmp.Compare(a.Entry, b.Entry) })
 	pool := migratedPool(t)
 	tx, err := pool.Begin(t.Context())
 	if err != nil {
@@ -57,6 +60,10 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 			steps[row.StepTask] = append(steps[row.StepTask], record.PlanStep{Task: row.StepTask, Position: position,
 				Role: string(row.Role), Type: plan.BuiltinRoles()[string(row.Role)].Type, Agent: claim.Agent(row.Role)})
 		}
+		if stored == nil && row.Role == record.TodaysRole(issue.Phase) {
+			at := slices.IndexFunc(tasks, func(task record.PlanTask) bool { return task.Task == row.StepTask })
+			tasks[at].State, tasks[at].Place = record.TaskRunning, stepPlace(row.StepPlace)
+		}
 	}
 	var flat []record.PlanStep
 	for i := range tasks {
@@ -82,6 +89,14 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
 	if err := records.PutPlan(t.Context(), tx, version, tasks, flat); err != nil {
 		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		if task.Branch != "" {
+			if _, err := tx.Exec(t.Context(), `update plan_tasks set branch = $4 where issue = $1 and generation = $2 and task = $3`,
+				kept.Key, int64(kept.Generation), task.Task, task.Branch); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	for i, row := range rows {
 		row.Issue = kept.Key
@@ -119,6 +134,15 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		if at.IsZero() {
 			at = stepClock.Add(time.Duration(i) * time.Minute)
 		}
+		previous, ran, err := records.LatestRun(t.Context(), tx, kept.Key, place.StepPlace(row.StepTask))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ran && previous.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(t.Context(), tx, previous.Ref); err != nil {
+				t.Fatal(err)
+			}
+		}
 		run, err := records.StartRun(t.Context(), tx, task.ID, place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: row.StepTask,
@@ -133,15 +157,17 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 			}
 		}
 	}
-	var current *record.StoredPlan
+	current, err := records.Plan(t.Context(), tx, kept.Key, kept.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if stored != nil {
-		current, err = records.Plan(t.Context(), tx, kept.Key, kept.Generation)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Historical report places above the current line supplied immutable roles at insert.
-		// The current plan snapshot retains the caller's line and its store-read task identities.
+		// The current snapshot keeps the caller's line, not the historical report places.
 		current.Steps = stored.Steps
+	}
+	rows, err = records.Phases(t.Context(), tx, kept.Key)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return taskRecords{Store: records, tx: tx, issue: &issue, plan: current, rows: rows}
 }

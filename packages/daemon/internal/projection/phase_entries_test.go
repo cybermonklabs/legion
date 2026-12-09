@@ -396,14 +396,21 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 				keys = append(keys, run.key)
 				v := record.PlanVersion{Issue: run.key, Generation: run.generation, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: run.token, GivenAt: at}
-				task := record.PlanTask{Issue: run.key, Generation: run.generation, Task: run.task, PlanVersion: 1, BlockText: "Build the widget.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: run.place}}
-				steps := make([]record.PlanStep, len(run.line))
-				for i, role := range run.line {
-					steps[i] = record.PlanStep{Issue: run.key, Generation: run.generation, Task: run.task, Position: i + 1, Role: string(role),
-						Type: stepType(role)}
+				var tasks []record.PlanTask
+				var steps []record.PlanStep
+				for _, planned := range started {
+					if planned.key != run.key || slices.ContainsFunc(tasks, func(task record.PlanTask) bool { return task.Task == planned.task }) {
+						continue
+					}
+					tasks = append(tasks, record.PlanTask{Issue: run.key, Generation: run.generation, Task: planned.task, PlanVersion: 1,
+						BlockText: "Build the widget.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: planned.place}})
+					for i, role := range planned.line {
+						steps = append(steps, record.PlanStep{Issue: run.key, Generation: run.generation, Task: planned.task, Position: i + 1,
+							Role: string(role), Type: stepType(role)})
+					}
 				}
-				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+				if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 					return err
 				}
 			}
@@ -673,6 +680,12 @@ func TestProjectKeepsAnUnplannedDefaultStepDistinctFromAPlannedDefaultStep(t *te
 					},
 				},
 			}
+			task, place, line, token := "a", 1, []claim.Role{claim.RoleImplementer}, second
+			if tc.planned {
+				task, place, line, token = "default", 2, []claim.Role{claim.RolePlanner, claim.RoleImplementer}, own
+			}
+			store.runs = storedRuns(t, startedRun{key: member.Key, generation: member.Generation, task: task, line: line,
+				place: place, token: token, entry: tc.entry})
 			got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
 			if err != nil {
 				t.Fatalf("Project: %v", err)

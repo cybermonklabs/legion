@@ -557,7 +557,7 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || run.Ref != ran.Ref || run.Role != claim.RoleImplementer {
 			t.Fatalf("the run of the implementer's claim = %+v of %q, %t, %v; want its own ended run of step 1 %+v, not the tester's run its key's name is on", run.Ref, run.Role, found, err, ran.Ref)
 		}
-		if run, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, 1); err != nil || !found || run.Ref != ran.Ref {
+		if run, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, claim.RoleImplementer, 1); err != nil || !found || run.Ref != ran.Ref {
 			t.Fatalf("the run of the implementer's entry 1 = %+v, %t, %v; want its own run of step 1 %+v", run.Ref, found, err, ran.Ref)
 		}
 		if p, found, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || p != phase.Implementing {
@@ -565,6 +565,14 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 		}
 		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !found || run.Ref != runs.Ref || run.Role != claim.RoleTester {
 			t.Fatalf("the run of the tester's claim = %+v of %q, %t, %v; want the tester's open run of step 2 %+v", run.Ref, run.Role, found, err, runs.Ref)
+		}
+		end(t, tx, runs.Ref)
+		shared := begin(second, implementer, late.Add(time.Hour))
+		for _, want := range []Run{ran, shared} {
+			if got, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, want.Role, 1); err != nil ||
+				!found || got.Ref != want.Ref {
+				t.Fatalf("the shared claim's %s entry 1 = %+v, %t, %v; want its own run %+v", want.Role, got, found, err, want.Ref)
+			}
 		}
 	})
 }

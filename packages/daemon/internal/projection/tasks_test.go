@@ -92,6 +92,21 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		// The newer reviewing step's decision belongs to m, not to b's pull request.
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-m",
 			Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it", Head: "hm"}, StepTask: "m", StepPlace: 2, Entry: 2}))
+		for i, task := range []string{"b", "m"} {
+			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), step(2), record.RunStart{
+				Claim: claim.Token("legion-legion-legion-208-reviewer-" + task), StartedAt: now,
+				Entry: record.RunEntry{Entry: int64(i + 1)},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task, Step: 2, Kind: record.PlaceStep, Role: "reviewer",
+						Agent: "legion-legion-legion-208-reviewer-" + task, Generation: 1, StartedAt: &now}
+				},
+			})
+			mustTaskWrite(t, err)
+			if task == "m" {
+				_, _, err = records.EndRun(ctx, tx, run.Ref)
+				mustTaskWrite(t, err)
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)

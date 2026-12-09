@@ -293,8 +293,10 @@ func reviewerTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	var run record.Run
 	var found bool
-	if start.Entry != 0 {
-		run, found, err = store.RunOfEntry(ctx, tx, issue, standing.Generation, token, start.Entry)
+	if start.PlanTask != "" && start.Entry == 0 {
+		run, found, err = store.LastRunOfRole(ctx, tx, issue, standing.Generation, start.PlanTask, claim.RoleReviewer)
+	} else if start.Entry != 0 {
+		run, found, err = store.RunOfEntry(ctx, tx, issue, standing.Generation, token, claim.RoleReviewer, start.Entry)
 	} else {
 		run, found, err = store.RunOfClaim(ctx, tx, issue, standing.Generation, token)
 	}
@@ -1785,16 +1787,18 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 	}
 	if role == claim.RoleReviewer {
 		var latest record.Run
-		found := false
+		reviewed := false
 		for _, run := range entries {
-			if run.Ref.Task() == s.taskID && run.Role == role && (!found || run.Entry.Entry > latest.Entry.Entry) {
-				latest, found = run, true
+			if run.Ref.Issue() == issue.Key && run.Ref.Task().String() == w.Task && run.Role == role &&
+				(!reviewed || run.Entry.Entry > latest.Entry.Entry) {
+				latest, reviewed = run, true
 			}
 		}
-		row.ReviewedHead = ""
-		if found {
-			previous, _ := record.StepRowOf(rows, role, w.Task, latest.Ref.Place().Place)
+		if reviewed {
+			previous, _ := record.StepRowOf(rows, role, w.Task, latest.Ref.Position())
 			row.ReviewedHead = previous.ReviewedHead
+		} else if found == record.NoRowOfTheStep {
+			row.ReviewedHead = ""
 		}
 	}
 	return row, nil
@@ -2097,15 +2101,20 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
-// of a send's decorations. Default steps keep the generic phase resume: their stored rows
-// identify the worker, but no owner supplied a task block. rows is the issue's phases rows where
-// the caller read them, nil for none (standingPart).
+// of a send's decorations. Default steps keep the generic phase resume and name their own pull
+// request: their stored rows identify the worker, but no owner supplied a task block. rows is the
+// issue's phases rows where the caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
 			return "", err
 		}
+		pr, err := e.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return "", err
+		}
+		at.pull = pullRequestPart(pr)
 		return resumeText(s.issue, at), nil
 	}
 	at, err := e.standingPart(ctx, tx, s, rows, taskPull{})

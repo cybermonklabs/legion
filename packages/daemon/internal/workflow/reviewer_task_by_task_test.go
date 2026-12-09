@@ -47,6 +47,14 @@ func (s taskRecords) RunOfClaim(ctx context.Context, _ pgx.Tx, issue string, gen
 	return s.Store.RunOfClaim(ctx, s.tx, issue, generation, token)
 }
 
+func (s taskRecords) LastRunOfRole(ctx context.Context, _ pgx.Tx, issue string, generation uint64, task string, role claim.Role) (record.Run, bool, error) {
+	return s.Store.LastRunOfRole(ctx, s.tx, issue, generation, task, role)
+}
+
+func (s taskRecords) RunOfEntry(ctx context.Context, _ pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
+	return s.Store.RunOfEntry(ctx, s.tx, issue, generation, token, role, entry)
+}
+
 func (s taskRecords) LatestRun(ctx context.Context, _ pgx.Tx, issue string, place record.StepPlace) (record.Run, bool, error) {
 	return s.Store.LatestRun(ctx, s.tx, issue, place)
 }

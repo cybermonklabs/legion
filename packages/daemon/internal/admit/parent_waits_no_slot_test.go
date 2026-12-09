@@ -1414,8 +1414,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The linger's hand-over of a closed tree's child in awaiting_children carries its run and the
-	// start it holds; the handed-over root is promoted as any is, and comes back as above.
+	// The hand-over ends the old generation's wait and applies the admission guard again.
+	// Its fresh wait keeps the carried task slotless until its last open child is done.
 	t.Run("a linger's hand-over carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
 		const (
 			root       = "LEGION-208"
@@ -1452,14 +1452,21 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		})
 		seedEntryRun(t, pool, child, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: task}, waited.Add(-time.Hour))
 		seedMirrorChild(t, pool, grandchild, "backlog", child)
+		oldWait := issue(t, pool, child).ChildrenWait
+		if oldWait == nil || oldWait.Owner.Generation() != 1 {
+			t.Fatalf("the old child wait = %+v, want its generation-1 owner", oldWait)
+		}
 
 		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, pnLingering())
 
 		got := issue(t, pool, child)
-		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || !sameHeldStart(got.ChildrenWait, &held) ||
-			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(waited) {
-			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, waiting still with %+v and the wait's moment", got, held)
+		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+			got.ChildrenWait.Owner.Generation() != 2 || got.ChildrenWait.Owner.Issue() != child ||
+			got.ChildrenWait.Owner.String() != oldWait.Owner.String() || got.ChildrenWait.Owner == oldWait.Owner ||
+			got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != task || !got.ChildrenWait.Since.Equal(fixedNow) ||
+			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
+			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the hand-over, not %+v", got, oldWait)
 		}
 		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) {
 			t.Fatalf("the handed-over child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",

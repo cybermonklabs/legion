@@ -4216,9 +4216,9 @@ type Store interface {
 	// generation; false where it runs none (Postgres.RunOfClaim). It is the run a fact a claim
 	// reports is of, whose task is the fact's task.
 	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
-	// RunOfEntry reads the run of the claim's reported entry at generation, even when a newer
-	// run of that claim has started.
-	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error)
+	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
+	// a newer run of that claim has started or the claim works another role at the same entry.
+	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 	// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
 	// (RunOfClaim): the phase of that run's place on its task's line, read from the role the run
 	// stores, the role it started as (Run.Role); false where token runs no such run

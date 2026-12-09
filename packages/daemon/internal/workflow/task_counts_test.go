@@ -135,8 +135,8 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 
 	// The cap prompts the agents of task a and says so, and the message ends naming the task.
 	capped := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch. Task: a."
+		" Legion prompted the impl-a and the rev-x of task a to agree on one list of every finding still open," +
+		" which the impl-a records on the issue and closes with one final patch. Task: a."
 	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{capped}) {
 		t.Fatalf("the cap's messages on %s = %q, want the one message %q, naming task a", root.Key, messages, capped)
 	}

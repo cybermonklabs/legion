@@ -46,14 +46,14 @@ func TestTheHoldOfAStartAndTheFenceOfACompletionDecideOneAgentAlike(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: tc.key, Project: "LEGION", Phase: phase.Testing, Generation: 1}
-			scope := noPlanScope(issue)
+			stored := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}},
+				Steps: map[string][]record.PlanStep{"a": {
+					{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "shared"},
+					{Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "shared"},
+				}}}
+			scope, _ := scopeOn(issue, stored, "a")
 			runs := []record.Run{}
 			if recordsSteps(issue) {
-				stored := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}},
-					Steps: map[string][]record.PlanStep{"a": {
-						{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "shared"},
-						{Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "shared"},
-					}}}
 				records := taskRecordsAt(t, issue, stored, tc.rows)
 				var err error
 				runs, err = records.Runs(t.Context(), nil, []string{tc.key})

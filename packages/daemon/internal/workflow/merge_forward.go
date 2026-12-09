@@ -809,7 +809,7 @@ func (e *Engine) mergeForwardAskedWorkerOf(ctx context.Context, tx pgx.Tx, s Tas
 }
 
 // mergeForwardAskedWorker selects this task's stored worker, including an ended run whose ask
-// survived a later plan removing its place. A step not yet started uses the canonical start claim.
+// survived a later plan removing its place. Only a step still in the plan can use a start claim.
 func mergeForwardAskedWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
 	if !recordsSteps(s.issue) {
 		return "", nil
@@ -821,13 +821,27 @@ func mergeForwardAskedWorker(s TaskScope, role claim.Role, runs []record.Run) (c
 			continue
 		}
 		if run.Mark == record.RunOpen {
-			return entryWorker(s, role, run)
+			last, found = run, true
+			break
 		}
 		if !found || run.StartedAt.After(last.StartedAt) {
 			last, found = run, true
 		}
 	}
-	return entryWorker(s, role, last)
+	if found {
+		project, err := claim.ProjectToken(s.issue.Project)
+		if err != nil {
+			return "", err
+		}
+		if worker, ours := last.ClaimOf(project); ours {
+			return worker, nil
+		}
+		return "", fmt.Errorf("read the %s worker asked for task %s of %s: its stored run names no claim of project %s", role, s.walk.Task, s.issue.Key, project)
+	}
+	if _, placed := s.walk.runPlace(role); s.walk.Stored && !placed {
+		return "", fmt.Errorf("read the %s worker asked for task %s of %s: the plan removed its step and no stored run names its worker", role, s.walk.Task, s.issue.Key)
+	}
+	return entryWorker(s, role, record.Run{})
 }
 
 // oneAgent compares two stored workers of the same task.

@@ -76,6 +76,7 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 		}
 		seedPR(t, pool, pr)
 	}
+	standAsRows(t, pool, root.Key)
 	return returnEngine()
 }
 

@@ -349,6 +349,9 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
 					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
 				}
+				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
+					t.Fatal(err)
+				}
 				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 					t.Fatalf("seed the two-task plan: %v", err)
 				}
@@ -360,6 +363,8 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 2}); err != nil {
 					t.Fatalf("seed a's implementer row: %v", err)
 				}
+				startStepRun(t, tx, records, key, 1, "a", tasks[0].Place, implA, record.RunEntry{Entry: 2}, fixedNow)
+				startStepRun(t, tx, records, key, 1, "b", tasks[1].Place, implB, record.RunEntry{Entry: 1}, fixedNow)
 				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
 					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: implB, PlanTask: "b",
 					Generation: 1, Phase: phase.Implementing, Task: "Build b.", NeedsSlot: true,
@@ -405,21 +410,10 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 	}
 }
 
-// A held start of a plan of one task that names its claim is weighed against the claim of its
-// role's worker, the one the implementer's phases row names (record.WorkerClaimOf), as it was
-// before claims went by task, and not against the claim the start names. LEGION-317's plan holds
-// one task, a, at its implementer's step, whose row names impl-row, while the held start names
-// impl-named, another claim of the role:
-//   - when impl-named was retired after the start while impl-row is ready, the start stays owed;
-//   - when impl-row was retired after the start while impl-named is ready, the start is finished.
-//
-// The assertion reads the held start's own row, by its id.
-//
-// The fault it catches is a plan of one task weighing the claim its start names, as a plan of
-// several tasks does (its control: owedStartClaim in internal/admit/admit.go returning owed.Claim
-// for every plan, `if owed.Claim != "" && issue.ClaimsByTask {` read as `if owed.Claim != "" {`,
-// under which subtest 1 finishes the start and subtest 2 keeps it).
-func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker(t *testing.T) {
+// A held start of a plan of one task acts on the claim its stored run and queued start name,
+// not on a different worker left on its role's report row. This is the same rule as a plan of
+// several tasks: retiring the named worker finishes the start, while retiring the decoy does not.
+func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -431,13 +425,13 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 			name:       "the claim the start names was retired after it while the role's row names a ready one",
 			namedState: "retired",
 			rowState:   "ready",
-			wantHeld:   true,
+			wantHeld:   false,
 		},
 		{
 			name:       "the claim the role's row names was retired after the start while the claim the start names is ready",
 			namedState: "ready",
 			rowState:   "retired",
-			wantHeld:   false,
+			wantHeld:   true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -459,6 +453,9 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-row"},
 				}
+				if err := records.DeletePlan(t.Context(), tx, key, 1); err != nil {
+					t.Fatal(err)
+				}
 				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 					t.Fatalf("seed the one-task plan: %v", err)
 				}
@@ -466,6 +463,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: row, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
 					t.Fatalf("seed a's implementer row: %v", err)
 				}
+				startStepRun(t, tx, records, key, 1, "a", tasks[0].Place, named, record.RunEntry{Entry: 1}, fixedNow)
 				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
 					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: named, PlanTask: "a",
 					Generation: 1, Phase: phase.Implementing, Task: "Build a.", NeedsSlot: true,
@@ -479,6 +477,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker
 			})
 			seedStoredClaim(t, pool, key, key, named, claim.RoleImplementer, tc.namedState, "")
 			seedStoredClaim(t, pool, key, key, row, claim.RoleImplementer, tc.rowState, "")
+			markGivenEntry(t, pool, named, 1)
 			for _, retired := range []struct {
 				token claim.Token
 				state string
@@ -534,6 +533,9 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 			steps = append(steps,
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
+		}
+		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
+			t.Fatal(err)
 		}
 		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the two-task plan of %s: %v", key, err)
@@ -614,6 +616,8 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 					if err := records.PutPhase(context.Background(), tx, row); err != nil {
 						t.Fatalf("seed task %s's implementer row: %v", row.StepTask, err)
 					}
+					startStepRun(t, tx, records, key, 1, row.StepTask, record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace},
+						row.Claim, record.RunEntry{Entry: row.Entry, Task: row.EntryTask}, fixedNow)
 				}
 			})
 			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, "ready", "")

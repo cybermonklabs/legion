@@ -508,6 +508,8 @@ func keyedTesterStep(t *testing.T, pool *pgxpool.Pool) (*Engine, record.Issue, c
 		keyedTask{id: "b", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)})
 	k := agentClaim(t, root.Key, "k")
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: k, StepTask: "b", StepPlace: 2, Entry: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, k,
+		record.RunEntry{Entry: 1}, stepClock, true)
 	return returnEngine(), root, k
 }
 

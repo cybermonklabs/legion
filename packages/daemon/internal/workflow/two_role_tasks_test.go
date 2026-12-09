@@ -519,33 +519,22 @@ func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T
 	}
 }
 
-// childrenTasks seeds LEGION-208 in implementing, its tasks a, `implementer reviewer`, and b,
-// `tester reviewer`, running at their first steps, and c, `implementer:c`, which needs both,
-// waiting, with a Dispatch child of LEGION-208 open. Each task's reviewer is an agent of its own,
-// reviewer and reviewer-2: an agent does one step at a time.
+// childrenTasks seeds b alone at its tester step with an open child. Its next start becomes the
+// owned wait before a later fixture version adds unrelated a and dependent c.
 func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	return root
 }
 
-// A parent whose tasks stand at two phases waits on an open Dispatch child holding the start of the
-// one task the child holds, and stands in awaiting_children over that start, whatever phase its
-// other task stands at (derivedStanding). Of childrenTasks, b's tester passes, which moves b on to
-// its reviewer's step, whose start the child holds: LEGION-208 stands in awaiting_children holding
-// reviewing, b at step 2 and a at step 1, and no reviewer is started. Once the child is done, the
-// return starts b's reviewer at step 2, and LEGION-208 stands in implementing, where a stands, its
-// phase coming first in today's order.
-//
-// The fault it catches is a wait kept only where its start is the phase the tasks derive (its
-// control: derivedStanding comparing the held start with that phase, under which b's move writes
-// LEGION-208 in implementing with the start it holds, which the issues table refuses, so the move
-// fails).
+// b's tester passes while b is the plan's one task. The open child holds b's reviewer's start,
+// and the issue stands in awaiting_children. Version 2 adds a, which implements freely beside
+// b's unchanged owned wait, and c, which needs both. The issue then stands in implementing.
+// Once the child is done, the return starts b's reviewer alone and clears the wait.
+// Dropping a wait whose start differs from the issue's derived phase fails this test.
 func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -558,6 +547,9 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
 		t.Fatalf("%s after b's tester passed stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
+	addTasksBesideChildWait(t, pool, engine, root.Key,
+		keyed(t, "a", "Do a.", []string{"implementer", "reviewer"}),
+		keyed(t, "c", "Do c.", []string{"implementer:c"}, "a", "b"))
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(2))
@@ -579,11 +571,10 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 }
 
 // The return out of awaiting_children starts no task whose start the issue's wait does not hold
-// (ReturnFromChildren sends the issue's one held start). Of childrenTasks, b's tester passes,
-// which moves b on to its reviewer's step, whose start the child holds, while a's implementer
-// works on at a's step 1. Once the child is done, the return starts b's reviewer alone: a's
-// implementer is given no start beyond the ones it had, a stays running at its step 1, and
-// LEGION-208 stands in implementing with no wait.
+// (ReturnFromChildren sends the issue's one held start). b's tester passes under a one-task
+// plan, which holds its reviewer's start. Version 2 then adds a, whose implementer runs freely,
+// and dependent c. Once the child is done, the return starts b's reviewer alone: a's implementer
+// is given no extra start, and the issue stands in implementing with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control: the return starts every running task at its place, under which a's
@@ -598,6 +589,9 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
 		t.Fatalf("%s after b's tester passed stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
+	addTasksBesideChildWait(t, pool, engine, root.Key,
+		keyed(t, "a", "Do a.", []string{"implementer", "reviewer"}),
+		keyed(t, "c", "Do c.", []string{"implementer:c"}, "a", "b"))
 	before := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"))
 
 	returnsFromChildren(t, pool, engine, root.Key)
@@ -635,8 +629,8 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-b", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "the widget breaks")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

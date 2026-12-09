@@ -74,6 +74,7 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 		}
 		seedPR(t, pool, pr)
 	}
+	standAsRows(t, pool, root.Key)
 	return withDeployment(returnEngine())
 }
 

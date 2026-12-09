@@ -2077,9 +2077,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// The wait on open children holds the start of a task of the generation this leaves, owner and
 	// all (record.Issue.ChildrenWait): it goes with that generation on every re-admission, a carried
 	// orphan's among them, whose plan the carry below copies to the new generation with each task
-	// where it stood, so no task of the new generation, of the same name or another, takes it. A
-	// carried member brought back mid-phase meets the open children's guard again at its promotion
-	// (workflow's StartPromotedWorker), on a wait of its own.
+	// where it stood, so no task of the new generation takes that wait. A carried parent that
+	// waited meets the same admission guard again at the hand-over, after its new plan and tree
+	// are written: any new wait belongs to its carried task at the new generation.
+	rewaitChildren := orphan && stored.WaitsOnChildren()
 	stored.SetChildrenWait(nil)
 	if !orphan {
 		// A new generation starts at admitted with nothing held, as the hold and the wait on a
@@ -2294,7 +2295,22 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 				return fmt.Errorf("publish the gates carried to re-admitted orphan %s: %w", stored.Key, err)
 			}
 		}
-		return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation, GateCarried: len(gates) > 0})
+		if err := a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation, GateCarried: len(gates) > 0}); err != nil {
+			return err
+		}
+		if rewaitChildren {
+			carried, err := a.store.Issue(ctx, tx, stored.Key)
+			if err != nil {
+				return err
+			}
+			if carried == nil {
+				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
+			}
+			if _, err := a.engine.StopPromotedWorker(ctx, tx, *carried, nil); err != nil {
+				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
+			}
+		}
+		return nil
 	}
 	// Only the old tree's own root coming back cancels its pending hand-overs; an orphan of that
 	// tree admitted by a person leaves its siblings' fences standing.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -28,8 +29,26 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 			const key = "LEGION-208"
+			engine := returnEngine()
+			if !tc.child {
+				engine = twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+			} else {
+				root := stepRoot(t, pool, phase.Implementing)
+				seedTasks(t, pool, key, 1, planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
+					agents: []claim.Agent{"impl-a", "test-a", "rev-a"}, state: record.TaskRunning, place: stepPlace(1)})
+				seedTaskPRs(t, pool, key, "a")
+				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+					agentClaim(t, key, "impl-a"), record.RunEntry{Entry: 2}, stepClock, true)
+				for i, branch := range []string{claim.IssueBranch(key), claim.TaskBranch(key, "b")} {
+					head, number, conflicting := ownTaskHeadA, 42, ownTaskHeadA
+					if i == 1 {
+						head, number, conflicting = ownTaskHeadB, 45, ""
+					}
+					seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.Repo, Number: number, Branch: branch,
+						Base: "main", HeadSHA: head, ConflictingHead: conflicting, State: record.PullRequestOpen})
+				}
+			}
 
 			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
@@ -44,9 +63,20 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			if got := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk}) {
 				t.Fatalf("a's merge-forward asks = %+v, want %+v", got, wantAsk)
 			}
-			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
-				agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
-			b := ownTaskPullRequest(t, pool, "b")
+			if !tc.child {
+				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+					agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
+			}
+			var b record.PullRequest
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				pr, err := engine.store.PullRequestOnBranch(t.Context(), tx, key, claim.TaskBranch(key, "b"))
+				if err == nil && pr != nil {
+					b = *pr
+				}
+				return err
+			})
+			// The branch's bytes stay unchanged; the later version gives it its task identity.
+			b.Task = "b"
 			applyRefusingNothing(t, pool, engine, ownersStop(t, storedIssue(t, pool, key), "a"))
 			before := ownTaskPullRequest(t, pool, "a")
 			if asked, open := record.OpenMergeForward(before); !open || asked.Withdrawn {
@@ -56,10 +86,19 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 			}
 
-			applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
-				keyed(t, "a", "", []string{"reviewer"}),
-				keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-				keyed(t, "c", "", []string{"implementer"}, "a", "b")))
+			next := []plan.Task{keyed(t, "a", "", []string{"reviewer"})}
+			if !tc.child {
+				next = append(next, keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
+					keyed(t, "c", "", []string{"implementer"}, "a", "b"))
+			}
+			applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2, next...))
+			if tc.child {
+				addTasksBesideChildWait(t, pool, engine, key,
+					keyed(t, "b", "Do b.", []string{"implementer", "tester", "reviewer"}),
+					keyed(t, "c", "Do c.", []string{"implementer"}, "a", "b"))
+				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
+				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
+			}
 
 			tasks := tasksOf(t, pool, engine, key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -255,7 +294,7 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 			for _, row := range tc.rows {
 				row.Issue = key
 				seedPhase(t, pool, row)
-				if row.Claim != "" {
+				if row.Claim == "not-a-claim" {
 					seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: row.StepPlace},
 						row.Claim, record.RunEntry{Entry: max(row.Entry, 1)}, stepClock.Add(time.Duration(row.StepPlace)*time.Second), false)
 				}
