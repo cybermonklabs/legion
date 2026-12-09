@@ -14,6 +14,7 @@ import {
   isRequestOf,
   isSelfCheck,
   messageStream,
+  type OmpNatsRun,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -21,6 +22,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { observeAction } from "@legion/test-fixtures/action-observation";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { span, until } from "@legion/test-fixtures/wait";
@@ -169,8 +171,8 @@ interface RolePane {
  * routing-hint compression — which is answered at once with one word, since none of them is a
  * turn and a held one would stall the host inside the work the case is reading.
  */
-async function startRolePane(): Promise<RolePane> {
-  const { binary, nats } = setup();
+async function startRolePane(run: OmpNatsRun): Promise<RolePane> {
+  const { binary, nats } = run;
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -319,119 +321,210 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
+/** This file as a timing driver names its rows, from the repository's root. The case hands
+ * `observeAction` its own title, the full name the driver selects it by, and asserts on what the
+ * action returned once the action's time is recorded. */
+const THIS_FILE = "packages/pi-legion/extensions/legion-session-activity-omp.test.ts";
+
+/** What the case's pane showed, each part read where the case reads it: what the case asserts on,
+ * and all it asserts on. */
+interface SessionActivity {
+  /** The model request of the role's turn after the service started. */
+  readonly serviceTurn: Request;
+  /** How many ticks the service had written at its first heartbeat. */
+  readonly started: number;
+  /** How many reports the pane had sent by the service's first heartbeat: none of them tells
+   * anything of the service. */
+  readonly beforeTheService: number;
+  /** How many ticks the service had written once the three activity periods were over. */
+  readonly serviceTicks: number;
+  /** Every report the pane had sent once its first had come, after those periods. */
+  readonly serviceReports: readonly LegionSessionActivityBody[];
+  /** The first report naming the backgrounded job. */
+  readonly jobReport: LegionSessionActivityBody;
+  /** The first report naming the subagent. */
+  readonly bothReport: LegionSessionActivityBody;
+  /** How many ticks the service had written once that report came. */
+  readonly laterTicks: number;
+  /** Every report the pane had sent by then. */
+  readonly reports: readonly LegionSessionActivityBody[];
+  /** Every `claims/activity` body that was not the contract's shape, by then. */
+  readonly malformed: readonly string[];
+  /** How many ticks the service had written once the case answered the role's turn and the
+   * subagent's request, which the case's last line prints. */
+  readonly heartbeats: number;
+  /** How many reports the pane had sent once that tick read was over, which the line prints too. */
+  readonly reportCount: number;
+}
+
+/**
+ * The whole action of the case: starts the role pane, answers its first turn with the named
+ * service and waits for the service's first heartbeat, holds three activity periods and waits for
+ * the session's first report, backgrounds a `bash` job and waits for a report naming it,
+ * dispatches the subagent and waits for a report naming that, reading the service's ticks, the
+ * reports and the malformed bodies at each of those points, then answers the role's turn and the
+ * subagent's request and reads the ticks and the reports once more. It asserts nothing.
+ */
+async function observeSessionActivity(run: OmpNatsRun): Promise<SessionActivity> {
+  const pane = await startRolePane(run);
+  const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
+  /** How many ticks the service has written, which is how the case knows it is running. */
+  const ticks = async (): Promise<number> => {
+    try {
+      return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  // 1. The named service. It is a `bash` call with a `name`, which is how the host is asked for
+  // a long-lived service rather than a job, and it outlives the turn that started it.
+  const first = await pane.next("the role's first turn", isRoleTurn);
+  first.reply([
+    call("bash", {
+      command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
+      name: SERVICE_NAME,
+    }),
+  ]);
+  const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
+  const started = await pane.until("the service's first heartbeat", async () =>
+    (await ticks()) > 0 ? await ticks() : undefined
+  );
+  const beforeTheService = pane.reports.length;
+
+  // Nothing else of the session is running — the role's turn is held by the stand-in, which is
+  // the host waiting on the model, not background work of the session's own. The pane reads the
+  // host's snapshot once a period (`SESSION_ACTIVITY_PERIOD_MS`, 5 s, extensions/legion.ts) and
+  // sends a report between turns only when the reading changed, so a service the host reported
+  // would change the reading and be sent within a period of the service's start. Whether it is
+  // reported is an absence: no state of the pane says the service was read and left out, and no
+  // later action of the case reaches the period's tick, so the case holds three periods and two
+  // seconds from the service's first heartbeat, and then reads every report since. One that came
+  // before the service started tells nothing of it.
+  await span(
+    3 * SESSION_ACTIVITY_PERIOD_MS + 2_000,
+    "three of the pane's 5 s activity periods from the named service's start, in which a service the host reported would change the reading and be sent; no state or later action reaches that tick"
+  );
+  const serviceTicks = await ticks();
+  // The pane sends its first report once a period, which a loaded machine stretches, so the
+  // case waits for that report rather than reading it is already there.
+  await pane.until("the session's first activity report", () =>
+    pane.reports.length > 0 ? pane.reports.length : undefined
+  );
+  const serviceReports = [...pane.reports];
+
+  // 2. The backgrounded job, which the host's own job manager runs and the pane reports.
+  serviceTurn.reply([call("bash", { command: `sleep ${ASYNC_JOB_SECONDS}`, async: true })]);
+  const jobTurn = await pane.next("the role's turn after the job was backgrounded", isRoleTurn);
+  const jobReport = await pane.until("a report naming the backgrounded job", () =>
+    pane.reports.find((report) => report.backgroundWork.kinds.includes(ASYNC_JOB_KIND))
+  );
+
+  // 3. The subagent, which the same manager runs as a job of type `task`. Its own Messages
+  // request is held, so the job is still running at every reading below.
+  jobTurn.reply([
+    call("task", {
+      context: `The scratch check of ${ISSUE}.`,
+      tasks: [
+        {
+          name: "DeepWorker",
+          agent: "deep-worker",
+          task: "Run the scratch check in the workspace and report what it printed.",
+          solutionSpace: "one check: the command is given",
+        },
+      ],
+    }),
+  ]);
+  const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
+  const dispatched = await pane.next("the role's turn after the task call", isRoleTurn);
+  const bothReport = await pane.until("a report naming the subagent", () =>
+    pane.reports.find((report) => report.backgroundWork.kinds.includes(SUBAGENT_KIND))
+  );
+  const laterTicks = await ticks();
+  const reports = [...pane.reports];
+  const malformed = [...pane.malformed];
+
+  dispatched.reply([{ type: "text", text: "The worker is running; I will wait for its result." }]);
+  subagent.reply([{ type: "text", text: "ACT-SUBAGENT-REPORT: the scratch check passed." }]);
+  const heartbeats = await ticks();
+  return {
+    serviceTurn: serviceTurn.request,
+    started,
+    beforeTheService,
+    serviceTicks,
+    serviceReports,
+    jobReport,
+    bothReport,
+    laterTicks,
+    reports,
+    malformed,
+    heartbeats,
+    reportCount: pane.reports.length,
+  };
+}
+
 test.skipIf(skip)(
   "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await startRolePane();
-    const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
-    /** How many ticks the service has written, which is how the case knows it is running. */
-    const ticks = async (): Promise<number> => {
-      try {
-        return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
-      } catch {
-        return 0;
-      }
-    };
-
-    // 1. The named service. It is a `bash` call with a `name`, which is how the host is asked for
-    // a long-lived service rather than a job, and it outlives the turn that started it.
-    const first = await pane.next("the role's first turn", isRoleTurn);
-    first.reply([
-      call("bash", {
-        command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
-        name: SERVICE_NAME,
-      }),
-    ]);
-    const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
-    expect(conversation(serviceTurn.request)).toContain(SERVICE_NAME);
-    const started = await pane.until("the service's first heartbeat", async () =>
-      (await ticks()) > 0 ? await ticks() : undefined
+    const run = setup();
+    const {
+      serviceTurn,
+      started,
+      beforeTheService,
+      serviceTicks,
+      serviceReports,
+      jobReport,
+      bothReport,
+      laterTicks,
+      reports,
+      malformed,
+      heartbeats,
+      reportCount,
+    } = await observeAction(
+      {
+        file: THIS_FILE,
+        name: "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
+      },
+      () => observeSessionActivity(run)
     );
-    const beforeTheService = pane.reports.length;
 
-    // Nothing else of the session is running — the role's turn is held by the stand-in, which is
-    // the host waiting on the model, not background work of the session's own. The pane reads the
-    // host's snapshot once a period (`SESSION_ACTIVITY_PERIOD_MS`, 5 s, extensions/legion.ts) and
-    // sends a report between turns only when the reading changed, so a service the host reported
-    // would change the reading and be sent within a period of the service's start. Whether it is
-    // reported is an absence: no state of the pane says the service was read and left out, and no
-    // later action of the case reaches the period's tick, so the case holds three periods and two
-    // seconds from the service's first heartbeat, and then reads every report since. One that came
-    // before the service started tells nothing of it.
-    await span(
-      3 * SESSION_ACTIVITY_PERIOD_MS + 2_000,
-      "three of the pane's 5 s activity periods from the named service's start, in which a service the host reported would change the reading and be sent; no state or later action reaches that tick"
-    );
+    // 1. The named service: the role's turn after it carries the service's name.
+    expect(conversation(serviceTurn)).toContain(SERVICE_NAME);
     // The service is running all the while: it wrote a heartbeat after its first, and more by the
     // end.
-    const serviceTicks = await ticks();
     expect(serviceTicks).toBeGreaterThan(started);
-    // The pane sends its first report once a period, which a loaded machine stretches, so the
-    // case waits for that report rather than reading it is already there.
-    await pane.until("the session's first activity report", () =>
-      pane.reports.length > 0 ? pane.reports.length : undefined
-    );
-    for (const report of pane.reports.slice(beforeTheService)) {
+    for (const report of serviceReports.slice(beforeTheService)) {
       expect(report.backgroundWork).toEqual({ running: false, kinds: [] });
     }
     // What the daemon holds while the service runs: a session running no background work, which
     // is a pod it may release. The service is invisible to `getAsyncJobSnapshot()`, so it is not
     // the host's to report.
-    expect(pane.reports.at(-1)?.backgroundWork).toEqual({ running: false, kinds: [] });
+    expect(serviceReports.at(-1)?.backgroundWork).toEqual({ running: false, kinds: [] });
 
-    // 2. The backgrounded job, which the host's own job manager runs and the pane reports.
-    serviceTurn.reply([call("bash", { command: `sleep ${ASYNC_JOB_SECONDS}`, async: true })]);
-    const jobTurn = await pane.next("the role's turn after the job was backgrounded", isRoleTurn);
-    const jobReport = await pane.until("a report naming the backgrounded job", () =>
-      pane.reports.find((report) => report.backgroundWork.kinds.includes(ASYNC_JOB_KIND))
-    );
-    // Exactly the one kind: the service is still running and still adds nothing.
+    // 2. The backgrounded job. Exactly the one kind: the service is still running and still adds
+    // nothing.
     expect(jobReport.backgroundWork).toEqual({ running: true, kinds: [ASYNC_JOB_KIND] });
 
-    // 3. The subagent, which the same manager runs as a job of type `task`. Its own Messages
-    // request is held, so the job is still running at every reading below.
-    jobTurn.reply([
-      call("task", {
-        context: `The scratch check of ${ISSUE}.`,
-        tasks: [
-          {
-            name: "DeepWorker",
-            agent: "deep-worker",
-            task: "Run the scratch check in the workspace and report what it printed.",
-            solutionSpace: "one check: the command is given",
-          },
-        ],
-      }),
-    ]);
-    const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
-    const dispatched = await pane.next("the role's turn after the task call", isRoleTurn);
-    const bothReport = await pane.until("a report naming the subagent", () =>
-      pane.reports.find((report) => report.backgroundWork.kinds.includes(SUBAGENT_KIND))
-    );
-    // Both the host's own kinds, and still nothing of the service, which is running throughout.
+    // 3. The subagent. Both the host's own kinds, and still nothing of the service, which is
+    // running throughout.
     expect(bothReport.backgroundWork).toEqual({
       running: true,
       kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND],
     });
-    expect(await ticks()).toBeGreaterThan(serviceTicks);
+    expect(laterTicks).toBeGreaterThan(serviceTicks);
 
     // Nothing the pane sent named a kind the host did not run: the service never appears under a
     // name of its own either.
-    const kinds = new Set(pane.reports.flatMap((report) => report.backgroundWork.kinds));
+    const kinds = new Set(reports.flatMap((report) => report.backgroundWork.kinds));
     expect([...kinds].sort()).toEqual([ASYNC_JOB_KIND, SUBAGENT_KIND]);
-    expect(pane.malformed).toEqual([]);
-
-    dispatched.reply([
-      { type: "text", text: "The worker is running; I will wait for its result." },
-    ]);
-    subagent.reply([{ type: "text", text: "ACT-SUBAGENT-REPORT: the scratch check passed." }]);
+    expect(malformed).toEqual([]);
 
     console.error(
       `the backgrounded bash job reported ${JSON.stringify(jobReport.backgroundWork.kinds)}; ` +
         `the task subagent brought the report to ${JSON.stringify(bothReport.backgroundWork.kinds)}; ` +
-        `the named bash service wrote ${await ticks()} heartbeats and was reported by nothing, ` +
-        `across ${pane.reports.length} reports`
+        `the named bash service wrote ${heartbeats} heartbeats and was reported by nothing, ` +
+        `across ${reportCount} reports`
     );
   },
   COLD_PANE_GUARD_MS
