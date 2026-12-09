@@ -131,6 +131,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/handoffs/bodies", class: noVersion, handler: "(*server).getHandoffBodies"},
 	{route: "GET /api/v1/issues/{key}/handoffs/{phase}/latest", class: noVersion, handler: "(*server).getLatestHandoff"},
 	{route: "GET /api/v1/issues/{key}/legion", class: noVersion, handler: "(*server).getLegionIssue"},
+	{route: "GET /api/v1/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
 	{route: "GET /api/v1/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessages"},
 	{route: "GET /api/v1/issues/{key}/messages/{id}", class: noVersion, handler: "(*server).getMessage"},
 	// Calls refs.ExcerptedNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes/loadAskNodes (v.authors, v.created_at) and loadReasoningNodes -> pinnedParentSQL (max(v.number)); a block's excerpt is document_blocks.excerpt.
@@ -162,6 +163,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/messages/{id}/history", class: noVersion, handler: "(*server).getMessageHistory"},
 	{route: "GET /api/v1/near-copy-checks", class: noVersion, handler: "(*server).getNearCopyChecks"},
 	{route: "GET /api/v1/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheck"},
+	{route: "GET /api/v1/people", class: noVersion, handler: "(*server).listPeople"},
 	{route: "GET /api/v1/people/{login}/nodes", class: noVersion, handler: "(*server).listPersonNodes"},
 	{route: "GET /api/v1/priorities", class: noVersion, handler: "(*server).listPriorities"},
 	{route: "GET /api/v1/priorities/{id}/history", class: noVersion, handler: "(*server).priorityHistory"},
@@ -239,6 +241,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/broadcasts/{id}", class: noVersion, handler: "(*server).getBroadcast"},
 	{route: "GET /api/v2/ci-reconcile-passes", class: noVersion, handler: "(*server).listCIReconcilePassesV2"},
 	{route: "GET /api/v2/comments/{id}", class: noVersion, handler: "(*server).getCommentV2"},
+	{route: "GET /api/v2/comments/{id}/body", class: noVersion, handler: "(*server).getCommentBodyV2"},
 	{route: "GET /api/v2/comments/{id}/corrections", class: noVersion, handler: "(*server).listCommentCorrectionsV2"},
 	{route: "GET /api/v2/credential-grants", class: noVersion, handler: "(*server).listCredentialGrantsV2"},
 	{route: "GET /api/v2/credential-requests", class: noVersion, handler: "(*server).listCredentialRequestsV2"},
@@ -268,6 +271,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueDecisionsV2"},
 	{route: "GET /api/v2/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEventsV2"},
 	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
+	{route: "GET /api/v2/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
 	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},
 	// Calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (versions.SizeOf) and returns items[].artifact.latest_version_size.
 	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2"},
