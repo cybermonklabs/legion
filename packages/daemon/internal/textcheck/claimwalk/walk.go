@@ -562,7 +562,9 @@
 //   - Builtin: a callee, never a send and never a text. len and cap of a read
 //     value other than a text that holds a span, and append of read
 //     sequences, are read and executed; len or cap of a text that holds a
-//     span, and other builtins, give unread results.
+//     span or of a migration's SQL field, whose text the walk does not read
+//     (above), an append of that field's bytes, and other builtins, give
+//     unread results.
 //   - Call: a send where its callee takes SQL, as above. Its result is read
 //     from an input callee's returns (executed where they need it), from the
 //     closed outside readers above, or is unread. Execution runs an input

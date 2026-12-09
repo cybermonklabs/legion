@@ -854,6 +854,8 @@ func (r *ssaValueReader) runtimeBuiltin(name string, args []ssaRuntimeValue, res
 			if name == "cap" {
 				length = argument.sequence.cap
 			}
+		} else if argument.data.migration != "" {
+			return unknown(migrationOperationSSA(name))
 		} else if argument.data.spanned() {
 			return unknown(spanOperationSSA(name))
 		} else if text, known := argument.data.string(); known {
@@ -868,6 +870,10 @@ func (r *ssaValueReader) runtimeBuiltin(name string, args []ssaRuntimeValue, res
 		base, more := args[0], state.dataOf(args[1])
 		if base.data.reason != "" || more.reason != "" {
 			return unknown("an append with unread elements")
+		}
+		if more.migration != "" {
+			// append(b, migration.SQL...) spreads the field's bytes.
+			return unknown(migrationOperationSSA(name))
 		}
 		var elements []ssaRuntimeValue
 		length, capacity, low := 0, 0, 0

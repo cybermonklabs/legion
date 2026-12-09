@@ -16,9 +16,13 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// A data value is either a constant, an aggregate, or an unread value. Unread
-// integer and boolean values can be displayed by an approved formatter; unread
-// strings cannot be part of SQL. A reason is retained until SQL consumes it.
+// A data value is either a constant, an aggregate, an unread value, or the
+// unchanged SQL field of a migration. Unread integer and boolean values can
+// be displayed by an approved formatter; unread strings cannot be part of
+// SQL. A reason is retained until SQL consumes it. A migration's field holds
+// no constant, no element and no reason, yet it is no empty value: a binary
+// operation on it, its len and cap, an index of it, an append of its bytes
+// and an outside reader of it give an unread value (migrationOperationSSA).
 type ssaData struct {
 	constant  constant.Value
 	elements  []ssaData
@@ -211,6 +215,13 @@ func (data ssaData) spanned() bool {
 // (spanned) gives an unread value.
 func spanOperationSSA(operation string) string {
 	return operation + " of a text that holds a part the walk could not read, whose characters the walk does not know"
+}
+
+// migrationOperationSSA is the reason an operation on a migration's SQL
+// field gives an unread value: the walk reads that field as a Migrations
+// entry, not as a text, so it knows neither its characters nor its length.
+func migrationOperationSSA(operation string) string {
+	return operation + " of migration SQL, not its unchanged SQL field"
 }
 
 func (data ssaData) integer() (int64, bool) {
@@ -503,7 +514,7 @@ func binarySSAData(value *ssa.BinOp, a, b ssaData, sizes types.Sizes) (out ssaDa
 		out.origins = mergeSSAOrigins(a.origins, b.origins)
 	}()
 	if a.migration != "" || b.migration != "" {
-		return unknownSSAData(value, "a transformation of migration SQL, not its unchanged SQL field")
+		return unknownSSAData(value, migrationOperationSSA("a transformation"))
 	}
 	if a.constant == nil || b.constant == nil {
 		// The unread part keeps its own name: it, not the concatenation,
@@ -1002,6 +1013,14 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 		}
 		return stringSSAData(markSpan(name+"()", true))
 	}
+	// A migration's SQL field holds no constant and no reason, so the
+	// reason it is unread is its own.
+	unreadArgument := func(argument ssaData) ssaData {
+		if argument.migration != "" {
+			return unread(migrationOperationSSA(name))
+		}
+		return unread(argument.reason)
+	}
 	texts := make([]string, len(args))
 	for i, argument := range args {
 		if name == "strings.Join" && i == 0 || name == "fmt.Sprintf" && i == 1 {
@@ -1009,7 +1028,7 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 		}
 		text, known := argument.string()
 		if !known {
-			return unread(argument.reason)
+			return unreadArgument(argument)
 		}
 		texts[i] = text
 	}
@@ -1022,7 +1041,7 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 		for i, element := range args[0].elements {
 			text, known := element.string()
 			if !known {
-				return unread(element.reason)
+				return unreadArgument(element)
 			}
 			parts[i] = text
 		}
@@ -1278,7 +1297,9 @@ func (r *ssaValueReader) builtin(call *ssa.Call, name string, frame *ssaReadFram
 		values, err := r.read(call.Call.Args[0], frame)
 		for i := range values {
 			data := &values[i].data
-			if data.spanned() {
+			if data.migration != "" {
+				*data = unknownSSAData(call, migrationOperationSSA(name))
+			} else if data.spanned() {
 				*data = unknownSSAData(call, spanOperationSSA(name))
 			} else if text, known := data.string(); known {
 				*data = constantSSAData(constant.MakeInt64(int64(len(text))), call.Type())
@@ -1310,6 +1331,9 @@ func (r *ssaValueReader) builtin(call *ssa.Call, name string, frame *ssaReadFram
 					combined.data = unknownSSAData(call, before.data.reason)
 				} else if after.data.reason != "" {
 					combined.data = unknownSSAData(call, after.data.reason)
+				} else if after.data.migration != "" {
+					// append(b, migration.SQL...) spreads the field's bytes.
+					combined.data = unknownSSAData(call, migrationOperationSSA(name))
 				} else {
 					combined.data = ssaData{typ: call.Type(), elements: append(slices.Clone(before.data.elements), after.data.elements...)}
 				}
@@ -1657,7 +1681,7 @@ func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ss
 			out = append(out, sequence)
 			continue
 		}
-		if _, isText := sequence.data.string(); isText {
+		if _, isText := sequence.data.string(); isText || sequence.data.migration != "" {
 			chosen := sequence
 			chosen.data = ssaData{typ: types.Typ[types.Byte], reason: "an index of a string, whose bytes the reader does not read"}
 			out = append(out, chosen)

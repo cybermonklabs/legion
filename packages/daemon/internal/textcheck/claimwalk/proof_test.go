@@ -478,6 +478,76 @@ func release(name string) {}
 	}
 }
 
+// The walk reads a migration's SQL field as a Migrations entry, not as a
+// text, so it knows neither the field's characters nor its length: its len,
+// a byte of it, an append of its bytes and an outside reader's result are
+// each unread. Go sends "select token from claims" in each program below,
+// where a branch reads the planted migration's SQL, so the walk must list
+// that text or refuse the send, at its line, that carries pick's text. A row
+// named for finite execution reaches it through its loop, whose branch
+// writes the text the loop reads again; the reader reads the other rows.
+func TestSSAMigrationSQLContentsAreUnread(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, imports, pick string }{
+		{"length in finite execution", "", `	name := "issues"
+	for i := 0; i < 1; i++ {
+		if len(sql) > 0 { name = "claims" }
+	}
+	return "select token from " + name
+`},
+		{"length in the reader", "", `	names := map[bool]string{false: "issues", true: "claims"}
+	return "select token from " + names[len(sql) > 0]
+`},
+		{"append in finite execution", "", `	name := "issues"
+	for i := 0; i < 1; i++ {
+		if len(append([]byte(nil), sql...)) > 0 { name = "claims" }
+	}
+	return "select token from " + name
+`},
+		{"append in the reader", "", `	names := map[bool]string{false: "issues", true: "claims"}
+	return "select token from " + names[len(append([]byte(nil), sql...)) > 0]
+`},
+		{"outside reader", "\t\"strings\"\n", `	names := map[bool]string{false: "issues", true: "claims"}
+	return "select token from " + names[len(strings.ToLower(sql)) > 0]
+`},
+		{"index", "\t\"fmt\"\n", `	name := "issues"
+	for i := 0; i < 1; i++ { name = fmt.Sprintf("%cla%s", sql[0], "ims") }
+	return "select token from " + name
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := "package store\nimport (\n\t\"example/internal/store/migrations\"\n" + tc.imports + ")\n" +
+				"type querier interface { Exec(any, string, ...any) }\n" +
+				"func pick(sql string) string {\n" + tc.pick + "}\n" +
+				"func apply(ctx any, tx querier, migration migrations.Migration) {\n\ttx.Exec(ctx, pick(migration.SQL))\n}\n" +
+				"func Migrate(ctx any, tx querier) {\n\tall, _ := migrations.All()\n\tfor _, migration := range all { apply(ctx, tx, migration) }\n}\n"
+			root := plantSSA(t, map[string]string{
+				"internal/store/migrations/migration.go": "package migrations\ntype Migration struct { SQL string }\nfunc All() ([]Migration, error) { return []Migration{{SQL: \"create table issues (key text)\"}}, nil }\n",
+				"internal/store/store.go":                store,
+				"main.go":                                "package main\nimport (\n\t\"fmt\"\n\t\"example/internal/store\"\n)\ntype printer struct{}\nfunc (printer) Exec(_ any, sql string, _ ...any) { fmt.Println(sql) }\nfunc main() { store.Migrate(nil, printer{}) }\n",
+			})
+			result, err := Walk(root, "claims")
+			var texts []string
+			for _, statement := range result.Statements {
+				texts = append(texts, statement.Text)
+			}
+			line := strings.Count(store[:strings.Index(store, "tx.Exec(ctx, pick(migration.SQL))")], "\n") + 1
+			var unread *UnreadUses
+			if err == nil {
+				if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, "select token from claims") }) {
+					t.Fatalf("the walk passes the send at store.go:%d, which sends select token from claims, in silence: %q, %v", line, texts, result.Migrations)
+				}
+			} else if errors.As(err, &unread) || !strings.Contains(err.Error(), fmt.Sprintf(" sends at %s:%d ", filepath.Join(root, "internal", "store", "store.go"), line)) {
+				t.Fatalf("the walk must list select token from claims or refuse the send at store.go:%d: %v, %q", line, err, texts)
+			}
+			if len(result.Migrations) != 0 {
+				t.Fatalf("a text computed from a migration's SQL gains the exemption: %v, %v", result, err)
+			}
+		})
+	}
+}
+
 // A callee is read by its type, not its name: a parameter named Join is no
 // strings.Join and refuses, and Queue and a bound Query are each a send. A
 // package value is read by its package's path: two packages whose paths end
