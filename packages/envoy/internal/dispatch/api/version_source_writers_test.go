@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -212,17 +211,15 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 }
 
 // sourceVersionWriters reads the production sources instead of a Git index so the inventory
-// also runs from an archive. Each distinct calling function needs a live-record fixture.
+// also runs from an archive. Each distinct calling function needs a live-record fixture. The
+// directories are relative to this package's own, the test's working directory under go test
+// and its runfiles directory under Bazel, where api_test's data (the package's all_files and
+// //packages/envoy:go_tree) holds the non-test Go files of both.
 func sourceVersionWriters(t *testing.T) []string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate source writer inventory")
-	}
-	root := filepath.Dir(filepath.Dir(file))
 	var callers []string
-	for _, pkg := range []string{"api", "docs"} {
-		dir := filepath.Join(root, pkg)
+	for _, source := range []struct{ pkg, dir string }{{"api", "."}, {"docs", "../docs"}} {
+		pkg, dir := source.pkg, source.dir
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
