@@ -854,13 +854,12 @@ harness_test(
 )
 
 # Job test: committed ShellCheck selection and checker statuses over Git fixtures.
-# The native lint-inputs tool prepares projections with the mode helper (and its fetch helper);
-# check-shellcheck.sh runs a recording ShellCheck and keeps local no-base results incomplete.
+# The native lint-inputs tool prepares projections with the mode helper (and its fetch helper),
+# and its check --spec, the entry of shellcheck_check, runs a recording ShellCheck over them.
 harness_test(
     name = "check_shellcheck_test",
     src = "check-shellcheck.test.sh",
     data = [
-        "check-shellcheck.sh",
         "dispatch-modules-mode.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
