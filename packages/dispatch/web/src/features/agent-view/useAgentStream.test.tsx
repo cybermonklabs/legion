@@ -8,6 +8,7 @@ import {
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -893,7 +894,7 @@ test("a settled replay can probe history without treating a relay failure as an 
     act(() => socket.open());
     expect(read).not.toHaveBeenCalled();
     await act(async () => replay(socket, PLANNER, {}));
-    expect(read).toHaveBeenCalledWith(PLANNER, "probe", expect.any(AbortSignal), true);
+    expect(read).toHaveBeenCalledWith(PLANNER, "probe", expect.any(AbortSignal));
     expect(result.current.history.control).toBeUndefined();
     expect(result.current.status).toBe("live");
   } finally {
@@ -901,22 +902,30 @@ test("a settled replay can probe history without treating a relay failure as an 
   }
 });
 
-test.each(["unsupported answer", "older-server refusal"])(
-  "a history probe shows unavailable for an %s",
+// The probe goes through the real client: it sends the probe header and names only `before`, so an
+// older Dispatch serves it too. The hook reads each answer a Dispatch of either build can give: a
+// page with no `supported` (a session that serves history), the newer build's unsupported answer
+// and the older build's 409.
+test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
+  "a history support probe sends its header and reads %s",
   async (answer) => {
-    const requested: string[] = [];
+    const requested: [string, string | null][] = [];
     const errors: unknown[] = [];
-    const client = createApiClient(async (input) => {
-      requested.push(input.toString());
-      return answer === "unsupported answer"
-        ? Response.json({
-            frames: [],
-            kind: "history",
-            session_id: PLANNER,
-            supported: false,
-            v: 1,
-          })
-        : Response.json({ code: "AGENT_HISTORY_NO_ANSWER" }, { status: 409 });
+    const client = createApiClient(async (input, init) => {
+      requested.push([
+        input.toString(),
+        new Headers(init?.headers).get(DISPATCH_AGENT_HISTORY_PROBE_HEADER),
+      ]);
+      if (answer === "an older Dispatch's refusal") {
+        return Response.json({ code: "AGENT_HISTORY_NO_ANSWER" }, { status: 409 });
+      }
+      return Response.json({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+        ...(answer === "an unsupported answer" && { supported: false }),
+      });
     });
     const read = spyOn(api, "getAgentStreamHistory").mockImplementation((...args) =>
       client.getAgentStreamHistory(...args).catch((error: unknown) => {
@@ -930,20 +939,26 @@ test.each(["unsupported answer", "older-server refusal"])(
       act(() => socket.open());
       await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
       expect(requested).toEqual([
-        `/api/v1/agents/${PLANNER}/stream/history?before=probe&answer_unsupported=true`,
+        [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
       ]);
       expect(result.current.history).toEqual({
-        control: { kind: "unavailable" },
+        // A page with no `supported` is a session that serves history: with a held turn and no
+        // cursor yet, the control waits for one.
+        control:
+          answer === "a page with no supported"
+            ? { disabled: true, kind: "waiting" }
+            : { kind: "unavailable" },
         gaps: [],
         pages: 0,
       });
       expect(result.current.status).toBe("live");
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["kept"]);
-      if (answer === "unsupported answer") {
-        expect(errors).toEqual([]);
-      } else {
+      // The older Dispatch's 409 reaches the hook as the refusal it is; the client hides nothing.
+      if (answer === "an older Dispatch's refusal") {
         expect(errors).toHaveLength(1);
         expect(errors[0]).toMatchObject({ code: "AGENT_HISTORY_NO_ANSWER", status: 409 });
+      } else {
+        expect(errors).toEqual([]);
       }
     } finally {
       read.mockRestore();

@@ -427,8 +427,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return history === previous.history ? previous : { ...previous, history };
       });
     };
+    // A Dispatch that reads the probe header answers a session with no history 200 with
+    // `supported: false`; an older one answers 409 AGENT_HISTORY_NO_ANSWER. Both mean no support.
     void api
-      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal, true)
+      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
       .then(
         (page) => reportSupport(page.supported !== false),
         (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)

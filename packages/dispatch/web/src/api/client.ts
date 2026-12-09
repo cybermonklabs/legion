@@ -8,6 +8,7 @@ import {
   type InboxThreadKind,
   type MessageThreadPage,
 } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -27,6 +28,7 @@ import {
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -267,6 +269,12 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
+
+/** What the history support probe sends beside the page's own headers:
+ *  `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`), which has
+ *  Dispatch answer a session with no valid history answer 200 `supported: false` rather than
+ *  `409 AGENT_HISTORY_NO_ANSWER`. A Dispatch older than the header ignores it and answers 409. */
+const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -1912,17 +1920,16 @@ export class DispatchApiClient {
     );
   }
 
-  getAgentStreamHistory(
-    sessionID: string,
-    before: string,
-    signal: AbortSignal,
-    answerUnsupported?: boolean
-  ) {
+  /** One page of a session's earlier turns before the cursor `before`, or, for
+   *  `AGENT_STREAM_HISTORY_PROBE`, the support probe, which alone sends `probesHistory`. Both
+   *  name only `before` in the query: a Dispatch refuses a query key it does not declare, and
+   *  `before` is the one key every Dispatch that serves the route declares. */
+  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
       "/api/v1/agents/{session_id}/stream/history",
       { session_id: sessionID },
-      { before, answer_unsupported: answerUnsupported },
-      { signal }
+      { before },
+      { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
     );
   }
 

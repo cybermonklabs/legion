@@ -4,7 +4,8 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
+ * access log markers, live socket settings, timing routes, `DISPATCH_ASKS_HEADER` and
+ * `DISPATCH_AGENT_HISTORY_PROBE_HEADER` here. Most
  * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
  * schema either: it
  * imports only types, the ones it derives from that module's constants. The dashboard takes a
@@ -442,6 +443,16 @@ export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
 
 /** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
 export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
+
+/** The request header an agent history support probe (`before` `AGENT_STREAM_HISTORY_PROBE`)
+ *  sends as `X-Dispatch-Agent-History-Probe: true`: Dispatch then answers a probe whose session
+ *  gives a missing, timed-out or invalid reply 200 with an empty page and `supported: false`,
+ *  rather than `409 AGENT_HISTORY_NO_ANSWER`. Any other value, and the header on a read of any
+ *  other cursor, changes nothing. A Dispatch older than it ignores it and answers that probe 409,
+ *  so a client reads both answers as no history support. It is a header rather than a query key
+ *  because such a Dispatch refuses a query key it does not declare. Generated into Go as
+ *  `contracts.DispatchAgentHistoryProbeHeader`. */
+export const DISPATCH_AGENT_HISTORY_PROBE_HEADER = "X-Dispatch-Agent-History-Probe";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than

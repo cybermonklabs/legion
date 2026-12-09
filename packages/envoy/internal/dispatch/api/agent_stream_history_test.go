@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -51,6 +50,19 @@ func requireHistoryPage(t *testing.T, response *httptest.ResponseRecorder, page 
 	}
 }
 
+// historyRequest serves GET target as alice, sending each of probeHeader as one value of the
+// history probe header (contracts.DispatchAgentHistoryProbeHeader), and none where it is empty.
+func historyRequest(t *testing.T, handler http.Handler, target string, probeHeader ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+	for _, value := range probeHeader {
+		request.Header.Add(contracts.DispatchAgentHistoryProbeHeader, value)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
@@ -71,73 +83,59 @@ func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
 	})
 }
 
-func TestAgentStreamHistoryDeclaresUnsupportedProbeInOpenAPI(t *testing.T) {
+// The probe header changes only a probe's answer: a read of any other cursor that carries it
+// reaches the session and answers as it would without it, a missing, timed-out or invalid reply
+// still 409 AGENT_HISTORY_NO_ANSWER.
+func TestAgentStreamHistoryPageReadKeepsItsAnswersUnderTheProbeHeader(t *testing.T) {
 	t.Parallel()
-	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		tree, _ := readOpenAPITreeOf(t, version)
-		root := tree.(map[string]any)
-		path := fmt.Sprintf("/api/v%d/agents/{session_id}/stream/history", version)
-		operation := openAPIAt(root, "paths", path, "get")
-		parameters, _ := operation["parameters"].([]any)
-		found := false
-		for _, parameter := range parameters {
-			declared, _ := parameter.(map[string]any)
-			if declared["name"] != "answer_unsupported" || declared["in"] != "query" {
-				continue
-			}
-			found = true
-			if declared["required"] == true || openAPIAt(declared, "schema")["type"] != "boolean" {
-				t.Errorf("GET %s declares answer_unsupported as %v, want an optional boolean", path, declared)
-			}
-		}
-		if !found {
-			t.Errorf("GET %s declares no answer_unsupported query parameter", path)
-		}
-		schema := openAPIAt(root, "components", "schemas", "AgentStreamHistoryResponse")
-		if supported := openAPIAt(schema, "properties", "supported"); supported["type"] != "boolean" ||
-			slices.Contains(openAPIRequiredOf(t, "AgentStreamHistoryResponse", schema), "supported") {
-			t.Errorf("history supported = %v, want an optional non-nullable boolean", supported)
-		}
-		description, _ := operation["description"].(string)
-		for _, text := range []string{"answer_unsupported=true", "supported:false", "400 INVALID_QUERY", "409 AGENT_HISTORY_NO_ANSWER"} {
-			if !strings.Contains(description, text) {
-				t.Errorf("GET %s description omits %q", path, text)
-			}
-		}
-	})
-}
-
-func TestAgentStreamHistoryRejectsUnsupportedAnswerOutsideAProbeBeforeRelaying(t *testing.T) {
-	t.Parallel()
+	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID +
+		`","frames":[{"kind":"opaque","seq":1}],"earlier":"older"}`
+	var reply agentstream.Frame
+	var replyError error
 	calls := 0
-	source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(context.Context, string, string) (agentstream.Frame, error) {
+	source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(_ context.Context, session, before string) (agentstream.Frame, error) {
 		calls++
-		return agentstream.Frame(agentHistoryEmptyPage), nil
+		if session != plannerSessionID || before != "cursor" {
+			t.Errorf("history requested (%q, %q), want (%q, cursor)", session, before, plannerSessionID)
+		}
+		return reply, replyError
 	}}
 	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		for _, query := range []string{
-			"answer_unsupported=true",
-			"before=&answer_unsupported=true",
-			"before=cursor&answer_unsupported=true",
-			"before=cursor&answer_unsupported=false",
-			"before=probe&answer_unsupported=",
-			"before=probe&answer_unsupported=1",
-			"before=probe&answer_unsupported=TRUE",
-			"before=probe&answer_unsupported=true&answer_unsupported=false",
-		} {
-			t.Run(version+"/"+query, func(t *testing.T) {
-				response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?"+query, nil, "alice")
-				requireHistoryRefusal(t, response, apicode.InvalidQuery)
+	replies := []struct {
+		name  string
+		reply string
+		err   error
+	}{
+		{name: "no responder", err: agentstream.ErrNoResponder},
+		{name: "deadline", err: context.DeadlineExceeded},
+		{name: "invalid reply", reply: `{"v":1,"kind":"history","frames":[]}`},
+		{name: "empty reply"},
+		{name: "valid page", reply: page},
+		{name: "relay failure", err: errors.New("private source diagnostic")},
+	}
+	versions := []string{"/api/v1", "/api/v2"}
+	for _, test := range replies {
+		reply, replyError = agentstream.Frame(test.reply), test.err
+		for _, version := range versions {
+			t.Run(test.name+"/"+version, func(t *testing.T) {
+				response := historyRequest(t, handler, version+agentHistoryPath+"?before=cursor", "true")
+				switch test.name {
+				case "relay failure":
+					requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+				case "valid page":
+					requireHistoryPage(t, response, page)
+				default:
+					requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
+				}
 			})
 		}
 	}
-	if calls != 0 {
-		t.Fatalf("invalid probe queries reached history %d times", calls)
+	if want := len(replies) * len(versions); calls != want {
+		t.Fatalf("page reads under the probe header reached history %d times, want %d", calls, want)
 	}
 }
 
-func TestAgentStreamHistoryProbeAnswersUnsupportedWithoutAnHTTPError(t *testing.T) {
+func TestAgentStreamHistoryProbeAnswersUnsupportedUnderTheProbeHeader(t *testing.T) {
 	t.Parallel()
 	const page = "{\n \"v\":1,\"kind\":\"history\",\"session_id\":\"" + plannerSessionID +
 		"\",\"frames\":[],\"supported\":true,\"extension\":\"kept\"}"
@@ -169,16 +167,17 @@ func TestAgentStreamHistoryProbeAnswersUnsupportedWithoutAnHTTPError(t *testing.
 	} {
 		reply, replyError = agentstream.Frame(test.reply), test.err
 		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for _, form := range []struct {
-				query       string
-				unsupported bool
+			for _, header := range []struct {
+				name   string
+				values []string
+				optIn  bool
 			}{
-				{query: "before=probe"},
-				{query: "before=probe&answer_unsupported=false"},
-				{query: "before=probe&answer_unsupported=true", unsupported: true},
+				{name: "no header"},
+				{name: "header false", values: []string{"false"}},
+				{name: "header true", values: []string{"true"}, optIn: true},
 			} {
-				t.Run(test.name+"/"+version+"/"+form.query, func(t *testing.T) {
-					response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?"+form.query, nil, "alice")
+				t.Run(test.name+"/"+version+"/"+header.name, func(t *testing.T) {
+					response := historyRequest(t, handler, version+agentHistoryPath+"?before=probe", header.values...)
 					switch {
 					case test.name == "relay failure":
 						requireHistoryRefusal(t, response, apicode.StreamUnavailable)
@@ -187,7 +186,7 @@ func TestAgentStreamHistoryProbeAnswersUnsupportedWithoutAnHTTPError(t *testing.
 						}
 					case test.name == "valid page" || test.name == "empty page":
 						requireHistoryPage(t, response, test.reply)
-					case form.unsupported:
+					case header.optIn:
 						requireHistoryPage(t, response, unsupported)
 					default:
 						requireHistoryRefusal(t, response, apicode.AgentHistoryNoAnswer)
@@ -205,7 +204,7 @@ func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := dispatchRequest(t, handler, http.MethodGet, version+agentHistoryPath+"?before=probe&answer_unsupported=true", nil, "alice")
+		response := historyRequest(t, handler, version+agentHistoryPath+"?before=probe", "true")
 		requireHistoryRefusal(t, response, apicode.StreamUnavailable)
 	}
 }

@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
-  Agent history support probes can send `before=probe&answer_unsupported=true` to receive
-  HTTP 200 with `supported:false` when a session has no history responder, times out or sends
-  an invalid reply. Valid pages pass through unchanged. Existing probes and page reads keep
-  their HTTP 409 no-answer response, and relay failures remain HTTP 503. The Agents page sends
-  the new probe, so a session with no history responder, such as an older Codex host, shows
-  "Load earlier turns" as unavailable with no HTTP error in the browser.
+  An agent history support probe (`before=probe`) that sends the request header
+  `X-Dispatch-Agent-History-Probe: true` receives HTTP 200 with an empty page and
+  `supported:false` when the session has no history responder, times out or sends an invalid
+  reply. Valid pages pass through unchanged. A probe without the header, and every page read
+  with or without it, keeps the HTTP 409 no-answer response, and relay failures remain HTTP 503.
+  The Agents page sends the header on its support probe alone, so a session with no history
+  responder, such as an older Codex host, shows "Load earlier turns" as unavailable with no HTTP
+  error in the browser. The probe's query names only `before`, so a Dispatch of an earlier
+  release still serves it: that Dispatch ignores the header and answers HTTP 409, which the page
+  also reads as unavailable.
 time: 2026-12-08T23:26:19Z
 custom:
   Issue: pr6995
