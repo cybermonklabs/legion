@@ -536,11 +536,16 @@ func (socket *relaySocket) read() {
 		extend()
 		return nil
 	})
+	conn.SetCloseHandler(func(int, string) error { return nil })
 	go socket.watch()
 	go socket.pump()
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
+			if !socket.ended.Load() && websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				socket.endOnce.Do(func() {})
+				select {}
+			}
 			// The client's close frame, which gorilla answers, a frame past the read limit, which
 			// gorilla answers 1009, or a connection that ended: the socket ends with nothing more
 			// to write, and the connection is dropped now. When the listener closed the socket
