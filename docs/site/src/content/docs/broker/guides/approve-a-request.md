@@ -33,20 +33,20 @@ every member the broker's last good read of the group lists sees it on their Set
 end it, however old that read is. A member may approve a request their own session made, as the
 one owner of a person's secret may: a group owner is not a second person.
 
-Some requests never reach you. Where the deployment configures a model judge, a request for keys
-whose `judge` tag gives the judge seconds of them, none of them an administrator's or an Anthropic
-federation key, is the judge's to decide: it grants or refuses it, each key against the guidance
-its owner wrote in its `guidance` tag, and while it decides the
-request is on no list. A request the judge cannot decide comes to you once,
-as an ordinary card. If you open such a request's page while the judge holds it, the page is
-read-only and says the judge is deciding it. A judged grant's **State** line reads
-`approved by the model judge judge:<model id> at <time>`, with no person beside it.
-The grant is still yours to end: it records you as its
-approver, or anyone for a shared secret, so it is on your Settings page, where the row reads
-**Approved by** `judge:<model id>`, and `agent-secrets grant revoke` ends it
-([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)). Ending it ends that grant
-alone and withholds nothing, so the session may ask again, and the judge may approve that request
-as it approved this one.
+Some requests never reach you. Where the deployment configures a model judge, a request whose
+approval-needed keys are all judge tier (`tier=judge`, each with nonblank `guidance` and an
+explicit `max-grant` of at most 15 minutes) goes to the model judge first. The judge decides each
+key in a call of its own against that key's guidance, and while it holds the request the request
+stays off every person's list. Only keys the judge could not decide (or reserved seed-approval and
+root-PR approval acts) come to their authorized owners once, on the existing broker page and
+Dispatch Inbox; a key the judge already granted is never asked again. Each owner sees only their
+own admitted keys on the page. If you open a held request's page while the judge holds it, the page
+is read-only and says the judge is deciding it. For a judged key, the **State** line records
+`judge:<model id>` as its deciding actor. Each owner still lists and revokes their own judged keys
+on Settings or with `agent-secrets grant revoke`
+([revoke a session or a grant](/legion/broker/guides/revoke-a-session/)). Revoking your key in a
+multi-owner judged grant ends that aggregate grant without mutating another owner's key decision or
+unrelated grants, and withholds nothing.
 [Concepts](/legion/broker/concepts/#the-model-judge) says what the judge checks before it asks a
 model anything.
 
@@ -101,10 +101,10 @@ along:
   names a session other than its enrollment's. The enrollment above is the one the broker checked.
 - **Reason**: the `--reason` the agent gave, shown as plain text. Every request you see here has
   one: a request with no reason is denied before anyone is asked to approve it.
-- **Lasts once approved**: how long the grant would last from the moment you approve: the `--ttl`
-  the agent asked for; when it named none, **15 minutes** if any secret is human tier and
-  **12 hours** otherwise, or **until the session ends** for a secret tagged
-  `default-grant=session`.
+- **Lasts once approved**: how long the grant lasts from approval: the `--ttl` the agent asked for;
+  when it named none, **15 minutes** if any secret is human or judge tier (shortened to the
+  smallest decided judge cap when the judge decides the request) and **12 hours** otherwise, or
+  **until the session ends** for an agent-tier secret tagged `default-grant=session`.
 - **Requested** and **Expires**: when it was made, and when it
   [expires](/legion/broker/concepts/#approvals) if nobody decides it.
 - **Approver**: who may decide it: an email, `a member of the group <address>` for a secret a

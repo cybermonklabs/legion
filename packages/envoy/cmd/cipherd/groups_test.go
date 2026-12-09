@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -96,7 +97,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 		}
 	}
 	approver := record.GroupPrefix + wiredGroup
-	machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, nil, reader)
+	machine := newRequestMachine(cfg, &store.Store{}, current, nil, nil, nil, nil, nil, reader)
 	for _, c := range []struct {
 		login string
 		want  bool

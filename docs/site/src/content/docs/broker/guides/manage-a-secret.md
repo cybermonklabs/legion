@@ -182,15 +182,17 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   letter is refused before anything is written. **`--owner shared`**
   makes the secret everyone's. GCP stores owner and tier as the secret's **annotations**, never
   labels, so they never collide with a label someone else applies.
-- **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
-  sends every use to a person for approval. Both flags are required.
+- **`--tier agent`** lets the owner's own sessions use the secret without asking, **`--tier judge`**
+  lets the configured model judge decide requests against `--guidance` up to `--max-grant` (at most
+  `15m`), and **`--tier human`** sends every use to a person for approval. Both `--owner` and
+  `--tier` are required.
 - **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
-  `google-login` for an
-  authorized-user Google login, `azure-login` for the Entra ids of the one secret the deployment
-  names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
-  `{"tenant_id": "<tenant>", "client_id": "<client>"}` and which is `--tier human` alone,
+  `google-login` for an authorized-user Google login, `azure-login` for the Entra ids of the one
+  secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, whose stored value is
+  `{"tenant_id": "<tenant>", "client_id": "<client>"}` (an `azure-login` source or profile cannot be
+  `--tier judge`; configure an `agent` source with a `human` profile or a `human` source),
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, and `anthropic-federation` for
@@ -253,34 +255,18 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   stored strings. Such a secret is `--tier human`, names its `--requesters`, and takes a
   `--max-grant` of an hour or less, so a person approves every release, only someone it names may
   ask, and the grant is short enough to review while it is live. A person approves every release
-  of one even where a deployment runs a model judge: the judge refuses an administrator's
-  secret, so no `--judge` can move one of its requests off the person who approves it
+  of one even where a deployment runs a model judge: an `admin` secret cannot use `--tier judge`
   ([The model judge](/legion/broker/concepts/#the-model-judge)). Any value but `true` is refused.
-- **`--judge SECONDS`** is optional. It lets the model judge, where the deployment runs one,
-  decide a request for the secret in its owner's place, granting at most that many seconds, from
-  1 to 900 (`--judge 900` is 15 minutes); a request that names no `--ttl` gets that long. Any
-  other value is refused before anything is written, as the broker refuses it
-  (`judge-out-of-range`). Without it a person decides every request that needs a decision. A
-  profile is decided by its source's tag, so tag the stored secret. `retag --judge none` gives
-  the decision back to a person, and ends each live grant the judge made of the secret at its
-  next release; lowering the seconds below a live judged grant's lifetime ends that grant the
-  same way, and putting the tag back does not bring an ended grant back. Any change of the
-  seconds also ends the live grants of each profile of it that is behind a kind, since the
-  seconds are in the profile's fingerprint.
-- **`--guidance TEXT`** is optional: your instruction to the judge, saying when it should grant a
-  request for the secret, for example
-  `--guidance 'grant for the release job when the reason names its run'`. On Google Secret
-  Manager it holds up to 2000 characters of any kind. On AWS Secrets Manager it is a tag value, so
-  it holds at most 256 characters, of Unicode letters, digits, spaces and `_ . : / = + - @`
-  alone: no comma, apostrophe, quote or parenthesis. The same holds for every tag value this
-  command writes on AWS. A value past either limit is refused before
-  anything is written, naming the limit and, for a character, the first one that fails. The judge
-  shows it to
-  its model with each request, and anyone who can reach the broker can read it
-  (`GET /v1/settings`), so write nothing in it you would not show them. A profile is decided on its
-  source's guidance, so the judge shows one guidance for every profile made from that source; to
-  give them different rules, name each profile in it with its own. `retag --guidance none`
-  removes it; writing it ends no grant.
+- **`--guidance TEXT`** is required when `--tier judge` (and on any source that serves a judge-tier
+  profile): nonblank instructions telling the judge when to grant the key, for example
+  `--guidance 'grant for the release job when the reason names its run'`. On Google Secret Manager
+  and the memory store it holds up to 2,000 Unicode code points. On AWS Secrets Manager it is a tag
+  value, so it holds at most 256 characters from AWS's allowed character set (`_ . : / = + - @`,
+  letters, digits and spaces). A blank, whitespace-only or over-limit value is refused before
+  writing. The judge shows guidance to its model and `GET /v1/settings` returns it for served judge
+  keys, so never put secrets in guidance. A profile inherits its source's guidance and cannot set
+  its own. Editing guidance to another valid value ends no live grant. Remove it with
+  `retag --guidance none` only after moving the secret off `--tier judge`.
 - **`--project`** is optional. It names the one Dispatch project the secret belongs to, by its
   key as Dispatch writes it: `--project PRIV`. A secret of a **private** project goes only to a
   session or pod whose credential names that project; every other one is denied
@@ -326,13 +312,13 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `allow`, and refuses it otherwise (`proxy-narrowed-profiles`). A profile's own `allow` is refused
   unless its source carries this tag, so taking a narrowing away needs a change of the file and a
   change of the tag. `retag --proxy-narrowed none` removes it.
-- **`--max-grant`** is optional, except with `--admin true`, `--type google-service-account` and
-  `--type anthropic-federation`, where each needs it, of an hour or less. It is the longest
-  `--ttl` a request for this secret may use.
-  It must be a duration of at least one second.
-- **`--default-grant session`** is optional. A request with no `--ttl` for secrets that all carry it
+- **`--max-grant`** is required with `--tier judge` (from `1s` through `15m`, including fractional
+  durations such as `1.5s`), and with `--admin true`, `--type google-service-account` and
+  `--type anthropic-federation` (each `1h` or less). It is the longest `--ttl` a request for this
+  secret may use, for both a model grant and a person's grant after handover.
+- **`--default-grant session`** is optional. On an agent-tier secret, a request with no `--ttl`
   gets a grant that lasts until its session ends, instead of the default: 15 minutes when any
-  secret the request names is human tier, and 12 hours otherwise.
+  secret the request names is human or judge tier, and 12 hours otherwise.
 - **The value.** At a terminal the CLI reads one hidden line. Enter or Ctrl-D ends it; Backspace,
   Ctrl-W and the terminal's kill-line character edit it. An unhandled control byte, including
   Tab, Escape, Ctrl-S, Ctrl-Q, and Ctrl-C, Ctrl-\\ or Ctrl-Z inside a bracketed paste, refuses the
@@ -640,7 +626,6 @@ max_grant: -
 default_grant: -
 created: 2026-10-06T20:31:08Z
 last_changed: 2026-10-06T20:31:08Z
-judge: -
 guidance: -
 decides: nobody, for a session its tags allow; otherwise a person, on the broker page
 version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
@@ -673,22 +658,24 @@ retagged DEMO_DEPLOY_TOKEN in AWS Secrets Manager account 111122223333 in us-eas
 broker: serving DEMO_DEPLOY_TOKEN from AWS Secrets Manager account 111122223333 in us-east-1
 ```
 
-Name `--owner`, `--tier`, `--type`, `--github-owners`, `--requesters`, `--scopes`, `--admin`, `--project`, `--project-channels`, `--max-grant`, `--default-grant` or a combination. A retag that
-sets tags reads the owner and tier tags the secret holds and sends both in one request. On AWS,
-this lets an IAM condition inspect both tags. Every other tag or annotation stays as it is. For a
-secret missing an owner or tier tag, name that tag too.
+Name `--owner`, `--tier`, `--type`, `--github-owners`, `--requesters`, `--scopes`, `--admin`,
+`--guidance`, `--project`, `--project-channels`, `--max-grant`, `--default-grant` or a combination.
+A retag validates the complete resulting metadata (including removals) before writing anything to
+the store. A retag that sets tags reads the owner and tier tags the secret holds and sends both in
+one request. On AWS, this lets an IAM condition inspect both tags. Every other tag or annotation
+stays as it is. For a secret missing an owner or tier tag, name that tag too.
 
 `--type none` removes the type tag, the old `kind` tag and the `mint-service-account` tag written with it,
 `--github-owners none` removes the GitHub owners, `--requesters none` removes the list of who may
-ask, `--scopes none` removes the scopes, so the token carries `cloud-platform` alone again,
-`--admin none` removes the administrator's mark, `--project none` removes the project, so the
-secret belongs to no project again, `--project-channels none` removes the channel limit,
-`--max-grant none` removes the max grant, and `--default-grant none` removes the opt-out. A
-removal is a retag of its own: it changes no other tag, so the cloud refusing it leaves the secret
-as it was. A retag that names `none` beside another change is refused before it writes anything.
-So is a retag that would leave a `github-app` secret without `--github-owners`, as the broker would
-then refuse to serve it, one that names `--github-owners` on a secret of another type, one that
-names `--scopes` on a secret of another type, and one that would leave an `admin`,
+ask, `--scopes none` removes the OAuth scopes, `--admin none` removes the admin mark,
+`--guidance none` removes guidance (only once the secret is no longer `tier=judge`),
+`--project none` marks the secret as belonging to no project again, `--project-channels none`
+removes the channel limit, `--max-grant none` removes the max grant (only once no rule requires
+one), and `--default-grant none` removes the opt-out. A removal is a retag of its own: it changes
+no other tag, so the cloud refusing it leaves the secret as it was. A retag that names `none`
+beside another change is refused before it writes anything. So is any retag that would leave a
+judge-tier secret without nonblank guidance or an explicit cap of at most `15m`, a `github-app`
+secret without `--github-owners`, `--scopes` on another type, or an `admin`,
 `google-service-account` or `anthropic-federation` secret without a `--max-grant` of an hour or
 less.
 Run the removal and the other change as two retags:

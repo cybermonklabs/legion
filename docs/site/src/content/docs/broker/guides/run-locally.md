@@ -917,22 +917,21 @@ this script started, drops its database and prints the workdir it kept.
 The stack of the first section runs no model judge. The airlock stack runs one, on both broker
 processes. Three more stand-ins of `cmd/dev-proxy-stands` serve it: a model endpoint, a
 Dispatch holding one open issue, one done one and one answered ask, and a Compute Engine metadata
-server, where the broker mints the identity token it presents to the model. Its memory store says
-who decides each human-tier secret, in each secret's own tags:
+server, where the broker mints the identity token it presents to the model. Its memory store sets
+who decides each secret in each secret's own tags:
 
 | Secret | Its tags | Who decides a request for it |
 | --- | --- | --- |
-| `AIRLOCK_JUDGED_TOKEN` | `judge: 900` with `guidance`, owned by `ada@example.com` | The judge, against that guidance, for up to 900 seconds. |
-| `AIRLOCK_SECOND_JUDGED_TOKEN` | `judge: 600` with `guidance` of its own, owned by `ada@example.com` | The judge, against that guidance, for up to 600 seconds; a request for it beside `AIRLOCK_JUDGED_TOKEN` is decided by the judge for both, each against its own guidance, for the shorter of the two. |
-| `AIRLOCK_SHARED_TOKEN` | `judge: 900`, `owner=shared` | The judge, in the place of anyone who signs in. |
-| `AIRLOCK_ADMIN_TOKEN` | `judge: 900`, `admin: "true"` | `ada@example.com` on the broker page: the judge never decides an administrator's key. |
-| `AIRLOCK_UNJUDGED_TOKEN` | no `judge`, owned by `ada@example.com` | `ada@example.com` on the broker page. |
+| `AIRLOCK_JUDGED_TOKEN` | `tier: judge`, `max-grant: 15m`, `guidance`, owned by `ada@example.com` | The judge, against that guidance, for up to 15 minutes. |
+| `AIRLOCK_SECOND_JUDGED_TOKEN` | `tier: judge`, `max-grant: 10m`, `guidance` of its own, owned by `ada@example.com` | The judge, against that guidance, for up to 10 minutes; a request beside `AIRLOCK_JUDGED_TOKEN` makes one call per key and uses the shorter 10m cap when no `--ttl` is given. |
+| `AIRLOCK_SHARED_TOKEN` | `tier: judge`, `max-grant: 15m`, `guidance`, `owner=shared` | The judge, in the place of anyone who signs in. |
+| `AIRLOCK_ADMIN_TOKEN` | `tier: human`, `admin: "true"`, `max-grant: 1h` | `ada@example.com` on the broker page: the judge never decides an administrator's key. |
+| `AIRLOCK_UNJUDGED_TOKEN` | `tier: human`, owned by `ada@example.com` | `ada@example.com` on the broker page. |
 
 Each of them is behind the kind `judged`, which binds a host, by its `proxy` tag, so no value the
-judge grants leaves the airlock. To give the judge another key, or change what it may grant, tag the key:
-`agent-secrets secret retag <NAME> --judge 900 --guidance 'grant k14-grant'`, then ask with
-`--ttl 15m`.
-
+judge grants leaves the airlock. To make another key judge tier, set all three fields:
+`agent-secrets secret retag <NAME> --tier judge --max-grant 15m --guidance 'grant for the release job'`,
+then ask with `--ttl 15m`.
 `agent-secrets secret show "$AIRLOCK_JUDGED_SECRET"` prints the same: its `decides:` line names the
 judge, and its `guidance:` line the text the judge decides on, `$AIRLOCK_JUDGE_GUIDANCE`. Ask for it
 with a reason that meets that guidance:
@@ -957,18 +956,18 @@ written.
 
 The model stand grants until something tells it otherwise. A `POST` to
 `$AIRLOCK_MODEL_ANSWER_URL` sets what it answers from then on:
-`{"verdict": "deny", "reason": "…"}` for the other verdict, which refuses the request for good,
-`{"text": "…"}` for a reply that is no such object, and `{"delay": "30s"}` for an answer that
-never arrives inside the judge's 20 seconds, alone or beside either of the others. A reply that is
-no verdict, and one that never arrives, hand the request to `ada@example.com` once, as an ordinary
-card.
+`{"verdict": "grant", "purpose": "ordinary", "reason": "…"}` or `"deny"`, `{"text": "…"}` for a
+non-JSON reply, `{"status": 503}` for a model error, `{"delay": "30s"}` for a reply that misses the
+judge's 20-second bound, or `{"per_key": {"<KEY>": {…}}}` for per-key replies and barriers. A reply
+that gives no verdict, a failure, or a reserved purpose (`seed-approval` or `root-pr-approval`)
+hands only that unresolved key to its owner once, while keeping other completed keys.
 
 Starting the stack with `--judge-skip-checks` sets `BROKER_JUDGE_TEST_SKIP_CHECKS`: the judge
-still makes every check and records each, and none of them holds a request back, so the model is
+still runs every check and records each, and none of them holds a request back, so the model is
 asked about a request a check would have stopped. It is the negative control of those checks, and
 a broker refuses it on a production start. `packages/envoy/scripts/judge-check.sh --help` lists
-the checks that script drives end to end, each on a stack of its own, printing what it observed
-beside what the check expected.
+the checks that script drives end to end (`a1`–`a6`, `b1`–`b5`, `k10`–`k10g`, `k43`, `k8j`), each
+on a stack of its own, printing what it observed beside what the check expected.
 
 ## Stop
 

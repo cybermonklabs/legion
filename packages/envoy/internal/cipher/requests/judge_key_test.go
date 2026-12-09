@@ -20,10 +20,9 @@ func TestJudgeKeyConsumerInventory(t *testing.T) {
 	t.Parallel()
 
 	t.Run("claim-result-handover-finalization-and-views", func(t *testing.T) {
-		m, enr, key := newScopedFixture(t)
+		m, _, _ := newScopedFixture(t)
+		enr, key := newEnrollment(t, m.Store, "session", "requester-"+t.Name(), new(outsider), nil)
 		r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
-
-		// Claim serializes one attempt per key and rejects duplicate claims.
 		c1 := keyClaim(t, m, r, "DEEL_API_KEY")
 		if _, err := tryKeyClaim(t, m, r, "DEEL_API_KEY"); !errors.Is(err, ErrTerminal) {
 			t.Fatalf("duplicate claim = %v; want ErrTerminal", err)
@@ -61,15 +60,20 @@ func TestJudgeKeyConsumerInventory(t *testing.T) {
 			t.Fatalf("ApplyPersonKeyDecision finalization = %+v, %v", final, err)
 		}
 
-		// Scoped owner list and revoke: each owner sees only their own key; revoking one owner's
-		// key stops the aggregate grant without mutating the other owner's key row.
+		// Scoped owner list and revoke: each owner-only viewer sees only their own key with
+		// RevokeWhole=false; the session operator sees both with RevokeWhole=true; revoking one
+		// owner's key stops the aggregate grant without mutating the other owner's key row.
 		g1, err := m.GrantsForApprover(t.Context(), fixtureOperator)
-		if err != nil || len(g1) != 1 || !slices.Equal(g1[0].Names, []string{"DEEL_API_KEY"}) {
+		if err != nil || len(g1) != 1 || !slices.Equal(g1[0].Names, []string{"DEEL_API_KEY"}) || g1[0].RevokeWhole {
 			t.Fatalf("GrantsForApprover(owner1) = %+v, %v", g1, err)
 		}
 		g2, err := m.GrantsForApprover(t.Context(), otherPerson)
-		if err != nil || len(g2) != 1 || !slices.Equal(g2[0].Names, []string{secondJudgeKey}) {
+		if err != nil || len(g2) != 1 || !slices.Equal(g2[0].Names, []string{secondJudgeKey}) || g2[0].RevokeWhole {
 			t.Fatalf("GrantsForApprover(owner2) = %+v, %v", g2, err)
+		}
+		opGrants, err := m.GrantsForApprover(t.Context(), outsider)
+		if err != nil || len(opGrants) != 1 || len(opGrants[0].Names) != 2 || !opGrants[0].RevokeWhole {
+			t.Fatalf("GrantsForApprover(operator) = %+v, %v", opGrants, err)
 		}
 		if err := m.RevokeByApprover(t.Context(), final.GrantID, otherPerson, record.HumanActor(otherPerson)); err != nil {
 			t.Fatalf("RevokeByApprover(owner2) = %v", err)

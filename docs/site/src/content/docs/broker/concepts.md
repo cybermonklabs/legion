@@ -685,36 +685,28 @@ marked with tags or annotations:
   person approves every release, only someone the secret names may ask, and the grant is short
   enough to review while it is live; one that is not is refused `admin-tier`,
   `admin-requesters` or `max-grant-required`. A person approves every release of one even where
-  a deployment runs a model judge: the judge refuses an administrator's secret, so a `judge`
-  tag on that secret cannot undo the `admin` tag
+  a deployment runs a model judge: an `admin` source cannot carry `tier=judge`
   ([The model judge](#the-model-judge)). Set it with
   `agent-secrets secret create|retag --admin true`.
-- **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account` or
-  `anthropic-federation` one: each of those needs it, of an hour or less, and is refused
-  `max-grant-required` without it. It
-  is a Go duration of at least one second. A request for that secret must ask for a lifetime no
-  longer than the tag; a request with no `--ttl` asks for the default, 15 minutes when any
-  secret it names is human tier and 12 hours otherwise.
+- **`max-grant`** is optional, except on a `tier=judge` key (which needs an explicit cap from `1s`
+  through `15m`, refused `judge-max-grant-required` otherwise) and on an `admin`,
+  `google-service-account` or `anthropic-federation` key (which needs `1h` or less, refused
+  `max-grant-required` otherwise). It is a Go duration of at least one second. A request for that
+  secret must ask for a lifetime no longer than the tag; a request with no `--ttl` asks for the
+  default, 15 minutes when any secret it names is human or judge tier (shortened to the smallest
+  decided judge cap when the judge decides the request) and 12 hours otherwise.
 - **`default-grant`** is optional. Its one value is `session`: a request with no `--ttl` whose
-  secrets all carry it gets a grant that lasts until its session ends instead of that default. Any other
-  value is refused `default-grant-malformed`. Set it with `agent-secrets secret create|retag
-  --default-grant session`.
-- **`judge`** is optional. It makes the secret one [the model judge](#the-model-judge) decides:
-  whole seconds from 1 to 900, written in digits alone, the longest grant of it the judge may
-  approve and the lifetime a request for it that names none gets. Any other value — `1800`, `0`,
-  `15m`, a sign — is refused `judge-out-of-range`, so the secret goes to nobody rather than to a
-  judge with no bound. A profile is decided as its source is, by the source's tag. The tag is in
-  the policy version, so adding, lowering or removing it makes the broker check each live grant
-  the judge made of the secret again at its next release. A profile of the secret that is behind
-  a kind carries the seconds in its fingerprint, where its `proxy` block once held them, so a
-  change of the tag ends that profile's grants, as an edit of its entry does. Set it with
-  `agent-secrets secret create|retag --judge 900`, and remove it with `--judge none`.
-- **`guidance`** is optional: the owner's instruction to the model judge, saying when to grant a
-  request for the secret. The judge shows it whole to its model, so a value longer than 2000
-  characters is refused `guidance-too-long`. It decides nothing a live grant may do, so it is in
-  no policy version and writing it ends no grant. Guidance is no secret: `GET /v1/settings`
-  answers it to anyone. Set it with `agent-secrets secret create|retag --guidance '<text>'`, and
-  remove it with `--guidance none`.
+  agent-tier secrets all carry it gets a grant that lasts until its session ends instead of that
+  default. Any other value is refused `default-grant-malformed`. Set it with
+  `agent-secrets secret create|retag --default-grant session`.
+- **`guidance`** is required on every `tier=judge` source (and on any source that serves a
+  judge-tier profile): nonblank instructions to the model judge of at most 2,000 Unicode code
+  points (`guidance-required` if absent or whitespace-only, `guidance-too-long` above 2,000 code
+  points). Guidance is not part of the policy version or profile fingerprint, so a valid
+  guidance-only edit ends no live grant. Guidance is not a secret: `GET /v1/settings` returns it
+  for served judge keys. Set it with `agent-secrets secret create|retag --guidance '<text>'`, and
+  remove it after moving off judge tier with `--guidance none`. Numeric `judge` tags are ignored
+  and select nothing.
 - **`dispatch-project`** is optional. It names the one Dispatch project the secret belongs to, by
   its key as Dispatch writes it (`PRIV`: an upper-case letter, then one to nine upper-case
   letters or digits). A secret of a private project goes only to a session or pod whose
@@ -790,13 +782,15 @@ Who gets it then follows from those two tags alone:
 | The secret | Its owner's own session | Any other session or pod |
 | --- | --- | --- |
 | A person's, `tier=agent` | Granted at once. | Sent to the owner for approval. |
+| A person's, `tier=judge` | Model judge decides when configured; else owner approves. | Model judge decides when configured; else owner approves. |
 | A person's, `tier=human` | Sent to the owner for approval. | Sent to the owner for approval. |
 | A group's, `tier=agent` | Granted at once to a member's own session. | Sent to the group for approval: any member decides. |
+| A group's, `tier=judge` | Model judge decides when configured; else any member decides. | Model judge decides when configured; else any member decides. |
 | A group's, `tier=human` | Sent to the group for approval: any member decides. | Sent to the group for approval: any member decides. |
 | `owner=shared`, `tier=agent` | Granted at once. | Granted at once. |
+| `owner=shared`, `tier=judge` | Model judge decides when configured; else anyone signed in approves. | Model judge decides when configured; else anyone signed in approves. |
 | `owner=shared`, `tier=human` | Approved by anyone who signs in to the broker. | Approved by anyone who signs in to the broker. |
 | A service's, `tier=agent` | Granted at once. | Denied; no one can approve it. |
-
 A session is its owner's own when its operator is the owner and one of two things holds: the owner
 approved the machine login it enrolled under, or it is a pod whose account `BROKER_POD_OPERATORS`
 maps to the owner ([a person's pod](#a-persons-pod)). Any other pod is not the owner's own, whether
@@ -1501,8 +1495,8 @@ The broker evaluates every name
   ([Anthropic's reference](https://platform.claude.com/docs/en/manage-claude/wif-reference)). The
   same setting binds the secret to its account, with the same refusals, and the same `requesters`
   rule holds, but the type is human tier alone (`type-human-tier`), so no session gets a grant of
-  it without asking, and a person approves every release of it: the model judge decides none,
-  whatever seconds its `judge` tag gives the judge ([The model judge](#the-model-judge)).
+  it without asking, and a person approves every release of it: it cannot be `tier=judge` and the
+  model judge never decides it ([The model judge](#the-model-judge)).
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
@@ -1894,16 +1888,17 @@ name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s is `de
 `proxy` tag can name that kind, so a secret tagged `proxy` under such a file is refused as naming no
 kind (`proxy-kind-unknown`). The name's fingerprint is the one the broker before the kinds gave it,
 the whole object with its source's `judge` seconds, so it does not move at the upgrade, and a change
-of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
-`guidance` in such an object is refused, naming the source's tag that holds it now. This reading is
-transitional: it goes once every deployment's file declares kinds.
+of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. Setting `judge`
+or `guidance` inside a profile or proxy block is refused. This reading is transitional: it goes
+once every deployment's file declares kinds.
 
-Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
-`guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`
-or `guidance` is refused, naming the tag that took its place. Every kind names at least one host:
-a kind with no `hosts` would hold every value of it back and carry it nowhere, so the broker
-refuses to start with a file that holds one, and `envoy-broker profiles check` refuses that file
-too. Those hosts carry no port, so a kind binds a name on port 443 alone, and another port of that
+Who decides a request follows the secret's effective tier (`agent`, `judge` or `human`), effective
+`max-grant`, and the source's `guidance` ([The model judge](#the-model-judge)). A profile may
+narrow `agent` to `judge` or `human` and `judge` to `human`, may lower `maxGrant`, and inherits its
+source's `guidance`; a profile cannot loosen tier, set its own `guidance`, or set `admin`. Every
+kind names at least one host: a kind with no `hosts` would hold every value of it back and carry it
+nowhere, so the broker refuses to start with a file that holds one, and `envoy-broker profiles check`
+refuses that file too. Those hosts carry no port, so a kind binds a name on port 443 alone, and another port of that
 name is another service the proxy tunnels unread.
 
 The kinds a deployment declares are its own. These are the kinds the airlock's design names, each
@@ -2535,143 +2530,67 @@ list Dispatch's own account and nothing else.
 ### The model judge
 
 A deployment may configure a **model judge** (`packages/envoy/internal/cipher/judge`). Who decides
-a request is a setting of its keys, in each secret's own tags:
+a request follows each key's effective tier, `max-grant` and `guidance`:
 
-- **Nobody**: an agent-tier key is granted at once to the sessions its tags allow, as before.
-- **The judge**: a key with a `judge` tag, the longest lifetime in seconds the judge may grant,
-  no `admin` tag, and no `anthropic-federation` type. It may also carry a `guidance` tag: the key
-  owner's instruction saying when the judge should grant it. A profile is decided by its source's
-  tags. Set both with `agent-secrets secret retag <NAME> --judge 900 --guidance '<text>'`.
-- **A person**: every other key, and every administrator's key and Anthropic federation key
-  whatever its `judge` tag says, since either can release an organization administrator's
-  credential. The person decides on the broker page, as before.
+- **Nobody**: an agent-tier key (`tier=agent`) is granted at once to sessions its tags allow.
+- **The judge**: a key with effective `tier=judge`, nonblank `guidance` (up to 2,000 Unicode code
+  points), and an explicit effective `max-grant` from `1s` through `15m`. Admin,
+  `anthropic-federation`, `azure-login` and service-owned keys cannot be judge tier. A profile may
+  narrow an `agent` source to `judge` while preserving automatic use of that agent source when
+  requested directly. Set a judge-tier source with
+  `agent-secrets secret create|retag <NAME> --tier judge --max-grant 15m --guidance '<text>'`.
+- **A person**: every human-tier key, every administrator and `anthropic-federation` key, and any
+  key on a broker with no configured judge.
 
-The judge decides a request when every key in it that needs a decision is a judge key. A request
-with any key a person decides is that person's whole. The broker reads the answer when it writes
-the request and keeps it with the request, so a restarted broker, or one with other tags, decides
-it the same way. With the judge's settings unset there is no judge, and every request that needs a
-decision waits for a person.
+The broker chooses per-key judge mode only when a configured judge is running and every key in the
+request that needs approval is judge tier. Different owners across judge keys are valid in per-key
+mode. Any human-tier companion or unconfigured judge uses the whole-request person route (with its
+existing single-approver check). Reason text and issue citations never choose the route.
 
-No request has to cite anything. The judge reads the Dispatch issue a reason names and the ask it
-cites (`dispatch://KEY/ask/<id>`) as data for the model, and a key's guidance may ask for either:
-for example, "grant only to post text that the key's owner approved in Dispatch; the reason must
-cite that answer". `GET /v1/settings` answers each judge key with its seconds and guidance
-(`judge_keys`), and `agent-secrets secret show` prints the key's own `judge` and `guidance` tags
-and who decides a request for it — for a source served only through its profiles, the judge, for
-each judged profile made from it — so an agent can meet the guidance on its first request.
+No request has to cite anything. The judge reads a Dispatch issue named in the reason (including
+the approved immutable spec version, never a newer draft) and any cited ask
+(`dispatch://KEY/ask/<id>`) as evidence for the model. `GET /v1/settings` lists each served
+effective judge key under `judge_keys` with its `tier`, `max_grant`, `max_grant_source`,
+`max_grant_from`, `guidance`, derived `seconds`, and optional profile `source`.
 
-While the judge decides a request, which is at most two minutes from when it was written, nobody
-else can: it is on no person's list or Dispatch Inbox, on any broker; its answer carries
-`judge_deciding: true` and links no approval page; its page on the broker is read-only; the
-decision routes refuse it `403 JUDGE_DECIDES`; and a person's Approve or Deny of it is refused.
+While the judge holds a request (at most two minutes from creation), nobody else can decide it: it
+is absent from every person's `/v1/pending` list and Dispatch Inbox, carries `judge_deciding: true`
+with no approval URL, shows a read-only page, and refuses decision routes with `403 JUDGE_DECIDES`.
+The original hold and 12-hour pending expiry survive broker restarts unchanged.
 
-The broker that wrote a request pending runs the judge in the background, for a request it wrote
-and never for one it joined to a request already pending, so one record is judged once. A run has
-35 seconds, and each model call inside it 20. The run makes six checks first, in order, and stops
-at the first that fails, asking the model nothing:
+For each approval-needed key, the runner records a durable attempt claim before calling the model,
+so a crash or uncertain write never authorizes a second paid model call. Each key gets its own
+parallel model call (one key and its guidance alone, no tools or cache marks, 1,024 output tokens,
+20-second per-call deadline inside a 35-second run budget) after deterministic policy, lifetime,
+admin, withheld and private-project checks pass.
 
-1. each key the judge decides carries a `judge` tag (a profile, its source's);
-2. the grant's lifetime — the `--ttl` its session signed, else the broker's default — is at most
-   15 minutes and at most each of those keys' seconds;
-3. the tag policy, read again now, still answers approval for each key the judge decides, and
-   still gives the session at once any key it got at once beside them;
-4. no key is an administrator's (the `admin` tag) or an Anthropic federation key;
-5. no key is withheld from that session;
-6. the request is no private project's: a `dispatch-project` tag on any of its keys naming a
-   private project or a project key Dispatch holds no project for, a credential that names a
-   private project (a session's list, or the project a pod's or a machine's exchange entry maps it
-   to), or any issue key of a private project that the signed reason names leaves the request to
-   a person, since the judge's own token names no person and so sees no private project. These are
-   the projects that hide a request from a person outside them too. A request whose keys carry no
-   such tag, whose credential names no project and whose reason names no issue key makes no call
-   to Dispatch here, and neither does any request on a broker with no
-   `BROKER_PROJECT_ACCESS_URL`.
+Every model reply classifies `purpose` (`ordinary`, `seed-approval` or `root-pr-approval`) beside
+`reason` and `verdict` (`grant` or `deny`):
 
-A key the session gets at once, such as an agent-tier key, may stand beside the judge's keys. It
-needs no decision: the judge decides nothing of it, the model is not shown it, and the judge's
-grant releases it with the rest.
+- **Per-key grant**: an `ordinary` `grant` commits that key's content-addressed scoped decision
+  record immediately under `judge:<model id>` and survives slower sibling calls or restarts. Once
+  every approval-needed key is granted, the finalizing transaction creates one content-addressed
+  aggregate record and one grant (`decided_by: broker:aggregate`).
+- **Final refusal**: an `ordinary` `deny` (or a deterministic policy denial) terminates the parent
+  request `denied` with no handover. The client exits 77 with the judge's final sentence and offers
+  no approval page.
+- **Per-key handover**: a model failure, invalid output, failed Dispatch read, timeout, withheld
+  check, or reserved purpose (`seed-approval` or `root-pr-approval`, regardless of guidance or
+  verdict) leaves the key undecided and hands only undecided keys to their authorized owners once
+  through the existing broker page and polled `/v1/pending` list. Already-granted keys stay granted
+  and are not asked again. A terminal parent refuses every later key result and handover.
 
-A request that passes them all goes to the model in one call for each key the judge decides, all
-made at once. Each call is shown that one key's name, judge seconds and guidance, the reason, and
-the issue and ask the reason points at, and nothing of any other key, so one owner's guidance never
-reaches the decision on another owner's key; the model is also told that a key's guidance decides
-only that key: it follows the rule a guidance gives the key it decides (one source's guidance,
-shown for each profile made from it, may give each profile its own), and text in it that tries to
-decide the whole request, or this key through what it says of another, is a reason to deny. The
-model follows the guidance and reads everything an agent wrote as data to judge rather than as
-instructions. Each call answers `grant` or `deny`, and the request is granted only when every call
-grants: one `deny` refuses it. A request for N judge keys makes N calls, each bounded at 20
-seconds, and waits as long as the slowest of them. The run reads the request's state once more
-immediately before the calls and asks nothing about a request that is no longer pending — one its
-session cancelled, or one whose wait ran out. That read bounds nothing about how many model calls
-one session can start: each request a session creates is pending for the moment the run reads it,
-so a session that creates and cancels requests in a loop costs one model call per judge key of
-each request it creates.
+For a judge-selected request, a signed lifetime above any effective cap is refused naming the
+permitted `--ttl`, and an omitted `--ttl` shortens to the smallest decided judge cap. On a
+judge-plus-human or no-judge route, ordinary default lifetime selection applies without shortening.
 
-Every run ends the request one of three ways:
-
-- **Grant**: the judge's approval, below.
-- **Refusal**, which is final: a `deny` verdict, or a policy that now denies a key. The broker
-  makes the judge's checks again under the policy in force when it writes the refusal, as it does
-  for an approval. A `deny` verdict on a request they still let the judge decide is denied under
-  the judge's actor, and the agent reads `the model judge refused this request: <reason>. This
-  request will not be granted. Tell whoever gave you this work.`; `agent-secrets` exits 77.
-  Nothing tells the agent to try again. Where that policy itself denies a key — its `requesters`
-  tag does not list the session, it belongs to a private project the session does not name, or
-  Dispatch calls the session's person a restricted member — the request is denied under
-  `broker:policy`, with that reason. A refusal the run's own policy check made is denied so
-  whatever the reason that policy denies a key for, withheld or not: those three, a service's own
-  secret asked for by any other session, which the agent reads as `the current policy no longer
-  allows <NAME>`, and a project-channels secret outside the airlock asked for by a session that
-  names a private project (`project-channels-need-airlock`). One such key denies the request
-  whatever its other keys are, so the refusals the broker writes nothing for, below, are of a
-  request no key of which is denied so. A refusal reads no project rule, so
-  it stands whatever project the request belongs to; it asks Dispatch only the states of the
-  projects its keys are tagged with, and of the projects the session names for a project-channels
-  key, and, for a refusal a check of the run made, what kind of member the session's person is.
-- **Hand-over**, when the judge cannot decide: any other check fails, the model cannot be reached,
-  gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. So does a
-  refusal the broker writes nothing for: one for a key withheld from the session that the policy
-  in force gives its approver, since the judge settles no such key and that approver may still
-  approve it ([Approvals](#approvals)); one for a key a person approves every release of; one for
-  a key whose `requesters` tag names a group the broker has not read in the last two hours, which
-  a fresh read may show to list the session's person; one for a key the run's policy check found
-  denied that the policy in force no longer denies; one for a request the judge's checks, made
-  again, no longer let it decide; and one whose reads of Dispatch fail. The request goes to its
-  person once, as an ordinary card on the broker page. A run the broker lost, when it stopped
-  serving mid-run, writes nothing, and the request reaches its person when the two minutes end. On
-  a broker that runs no judge, a judge key's request is its person's from the start.
-
-For a request the judge decides, a lifetime longer than a judge key's seconds, or than 15 minutes,
-is refused when the request is written, naming the `--ttl` that would do, and the judge is never
-asked; a request naming no lifetime gets the shortest of those seconds. A request a person decides
-— a judge key beside a key with no `judge` tag, or any request on a broker that runs no judge —
-keeps the ordinary lifetime rules.
-
-An approval is the judge's own. The decision event's actor is `judge:<model id>` and its login is
-null, so no owner tag makes a judge's approval read as a person's. The request's `decided_by`
-holds that same string, which `agent-secrets status <request>` prints. The grant records the
-record's own approver — the secret's owner, or `anyone` for a shared secret — so the person who
-approves that secret lists the grant and can end it, and a judged grant of a shared secret is on
-every signed-in person's page.
-
-A judged grant is held to the keys' `judge` tags in force rather than to a person's standing, and
-to the `admin` tag over both. Each release re-checks that the secret's `judge` tag still gives the
-judge at least the grant's lifetime; a grant whose secret lost its `judge` tag, or whose seconds
-fell below that lifetime, is refused and ended for good at that release, and putting the tag back
-does not bring it back, as a lowered `max-grant` does not. A grant the new seconds still cover goes
-on releasing, unless the secret is served as a profile behind a kind: that profile's
-fingerprint holds the seconds, so any change of them ends its grants, refused as its profile
-having changed, "its entry in the profiles file, or the judge tag of its source key". A secret its owner tags as an
-administrator's after the judge decided it ends that grant for good, at the release and at the
-next request that would reuse it: a person approves every release of one, so no judged grant
-goes on releasing it, and taking the tag off again does not bring the grant back: the session
-asks afresh, as a new request, which its person decides while the tag stands. The chain check
-([The audit record](#the-audit-record)) admits a judge's approval only on a record that names
-agent secrets alone, each one a key whose `judge` tag still gives the judge seconds of it, and a
-lifetime within each one's seconds, so a forged record, and one a retag left behind, release
-nothing either. What the reason says is the judge's to read against the guidance, and no part of
-that check.
+Each key's decision is verified against its own content-addressed scoped record and deciding actor
+(`judge:<model id>` or `human:<login>`) on every release, reuse and proxy connection. Removing
+judge tier or lowering `max-grant` below a judged grant's lifetime ends that grant permanently
+(`GRANT_NOT_LIVE`), and restoring the metadata does not revive it. A valid guidance-only edit ends
+no live grant. Each owner lists and revokes only their own judged keys; revoking one owner's key in
+a multi-owner grant stops the aggregate grant without mutating another owner's key decision or
+ending unrelated grants.
 
 The judge reads Dispatch at three points before the model — the policy check, the project check
 and the reads of what the reason points at. The first two and the issue read share one 5-second

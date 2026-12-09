@@ -581,12 +581,13 @@ approval page, which the approver's Dispatch Inbox links to. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) page has the full
 table.
 
-A `tier=judge` key needs nonblank `guidance` of at most 2,000 Unicode code points.
-It also needs an explicit `max-grant` from `1s` through `15m`, including fractional durations such as `1.5s`.
+A `tier=judge` key requires nonblank `guidance` of at most 2,000 Unicode code points and an
+explicit `max-grant` from `1s` through `15m`, including fractional durations such as `1.5s`.
 That cap applies to both a model grant and a person's grant after handover.
-The model route is used only when every key needing approval is judge tier and the broker has a configured judge.
-A human-tier companion or a broker with no judge keeps the ordinary person route.
-Guidance alone selects no route.
+The broker chooses the model judge only when every key needing approval is judge tier and the
+broker runs a configured judge.
+A human-tier companion or a broker without a judge uses the whole-request person route.
+Numeric `judge` tags and guidance alone select no route.
 
 For a judge-tier request, each key keeps its own result and authorized approver.
 The broker page and Inbox show an owner only their admitted keys.

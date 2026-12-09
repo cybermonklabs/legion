@@ -476,6 +476,61 @@ check "k10's withheld step fails a withheld request the model was asked about, a
 check "k10's withheld step fails duplicate handover audit rows" \
   withheld_case_refused handovers=2
 
+# --- (m) New a1-a6 and b1-b5 selector registration, usage, and function definitions. ---
+help_out="$(bash "$script_dir/judge-check.sh" --help 2>&1)"
+for sel in a1 a2 a3 a4 a5 a6 b1 b2 b3 b4 b5; do
+  check "judge-check.sh --help lists selector $sel" grep -qw "$sel" <<<"$help_out"
+  check "judge-check.sh dispatches $sel to check_$sel" grep -qE "^${sel}\) check_${sel} ;;" "$script_dir/judge-check.sh"
+  check "check_$sel is defined in the sourced judge-check libraries" \
+    grep -qE "^check_${sel}\(\) \{" "$script_dir/lib/judge-check-tier.sh" "$script_dir/lib/judge-check-keys.sh"
+done
+bad_rc=0
+bash "$script_dir/judge-check.sh" unknown-selector >/dev/null 2>&1 || bad_rc=$?
+check "judge-check.sh exits 2 on an unknown selector" test "$bad_rc" -eq 2
+
+# --- (n) Classified numeric source audit and Go test classification (lib/judge-check-controls.sh). ---
+# shellcheck source-path=SCRIPTDIR source=lib/judge-check-controls.sh
+. "$script_dir/lib/judge-check-controls.sh"
+
+audit_clean_rc=0
+run_numeric_source_audit "$script_dir/.." "$work/real-audit" || audit_clean_rc=$?
+check "classified source audit succeeds with zero non-test and zero unexpected test hits on the real packages/envoy tree (including judge-check.sh and its libs)" \
+  test "$audit_clean_rc" -eq 0 -a "$AUDIT_NONTEST_HITS" -eq 0 -a "$AUDIT_UNEXPECTED_TEST_HITS" -eq 0
+
+audit_fix="$work/audit-fixture"
+mkdir -p "$audit_fix/internal/cipher/policy" "$audit_fix/cmd/cipher" "$audit_fix/scripts"
+printf 'package policy\n// --judge-skip-checks is unrelated\n' >"$audit_fix/internal/cipher/policy/ok.go"
+run_numeric_source_audit "$audit_fix" "$work/fix-clean"
+check "classified source audit ignores --judge-skip-checks and reports zero hits on a clean copy" \
+  test "$AUDIT_NONTEST_HITS" -eq 0 -a "$AUDIT_UNEXPECTED_TEST_HITS" -eq 0
+
+printf 'package policy\nconst x = %s\n' "Tag""Judge" >"$audit_fix/internal/cipher/policy/bad.go"
+printf 'package main\n// %s\n' '--'"judge" >"$audit_fix/cmd/cipher/bad.go"
+run_numeric_source_audit "$audit_fix" "$work/fix-planted"
+check "classified source audit flags both a planted non-test removed symbol and a planted removed CLI flag" \
+  test "$AUDIT_NONTEST_HITS" -eq 2
+
+rm -f "$audit_fix/internal/cipher/policy/bad.go" "$audit_fix/cmd/cipher/bad.go"
+printf 'package policy\nvar _ = %s\n' "policy.Tag""Judge" >"$audit_fix/internal/cipher/policy/unexpected_test.go"
+run_numeric_source_audit "$audit_fix" "$work/fix-badtest"
+check "classified source audit flags an unexpected active reference inside a test file" \
+  test "$AUDIT_UNEXPECTED_TEST_HITS" -eq 1
+
+audit_err_rc=0
+run_numeric_source_audit "$work/does-not-exist" "$work/fix-err" || audit_err_rc=$?
+check "classified source audit returns nonzero error rather than silent zero hits when git grep fails" \
+  test "$audit_err_rc" -ne 0 -a -n "$AUDIT_ERROR"
+
+# --- (o) Go test pass/assertion classification rejects skips and build failures. ---
+printf '=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\n' >"$work/gt-pass.log"
+printf '=== RUN   TestX\n--- SKIP: TestX (0.00s)\nPASS\n' >"$work/gt-skip.log"
+printf '=== RUN   TestX\n--- FAIL: TestX (0.00s)\n    x_test.go:10: want reason\nFAIL\n' >"$work/gt-fail.log"
+printf '# pkg [pkg.test]\nx.go:1: syntax error\nFAIL\tpkg [build failed]\n' >"$work/gt-build.log"
+check "go_test_passed accepts a real PASS with no SKIP" go_test_passed 0 "$work/gt-pass.log"
+check "go_test_passed rejects a skipped test" bash -c '. "$1"; ! go_test_passed 0 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-skip.log"
+check "go_test_failed_assertion accepts a real assertion failure" go_test_failed_assertion 1 "$work/gt-fail.log" 'want reason'
+check "go_test_failed_assertion rejects a build failure" bash -c '. "$1"; ! go_test_failed_assertion 2 "$2"' _ "$script_dir/lib/judge-check-controls.sh" "$work/gt-build.log"
+
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"
   exit 1

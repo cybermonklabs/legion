@@ -35,8 +35,9 @@ it.
   itself, say who gets it automatically and who needs a yes. The request waits in that
   person's Dispatch Inbox, where they already work, and one click there opens its page on the
   broker, where one more click approves it. A deployment may also run a model judge, which decides
-  the keys whose own `judge` tag gives it seconds of them, each against its owner's guidance, and whose refusal is final;
-  a person never sees such a request unless the judge cannot decide it
+  judge-tier keys (`tier=judge`, each with nonblank `guidance` and an explicit `max-grant` of at
+  most 15 minutes) one key at a time, and whose ordinary refusal is final; a person sees only the
+  keys the judge could not decide
   ([Concepts](/legion/broker/concepts/#the-model-judge)).
 - **Every grant is recorded.** Each approval rests on a signed, content-addressed record of who
   asked, for what, why, and who decided, which the broker re-verifies every time it releases a
@@ -70,17 +71,17 @@ sequenceDiagram
             Broker->>GitHub: revoke that token at once
             Broker-->>CLI: a profile GitHub refuses, or a cut that leaves nothing, is refused here, before the approval request
         end
-        alt every key is one whose judge tag lets the judge decide
+        alt every key needing approval is judge tier
             Broker-->>CLI: pending, held for the judge, with no page
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
             Broker->>Dispatch: the issue and the ask the reason points at, if any
-            Broker->>Model: the request, each key's guidance, and what Dispatch holds, as data to judge
-            Model-->>Broker: grant, or deny for good
+            Broker->>Model: one call per judge key with its own guidance and Dispatch evidence
+            Model-->>Broker: grant, or deny for good (reserved seed/root acts hand over)
         else a person decides
             Broker-->>CLI: pending, the approver its record names, and its page on the broker
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
         end
-        Note over Broker,Person: a request the judge could not decide goes to its approver, once
+        Note over Broker,Person: only keys the judge could not decide go to their owners, once
         Dispatch->>Broker: pending requests for the person signed in
         Person->>Dispatch: open the request in the Inbox
         Dispatch-->>Person: a link to the request's page on the broker
@@ -104,11 +105,11 @@ or because the check passes its own time bounds, the request waits for its appro
 before, and the refusal comes when the grant is read
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).
 
-The judge's step is there only where a deployment configures one. It takes a request whose every
-key that needs a decision has a `judge` tag and no `admin` tag. It grants
-such a request or refuses it for good, and a request it cannot decide goes to the approver once;
-every other request waits for its person exactly as it does today
-([Concepts](/legion/broker/concepts/#the-model-judge)).
+The judge step runs only where a deployment configures a model judge. It takes a request only when
+every key that needs a decision is judge tier (`tier=judge`). It decides each key in a call of its
+own, grants once every key is granted, ends the request on an ordinary refusal, and hands only
+undecided keys to their authorized people; every other request waits for its person on the
+whole-request route ([Concepts](/legion/broker/concepts/#the-model-judge)).
 
 On a machine, `agent-secrets-helper` holds each agent session's key and signs for it. In a
 container (a **box**) the container holds its own key, and in Kubernetes each Legion worker pod

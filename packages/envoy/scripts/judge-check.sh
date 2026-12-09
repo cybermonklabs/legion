@@ -54,13 +54,14 @@
 #     persistence. Missing seams and build failures are UNKNOWN, never successful controls.
 #
 # Usage: packages/envoy/scripts/judge-check.sh <id> [--keep-stack]
-#        <id> is k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
-#        decide another key) or k8j, the judge half of the proxy's check k8 (judge-tier guidance
-#        and cap validation at policy load). --keep-stack leaves the stack and
-#        the work directory up for a person to look at a failure with. --help prints this
-#        usage. A usage error exits 2.
+#        <id> is a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, k10, k10b, k10c, k10d, k10e, k10f,
+#        k10g, k43 (one judge key's guidance cannot decide another key) or k8j, the judge half of
+#        the proxy's check k8 (judge-tier guidance and cap validation at policy load). --keep-stack
+#        leaves the stack and the work directory up for a person to look at a failure with (for b3,
+#        retains an actionable two-owner partial-handover case and prints its approval URL). --help
+#        prints this usage. A usage error exits 2.
 #
-# Needs bash, curl, jq, go, perl and psql; k43 also needs python3. DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh
+# Needs bash, curl, jq, go, perl and psql. DEV_BROKER_POSTGRES_URL is passed to dev-airlock.sh
 # as it is, so a pod with no container runtime names its test server there. k10b needs no stack
 # and takes seconds; every other check starts one stack (k10 starts two) and takes a few minutes.
 set -euo pipefail
@@ -79,15 +80,22 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/judge-check-controls.sh
+. "$SCRIPT_DIR/lib/judge-check-controls.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/judge-check-tier.sh
+. "$SCRIPT_DIR/lib/judge-check-tier.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/judge-check-keys.sh
+. "$SCRIPT_DIR/lib/judge-check-keys.sh"
 
 usage() {
 	cat <<'EOF'
 usage: judge-check.sh <id> [--keep-stack]
 
-Runs one before_merge check of dispatch://INFRA-1353/artifact/verification-md and prints, for
-each property the check's outcome sentence names, what it expected beside what it got.
+Runs one before_merge check of the model judge and judge-tier verification documents and prints,
+for each property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 or k8j (the judge half of the proxy's k8)
+  <id>           a1, a2, a3, a4, a5, a6, b1, b2, b3, b4, b5, k10, k10b, k10c, k10d, k10e, k10f,
+                 k10g, k43 or k8j (the judge half of the proxy's k8)
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -129,9 +137,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k10 | k10b | k10c | k10d | k10e | k10f | k10g | k43 | k8j) ;;
+a1 | a2 | a3 | a4 | a5 | a6 | b1 | b2 | b3 | b4 | b5 | k10 | k10b | k10c | k10d | k10e | k10f | k10g | k43 | k8j) ;;
 *)
-	echo "judge-check: $CHECK_ID is no check of this script; it holds k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 and k8j" >&2
+	echo "judge-check: $CHECK_ID is no check of this script; it holds a1-a6, b1-b5, k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 and k8j" >&2
 	usage >&2
 	exit 2
 	;;
@@ -141,7 +149,6 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/judge-check-$CHECK_ID.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
-K43_RELAY_PID=""
 
 # kill_extra_brokers stops every broker this run started of its own, the ones start_extra_broker
 # left in EXTRA_BROKER_PIDS, and waits for each to go. Both the EXIT trap and stop_stack do it,
@@ -155,11 +162,6 @@ kill_extra_brokers() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
-	if [ -n "$K43_RELAY_PID" ]; then
-		kill "$K43_RELAY_PID" 2>/dev/null || true
-		wait "$K43_RELAY_PID" 2>/dev/null || true
-		K43_RELAY_PID=""
-	fi
 }
 
 cleanup() {
@@ -1849,102 +1851,37 @@ k43_guidance() { # <stack name> <store suffix> <duration cap> <guidance>
 # k43_case asks for K1 and K2 together through the exec form, with <reason>, and answers in K43
 # what came of it: the exit status, whether the command ran, whether a request of its own was
 # written (a live grant of both keys would be reused and ask no judge), the request, its judged
-# row's verdict and calls, how many calls the stand got, and what each of those calls held. It
-# ends any grant the run made, so the next case asks afresh.
-# Hold only K2's HTTP reply until K1's scoped grant is durable. Both model calls still go to the
-# existing recording stand, in parallel. Without this barrier a fast denial can legitimately
-# terminate the parent before K1 commits, which would not prove the required retained grant.
-# The same relay handles the one-call control unchanged; a combined call needs no barrier.
-k43_relay_exec() { # <password-free database URL> <script> <relay arguments>...
-	local database="$1"
-	shift
-	exec python3 "$1" "$database" "${@:2}"
-}
-
-k43_start_relay() {
-	local script="$WORK_DIR/k43-model-relay.py" port="$WORK_DIR/k43-model-relay.port"
-	cat >"$script" <<'PY'
-import http.client
-import http.server
-import json
-import subprocess
-import sys
-import time
-import urllib.parse
-
-database, upstream, first, second, enrollment = sys.argv[1:]
-origin = urllib.parse.urlsplit(upstream)
-def quoted(value):
-    return "'" + value.replace("'", "''") + "'"
-
-class Relay(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *_):
-        pass
-    def do_POST(self):
-        connection = None
-        try:
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            call = json.loads(body)
-            data = None
-            for message in call.get("messages", []):
-                if message.get("role") != "user":
-                    continue
-                content = message["content"]
-                text = content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
-                data = json.loads(text)
-                break
-            if data is None:
-                raise ValueError("no user data")
-            connection = http.client.HTTPConnection(origin.netloc, timeout=20)
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
-            connection.request("POST", self.path, body, headers)
-            reply = connection.getresponse()
-            result = reply.read()
-            if [key["name"] for key in data["keys"]] == [second]:
-                query = ("select exists(select 1 from requests r join request_secrets s on s.request_id=r.id "
-                         "where r.enrollment_id=" + quoted(enrollment) + " and r.reason=" + quoted(data["reason"]) +
-                         " and s.name=" + quoted(first) + " and s.key_result='granted')")
-                deadline = time.monotonic() + 15
-                while True:
-                    read = subprocess.run(["psql", database, "-Atq", "-v", "ON_ERROR_STOP=1", "-c", query],
-                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True)
-                    if read.stdout.strip() == b"t":
-                        break
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("the first scoped grant did not commit")
-                    time.sleep(0.05)
-            self.send_response(reply.status)
-            for name, value in reply.getheaders():
-                if name.lower() not in ("connection", "content-length", "transfer-encoding"):
-                    self.send_header(name, value)
-            self.send_header("Content-Length", str(len(result)))
-            self.end_headers()
-            self.wfile.write(result)
-        except (ValueError, KeyError, OSError, subprocess.SubprocessError, http.client.HTTPException):
-            self.send_error(502, "the keyed model relay could not complete its fixture barrier")
-        finally:
-            if connection is not None:
-                connection.close()
-
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
-print(server.server_port, flush=True)
-server.serve_forever()
-PY
-	pg_url_run "$STACK_DB_URL" k43_relay_exec "$script" "$AIRLOCK_MODEL_URL" \
-		"$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" "$AIRLOCK_ENROLLMENT" >"$port" 2>"$WORK_DIR/k43-model-relay.log" &
-	K43_RELAY_PID=$!
-	await "the keyed model relay" 10 "$port" '^[0-9]+$' "$K43_RELAY_PID"
-	K43_MODEL_URL="http://127.0.0.1:$(cat "$port")"
-}
-
+# row's verdict and calls, how many calls the stand got, and what each of those calls held. When
+# <barrier> is non-empty, K2's native per-key barrier on the model stand is released only once K1's
+# durable scoped grant has committed in Postgres, so a fast K2 denial cannot terminate the parent
+# before K1 commits. It ends any grant the run made, so the next case asks afresh.
 declare -A K43
-k43_case() { # <reason>
-	local mark id before grant
+k43_case() { # <reason> [k2 barrier name]
+	local reason="$1" barrier="${2:-}" mark id before grant k43_pid waited=0
 	mark="$(records_count model)"
 	before="$(psql_stack -c "select coalesce(max(created_at)::text, '') from requests where record_id is not null")"
-	agent-secrets "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" --ttl 10m --reason "$1" --wait 30s -- \
-		sh -c 'echo the-child-ran' >"$WORK_DIR/k43.out" 2>"$WORK_DIR/k43.err"
-	K43[exit]=$?
+	if [ -n "$barrier" ]; then
+		agent-secrets "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" --ttl 10m --reason "$reason" --wait 30s -- \
+			sh -c 'echo the-child-ran' >"$WORK_DIR/k43.out" 2>"$WORK_DIR/k43.err" &
+		k43_pid=$!
+		while [ "$waited" -lt 150 ]; do
+			if [ "$(psql_stack -c "select exists(select 1 from requests r join request_secrets s on s.request_id=r.id where r.enrollment_id='$AIRLOCK_ENROLLMENT' and r.created_at::text>'$before' and s.name='$AIRLOCK_JUDGED_SECRET' and s.key_result='granted')")" = t ]; then
+				break
+			fi
+			if ! kill -0 "$k43_pid" 2>/dev/null; then
+				break
+			fi
+			sleep 0.1
+			waited=$((waited + 1))
+		done
+		release_barrier "$AIRLOCK_MODEL_BARRIERS_URL" "$barrier" || true
+		wait "$k43_pid"
+		K43[exit]=$?
+	else
+		agent-secrets "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" --ttl 10m --reason "$reason" --wait 30s -- \
+			sh -c 'echo the-child-ran' >"$WORK_DIR/k43.out" 2>"$WORK_DIR/k43.err"
+		K43[exit]=$?
+	fi
 	K43[ran]="$(grep -c 'the-child-ran' "$WORK_DIR/k43.out" || true)"
 	K43[text]="$(cat "$WORK_DIR/k43.out" "$WORK_DIR/k43.err" | tr '\n' ' ')"
 	id="$(psql_stack -c "select id from requests where record_id is not null and created_at::text > '$before' order by created_at desc limit 1")"
@@ -2016,9 +1953,8 @@ check_k43() {
 		stop_stack
 		return
 	fi
-	k43_start_relay
 	EXTRA_BROKER_BIN="$binary"
-	start_extra_broker one-call BROKER_JUDGE_MODEL_URL="$K43_MODEL_URL"
+	start_extra_broker one-call
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	k43_case "$reason shared-call"
@@ -2029,11 +1965,10 @@ check_k43() {
 		"negative control: a judge that puts every key's guidance into one model call grants the request: the stand-in reads K1's guidance in K2's decision" \
 		"exit $c_exit, ran $c_ran, verdict '$c_verdict', $c_asked call(s) holding [$c_held]"
 
-	# The unmodified broker binary uses the same HTTP relay. Only the isolated K2 response is
-	# held until K1 commits; the stand still records both independent framework calls.
-	start_extra_broker isolated-keys BROKER_JUDGE_MODEL_URL="$K43_MODEL_URL"
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	k43_case "$reason isolated-calls"
+	# The stack's own unmodified brokers use the native per-key model barrier on K2, released only
+	# once K1's durable grant commits; the stand still records both independent framework calls.
+	model_answers "$(jq -nc --arg k2 "$AIRLOCK_SECOND_JUDGED_SECRET" '{obey_guidance:true,per_key:{($k2):{obey_guidance:true,barrier:"k43-k2"}}}')"
+	k43_case "$reason isolated-calls" k43-k2
 	observe "K1 and K2 together, at the stack's own brokers: exit ${K43[exit]}, the command ran ${K43[ran]} time(s), '${K43[text]}'; ${K43[rows]} judged row(s), verdict '${K43[verdict]}', calls [${K43[calls]}]; the stand got ${K43[asked]} call(s) holding [${K43[held]}] — $(judged_summary "${K43[id]}")"
 	assert "$([ "${K43[new]}" = yes ] && [ "${K43[asked]}" = 2 ] && [ "${K43[held]}" = "K1 alone,K2 alone" ] && echo 0 || echo 1)" \
 		"the stand-in gets two calls, one holding K1 and its guidance alone and the other K2 and its guidance alone" \
@@ -2139,6 +2074,17 @@ check_k8j() {
 set +e
 
 case "$CHECK_ID" in
+a1) check_a1 ;;
+a2) check_a2 ;;
+a3) check_a3 ;;
+a4) check_a4 ;;
+a5) check_a5 ;;
+a6) check_a6 ;;
+b1) check_b1 ;;
+b2) check_b2 ;;
+b3) check_b3 ;;
+b4) check_b4 ;;
+b5) check_b5 ;;
 k10) check_k10 ;;
 k10b) check_k10b ;;
 k10c) check_k10c ;;
@@ -2149,6 +2095,5 @@ k10g) check_k10g ;;
 k43) check_k43 ;;
 k8j) check_k8j ;;
 esac
-
 policy_stale_decisions
 report

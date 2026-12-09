@@ -265,7 +265,7 @@ Each adoption writes `broker: policy revision` with one `identity` field holding
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
 The committing transaction writes one `policy.changed` audit row per served name whose effective
-owner, tier, requesters, max-grant or judge changed; the first revision writes none.
+owner, tier, requesters or max-grant changed; the first revision writes none.
 Creation, terminal policy decisions and releases record their captured revision as a decimal string;
 existing request rows stay null, and successful reuse keeps the original decision revision.
 The head orders observed snapshots, not provider writes, so an older store observation can commit.
@@ -378,7 +378,10 @@ account that `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a secret, since a grant o
 would release the token the group read uses. `BROKER_DIRECTORY_URL` is the Directory API's base
 URL, Google's `https://admin.googleapis.com` when unset; a test names its stand-in there. It is an
 https URL, or http to a loopback host for a run on one machine, since the reader account's token
-goes to it.
+goes to it. `BROKER_DIRECTORY_TEST_CLOCK_OFFSET_FILE` is a development-only file holding a Go
+duration added to the group reader's clock so local checks exercise stale membership freshness
+without moving grant or hold clocks; the broker refuses it when `KUBERNETES_SERVICE_HOST` is set
+or on any non-development secret store.
 
 A grant a member approved records the group as its approver and the member as the person who
 decided it, and it releases only while the group admits that member. When the group does not, the

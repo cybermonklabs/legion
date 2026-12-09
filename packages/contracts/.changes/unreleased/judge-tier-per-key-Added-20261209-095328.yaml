@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch API schemas declare each credential request's and live grant's per-key fields:
+  `decision_mode`, `keys`, `revoke_names` and `revoke_whole`.
+time: 2026-12-09T09:53:28Z
+custom:
+  Issue: judge-tier-per-key

@@ -45,8 +45,9 @@ build_control_cli() { # <tree> <binary> <log>
 	(cd "$1" && GOWORK=off go build -p 1 -o "$2" ./cmd/cipher) >"$3" 2>&1
 }
 
-# run_named_go_test runs one exact Go test regex in a tree against test_pg_url().
-run_named_go_test() { # <tree> <pkg> <regex> <log>
+# run_named_go_test runs one Go test -run pattern verbatim (supporting slash-separated
+# subtest patterns such as ^TestFoo$/^subtest$) in a tree against test_pg_url().
+run_named_go_test() { # <tree> <pkg> <run pattern> <log>
 	local tree="$1" pkg="$2" regex="$3" log="$4" db
 	db="$(test_pg_url)"
 	(
@@ -54,10 +55,9 @@ run_named_go_test() { # <tree> <pkg> <regex> <log>
 			GOWORK=off \
 				BROKER_TEST_DATABASE_URL="$db" \
 				DISPATCH_TEST_DATABASE_URL="$db" \
-				go test -p 1 -v -count=1 -run "^(${regex})\$" "./${pkg}"
+				go test -p 1 -v -count=1 -run "$regex" "./${pkg}"
 	) >"$log" 2>&1
 }
-
 # go_test_passed returns 0 only when the Go test exited 0, ran at least one PASS
 # and recorded zero SKIPs or missing-test warnings.
 go_test_passed() { # <exit code> <log>
@@ -126,6 +126,52 @@ stop_control_brokers() {
 	EXTRA_BROKER_PIDS=()
 }
 
+# try_start_broker_expect_exit starts a broker binary with overrides and expects
+# it to exit nonzero within 30s logging a matching refusal message.
+try_start_broker_expect_exit() { # <name> <expect pattern> [NAME=value...]
+	local name="$1" pattern="$2"
+	shift 2
+	local log="$WORK_DIR/broker-$name.log" pid rc=0 waited=0
+	: >"$log"
+	broker_env BROKER_LISTEN_ADDR="127.0.0.1:0" BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" "$@"
+	(with_broker_env "${EXTRA_BROKER_BIN:-$BROKER_BIN}") >"$log" 2>&1 &
+	pid=$!
+	while [ "$waited" -lt 60 ]; do
+		if ! kill -0 "$pid" 2>/dev/null; then
+			wait "$pid" || rc=$?
+			BOOT_EXIT="$rc"
+			BOOT_LOG="$log"
+			[ "$rc" != 0 ] && grep -qE "$pattern" "$log"
+			return $?
+		fi
+		sleep 0.5
+		waited=$((waited + 1))
+	done
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	BOOT_EXIT=0
+	BOOT_LOG="$log"
+	return 1
+}
+
+# create_person_session creates a real keypair-backed kind='session' enrollment
+# in the stack's disposable DB acting for <operator>. Sets PERSON_KEY_DIR and
+# PERSON_ENROLLMENT so callers can drive AGENT_SECRETS_KEY_DIR="$PERSON_KEY_DIR".
+create_person_session() { # <label> <operator>
+	local label="$1" operator="$2" dir="$WORK_DIR/person-key-$1" thumb eid
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	chmod 700 "$dir"
+	thumb="$(agent-secrets keygen --out "$dir")"
+	eid="$(new_uuid)"
+	psql_stack -c "insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+		select '$eid', 'session', 'box-$label-$eid', '$operator', '$thumb', launcher_credential_id, now() + interval '1 hour'
+		from enrollments where id = '$AIRLOCK_ENROLLMENT'" >/dev/null
+	printf '%s' "$eid" >"$dir/enrollment"
+	chmod 600 "$dir/enrollment"
+	PERSON_KEY_DIR="$dir"
+	PERSON_ENROLLMENT="$eid"
+}
 # --- Mutable stand and barrier helpers -------------------------------------------------------
 
 dispatch_answers() { # <json body>
@@ -222,47 +268,65 @@ post_key_decision() { # <record id> <approve|deny>
 
 # --- Classified source audit for removed numeric judge-tag symbols and flags -----------------
 
-# audit_numeric_judge_pattern builds the audit regex from pieces so the script
-# itself never matches the removed symbols or flag literally.
+# audit_numeric_judge_pattern builds the audit regex from pieces so no line in
+# judge-check.sh or its libraries matches the removed symbols or flag literally.
 audit_numeric_judge_pattern() {
 	local p1="Tag""Judge"
 	local p2="Parse""Judge"
 	local p3="MaxJudge""Seconds"
 	local p4='Secret\.'"Judge"
-	local p5='--'"judge"'([^a-zA-Z0-9_-]|$)'
+	local p5='--'"judge"'([^-[:alnum:]_]|$)'
 	printf '%s|%s|%s|%s|%s' "$p1" "$p2" "$p3" "$p4" "$p5"
 }
 
 # run_numeric_source_audit runs the classified source audit over a directory
-# representing packages/envoy. Sets AUDIT_NONTEST_HITS and AUDIT_UNEXPECTED_TEST_HITS.
+# representing packages/envoy, keeping only the approved exclusions (.changes,
+# *_test.go, *.test.sh) so judge-check.sh and its libraries are audited too.
+# Distinguishes git-grep exit 1 (no match) from exit >= 2 (tool error, returning 1).
+# Sets AUDIT_NONTEST_HITS, AUDIT_TEST_HITS, AUDIT_UNEXPECTED_TEST_HITS, AUDIT_ERROR.
 run_numeric_source_audit() { # <envoy dir> <out prefix>
-	local dir="$1" prefix="$2" pattern
+	local dir="$1" prefix="$2" pattern rc1=0 rc2=0
 	pattern="$(audit_numeric_judge_pattern)"
+	AUDIT_ERROR=""
+	AUDIT_NONTEST_HITS=0
+	AUDIT_TEST_HITS=0
+	AUDIT_UNEXPECTED_TEST_HITS=0
+	if [ ! -d "$dir" ]; then
+		AUDIT_ERROR="directory not found: $dir"
+		return 1
+	fi
 	: >"$prefix-nontest.txt"
 	: >"$prefix-test.txt"
 	: >"$prefix-unexpected-test.txt"
+	: >"$prefix-grep.err"
 
 	# Primary pass: every non-test, non-changelog file under packages/envoy.
 	(
 		cd "$dir" &&
 			git grep --no-index -n -E "$pattern" -- . \
-				':!.changes/**' ':!CHANGELOG.md' \
-				':!**/*_test.go' ':!**/*.test.sh' \
-				':!scripts/judge-check.sh' ':!scripts/lib/judge-check-*.sh'
-	) >"$prefix-nontest.txt" 2>/dev/null || true
+				':!.changes/**' ':!**/*_test.go' ':!**/*.test.sh'
+	) >"$prefix-nontest.txt" 2>"$prefix-grep.err" || rc1=$?
+	if [ "$rc1" -gt 1 ]; then
+		AUDIT_ERROR="primary git grep exited $rc1: $(tr '\n' ' ' <"$prefix-grep.err")"
+		return 1
+	fi
 
-	# Secondary pass: classify every hit in test files; only removal/absence assertions are allowed.
+	# Secondary pass: classify every hit in excluded test files; only removal/absence assertions pass.
 	(
 		cd "$dir" &&
 			git grep --no-index -n -E "$pattern" -- '**/*_test.go' '**/*.test.sh'
-	) >"$prefix-test.txt" 2>/dev/null || true
+	) >"$prefix-test.txt" 2>>"$prefix-grep.err" || rc2=$?
+	if [ "$rc2" -gt 1 ]; then
+		AUDIT_ERROR="test-file git grep exited $rc2: $(tr '\n' ' ' <"$prefix-grep.err")"
+		return 1
+	fi
 
 	local line
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
 		case "$line" in
-		*"secret_judge_test.go:"* | *"judge_tags_test.go:"* | *"judge_tier_runtime_test.go:"* | *"judge-check.test.sh:"*)
-			# Verified removal/absence assertion files: reject if the line looks like an active helper call.
+		*"cmd/cipher/secret_judge_test.go:"* | *"scripts/judge-check.test.sh:"*)
+			# Verified removal/absence assertions: reject active policy-reader calls.
 			case "$line" in
 			*"policy.Tag""Judge"* | *"policy.Parse""Judge"* | *"policy.MaxJudge""Seconds"*)
 				printf '%s\n' "$line" >>"$prefix-unexpected-test.txt"

@@ -74,6 +74,8 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
   It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
   The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
+  A judge-tier `azure-login` source or profile is refused at policy load as `azure-login-judge-tier`.
+  An agent-tier `azure-login` source loads, its direct release is refused by the Azure minter, and its human-tier profile releases through the proxy.
   Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
   Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.

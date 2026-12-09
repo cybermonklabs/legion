@@ -237,12 +237,17 @@ resolves to the Admin API stand on 127.0.0.6 (`BROKER_AIRLOCK_TEST_RESOLVE`), an
 broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL`,
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
+The recording server also exposes mutable control routes and named in-flight barriers for proof
+checks: `AIRLOCK_MODEL_ANSWER_URL` (supporting per-key replies, HTTP error statuses, delays and
+barriers), `AIRLOCK_MODEL_BARRIERS_URL`, `AIRLOCK_DISPATCH_ANSWER_URL` (issues, asks, failure
+status and project/person access), `AIRLOCK_DIRECTORY_URL` / `AIRLOCK_DIRECTORY_ANSWER_URL`
+(Directory API group membership stand-in beside IAM `:generateAccessToken`), and
+`AIRLOCK_GOOGLE_ANSWER_URL` / `AIRLOCK_GOOGLE_BARRIERS_URL` (Google token mint barriers).
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
-
+`--one-broker`, `--judge-skip-checks`, and `--help`. A usage error exits 2.
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
 database, each taking its intermediate from the `ca` stand on the one clock file, the stand's
@@ -1095,19 +1100,37 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
-exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
-tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`.patch`. Before applying any patch to a disposable copy, the runner checks it with both
+`patch --dry-run --fuzz=0 -p1 -s --batch --forward` and `git apply --check -p1`, then applies it
+with GNU `patch --fuzz=0`. Both GNU `patch` and `git` must be on `PATH`; if either is missing, the
+runner prints `UNKNOWN:` and exits 3 with no single-tool fallback. A patch whose context drifted or
+lacks context is reported as `FAIL: ... the patch does not apply` rather than applied with fuzz.
+It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It exits 1 when any was
+not caught or did not apply, else 3 when any was not run, none ran, or GNU `patch`/`git` is
+missing, else 0, and 2 when `go`, coreutils `timeout` or `lake` is missing or
+`AIRLOCK_MUTANT_RUN_TIMEOUT` is invalid. `airlock-check.sh k15` runs it on its ten `go-*` and
+`lean-*` mutants, which need no database. No patch ever touches this repository.
 
-`bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
-those four directories still applies to the tree (`git apply --check -p1`, which writes
-nothing), so a change to the code a patch mutates cannot leave the patch stale unseen. It needs
-no database, model or Lean, and envoy-go-checks runs it. It exits 0 when every patch applies, 1
-naming each one that does not, and 3 when it found no patch.
+`bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks every mutant patch in those four
+directories against both `patch --dry-run --fuzz=0 -p1 -s --batch --forward` and
+`git apply --check -p1` (writing nothing), so stale context or context-free mid-file hunks cannot
+pass unseen. It needs no database, model or Lean, and `envoy-go-checks` runs it. It exits 0 when
+every patch passes both tools, 1 naming each patch that fails either tool, and 3 (`UNKNOWN`) when
+GNU `patch` or `git` is missing or no patch is found.
 
+## judge-check.sh
+
+Runs one end-to-end model-judge or judge-tier verification check on the local airlock stack
+(`dev-airlock.sh`) and prints a result block plus one `PASS:` or `FAIL:` line per property and
+negative control. Selectors: `a1`–`a6` (tier validation, Azure shapes and classified source audit,
+profile narrowing and source preservation, routing and live holds, deterministic vetoes across
+create/result/use, lifetimes, CLI and settings), `b1`–`b5` (migration `0059` backfill, framework
+calls and reserved purposes, failure/handover/two-owner pending lists, commit-barrier and
+terminal-state races, audit persistence and owner-scoped revoke), plus the existing `k10`, `k10b`,
+`k10c`, `k10d`, `k10e`, `k10f`, `k10g`, `k43` (using the native keyed model barrier) and `k8j`
+checks. Passing `--keep-stack` to `b3` retains an actionable two-owner partial-handover request and
+prints its approval URL for browser inspection. `judge-check.test.sh` tests the stack/control
+helpers, selector registration, and classified source audit with no stack or database.
 ## listener-deploy-probe.sh
 
 Watches an Envoy listener from a client's seat while its deployment rolls, and
