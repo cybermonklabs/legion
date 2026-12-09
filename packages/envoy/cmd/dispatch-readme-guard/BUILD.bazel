@@ -16,6 +16,11 @@ go_binary(
 go_test(
     name = "dispatch-readme-guard_test",
     srcs = ["main_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:README.md",  # keep
+    ],
     embed = [":dispatch-readme-guard_lib"],
+    # Its Git tests read the real checkout through testcheckout, outside the runfiles tree.
+    tags = ["no-sandbox"],  # keep
+    deps = ["//packages/envoy/testcheckout"],
 )

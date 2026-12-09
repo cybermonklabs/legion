@@ -1,7 +1,5 @@
 package main
 
-//ci:reads-set refgen_api Tests that call readAPI parse the broker sources.
-
 import (
 	"bytes"
 	"encoding/json"
