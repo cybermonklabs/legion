@@ -19,10 +19,14 @@
 #           <property>
 #       One simulator run of one property that must break: a definition's name, or an expression such as
 #       'not(<witness>)', so that a witness must be reached. The same `quint run`, with --invariant=<property>.
-#       Passes only where the `status` of --out is `violation`. `ok` is no verdict: a sampled search that finds no
-#       trace shows nothing about whether one exists. Without --tlc-fallback it fails the check. With it, TLC
-#       decides, through the same TLC run as the tlc kind (below) on the module transpiled with
-#       --invariant=<property>, which passes only on TLC's exit 12 and keeps TLC's trace of the violation at
+#       Passes only where the `status` of --out is `violation` and --out-itf holds a violation's trace: at least
+#       one state, with the `#meta` status `violation`. Where the module's init admits no state, Quint reports
+#       `violation` with no trace, and nothing was reached: that fails the check, with no TLC run, since TLC would
+#       check the same init. Where a later sample's init gives no state, which ends the run, Quint reports
+#       `violation` with an earlier sample's trace, of the status `ok`. That and `ok` are no verdict: a sampled
+#       search that finds no trace shows nothing about whether one exists. Without --tlc-fallback no verdict fails
+#       the check. With it, TLC decides, through the same TLC run as the tlc kind (below) on the module transpiled
+#       with --invariant=<property>, which passes only on TLC's exit 12 and keeps TLC's trace of the violation at
 #       $RUNNER_TEMP/traces/<model>-violate-<property>-tlc.json.
 #   tlc <hold|violation> [--temporal] <module.qnt> <trace file> <property>... [--heap <size>] [--workers <n>]
 #       TLC's own command on the module Quint transpiles (below), for bounds the simulator cannot reach, keeping
@@ -30,9 +34,10 @@
 #       invariant, or with --temporal a temporal property, which TLC then checks apart from every invariant.
 #
 # Quint exits 1 for a violation and for an error alike, so hold and violate read Quint's verdict from the `status`
-# of its --out JSON with jq. Any other status fails the check, and so does none, which is what a load or typecheck
-# error writes; the script names the status it read, and prints Quint's message and errors. Quint's --out does not
-# say which of several properties broke: the last state of the trace is one where at least one does not hold.
+# of its --out JSON with jq, and violate a `violation` from its trace too. Any other status fails the check, and so
+# does none, which is what a load or typecheck error writes; the script names the status it read, and prints
+# Quint's message and errors. Quint's --out does not say which of several properties broke: the last state of the
+# trace is one where at least one does not hold.
 #
 # Simulator runs take one thread, so a seed alone replays a run. Where --seed is not given, the script draws a new
 # 64-bit seed from /dev/urandom, prints it and passes it, since Quint 0.35.0 prints a run's seed only where the run
@@ -61,13 +66,15 @@
 #     -dumpTrace json <trace file> <wrapper>
 # and prints TLC's own output, the count of distinct states and the time. TLC's exit statuses are those of
 # tlc2.output.EC.ExitStatus (https://github.com/tlaplus/tlaplus, tlatools/org.lamport.tlatools/src/tlc2/output/EC.java).
-# Each run passes on one status alone: `hold` on SUCCESS 0, the model checked to the end with no property broken;
-# `violation`, and the fallback, on VIOLATION_SAFETY 12, an invariant broken; and `violation --temporal` on
-# VIOLATION_LIVENESS 13, a temporal property broken. Any other status fails the run, and the script names it, 13
-# for an invariant's run and 12 for a temporal property's among them: 10, 11 and 14 are another kind of violation
-# (an assumption, a deadlock, which -deadlock turns off, an assertion), 75 to 77 a failed evaluation, 150 to 153
-# and 255 an error, and a run that a signal or a deadline ended has a status of its own too. So the script runs
-# TLC itself rather than through `quint verify --backend=tlc`, whose --out reads `violation` for each of 10 to 14.
+# Each run passes on one status: `hold` on SUCCESS 0, the model checked to the end with no property broken, and
+# then only where TLC's output counts at least one distinct state, since TLC exits 0 too where the module's init
+# admits no state, and a hold over no state checks nothing; `violation`, and the fallback, on VIOLATION_SAFETY 12
+# alone, an invariant broken; and `violation --temporal` on VIOLATION_LIVENESS 13 alone, a temporal property
+# broken. Any other status fails the run, and the script names it, 13 for an invariant's run and 12 for a temporal
+# property's among them: 10, 11 and 14 are another kind of violation (an assumption, a deadlock, which -deadlock
+# turns off, an assertion), 75 to 77 a failed evaluation, 150 to 153 and 255 an error, and a run that a signal or
+# a deadline ended has a status of its own too. So the script runs TLC itself rather than through
+# `quint verify --backend=tlc`, whose --out reads `violation` for each of 10 to 14.
 # On a violation, TLC prints the trace in its output, which passes through to the log, and writes it as JSON to
 # the trace file (TLC's -dumpTrace json), which stays at that path; the script names that path. A run that breaks
 # nothing leaves no trace file. The trace file's path is made absolute, since TLC writes it relative to the
@@ -301,16 +308,31 @@ explain() {
   jq -r '(.message // empty | "Quint: \(.)"), (.errors[]? | "Quint error: \(.explanation // tojson)")' "$1" || true
 }
 
-# On a violation: keeps the run's trace at the path itf names, and prints each of its states.
+# On a violation: reads the run's trace (--out-itf), and keeps it at the path itf names and prints each state where
+# it is a violation's: at least one state, with the `#meta` status `violation`, which Quint 0.35.0 writes for each
+# violation its simulator finds. The simulator reports `violation` too where a sample's init gives no state, and
+# ends the run there. Where that sample is the first, as where the module's init admits no state, it writes no
+# trace, and unreached says so; else it writes an earlier sample's trace, of the status `ok`, and stopped says so.
+# Each is empty otherwise. A violation writes no trace either where a state holds the set Int or Nat, which Quint
+# cannot write, and logs that the ITF conversion failed; the script cannot show that run's violation.
 keep_trace() {
-  if [[ ! -s $work/run.itf.json ]]; then
-    say "Quint wrote no trace to $work/run.itf.json"
-    return
+  local written=$work/run.itf.json count= verdict=
+  unreached= stopped=
+  if [[ -s $written ]]; then
+    say "read: jq '.states | length' $(shown "$written"); jq -r '.[\"#meta\"].status // empty' $(shown "$written")"
+    count=$(jq '.states | length' "$written" 2>/dev/null) || count=
+    verdict=$(jq -r '.["#meta"].status // empty' "$written" 2>/dev/null) || verdict=
   fi
-  mv -f -- "$work/run.itf.json" "$itf"
-  say "the trace, $(jq '.states | length' "$itf") states in the Informal Trace Format:"
-  jq -c '.states[]' "$itf"
-  say "trace: $itf"
+  if [[ ! $count =~ ^[1-9][0-9]*$ ]]; then
+    unreached="Quint wrote no trace of a state: the module's init admits no state, so nothing was reached"
+  elif [[ $verdict != violation ]]; then
+    stopped="its trace breaks nothing, status ${verdict:-none}: a sample's init gave no state and ended the run"
+  else
+    mv -f -- "$written" "$itf"
+    say "the trace, $count states in the Informal Trace Format:"
+    jq -c '.states[]' "$itf"
+    say "trace: $itf"
+  fi
 }
 
 # One simulator run of the module with the invariant options given; sets status.
@@ -326,18 +348,19 @@ simulate() {
 # One TLC run, which the tlc kind and violate's --tlc-fallback share, with the arguments <expected> <trace>
 # <invariant> <keyword> <name>...: transpiles the module with that --invariant, writes a .cfg with one line of the
 # keyword (INVARIANT or PROPERTY) for each name, keeps a violation's trace at the trace file, and passes only on the
-# one exit status that expected (hold or violation) and the keyword name: 0 for hold, 12 for the violation of an
-# invariant, 13 for that of a temporal property.
+# one exit status that expected (hold or violation) and the keyword name: 0 for hold, and then only where TLC
+# counted at least one distinct state, 12 for the violation of an invariant, 13 for that of a temporal property.
 check_tlc() {
-  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0
+  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0 counted=
   shift 4
+  if [[ $expected == hold ]]; then counted=' with at least one distinct state counted'; fi
   if [[ $expected == violation && $keyword == INVARIANT ]]; then pass=12; fi
   if [[ $expected == violation && $keyword == PROPERTY ]]; then pass=13; fi
   trace=$(realpath -m -- "$trace")
   mkdir -p -- "$(dirname -- "$trace")"
   rm -f -- "$trace" # A trace file there is from an earlier run.
-  say "TLC: expected $expected, which passes only on TLC's exit $pass; $keyword $*; $workers workers, a heap" \
-    "of $heap; its trace file $trace"
+  say "TLC: expected $expected, which passes only on TLC's exit $pass$counted; $keyword $*; $workers workers, a" \
+    "heap of $heap; its trace file $trace"
 
   # The TLA+ is Quint's standard output, which begins with its `---- MODULE` line; anything else there is
   # Quint's notice of a failure or of a tool it tried to fetch.
@@ -403,6 +426,13 @@ check_tlc() {
     say "expected $expected, and TLC's exit status $status is not $pass: fail"
     exit 1
   fi
+  # TLC exits 0 too where the module's init admits no state, having checked none, so a hold also needs a count of
+  # at least one distinct state: a count with a digit other than 0.
+  if [[ $expected == hold && $states != *[1-9]* ]]; then
+    say "expected hold, and TLC's exit status is 0 with ${states:-no count of} distinct states: TLC checked no" \
+      "state, so the module's init admits no state, and a hold over no state checks nothing: fail"
+    exit 1
+  fi
   say "expected $expected, TLC's exit status $pass: pass"
 }
 
@@ -435,6 +465,11 @@ case $kind in
       ok) say "status ok, expected ok: pass" ;;
       violation)
         keep_trace
+        # A run that a sample's init ended did not run its bounds, so a hold fails it too.
+        if [[ -n $unreached$stopped ]]; then
+          say "status violation, but $unreached$stopped; expected ok: fail"
+          exit 1
+        fi
         broken=${properties[*]}
         [[ ${#properties[@]} == 1 ]] || broken="at least one of $broken"
         say "status violation: the trace's last state breaks $broken; expected ok: fail"
@@ -458,18 +493,29 @@ case $kind in
     case $status in
       violation)
         keep_trace
-        say "status violation, expected violation: pass"
-        exit 0
+        # No TLC run follows a violation with no trace of a state: where the init admits no state, TLC checks the
+        # same init.
+        if [[ -n $unreached ]]; then
+          say "status violation, but $unreached; expected violation: fail"
+          exit 1
+        fi
+        if [[ -z $stopped ]]; then
+          say "status violation, expected violation: pass"
+          exit 0
+        fi
+        # The init gives states, so TLC can give the verdict that the run, like `ok`, does not.
+        say "status violation, but $stopped, so the simulator gave no verdict"
         ;;
-      ok) ;;
+      ok)
+        say "status ok: the simulator gave no verdict, since none of its $samples samples of $steps steps broke" \
+          "$property, and a search that finds no trace shows nothing about whether one exists"
+        ;;
       *)
         explain "$work/run.json"
         say "status ${status:-none} in Quint's --out, expected violation: fail"
         exit 1
         ;;
     esac
-    say "status ok: the simulator gave no verdict, since none of its $samples samples of $steps steps broke" \
-      "$property, and a search that finds no trace shows nothing about whether one exists"
     if [[ -z $fallback ]]; then
       say "expected violation, and with no --tlc-fallback nothing else decides: fail"
       exit 1
