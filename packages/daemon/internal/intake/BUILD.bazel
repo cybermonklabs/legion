@@ -123,7 +123,7 @@ go_test(
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
     ],
     embed = [":intake"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
