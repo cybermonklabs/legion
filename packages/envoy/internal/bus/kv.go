@@ -331,8 +331,8 @@ func (kv KeyValue) deleteCheck(key string) error {
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
 // or delete, a search key on a watch), so every call through the handle reads its answer rather
-// than repeat its check. RefusesRead and RefusesWrite are the exceptions: they answer without
-// calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
+// than repeat its check. RefusesRead, RefusesWrite and RefusesDelete are the exceptions: they answer
+// without calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
 // on every upgrade.
 func invalidKey(key any, err error) error {
 	if errors.Is(err, nats.ErrInvalidKey) || errors.Is(err, jetstream.ErrInvalidKey) {

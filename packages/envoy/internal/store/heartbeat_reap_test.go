@@ -70,9 +70,6 @@ func TestAStopWithNoKnownHeartbeatWritesTheStopsOwnTime(t *testing.T) {
 	}
 	clk.Set(clk.Now().Add(time.Millisecond))
 	reapWithHeartbeat(t, reg, 0, InterestSweep{Stopped: 1})
-	if clk.Now().UnixMilli() <= 0 {
-		t.Fatal("the fixture's stop time must be a valid record timestamp")
-	}
 	requireStoppedInterest(t, reg, "ses_no_heartbeat", clk.Now().UnixMilli(), "/work/ses_no_heartbeat", stoppedTestTopic)
 }
 

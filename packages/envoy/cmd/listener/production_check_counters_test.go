@@ -597,9 +597,9 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 			case "KnownSessionChunksCollected":
 				orphan = r.seedOrphan(t, true)
 			}
-			probe, bucket := r.interestWrites, bus.InterestBucket
+			probe, kv := r.interestWrites, r.interests
 			if strings.HasPrefix(path, "KnownSession") {
-				probe, bucket = r.knownWrites, bus.KnownSessionBucket
+				probe, kv = r.knownWrites, r.knownRows
 			}
 			if probe.KeyValue == nil {
 				t.Fatal("the path's bucket wrapper was not installed, so no committed answer can be held")
@@ -636,15 +636,29 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				r.knownTimers.Advance(time.Hour)
 			}
 			write := testwait.Receive(t, path+" to commit a write and hold its answer", committed)
-			// A separate connection reads the commit even after the registry's connection closes.
-			reader := testnats.Connect(t, testnats.URL(t))
-			js, err := reader.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			kv, err := js.KeyValue(bucket)
-			if err != nil {
-				t.Fatal(err)
+			switch path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				r.client.Conn.Close()
+				if err := testwait.Receive(t, path+" to abandon the committed write before its answer", returned); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+					t.Errorf("abandoned call = %v; want request lost with its connection", err)
+				}
+				// The registry's connection is closed, so a connection of its own reads the committed write.
+				reader := testnats.Connect(t, testnats.URL(t))
+				js, err := reader.JetStream()
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err = js.KeyValue(bus.InterestBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "InterestChunksCollected":
+				cancel()
+				testwait.Receive(t, "the interest collection to abandon its held answer and end", done)
+			default:
+				r.known.StopWatch()
+				for testwait.Receive(t, "the known sweep to abandon its held answer and stop its hourly ticker", r.knownClock.stopped) != time.Hour {
+				}
 			}
 			entry, readErr := kv.Get(write.key)
 			if write.kind == "Delete" {
@@ -656,20 +670,6 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				}
 			} else if readErr != nil || entry.Revision() != write.revision || string(entry.Value()) != string(write.value) {
 				t.Fatalf("held write not in bucket: entry %v, error %v; want committed revision %d", entry, readErr, write.revision)
-			}
-			switch path {
-			case "InterestReaperStopped", "InterestReaperDeleted":
-				r.client.Conn.Close()
-				if err := testwait.Receive(t, path+" to abandon the committed write before its answer", returned); !errors.Is(err, bus.ErrRequestLostWithConnection) {
-					t.Errorf("abandoned call = %v; want request lost with its connection", err)
-				}
-			case "InterestChunksCollected":
-				cancel()
-				testwait.Receive(t, "the interest collection to abandon its held answer and end", done)
-			default:
-				r.known.StopWatch()
-				for testwait.Receive(t, "the known sweep to abandon its held answer and stop its hourly ticker", r.knownClock.stopped) != time.Hour {
-				}
 			}
 			r.requireCounts(t, before, path, probe.writes.Load())
 			once.Do(func() { close(release) })

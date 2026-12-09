@@ -1387,9 +1387,9 @@ func (s *KnownSessions) sweep() {
 // older (touch), so a session that is not gone stays known however long its registration writes
 // nothing. The copy only picks the records to read: what each touch writes is read from the
 // bucket's stream leader. A touch that failed is counted, and the pass logs the count in one WARN
-// line, not a line for each session; the next pass tries each again. A touch that failed on ctx's
-// end, the store's stop, ends the touches. A store opened without touches, and one whose bucket is
-// not open, touches nothing.
+// line, not a line for each session, while the store is running; the next pass tries each again.
+// A touch that failed on ctx's end, the store's stop, ends the touches without logging a retry.
+// A store opened without touches, and one whose bucket is not open, touches nothing.
 func (s *KnownSessions) touchDue(ctx context.Context) {
 	watcher := s.watch()
 	if watcher == nil || s.touches.Sessions == nil {
@@ -1410,7 +1410,7 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 			}
 		}
 	}
-	if failed > 0 {
+	if failed > 0 && ctx.Err() == nil {
 		s.logger().Warn("the known-session store could not touch the records of some of this machine's sessions; the next pass tries them again",
 			slog.Int("touches_failed", failed), slog.String("error", last.Error()))
 	}
