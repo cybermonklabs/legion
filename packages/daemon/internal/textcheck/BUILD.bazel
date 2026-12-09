@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
-    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
-    "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
@@ -38,7 +36,6 @@ go_test(
         "merged_into_issue_base_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
-        "news_ledger_test.go",
         "operator_guides_code_test.go",
         "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
@@ -49,9 +46,7 @@ go_test(
         "plan_ratings_way_back_doc_test.go",
         "production_checks_way_back_doc_test.go",
         "project_pause_way_back_doc_test.go",
-        "reader_inventory_test.go",
         "reclaim_doc_test.go",
-        "role_model_doc_test.go",
         "rollback_sections_doc_test.go",
         "run_retros_way_back_doc_test.go",
         "set_back_sequence_way_back_doc_test.go",
@@ -113,19 +108,20 @@ go_test(
     deps = [
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testdoc",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# packages.Load of the packages that list names, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
 # that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
-# workspace's go.work and go.work.sum, since go.work names both modules.
+# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -141,6 +137,8 @@ go_test_part(
         "//:go.work.sum",
         "//packages/daemon:tree",
         "//packages/envoy:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
     tags = [
         "no-sandbox",
@@ -149,9 +147,8 @@ go_test_part(
 )
 
 # The credential check (credential_argument_test.go), which reads every text file of the
-# repository: under Bazel it walks its runfiles, so its data is the whole tree. Job text-checks
-# runs it with the package's other tests (`go test ./internal/textcheck/`), which read only
-# textcheck_test's data.
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
+# runs it on every change; the package's other tests read only textcheck_test's data.
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
