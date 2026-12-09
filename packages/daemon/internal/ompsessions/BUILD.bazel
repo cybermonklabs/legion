@@ -51,10 +51,10 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testtmp",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

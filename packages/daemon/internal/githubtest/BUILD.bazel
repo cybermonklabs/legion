@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "githubtest",
-    srcs = [
-        "githubtest.go",
-        "gitrepo.go",
-    ],
+    srcs = ["gitrepo.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

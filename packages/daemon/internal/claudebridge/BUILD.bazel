@@ -45,14 +45,13 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream",
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testtmp",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],

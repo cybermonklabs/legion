@@ -67,6 +67,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/githubtest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -76,7 +77,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
@@ -84,6 +84,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnkeys",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",

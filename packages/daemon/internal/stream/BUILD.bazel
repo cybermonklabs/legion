@@ -42,9 +42,9 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/supervise",
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testtmp",
     ],
 )

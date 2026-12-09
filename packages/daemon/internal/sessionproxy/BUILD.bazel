@@ -42,9 +42,9 @@ go_test(
     deps = [
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testtmp",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_google_cloud_go_cloudsqlconn//:cloudsqlconn",

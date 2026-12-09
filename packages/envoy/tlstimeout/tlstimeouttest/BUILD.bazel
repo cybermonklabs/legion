@@ -5,5 +5,5 @@ go_library(
     srcs = ["tlstimeouttest.go"],
     importpath = "github.com/sjawhar/envoy/tlstimeout/tlstimeouttest",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = ["//packages/envoy/testport"],
 )

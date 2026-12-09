@@ -30,6 +30,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
     ],
 )

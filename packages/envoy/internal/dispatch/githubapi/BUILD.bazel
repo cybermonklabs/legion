@@ -26,15 +26,15 @@ go_test(
     embed = [":githubapi"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
     ],
 )
 

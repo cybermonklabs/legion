@@ -5,5 +5,5 @@ go_library(
     srcs = ["testsocks5.go"],
     importpath = "github.com/sjawhar/envoy/internal/testsocks5",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = ["//packages/envoy/testport"],
 )

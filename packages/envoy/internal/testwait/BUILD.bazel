@@ -23,5 +23,4 @@ go_test(
         "until_changed_test.go",
     ],
     embed = [":testwait"],
-    deps = ["//packages/envoy/internal/logtest"],
 )

@@ -9,9 +9,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/testenvoy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testport",
     ],
 )
 

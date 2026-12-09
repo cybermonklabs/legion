@@ -21,5 +21,4 @@ go_test(
     name = "modeltoken_test",
     srcs = ["modeltoken_test.go"],
     embed = [":modeltoken"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
 )

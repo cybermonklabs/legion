@@ -17,5 +17,5 @@ go_test(
     name = "config_test",
     srcs = ["config_test.go"],
     embed = [":config"],
-    deps = ["//packages/envoy/internal/fixtureenv"],
+    deps = ["//packages/envoy/fixtureenv"],
 )

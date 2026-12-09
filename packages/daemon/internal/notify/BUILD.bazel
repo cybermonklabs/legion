@@ -37,7 +37,7 @@ go_test(
     embed = [":notify"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
-        "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testport",
     ],
 )

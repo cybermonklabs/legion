@@ -45,10 +45,10 @@ go_test(
     deps = [
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
-        "//packages/daemon/internal/testport",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/testport",
     ],
 )
 

@@ -68,10 +68,10 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/logtest",
         "//packages/envoy/testexec",
+        "//packages/envoy/testtmp",
     ],
 )

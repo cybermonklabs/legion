@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testport",
+    srcs = [
+        "loopback.go",
+        "reserve.go",
+        "retry.go",
+        "testport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testport",
+    visibility = ["//visibility:public"],
+)

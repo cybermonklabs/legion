@@ -6,7 +6,6 @@ go_library(
         "container.go",
         "inprocess.go",
         "leakcheck.go",
-        "loopback.go",
         "nats.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testnats",
@@ -14,6 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testnatsinprocess",
+        "//packages/envoy/testport",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -25,7 +25,6 @@ go_test(
         "container_test.go",
         "inprocess_hooked_test.go",
         "inprocess_test.go",
-        "loopback_test.go",
         "nats_test.go",
     ],
     embed = [":testnats"],
@@ -39,12 +38,10 @@ go_test(
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/testbinary",
-        "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 

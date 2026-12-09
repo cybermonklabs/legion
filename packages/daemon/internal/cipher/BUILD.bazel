@@ -35,12 +35,12 @@ go_test(
     embed = [":cipher"],
     deps = [
         "//packages/daemon/internal/clock/clocktest",
-        "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testport",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )

@@ -17,8 +17,8 @@ go_test(
     srcs = ["envoy_test.go"],
     embed = [":wake"],
     deps = [
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testport",
     ],
 )

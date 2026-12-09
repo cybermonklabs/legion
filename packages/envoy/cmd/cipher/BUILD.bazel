@@ -420,16 +420,16 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/shellword",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testport",
+        "//packages/envoy/testtmp",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_aws_aws_sdk_go_v2//aws",
@@ -504,11 +504,11 @@ go_test(
         "//conditions:default": [],
     }) + select({
         "@rules_go//go/platform:android_amd64": [
-            "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testskip",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android_arm64": [
-            "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testskip",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin_amd64": [
@@ -524,11 +524,11 @@ go_test(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux_amd64": [
-            "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testskip",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux_arm64": [
-            "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testskip",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
