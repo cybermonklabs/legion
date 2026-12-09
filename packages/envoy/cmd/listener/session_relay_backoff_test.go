@@ -65,17 +65,18 @@ func TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst(t *testing.T) {
 // A run whose pull stalls keeps the wait its failed creates raised, however long the run lasted:
 // a stall is the server's silence for twice the pull's heartbeat, and only what the pull heard of
 // the server counts as serving. Three failed creates raise the wait to 8 s, as in the row above,
-// and the fourth restart's pull delivers the held frame, which the session writes. The pull then
-// hears nothing more on its clock: the relay's clock and the pull's (bus.WithPullClock) move on by
-// one silence, past the pull's stall and to at least relayRetryMax. The pull ends stalled, and the
-// relay's next retry waits 8 s, not relayRetryFirst.
+// and the fourth restart's pull delivers the held frame, which the session writes. The pull's next
+// request then stands held at a proxy, so the pull hears nothing more while the relay's clock and
+// the pull's (bus.WithPullClock) move on by one silence, past the pull's stall and to at least
+// relayRetryMax. The pull ends stalled, and the relay's next retry waits 8 s, not relayRetryFirst.
 //
 // The pull's clock starts decades after the relay's, so a relay that took a moment of the pull's
 // clock for one of its own would count a run of decades.
 func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T) {
 	t.Parallel()
 	pulls := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	rig, fake := relayRigWithAPullClock(t, pulls)
+	rig, fake, link := newUnownedRelayRigWithProxiedPullClock(t, pulls)
+	rig.relays.setOwned(true)
 	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, "ses_relay_backoff_stall_")
 	failed := failCreates(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
@@ -94,28 +95,19 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
 
-	// The pull waits for the server with its stall armed on its own clock, which has not moved,
-	// so every deadline pending there is that stall, and a take that arms it again before the move
-	// arms the same deadline. The relay's clock moves first, so the run has lasted the whole
-	// silence by the time the pull's move ends it.
+	// The row first waits until the pull's next request stands held at the proxy. The request
+	// that delivered the frame has ended and the pull has taken what the server sent on it, so
+	// the server holds no request of the pull and sends nothing more on its inbox while the clocks
+	// move and the relay reads them. The pull then waits with its stall armed on its own clock,
+	// which has not moved, so every deadline pending there is that stall. The relay's clock moves
+	// first, so the run has lasted the whole silence by the time the pull's move ends it.
+	withholdNextSessionPull(t, link, sessionID)
 	stall := pulls.AwaitArmed(t, "the restarted pull's stall", 1)[0]
 	silence := max(stall.Sub(pulls.Now()), relayRetryMax)
 	fake.Advance(silence)
 	// The pull's clock moves only while that stall is pending, read and begun under one hold of
-	// the fake's lock (SetWhen). A take reads the clock and arms its stall under two holds, so a
-	// move between them would leave a stall armed past the move, which nothing fires. A take woken
-	// before the move, by a heartbeat or an expiry the server sent, has the stall unarmed for a
-	// moment, and the wait asks again until it is armed.
-	//
-	// What stays open is a server message the pull takes after the move: one taken before the
-	// take reads the clock again marks the pull heard at the moved moment, so it arms a new stall
-	// and the row fails at the give-up of the wait for the retry below, naming that wait; one taken
-	// after the stall and before the relay reads HeardServer counts the run to the moved moment,
-	// and the row fails at its backoff check. The server sends a heartbeat for each 15 s of wall
-	// time the pull's request waits with nothing to deliver and expires that request after 30 s,
-	// and the row reaches the move about a second after the request, so either needs the machine
-	// to hold the row for most of 15 s and the message to land in the moments between the move and
-	// those reads.
+	// the fake's lock (SetWhen): a take reads the clock and arms its stall under two holds, so a
+	// move between them would leave a stall armed past the move, which nothing fires.
 	testwait.Until(t, "a move of the pull's clock while its stall is armed", func() (string, bool) {
 		armed, moved := pulls.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			return now.Add(silence), slices.ContainsFunc(armed, stall.Equal)
@@ -132,23 +124,6 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 		}
 		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, doubled.Equal)
 	})
-}
-
-// relayRigWithAPullClock is newRelayRigOnFakeClock whose session-consumer connection runs each
-// pull's stall on pulls (bus.WithPullClock), a fake the row moves, in place of the one nothing
-// moves (heldClient). Its receipt wait is longer than the row, so no receipt deadline on the
-// relay's clock ends a pull's wait while the row moves that clock, and the pull's stall stays
-// armed for the row's move of pulls. It returns the rig and the relay's fake clock.
-func relayRigWithAPullClock(t *testing.T, pulls *clocktest.Fake) (*relayRig, *clocktest.Fake) {
-	t.Helper()
-	url := testnats.URL(t)
-	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, []bus.ConnectOption{bus.WithPullClock(pulls)})
-	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
-	fake := clocktest.New(time.Unix(0, 0))
-	// Set before gaining the binding, which starts the first relay.
-	rig.relays.clock, rig.relays.receiptWait = fake, 10*time.Minute
-	rig.relays.setOwned(true)
-	return rig, fake
 }
 
 // A pause between the pull's clock reading and the relay's must not extend the span the server
