@@ -24,13 +24,6 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunAlert tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
-// FailedWorkflowConclusions lists the conclusions that produce alerts for failed watched runs.
-// Without an alert topic, they are logged as undelivered and reach no controller.
-// A replaced cancellation can still be filtered out.
-func FailedWorkflowConclusions() string {
-	return strings.Join(failedConclusions, ", ")
-}
-
 // replacedReadBound bounds the read of whether a newer run replaced a cancelled one
 // (ConsumerSpec.WatchedRunReplaced), so a GitHub that does not answer delays the alert no longer.
 const replacedReadBound = 20 * time.Second

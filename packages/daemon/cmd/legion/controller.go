@@ -337,19 +337,12 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// holds its directories (daemon.RepositoriesClause). It is the sentence
 	// a daemon that launches its own controller writes from its own read of the installations
 	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
-	// The watched workflows an earlier daemon's secret answers follow, when it names any
-	// (daemon.WatchedWorkflowsFragment): the system prompt is what a turn an Envoy card starts
-	// still reads after a compaction. This daemon answers none, since it sends each failed run of
-	// a watched workflow to its alert route itself.
 	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
 	// selects the controller composition by its mode, as it does for a daemon launch.
 	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
-	if len(answer.WatchedWorkflows) > 0 {
-		addressing += " " + daemon.WatchedWorkflowsFragment(answer.WatchedWorkflows)
-	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		RepositoryRole:             repositoryRole.Text,

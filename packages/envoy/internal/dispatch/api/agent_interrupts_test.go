@@ -240,6 +240,34 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	}
 }
 
+// A stop reaches the session through the agent stream as a frame with no event, and a write's
+// recipients are read from its events alone, so each answer the session gives calls the audience
+// unknown: a stop that withdrew nothing, one that withdrew a message, whose withdrawal event names
+// only some of what the stop reached, and a stop the session could not make.
+func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		stop := func(answer string) {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
+			}
+			if recipients := decodeBody[writeRecipientFields](t, response).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("%s: the stop the session answered %s named the recipients %+v, want an unknown audience", prefix, answer, recipients)
+			}
+		}
+		setStopped(t, stream, interruptTestSession)
+		stop("stopped, with nothing withdrawn")
+		setStopped(t, stream, interruptTestSession, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+		stop("stopped, with a message withdrawn")
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"This session cannot stop its turns."}`))
+		stop("cannot_stop")
+	}
+}
+
 type interruptSource struct {
 	agentstream.Source
 	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)

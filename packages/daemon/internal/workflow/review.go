@@ -2177,6 +2177,24 @@ func capNamed(agents []capAgent, types ...plan.Type) []string {
 	return named
 }
 
+// capRemedy is who the review round cap's prompt has revise the task's plan (capPrompt): given,
+// whom the architect gives its choice of remedy to, the agents of the task's planning and testing
+// steps, each named once in the order of agents (capNamed), so an agent of both steps is one name,
+// with a planning step whose agent was not prompted named by its type; and revisers, who revise
+// the plan with it, the same, or, on a task with no planning step (planned false), whose plan the
+// architect writes, the architect and the agents of its testing steps.
+func capRemedy(w Walk, agents []capAgent) (given, revisers []string, planned bool) {
+	planned = slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypePlanning })
+	given = capNamed(agents, plan.TypePlanning, plan.TypeTesting)
+	if planned && len(capNamed(agents, plan.TypePlanning)) == 0 {
+		given = append([]string{"the agent of the task's planning step"}, given...)
+	}
+	if !planned {
+		return given, append([]string{"the architect"}, given...), false
+	}
+	return given, given, true
+}
+
 // capPrompt is the prompt the review round cap sends each of agents (capAgents), the agents of the
 // task of w: the issue, the task, the cap and the counted rounds, each agent's name (capNamed) and
 // role topic, and the work that takes the place of another review round. The architect, which the
@@ -2197,17 +2215,9 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	fmt.Fprintf(&b, "Task %s of %s reached review_round_cap=%d with %d counted review rounds. "+
 		"Legion prompts each agent of the task's planning, implementation, testing and review steps: %s.",
 		w.Task, issue, value, counted, listed(topics, "and"))
-	planners := capNamed(agents, plan.TypePlanning)
-	if len(planners) == 0 && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypePlanning }) {
-		planners = []string{"the agent of the task's planning step"}
-	}
-	testers := capNamed(agents, plan.TypeTesting)
-	// given is who the architect gives its choice of remedy to, and revisers who revise the plan.
-	given := append(slices.Clone(planners), testers...)
-	revisers := given
-	if len(planners) == 0 {
+	given, revisers, planned := capRemedy(w, agents)
+	if !planned {
 		b.WriteString(" The task has no planner step, so the architect, who writes its plan, takes the planner's part.")
-		revisers = append([]string{"the architect"}, testers...)
 	}
 	switch {
 	case len(given) == 0:

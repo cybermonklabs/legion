@@ -92,18 +92,14 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	return source
 }
 
-// syntheticComposer snapshots the stand-ins and assembles them through New's injection point.
+// syntheticComposer snapshots the stand-ins and assembles them as New assembles the embedded parts
+// (newComposer).
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer := &Composer{dir: t.TempDir()}
-	for name, body := range source {
-		if err := syncPrompt(composer.Part(name), body); err != nil {
-			t.Fatalf("snapshot synthetic part %s: %v", name, err)
-		}
-	}
-	if err := composer.assemblePrompts(source); err != nil {
-		t.Fatalf("assemble the synthetic parts: %v", err)
+	composer, err := newComposer(t.TempDir(), source)
+	if err != nil {
+		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
 	return composer, source
 }

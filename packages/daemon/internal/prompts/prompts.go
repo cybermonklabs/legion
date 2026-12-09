@@ -91,14 +91,25 @@ func RoleReferences() promptrefs.Names {
 // New snapshots the role catalog for every launch. The daemon owns these files; an operator's own
 // texts are the deployment `instructions`, for every agent, and `plan_guidance`, for an owner alone.
 func New(stateDir string) (*Composer, error) {
-	dir := filepath.Join(stateDir, "prompts", partsDir)
-	c := &Composer{dir: dir}
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
 		source[name] = body
-		return syncPrompt(filepath.Join(dir, name), body)
+		return nil
 	}); err != nil {
 		return nil, err
+	}
+	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source)
+}
+
+// newComposer snapshots source, the role prompt parts by their path under roles/, into dir, each
+// part's file in lexical order of the paths (syncPrompt), and assembles each composition from them
+// (assemblePrompts). New gives it the embedded parts; a test gives it stand-ins.
+func newComposer(dir string, source map[string][]byte) (*Composer, error) {
+	c := &Composer{dir: dir}
+	for _, name := range slices.Sorted(maps.Keys(source)) {
+		if err := syncPrompt(filepath.Join(dir, name), source[name]); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.assemblePrompts(source); err != nil {
 		return nil, err

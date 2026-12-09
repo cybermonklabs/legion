@@ -233,6 +233,7 @@ A status change that finishes the steps of an earlier attempt calls its audience
 A new deploy calls its audience unknown, since the `deploy.recorded` events it owes are appended after the answer.
 A Rewrite that starts a run calls its audience unknown, since the run sends the asking session its side question after the answer.
 A definition that sends the asking session a side question calls its audience unknown, since that question reaches the session with no event.
+A stop of a session's turn calls its audience unknown, since the stop reaches the session through the agent stream with no event.
 
 For an array or bodiless success, the client requests `Prefer: return=representation; include="dispatch-recipients"`.
 The answer is then an object with the original answer under `value` and optional `write_recipients` beside it.

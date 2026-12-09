@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1021,25 +1020,4 @@ func SlackChannelsFragment(channels []string) string {
 	return "Slack channels: " + strings.Join(named, ", ") +
 		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
 		"and nothing from any other channel."
-}
-
-// WatchedWorkflowsFragment names the watched workflows an earlier daemon's controller secret
-// answers, each as `<owner>/<repo>/<file>` with the events whose runs count, in the file's order,
-// and which of their runs failed, by the rule the GitHub intake alerts by (intake's
-// failedConclusions and watchedRunAlert). `legion controller start` writes it into the
-// controller's system prompt from that answer. This daemon answers none: it sends each failed run
-// of a watched workflow to its alert route itself.
-func WatchedWorkflowsFragment(entries []api.WatchedWorkflow) string {
-	named := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		events := make([]string, 0, len(entry.Events))
-		for _, event := range entry.Events {
-			events = append(events, "`"+event+"`")
-		}
-		named = append(named, "`"+entry.Owner+"/"+entry.Repo+"/"+entry.Workflow+"` ("+strings.Join(events, ", ")+")")
-	}
-	return "Watched workflows: " + strings.Join(named, ", ") +
-		": your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. A run fails with one of these conclusions: " + intake.FailedWorkflowConclusions() +
-		". Omit a `cancelled` run if a newer run of its workflow on the same branch and of a named event started before it ended."
 }

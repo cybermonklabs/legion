@@ -305,7 +305,9 @@ var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
 // stored, so a member the fresh read leaves out is never answered stale. With no stored answer it
-// answers fresh alone. Its status is the write's own, status.
+// answers fresh alone. Its status is the write's own, status. Its audience is stored's, read again
+// (replayedWriteRecipients), or, where stored names none, the one the recovered post's event names
+// (recoveredPostRecipients).
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
@@ -333,7 +335,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.writeRecipients(r.Context(), previous.Recipients.EventIDs)
+			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
 		} else {
 			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
 		}
