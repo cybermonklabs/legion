@@ -548,8 +548,9 @@ export async function startAskBack(card: Locator): Promise<void> {
   await expect(action).toHaveText("Ask back");
 }
 
-/** Asks the question `card` draws back with `text`: Ask back from the menu, the text in the box,
- *  and the split button's action, which sends it as a comment in the ask's thread. */
+/** Asks the question `card` draws back with `text`: Ask back started (`startAskBack`: the action
+ *  itself on an ask that offers options with none picked, else the menu's item), the text in the
+ *  box, and the split button's action, which sends it as a comment in the ask's thread. */
 export async function askBack(card: Locator, text: string): Promise<void> {
   await startAskBack(card);
   await card.locator("[data-ask-answer]").fill(text);

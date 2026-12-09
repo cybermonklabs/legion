@@ -25,8 +25,9 @@ import { asUser } from "./users";
  * the box a reply is written in under the request's question (`ApprovalExchange`). There one
  * press of that box's Reply asks back, and a row reads it so.
  *
- * At the commit before the change the card's rows fail: with no option picked the main half reads
- * Answer, and Ask back is an item of the menu. The reading column's Reply passes there too.
+ * The card's rows read the card's own split button, so they fail on a card whose main half reads
+ * Answer with no option picked, or whose menu holds Ask back on an ask that offers options. The
+ * reading column's Reply row reads the approval review, which neither of those changes.
  */
 
 /** The surfaces of the check, as `ask-card.ts` names them. */

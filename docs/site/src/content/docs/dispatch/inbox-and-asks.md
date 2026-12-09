@@ -500,7 +500,9 @@ On an ask with no options, choose **Ask back** in the card's menu, or press `b`,
 Your question is posted as a reply on the ask.
 The ask stays open and waits on the agent until it replies.
 With the box empty, **Ask back** sends nothing and says why.
-`Escape` in the box, after `b` or the menu's **Ask back**, turns it back into an answer.
+`Escape` in the box ends what `b` or the menu's **Ask back** started.
+The button then reads **Answer** again if you picked an option or the ask has no options.
+On an ask with options and none picked, it still reads **Ask back**.
 
 On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
 offers **Ask back instead** and **Answer with it anyway**.

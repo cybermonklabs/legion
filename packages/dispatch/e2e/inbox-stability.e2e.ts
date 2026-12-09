@@ -226,8 +226,8 @@ test("the reader's own Ask back leaves the view still and holds the row only whe
     const field = card.getByLabel("Ask a question back");
     await field.click();
     await field.fill("Ship what, exactly?");
-    // Ask back from the split button's menu: the box keeps its text, and the action reads Ask
-    // back, which is the press below.
+    // The ask offers options and none is picked, so the action already reads Ask back
+    // (`startAskBack`): the box keeps its text, and the action is the press below.
     await startAskBack(card);
     const askBack = card.locator("[data-ask-action]");
     // Measured with the button already in view, so the click itself scrolls nothing.

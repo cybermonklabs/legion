@@ -31,11 +31,13 @@ import { asUser } from "./users";
 /**
  * The ask card's one control and its keys (check a48f52d8): the card on each surface. The card
  * has one split button
- * - Answer, a thin divider and a chevron - and no other button that opens its menu; the chevron
- * opens it even while Answer cannot be pressed; the menu holds Rewrite, Ask back, Hand this
+ * - its action, a thin divider and a chevron - and no other button that opens its menu. The action
+ * reads Ask back on an ask that offers options while none is picked, and Answer once one is or
+ * where the ask offers none; the chevron opens the menu even while the action cannot be pressed.
+ * A question's menu holds Rewrite, Ask back where the question offers no options, Hand this
  * question to…, Decline to answer and Define selected words, in that order, in three groups, each
  * with its key, and Define is greyed until words of the question are selected; an approval
- * request's holds Ask back, Hand this question to… and Define selected words. The card shows no
+ * request's holds Hand this question to… and Define selected words. The card shows no
  * urgency label but on a decision block and on the two views of an issue's page whose ask body
  * keeps main's urgency word (the Dashboard tab's waiting list and the new page's thread record,
  * which draw the same split button), no Asked of label and no separate Decline button, names
@@ -329,7 +331,7 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
 });
 
 // SLOW(>=2s): two questions asked back, each a write the thread reads back.
-test("b keeps the text, Ask back sends it as a comment with either modified Enter, and Escape answers again", async ({
+test("b keeps the text, Ask back sends it as a comment with either modified Enter, and Escape ends b's Ask back", async ({
   browser,
 }) => {
   const { alice, hand, page, seeded } = await paneSeed(browser);
@@ -370,7 +372,7 @@ test("b keeps the text, Ask back sends it as a comment with either modified Ente
 });
 
 // SLOW(>=2s): a definition, then three Escapes read one at a time.
-test("with a definition open and the box asking back, Escape closes the definition, then answers again, then goes back to the row", async ({
+test("with a definition open and the box asking back, Escape closes the definition, then ends the Ask back, then goes back to the row", async ({
   browser,
 }) => {
   const { alice, hand, page, seeded } = await paneSeed(browser);
@@ -514,7 +516,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
 // definition.
-test("an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines", async ({
+test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();
