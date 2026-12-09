@@ -19,8 +19,12 @@ body: |-
     A read that finds work or cannot be made, as on an older worker image, keeps the pod on its old
     image and tells no role, and a launch that would have replaced the pod waits for its update
     round. The launch records that keep as the issue's silent decline of the pod. While it stands,
-    later launch attempts make no disk read and log no second warning. A live claim's turn, a new
-    process start, another pod, or the retry time for a failed read allows another read.
+    later launch attempts make no disk read and log no second warning, also while a turn that ran
+    during the read still runs. The end of a live claim's turn that ran during the read or started
+    after it, a new process start, another pod, or the retry time for a failed read allows another
+    read. While a claim waits for the pod's update round, that silent decline does not hold the
+    round back over drift that breaks the pod: the round opens and reads every head again, and a
+    keep of the pod then sends the controller the update-stalled notice that names the waiting claim.
     A close, a park, a linger, the end of a production check's look and a tree's teardown still take
     the pod. While a project is paused, a pause stop whose record the store did not take, which a
     supervised claim's machine still owes it, retired claims included, holds the pod as the pause's

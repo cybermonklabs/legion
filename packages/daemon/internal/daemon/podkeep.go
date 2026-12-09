@@ -76,7 +76,8 @@ const (
 // so can later breaking drift, except over a held pod a waiting launch needs whose
 // keep the controller was told of, while that keep stands
 // (podHolds.keptForWaitingLaunch), and over a pod a stop of a project's pause covers,
-// while the issue's decline of that pod stands (podDeclineStands); that round's own
+// while the issue's decline of that pod stands (podDeclineStands) and told the controller or
+// no launch waits for the round (reconcileIssuePodUpdate); that round's own
 // read decides whether the pod can go. Whether the keep holds back a round for a
 // start or a claim that waits on the pod is podKeepStands' to say. The idle release
 // reads the same row as its own
@@ -127,7 +128,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // them (podUpdateGroups, which leaves the retired out: they run nothing that could change the
 // workspace).
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (bool, error) {
-	declined, stands, err := s.podDeclineStands(ctx, issue, pod, group, now)
+	declined, stands, err := s.podDeclineStands(ctx, declineView(issue, pod, group), now)
 	if err != nil {
 		return false, err
 	}
@@ -135,31 +136,32 @@ func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, grou
 }
 
 // podDeclineStands is the one reader of the issue's decline on record (store.Store.IdleDeclineOf)
-// for pod, the issue's pod: the decline, and whether it stands for that pod at now
-// (pods.IdleDecline.Stands over declineView, which reads a decline of another pod as none, as it
-// reads a decline that names no pod as one of this pod). It stands until the first of what Stands
-// reads: a live claim of the issue starts a turn after the decline's last read, a claim's process
-// is started again after it (a start row above the decline's), the claims record another pod than
-// the one the decline read, or, for a read that could not be made, pods.DeclineUnreadRetry passes
-// after it. Each of them can change what a read of the pod's disk would find.
+// for view's pod, the issue's pod: the decline, and whether it stands for that pod at now
+// (pods.IdleDecline.Stands over view, which reads a decline of another pod as none, as it reads a
+// decline that names no pod as one of this pod). It stands until the first of what Stands reads: a
+// live claim of the issue starts a turn after the decline's last read, a claim's process is
+// started again after it (a start row above the decline's), the claims record another pod than the
+// one the decline read, or, for a read that could not be made, pods.DeclineUnreadRetry passes after
+// it. Each of them can change what a read of the pod's disk would find.
 //
 // The decline is the issue's one row, whoever wrote it: an earlier round's keep of the pod
 // (recordPodKept), a launch's keep of a pod a stop of a project's pause covers
 // (recordPauseStopKept), the idle release's own decline of it, or the close of a left pod. No row
 // is no keep. Three rules read it: podKeepStands, for the round that only a start or a claim that
 // waits on the pod would open; the sweep, which opens no round over drift that breaks a pod a stop
-// of a project's pause covers while the decline stands (reconcileIssuePodUpdate), since such a pod
-// goes only over a clean read of every head of its disk (roundKeeps) and a round opened then would
-// ask the pod's ready roles again and read the same work again at every sweep; and a launch's
-// reading of the stops over such a pod, which keeps the pod with no read while the decline stands
-// (pauseStopCovers). group is the issue's claims as the caller read them: the sweep's
-// (podUpdateGroups), or, for a launch, as their machines publish them now (machinesGroup).
-func (s *supervision) podDeclineStands(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (pods.IdleDecline, bool, error) {
-	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
+// of a project's pause covers while the decline stands and told the controller or no launch waits
+// for that round (reconcileIssuePodUpdate), since such a pod goes only over a clean read of every
+// head of its disk (roundKeeps) and a round opened then would ask the pod's ready roles again and
+// read the same work again at every sweep; and a launch's reading of the stops over such a pod,
+// which keeps the pod with no read while the decline stands (pauseStopCovers). view is the issue's
+// claims as the caller reads them: the sweep's (podUpdateGroups, declineView), or, for a launch, as
+// their machines publish them now (machinesGroup, launchDeclineView).
+func (s *supervision) podDeclineStands(ctx context.Context, view pods.IdleView, now time.Time) (pods.IdleDecline, bool, error) {
+	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, view.Issue)
 	if err != nil {
 		return pods.IdleDecline{}, false, err
 	}
-	return declined, declined.Stands(declineView(issue, pod, group), now), nil
+	return declined, declined.Stands(view, now), nil
 }
 
 // recordPauseStopKept is the daemon's runtime.PauseStopKept: the record of a launch's keep of
@@ -174,10 +176,16 @@ func (s *supervision) podDeclineStands(ctx context.Context, issue, pod string, g
 // and the daemon starts no role to push it. The launch's next reading of the stops reads that
 // decline (podDeclineStands, pauseStopCovers) and keeps the pod with no read while it stands, so a
 // launch that waits for the pod's update round reads the disk again only once a live claim of the
-// issue starts a turn, a claim's process is started again, the issue has another pod, or, for a
-// read that could not be made, the retry time passes. The round's sweep and the idle release read
-// the same row. A record that fails is logged, and the launch keeps the pod all the same; its next
-// try reads the disk again.
+// issue has ended a turn it started after the decline's moment, a claim's process is started
+// again, the issue has another pod, or, for a read that could not be made, the retry time passes: a
+// turn that still runs ends no decline a launch reads (launchDeclineView), so a turn that ran at
+// the read has the next try read the disk once that turn has ended, and not at every try while it
+// runs. The round's sweep and the idle release read the same row, the turn that still runs among
+// what ends it (declineView). The decline tells the controller nothing, so while a launch waits
+// for the pod's round the sweep opens that round over a drift that breaks the pod all the same
+// (reconcileIssuePodUpdate), and the round's keep tells the controller (recordPodKept). A record
+// that fails is logged, and the launch keeps the pod all the same; its next try reads the disk
+// again.
 func (s *supervision) recordPauseStopKept(ctx context.Context, kept runtime.KeptPod) {
 	at := keptMoment(kept.At, s.machinesGroup(kept.Issue))
 	if _, err := s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, kept.Issue, silentKeptDecline(kept.PodUID, at, kept.Work, kept.Err)); err != nil && ctx.Err() == nil {
@@ -193,6 +201,25 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := pods.IdleView{Issue: issue, PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
 	for _, c := range group {
 		view.Claims = append(view.Claims, pods.IdleClaim{Role: c.Role, State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart})
+	}
+	return view
+}
+
+// launchDeclineView is declineView as a launch reads the issue's decline of a pod a stop of a
+// project's pause covers (pauseStopCovers): a claim in a turn now (supervise.StateWorking) ends no
+// decline by that turn, which the view shows as no turn. A launch's keep puts the decline's moment
+// before the start of every turn that ran at its read (keptMoment), since such a turn can change
+// the workspace after the read; read as the sweep reads it, that turn's start would end the
+// decline at once, and every minute's try would read every head of the disk again, and warn
+// again, for as long as the turn runs. Once the turn has ended, its start, after the decline's
+// moment, ends the decline, and the next try reads every head again: a read made then sees all
+// that the turn did. A claim's newer start row still ends the decline at once.
+func launchDeclineView(issue, pod string, group []supervise.Claim) pods.IdleView {
+	view := declineView(issue, pod, group)
+	for i, c := range group {
+		if c.State == supervise.StateWorking {
+			view.Claims[i].LastTurnStart = time.Time{}
+		}
 	}
 	return view
 }

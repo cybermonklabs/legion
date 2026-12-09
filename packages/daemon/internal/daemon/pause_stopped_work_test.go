@@ -453,6 +453,103 @@ func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStan
 	}
 }
 
+// A launch's keep of P over a read of every head of its disk that found the commit no bookmark
+// names is recorded before any round (recordPauseStopKept): the issue's silent decline of P, which
+// tells the controller nothing. Where the tester, whose launch that keep refused, then waits for
+// P's update round, the next sweep opens the round over the drift that breaks P all the same: only
+// that round's keep tells the controller that a claim waits. The round's read of every head finds
+// the commit again and keeps P, and the controller's update-stalled notice names the waiting
+// tester (recordPodKept). That decline told the controller, so the sweep after it opens no round
+// and says why. With no claim waiting, the silent decline holds the round back from the first
+// sweep, as a round's keep does.
+//
+// Where the sweep holds the round back over every decline that stands, the round over the waiting
+// tester never opens, and the controller is never told.
+func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaitsForIt(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	for _, waits := range []bool{true, false} {
+		name := "the tester waits for the round"
+		if !waits {
+			name = "no claim waits for the round"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			floor := floorDrift(t)
+			rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+				suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+			rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+			disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+			if waits {
+				rig.refuseUntilReplaced(tester)
+				rig.diesRefused(tester)
+			}
+			rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: podUpdatePod,
+				At: rig.clock.Now(), Work: runtime.WorkspaceWork{Head: "e3b0c442", Commits: []string{stoppedPodCommit}, Count: 1}})
+			if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
+				t.Fatalf("the decline row reads %q of pod %q after the launch's keep, want %s of P", reason, pod, pods.DeclineUnpushedWork)
+			}
+
+			if !waits {
+				for range 2 {
+					rig.settleAll()
+					rig.tick()
+				}
+				rig.settleAll()
+				if c := rig.claimOf(tester); c.UpdateRound != "" {
+					t.Fatalf("the tester records the round %q after two sweeps, want none: the launch's decline of P stands and no claim waits", c.UpdateRound)
+				}
+				if asked, read := rig.asks(), rig.readScopes(); len(asked) != 0 || len(read) != 0 {
+					t.Fatalf("the sweeps asked %+v and read P's workspace %q, want nothing: the launch's decline of P stands", asked, read)
+				}
+				if held := loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine); len(held) != 2 || held[0]["pod"] != podUpdatePod {
+					t.Fatalf("the sweeps said %+v that the decline holds the round back, want once each, naming P", held)
+				}
+				if notices := rig.notices(); len(notices) != 0 {
+					t.Errorf("the controller was told %+v, want nothing: no claim waits for the round", notices)
+				}
+				return
+			}
+
+			rig.tick()
+			if held := loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine); len(held) != 0 {
+				t.Fatalf("the sweep held the round back over the launch's silent keep %+v, want the round opened: the tester waits for it, and only its keep tells the controller", held)
+			}
+			rig.awaitSwept(tester, "the round to read every head of P's disk and keep P", func(c supervise.Claim) bool {
+				return len(rig.readScopes()) == 1 && c.UpdateRound == ""
+			})
+			rig.wantStoppedPodKept("found work", "launcher, every head")
+			notices := rig.notices()
+			if len(notices) != 1 {
+				t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
+			}
+			if notice := notices[0]; notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
+				notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
+				notice.Update.Waiting[0].Claim != string(rig.tokens[tester]) || !strings.Contains(notice.Reason, stoppedPodCommit) {
+				t.Fatalf("the controller's notice is %+v, want an update-stalled notice of P's round naming the waiting tester and the commit %s",
+					notice, stoppedPodCommit)
+			}
+
+			held := len(loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine))
+			rig.settleAll()
+			rig.tick()
+			rig.settleAll()
+			if c := rig.claimOf(tester); c.UpdateRound != "" {
+				t.Fatalf("the sweep after the round's keep opened the round %q, want none: its decline told the controller", c.UpdateRound)
+			}
+			if got := rig.readScopes(); len(got) != 1 {
+				t.Errorf("P's workspace was read %q after the next sweep, want the round's one read of every head", got)
+			}
+			if lines := loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine); len(lines) != held+1 || lines[held]["pod"] != podUpdatePod {
+				t.Errorf("the next sweep said %+v that the decline holds the round back, want one more line naming P", lines[held:])
+			}
+			if notices := rig.notices(); len(notices) != 1 {
+				t.Errorf("the controller was told %d times after the next sweep, want once", len(notices))
+			}
+		})
+	}
+}
+
 // A launch's own act over P, in which an ended pause stopped the implementer, asks the daemon at
 // its reading of the stops (pauseStopCovers), which has a launcher read every head of P's disk
 // first. A keep the launch hands the daemon of another pod, Q, is no decline of P: P is read again.
@@ -515,6 +612,65 @@ func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsR
 
 	rig.turnOf(tester)
 	ask("after the tester's turn", runtime.PauseStopReadEveryHead)
+}
+
+// A turn of the tester that started before the launch's read of every head of P, and runs on after
+// it, can change P's disk after that read, so the launch's keep records the decline's moment a
+// microsecond before that turn's start (keptMoment). While the turn still runs, the launch's next
+// tries keep P now, with no read, so the launch reads no head of P's disk and logs no second keep
+// at Warn (internal/runtime/sandbox's pauseStopRead): a read made then would find only what the
+// turn has left so far. Once the turn has ended, its start, after the decline's moment, ends the
+// decline, and the next try reads every head of P's disk again.
+//
+// Where the launch reads the decline as the sweep does, the first try while the turn runs reads
+// every head again.
+func TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	launching := rig.tokens[claim.RoleImplementer]
+	ask := func(what string) runtime.PauseStopAnswer {
+		t.Helper()
+		answer, err := rig.s.pauseStopCovers(rig.ctx, launching, podUpdateIssue, podUpdatePod)
+		if err != nil {
+			t.Fatalf("the daemon's reading of the stops %s: %v", what, err)
+		}
+		return answer
+	}
+
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(tester)
+	turnStart := rig.claimOf(tester).LastTurnStart
+	rig.clock.advance(time.Minute)
+	rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: launching, Issue: podUpdateIssue, PodUID: podUpdatePod, At: rig.clock.Now(),
+		Work: runtime.WorkspaceWork{Head: "e3b0c442", Commits: []string{stoppedPodCommit}, Count: 1}})
+	var declinedAt time.Time
+	if err := rig.pool.QueryRow(rig.ctx, "select declined_at from idle_release_declines where issue = $1", podUpdateIssue).Scan(&declinedAt); err != nil {
+		t.Fatalf("read the decline row of %s: %v", podUpdateIssue, err)
+	}
+	if want := turnStart.Add(-time.Microsecond); !declinedAt.Equal(want) {
+		t.Fatalf("the decline row's moment is %s, want %s, a microsecond before the start of the tester's turn that ran at the read", declinedAt, want)
+	}
+
+	for try := range 2 {
+		rig.clock.advance(podRoundRetry)
+		if answer := ask(fmt.Sprintf("at try %d while the tester's turn runs", try+1)); answer.Outcome != runtime.PauseStopKeepNow ||
+			!strings.Contains(answer.Why, "the issue's decline of the pod stands") {
+			t.Fatalf("the daemon answered try %d while the tester's turn runs %+v, want P kept now, with no read, because the issue's decline of P stands",
+				try+1, answer)
+		}
+	}
+
+	rig.handle(tester, supervise.StreamTurnEnd{Claim: rig.tokens[tester]})
+	if c := rig.claimOf(tester); c.State == supervise.StateWorking {
+		t.Fatalf("the tester is %s after its turn ended, want it out of the turn", c.State)
+	}
+	rig.clock.advance(podRoundRetry)
+	if answer := ask("after the tester's turn ended"); answer.Outcome != runtime.PauseStopReadEveryHead {
+		t.Fatalf("the daemon answered the try after the tester's turn ended %+v, want a read of every head of P's disk", answer)
+	}
 }
 
 // (e): the stop names P, and the API server's clock runs two minutes ahead of the daemon's, so P's

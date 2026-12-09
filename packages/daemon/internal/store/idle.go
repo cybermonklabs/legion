@@ -711,14 +711,22 @@ func (s *Store) IdleDeclineOf(ctx context.Context, project, issue string) (pods.
 // (readIdleView) and IdleDeclineOf's.
 func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleDecline, error) {
 	var declined pods.IdleDecline
-	err := tx.QueryRow(ctx, `select declined_at, checked_at, reason, started_row, pod_uid, commits > 0 or changed
-		from idle_release_declines where project = $1 and issue = $2`, project, issue).Scan(&declined.At,
-		&declined.CheckedAt, &declined.Reason, &declined.StartedRow, &declined.PodUID, &declined.Work)
+	err := tx.QueryRow(ctx, `select d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
+		`+declineControllerTold+`
+		from idle_release_declines d where d.project = $1 and d.issue = $2`, project, issue).Scan(&declined.At,
+		&declined.CheckedAt, &declined.Reason, &declined.StartedRow, &declined.PodUID, &declined.Work, &declined.ControllerTold)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pods.IdleDecline{}, err
 	}
 	return declined, nil
 }
+
+// declineControllerTold is pods.IdleDecline.ControllerTold of the decline row d
+// (idle_release_declines): the row's role is the controller, and the pod it told of (told_pod,
+// which recordDecline writes) is the pod it names, or either is one the runtime could not name.
+// readIdleDecline and PausePodHoldsSince select it.
+var declineControllerTold = `d.role = '` + string(claim.RoleController) + `' and d.told_pod is not null
+	and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)`
 
 // LeftPodTurned is whether a claim of issue went on working after turnStart, the newest turn start
 // of the pass that queued a left pod's close check (record.IssueWorkspaceCheck's TurnStart): it

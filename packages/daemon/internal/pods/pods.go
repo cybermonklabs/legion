@@ -665,13 +665,22 @@ const DeclineUnreadRetry = time.Hour
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
+//
+// ControllerTold is whether the row is the project's controller's, which told the controller of
+// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
+// one the runtime could not name (store's recordDecline, which queues the controller's
+// update-stalled notice in the transaction that writes such a row). Every other decline told the
+// controller nothing, the silent keep of a read of every head (internal/daemon's
+// silentKeptDecline), which told nobody, among them. The idle rules do not read it; the update
+// rounds' sweep does (internal/daemon's reconcileIssuePodUpdate and podHolds.keptForWaitingLaunch).
 type IdleDecline struct {
-	At         time.Time
-	CheckedAt  time.Time
-	Reason     string
-	StartedRow int64
-	PodUID     string
-	Work       bool
+	At             time.Time
+	CheckedAt      time.Time
+	Reason         string
+	StartedRow     int64
+	PodUID         string
+	Work           bool
+	ControllerTold bool
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,
