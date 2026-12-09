@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -102,33 +103,40 @@ func startCipherEarlyBuilds() func() {
 	if plainSerial && !plainAtChain {
 		serial = append(serial, plain)
 	}
+	// Each build is prepared here, before any test, so its tools and inputs are not read during a
+	// serial test's t.Setenv or t.Chdir; the builds run later. Only the first serial consumer's
+	// build runs without nice.
+	serialBuilds := make([]func(), len(serial))
+	for i, cmd := range serial {
+		if i == 0 {
+			serialBuilds[i] = cmdtest.PrepareBuildAtOnce(cmd)
+		} else {
+			serialBuilds[i] = cmdtest.PrepareBuild(cmd)
+		}
+	}
+	var parallel []func()
+	if plainSelected && !plainSerial {
+		parallel = append(parallel, cmdtest.PrepareBuild(plain))
+	}
+	if recordingSelected && !recordingSerial {
+		parallel = append(parallel, cmdtest.PrepareBuild(recording))
+	}
+	for _, command := range parallelBuilds {
+		parallel = append(parallel, cmdtest.PrepareBuild(command))
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Only the first serial consumer's build runs without nice.
-		for i, cmd := range serial {
-			if i == 0 {
-				cmdtest.StartBuildAtOnce(cmd)()
-			} else {
-				cmdtest.StartBuild(cmd)()
-			}
+		for _, build := range serialBuilds {
+			build()
 		}
-
 		// Parallel consumers' builds must not compete with those serial builds, but
 		// have no ordering dependency on each other.
-		var waits []func()
-		if plainSelected && !plainSerial {
-			waits = append(waits, cmdtest.StartBuild(plain))
+		var builds sync.WaitGroup
+		for _, build := range parallel {
+			builds.Go(build)
 		}
-		if recordingSelected && !recordingSerial {
-			waits = append(waits, cmdtest.StartBuild(recording))
-		}
-		for _, command := range parallelBuilds {
-			waits = append(waits, cmdtest.StartBuild(command))
-		}
-		for _, wait := range waits {
-			wait()
-		}
+		builds.Wait()
 	}()
 	return func() { <-done }
 }

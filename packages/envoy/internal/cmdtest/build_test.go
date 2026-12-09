@@ -23,6 +23,9 @@ const (
 	// buildLockProbeEnv makes TestBuildChild first try to take the lock of its process's directory
 	// of builds (requireOwnDirLocked).
 	buildLockProbeEnv = "CMDTEST_BUILD_LOCK_PROBE"
+	// buildEarlyEnv makes TestBuildChild run buildEarlyWhilePathChanges in place of its two
+	// subtests.
+	buildEarlyEnv = "CMDTEST_BUILD_EARLY"
 	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
 	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
 	// build, once, removing the file.
@@ -32,35 +35,71 @@ const (
 )
 
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
-// each asking BuildCommand for hello, running it, and appending the path it was handed to
-// buildPathsEnv's file. It is skipped where buildChildEnv is unset.
+// each asking BuildCommand for hello and recording the binary it was handed (recordHello), or,
+// where buildEarlyEnv is set, buildEarlyWhilePathChanges in their place. It is skipped where
+// buildChildEnv is unset.
 func TestBuildChild(t *testing.T) {
-	t.Parallel()
+	// Not parallel: buildEarlyWhilePathChanges sets PATH through t.Setenv.
+	// It is the one test a build row's process runs, and it skips at once elsewhere.
 	if os.Getenv(buildChildEnv) == "" {
 		t.Skip("subprocess of the build rows")
 	}
 	if os.Getenv(buildLockProbeEnv) == "1" {
 		requireOwnDirLocked(t)
 	}
+	hello := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
+	if os.Getenv(buildEarlyEnv) == "1" {
+		buildEarlyWhilePathChanges(t, hello)
+		return
+	}
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
-			c := Command{Name: "hello", Dir: filepath.Join("testdata", "hello")}
+			c := hello
 			if name == "second" && os.Getenv(buildSecondEnvEnv) == "1" {
 				c.Env = append(os.Environ(), "CMDTEST_VARIANT=1")
 			}
-			binary := BuildCommand(t, c)
-			if out, err := exec.Command(binary).Output(); err != nil || string(out) != "hello\n" {
-				t.Fatalf("%s printed %q (%v); want hello", binary, out, err)
-			}
-			f, err := os.OpenFile(os.Getenv(buildPathsEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			if _, err := f.WriteString(binary + "\n"); err != nil {
-				t.Fatal(err)
-			}
+			recordHello(t, BuildCommand(t, c))
 		})
+	}
+}
+
+// buildEarlyWhilePathChanges builds hello twice, each build asked for while PATH names go and run
+// only after PATH names a directory with neither go nor nice: once started by StartBuild, whose
+// goroutine waits on buildCount's lock (runBuild takes it first), and once prepared by
+// PrepareBuild and run after the change. Each command carries the environment from before the
+// change, so BuildCommand hands back that build's binary, or fails with that build's failure.
+func buildEarlyWhilePathChanges(t *testing.T, hello Command) {
+	t.Helper()
+	started, prepared := hello, hello
+	started.Env = os.Environ()
+	prepared.Env = append(os.Environ(), "CMDTEST_VARIANT=prepared")
+	empty := t.TempDir()
+	buildCount.Lock()
+	wait := StartBuild(started)
+	build := PrepareBuild(prepared)
+	t.Setenv("PATH", empty)
+	buildCount.Unlock()
+	wait()
+	build()
+	for _, c := range []Command{started, prepared} {
+		recordHello(t, BuildCommand(t, c))
+	}
+}
+
+// recordHello fails t unless binary prints hello, and appends binary's path to buildPathsEnv's
+// file.
+func recordHello(t *testing.T, binary string) {
+	t.Helper()
+	if out, err := exec.Command(binary).Output(); err != nil || string(out) != "hello\n" {
+		t.Fatalf("%s printed %q (%v); want hello", binary, out, err)
+	}
+	f, err := os.OpenFile(os.Getenv(buildPathsEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(binary + "\n"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -223,6 +262,17 @@ func TestAFailedBuildFailsEveryTestThatAsksUnderMain(t *testing.T) {
 	}
 	if len(run.builds) != 1 || len(run.paths) != 0 {
 		t.Fatalf("%d builds, paths %q; want one build and no path", len(run.builds), run.paths)
+	}
+}
+
+// TestAnEarlyBuildRunsTheGoOfItsCallUnderMain: under Main, a build StartBuild started or
+// PrepareBuild prepared runs the go the process's PATH named at that call. So each still builds
+// hello, once, after PATH names a directory without go, and BuildCommand hands back each binary.
+func TestAnEarlyBuildRunsTheGoOfItsCallUnderMain(t *testing.T) {
+	t.Parallel()
+	run := runBuildChild(t, "main", buildEarlyEnv+"=1")
+	if run.exit != 0 || len(run.paths) != 2 || len(run.builds) != 2 {
+		t.Fatalf("the process exited %d with paths %q after %d builds; want 0, two paths and two builds:\n%s", run.exit, run.paths, len(run.builds), run.out)
 	}
 }
 

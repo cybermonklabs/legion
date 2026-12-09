@@ -73,8 +73,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   To overlap a shared build with the serial tests, parse the test flags in `TestMain` and use `SelectedTopLevel` to select its consumers before calling `StartBuild`.
-  `StartBuild` runs niced; use `StartBuildAtOnce` only when the first serial test needs the build.
-  Use the same `Command` as the consumer, and wait for each early build before `cmdtest.Run` returns and removes its directory.
+  `StartBuild` captures the build inputs and resolves `go` and `nice` through the process's `PATH` at the call, before its goroutine starts.
+  To delay execution or order several builds, call `PrepareBuild` before the tests start, then run its returned function later; it captures the same inputs and tools without starting the build.
+  Both run niced; use `StartBuildAtOnce` or `PrepareBuildAtOnce` only when the first serial test needs the build.
+  Use the same `Command` as the consumer, and run or wait for every prepared or started build before `cmdtest.Run` returns and removes its directory.
   A consumer outside the early selection still calls `BuildCommand` and builds on demand.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
   `internal/dispatch/pmdoc` runs `go list`, `go test -c`, and counted children rather than `go build`, so it uses `countedCommand`.
