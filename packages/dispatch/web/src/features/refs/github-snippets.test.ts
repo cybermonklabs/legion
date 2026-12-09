@@ -277,7 +277,10 @@ function routeAnswering(...answers: GitHubSnippetAnswer[]): Mock<typeof api.getG
   const route = spyOn(api, "getGitHubSnippet").mockRejectedValue(
     new Error("the route was read more often than the row answers")
   );
-  for (const answer of answers) route.mockResolvedValueOnce(answer);
+  for (const answer of answers) route.mockResolvedValueOnce({
+    ...answer,
+    metadata: { repositoryId: "3130", deadline: Date.now() + 86_400_000 },
+  });
   snippetRoute = route;
   return route;
 }
@@ -292,10 +295,14 @@ function notesAtACommit(): GitHubLineLink {
 }
 
 /** What `requestGitHubSnippet` draws for `link`, once it draws it. */
-function drawnFor(link: GitHubLineLink): Promise<DrawnGitHubSnippet | null> {
+async function drawnFor(link: GitHubLineLink): Promise<DrawnGitHubSnippet | null> {
   const { promise, resolve } = Promise.withResolvers<DrawnGitHubSnippet | null>();
-  requestGitHubSnippet(link, resolve);
-  return settled(`the draw of ${link.blob}`, promise);
+  const cancel = requestGitHubSnippet(link, resolve);
+  try {
+    return await settled(`the draw of ${link.blob}`, promise);
+  } finally {
+    cancel();
+  }
 }
 
 test("a null answer at a commit is drawn again only while it is fresh, so the lines the route gives later are drawn", async () => {
@@ -315,7 +322,7 @@ test("a null answer at a commit is drawn again only while it is fresh, so the li
   expect(route).toHaveBeenCalledTimes(2);
 });
 
-test("lines at a commit are drawn again an hour later with no second read", async () => {
+test("lines at a commit are drawn again an hour later while their authority remains current", async () => {
   setGitHubSnippetReader("commit-lines-reader");
   const start = Date.now();
   setSystemTime(start);

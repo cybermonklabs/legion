@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `/auth/whoami` can return an opaque `principal_key` for a verified browser principal.
+  A signing-key rotation changes this key and discards retained browser answers.
+  `GitHubSnippetRead` pairs the unchanged snippet JSON with client-only repository and deadline metadata.
+  `readGitHubSnippetMetadata` rejects missing, non-decimal, unsafe and spent header values.
+  Both API versions add `DELETE /me/github-account`, with the existing account-status answer and browser-principal refusals.
+time: 2026-12-09T04:47:34Z
+custom:
+    Issue: github-browser-authority

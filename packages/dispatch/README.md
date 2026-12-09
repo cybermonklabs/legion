@@ -72,12 +72,40 @@ A link inside a sentence stays a link, and so does every link in a compact previ
 A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link, and hides it while the paragraph is hidden, as a folded outline hides it.
 A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the place of the link and its emphasis, and the item, its box and its list stay as they were.
 
-The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`), which reads GitHub through Dispatch's GitHub App.
-Only a reader who sees a project whose repositories include the repository reads them: the project's default repository, or the repository one of its issues names, under its name or an old name of a rename.
-Every other reader, a ref that names no commit, a file the App cannot read, a range past the file's end and a file over 1 MiB all get the plain link, with no error on the page.
-The route tells a branch whose name holds a `/` from the path after it, and a link at a branch draws the commit the branch names when it is read.
-The plain link draws first, and the snippet replaces it when the answer arrives.
-The page keeps each answer for the signed-in reader alone, and forgets them all when another person signs in.
+The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`).
+The server checks the project filter and GitHub authority before it returns source.
+Private source also needs a verified browser principal, a linked GitHub account and a current reader proof.
+The route resolves branches, including names that contain `/`, and returns the resolved commit.
+Unavailable source stays a plain link without a page error.
+
+The client reads the repository id and remaining authority from the response headers.
+It measures that interval from request start, not response arrival.
+A late answer or missing or invalid metadata draws no source and supplies no reusable authority.
+The cache partitions source by the signed-in person, `principal_key`, GitHub user id and connection generation.
+The person is part of the key because the projects a person sees decide which repositories answer.
+A failed account read partitions as unlinked, so public source still draws.
+Commit answers expire with their authority.
+Branch answers and null answers also expire after one minute.
+Null answers can then recover from a temporary failure or a changed permission.
+
+A reader or connection change withdraws retained and in-flight source.
+Repository invalidation events withdraw matching source.
+An event with no repository ids, or an incomplete event replay, withdraws all source.
+Rendered bodies restore their original links.
+Proof widgets clear their owned contents without changing document nodes or editable DOM.
+Withdrawal does not send another snippet request.
+A later mount or paint can request source again.
+Tabs share account-change hints through `BroadcastChannel` and confirm the account state through Dispatch.
+
+### GitHub account in Settings
+
+Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconnect GitHub as the account state requires.
+Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
+A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
+Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
+It ends only that principal's connection and proofs.
+It does not replace Dispatch sign-in.
+The server starts authorization but does not yet complete links, refresh tokens or revoke them at GitHub.
 
 ## Development
 

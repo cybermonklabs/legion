@@ -43,6 +43,32 @@ export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repositor
  * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
 export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
 
+/** Authority received with a snippet. The deadline is request start plus the remaining interval,
+ * not response arrival plus that interval. It never changes on a browser cache hit. */
+export interface GitHubSnippetMetadata {
+  readonly repositoryId: string;
+  readonly deadline: number;
+}
+
+/** Read both headers after the body arrives. Missing, malformed, unsafe or spent values grant
+ * no reusable authority. `startedAt` and `now` use the same millisecond clock. */
+export function readGitHubSnippetMetadata(
+  headers: Pick<Headers, "get">,
+  startedAt: number,
+  now: number = Date.now()
+): GitHubSnippetMetadata | null {
+  const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
+  const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
+  if (repositoryId === null || !/^[1-9][0-9]*$/.test(repositoryId) ||
+      validity === null || !/^[0-9]+$/.test(validity)) return null;
+  const milliseconds = Number(validity);
+  const deadline = startedAt + milliseconds;
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 ||
+      !Number.isSafeInteger(startedAt) || !Number.isSafeInteger(deadline) ||
+      !Number.isFinite(now) || now >= deadline) return null;
+  return { repositoryId, deadline };
+}
+
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
  *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
  *  `person` acts as the credential's own person on every route a person reaches through the

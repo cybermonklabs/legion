@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A verified browser can disconnect its own GitHub connection through either API version.
+  The write ends its connection generation, clears sealed tokens and deletes its proofs in a transaction.
+  Other principals remain unchanged, including those linked to the same GitHub user id.
+  `/auth/whoami` adds an optional opaque principal key for browser cache partitions.
+  Settings shows the GitHub account and offers Connect, Reconnect and keyed Disconnect actions.
+  Browser snippets use request-start deadlines and withdraw source after reader, link or repository invalidation.
+  Account-change hints also reach other tabs, which confirm the state through Dispatch.
+  OAuth completion, refresh and provider token revocation are not part of these changes.
+time: 2026-12-09T04:47:34Z
+custom:
+    Issue: github-browser-authority

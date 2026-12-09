@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // browserPrincipalMissingRefusal is the refusal of a read of a person's linked GitHub account by
@@ -16,8 +17,8 @@ var browserPrincipalMissingRefusal = apicode.Refusal{Condition: apicode.BrowserP
 // githubAccountUnlinked is the state of a principal's GitHub account that no link names.
 const githubAccountUnlinked = "unlinked"
 
-// gitHubAccountStatus is GET /api/v1/me/github-account's answer, and GET
-// /api/v2/me/github-account's, one body for both: the state of the link of the caller's verified
+// gitHubAccountStatus is the GET and DELETE answer of /api/v{1,2}/me/github-account:
+// one body for both versions, the state of the link of the caller's verified
 // browser principal, the linked account's numeric GitHub id as a decimal string and its login, both
 // null while unlinked, and the connection generation, which an unlink, a relink and a revocation
 // advance, "0" for a principal that never linked one. It carries no token.
@@ -38,6 +39,16 @@ type gitHubAccountStatus struct {
 // whose binding a later sign-in replaced) are refused 403 BROWSER_SIGN_IN_REQUIRED, which tells the
 // page to ask for a verified sign-in. A principal that linked no account is answered unlinked.
 func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
+	s.githubAccount(w, r, false)
+}
+
+// disconnectGitHubAccount ends only the caller's connection. The shared pool transaction joins
+// the keyed-write commit mark. Cookie writes pass the router's same-origin guard.
+func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request) {
+	s.githubAccount(w, r, true)
+}
+
+func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnect bool) {
 	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
 	if presented, _ := s.credentialOf(r); presented != credentialSignIn || !browser {
 		if _, _, err := s.optionalActor(r); err != nil {
@@ -61,7 +72,13 @@ func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	status := gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"}
 	if s.deps.GitHubConnections != nil {
-		connection, err := s.deps.GitHubConnections.Get(r.Context(), principal)
+		var connection store.GitHubConnection
+		var err error
+		if disconnect {
+			connection, err = s.deps.GitHubConnections.Disconnect(r.Context(), principal)
+		} else {
+			connection, err = s.deps.GitHubConnections.Get(r.Context(), principal)
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

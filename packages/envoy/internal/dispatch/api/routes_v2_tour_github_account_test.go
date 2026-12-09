@@ -50,5 +50,10 @@ func githubAccountTourSteps() []tourStep {
 		Setup: func(*testing.T, *routeTour) tourRequest {
 			return tourRequest{As: tourVerifiedPerson()}
 		},
+	}, {
+		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
+		Setup: func(*testing.T, *routeTour) tourRequest {
+			return tourRequest{As: tourVerifiedPerson()}
+		},
 	}}
 }

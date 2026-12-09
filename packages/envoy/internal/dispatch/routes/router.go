@@ -792,6 +792,9 @@ type whoamiAnswer struct {
 	Kind      string   `json:"kind"`
 	Login     string   `json:"login"`
 	Origins   []string `json:"origins,omitempty"`
+	// PrincipalKey partitions browser answers without exposing the issuer or subject.
+	// A signing-key rotation changes it, which only discards answers the browser kept.
+	PrincipalKey string `json:"principal_key,omitempty"`
 }
 
 // authWhoami answers the signed-in person and event_head, the decimal id at or below which every
@@ -807,10 +810,12 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
+	email, principal, verified, err := r.browserPrincipal(req)
+	if err != nil {
+		identity.WriteError(w, err)
 		return
 	}
+	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		// A read the page's own leaving cut short says nothing of the database.
@@ -824,7 +829,12 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
+	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if verified {
+		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+	}
+	api.WriteJSON(w, http.StatusOK, answer)
 }
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.

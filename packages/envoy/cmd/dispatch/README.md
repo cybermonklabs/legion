@@ -8167,8 +8167,14 @@ Each item below names a path with its method and identity, then its purpose.
 
   Return the resolved person, `{kind: "user", login, event_head}` with `login` their lowercase email and `event_head` an event id at or below which every event is final, read when the sign-in check answered.
   The page starts its events subscription from that id.
+  A verified browser principal also receives optional `principal_key`.
+  It is a purpose-signed key of the length-prefixed issuer and subject.
+  It exposes neither value and grants no access.
+  The browser uses it to partition retained snippet answers.
+  A signing-key rotation changes it, which discards those answers.
+  Without a verified principal, the field is absent.
   `origins`, only where the server is configured with a served or a former address, names the server's origins: `DISPATCH_SERVER_URL`'s origin, then each served address, then each former address.
-  A server with neither list answers the three keys above alone, as before.
+  A server with neither list omits `origins`.
   The page reads this list when it starts (`web/src/api/origins.ts`): a link at any address in it is a reference, and the page opens it at the page's own origin.
   Where the answer has no `origins`, the page reads links at its own origin alone.
   The sign-in check comes first, and the head is never read when it refuses: the caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up.
@@ -8891,6 +8897,20 @@ Each item below names a path with its method and identity, then its purpose.
   `401 NO_IDENTITY` for a caller who is not signed in.
   `403 BROWSER_SIGN_IN_REQUIRED` for a credential that is no verified browser sign-in (a personal token, a broker-issued token or the shared token, with or without a cookie), for a header identity, and for a session cookie with no principal cookie that binds it: a session that an older build signed in, or one that a later sign-in of the address replaced.
   Its `/api/v2` path is `GET /api/v2/me/github-account`, with the same answer.
+
+- `/api/v1/me/github-account` and `/api/v2/me/github-account` (DELETE, verified browser principal)
+
+  Disconnect the caller's own GitHub account and answer the new account status, as GET answers it.
+  The write clears the GitHub identity, both sealed tokens and their expiries.
+  It advances the connection generation once and deletes the principal's reader proofs.
+  An already unlinked connection remains unchanged.
+  Another principal's connection and proofs remain unchanged, even for the same GitHub user id.
+  The v2 path uses the existing keyed-write layer.
+  Its transaction commits the request-key mark with the disconnect.
+  The v1 DELETE remains idempotent without a request key, as other v1 DELETE routes do.
+  The GET route's identity refusals also apply here.
+  The browser's unsafe request passes the router's same-origin guard.
+  This write does not call GitHub's token-revocation endpoint.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 

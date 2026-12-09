@@ -1,13 +1,17 @@
 // Every request the dashboard makes is named by the route pattern the Dispatch route table holds
 // it under (`/api/v1/issues/{key}/events`), and its path parameters, its query parameters, its
-// request body and its response are read from `paths` in `@legion/contracts` - the module
-// generated from that table. Nothing here restates a wire shape: a route the table no longer
-// holds, a path parameter it renamed, a query parameter it dropped and a response field it
-// changed each stop the type checker at the call site that asks for them.
+// request body and its response are read from `paths` of the two documents `@legion/contracts`
+// generates from that table, /api/v1's and /api/v2's, whose patterns never overlap. Nothing here
+// restates a wire shape: a route the table no longer holds, a path parameter it renamed, a query
+// parameter it dropped and a response field it changed each stop the type checker at the call
+// site that asks for them.
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
-import type { paths } from "@legion/contracts";
+import type { paths as PathsV1 } from "@legion/contracts";
+import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+
+type paths = PathsV1 & PathsV2;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */

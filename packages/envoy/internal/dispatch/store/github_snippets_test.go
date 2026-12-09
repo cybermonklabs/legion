@@ -60,6 +60,55 @@ func TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration(t *testing.T) 
 	}
 }
 
+func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	connections, reader := githubAuthorityConnection(t, database)
+	principal := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
+	githubAuthorityExec(t, database, `insert into github_connections
+		(issuer,subject,state,github_user_id,github_login,access_token,refresh_token,connection_generation,token_generation,access_expires_at,refresh_expires_at)
+		select issuer,'bob',state,github_user_id,github_login,access_token,refresh_token,7,8,now()+interval '1 hour',now()+interval '1 day'
+		from github_connections where subject = 'alice'`)
+	githubAuthorityExec(t, database, `update github_connections set access_expires_at = now()+interval '1 hour',
+		refresh_expires_at = now()+interval '1 day' where subject = 'alice'`)
+	githubAuthorityExec(t, database, `insert into github_reader_proofs
+		select issuer,subject,github_user_id,connection_generation,token_generation,'acme/widgets',0,true,now()
+		from github_connections`)
+	snapshot := func(subject string) string {
+		t.Helper()
+		var value string
+		if err := database.Pool.QueryRow(t.Context(), `select json_build_array(
+			(select row_to_json(c) from github_connections c where subject = $1),
+			(select json_agg(p) from github_reader_proofs p where subject = $1))::text`, subject).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	bob := snapshot("bob")
+	ended, err := connections.Disconnect(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended.State != "unlinked" || ended.ConnectionGeneration != reader.Key.ConnectionGeneration+1 ||
+		ended.GitHubUserID != 0 || ended.Login != "" || !ended.AccessExpiresAt.IsZero() || !ended.RefreshExpiresAt.IsZero() {
+		t.Fatalf("disconnect answered %+v", ended)
+	}
+	var clean bool
+	if err := database.Pool.QueryRow(t.Context(), `select access_token is null and refresh_token is null
+		and not exists (select 1 from github_reader_proofs where issuer = $1 and subject = $2)
+		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&clean); err != nil || !clean {
+		t.Fatalf("disconnect retained tokens or proof: %v %v", clean, err)
+	}
+	alice := snapshot("alice")
+	again, err := connections.Disconnect(t.Context(), principal)
+	if err != nil || again.ConnectionGeneration != ended.ConnectionGeneration || snapshot("alice") != alice {
+		t.Fatalf("second disconnect changed the ended connection: %+v %v", again, err)
+	}
+	if snapshot("bob") != bob {
+		t.Fatal("disconnect changed another principal's row or proof")
+	}
+}
+
 func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

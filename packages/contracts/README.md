@@ -53,6 +53,29 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
 
+## Browser snippet authority and accounts
+
+Both snippet routes keep the JSON `{snippet}` unchanged.
+Responses with source also carry `X-Dispatch-Snippet-Repository-ID` and `X-Dispatch-Snippet-Validity-Ms`.
+The validity is remaining authority in whole milliseconds, rounded down.
+`readGitHubSnippetMetadata` reads those headers with the request's start time.
+Missing, non-decimal, unsafe or spent values return null.
+Valid metadata holds `repositoryId` and `deadline`, measured from request start.
+`GitHubSnippetRead` pairs the unchanged wire answer with that client-only metadata.
+A cache hit never restarts the deadline.
+
+`AuthenticatedUser.principal_key` is optional on `/auth/whoami`.
+It is an opaque purpose-signed key of the verified issuer and subject, not an email address or an access grant.
+A signing-key rotation changes it and discards retained browser answers.
+Older clients ignore the added field.
+Without a verified principal, the field is absent.
+
+`DELETE /api/v1/me/github-account` and `DELETE /api/v2/me/github-account` answer the existing `GitHubAccountStatus` shape.
+They end only the caller's own connection generation and reader proofs.
+The v2 route uses the existing keyed-write path.
+Both versions require a verified browser principal and a same-origin request.
+The GET route's identity refusals also apply to DELETE.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics. Consumers subscribe at the

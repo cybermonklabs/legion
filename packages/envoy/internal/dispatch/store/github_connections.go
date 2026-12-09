@@ -59,19 +59,23 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 // proofs of principal. It changes no row of another principal. A connection that is already
 // unlinked, or a principal with no row, is answered as it is, and nothing moves.
 func (s *GitHubConnections) Disconnect(ctx context.Context, principal auth.Principal) (GitHubConnection, error) {
-	var ended int64
-	err := s.pool.QueryRow(ctx, `with ended as (
-			update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
-				access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
-				connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-			where issuer = $1 and subject = $2 and state <> 'unlinked'
-			returning issuer, subject
-		), proofs as (
-			delete from github_reader_proofs p using ended e where p.issuer = e.issuer and p.subject = e.subject
-		)
-		select count(*) from ended`, principal.Issuer, principal.Subject).Scan(&ended)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return GitHubConnection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
+		access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
+		connection_generation = connection_generation + 1, updated_at = clock_timestamp()
+		where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
 		return GitHubConnection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
+	}
+	// A separate statement sees proofs a publisher committed before the update obtained its lock.
+	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
 	return s.Get(ctx, principal)
 }

@@ -24,17 +24,13 @@
  * block of the file's language, which the code highlighter colours as it colours every block of
  * that language (`drawCodeHighlights`).
  *
- * Each answer is the signed-in reader's: it is kept under their login (`setGitHubSnippetReader`),
- * at most `ANSWERS_LIMIT` of them, every answer kept for another reader is forgotten when the reader
- * changes, and a read still out for one is never drawn for the next. Every draw of one link while
- * its read is out waits on that one read, so a page that draws one link many times, or draws it
- * again, reads it once. Lines read at a commit are drawn again for the life of the page, since the
- * commit fixes them; every other answer is read again once it is `BRANCH_ANSWER_MS` old. The
- * answer of a link at a branch or a tag names the commit the branch named when it was read, and a
- * null answer, at a commit too, may come of a passing GitHub failure or of the reader's access,
- * either of which can change.
+ * Answers belong to the verified principal, GitHub identity and connection generation. The
+ * server's remaining authority bounds every reuse. Reader/link changes, repository events and
+ * incomplete replays discard answers and in-flight results and withdraw drawn source. They do
+ * not immediately ask again: a later mount or paint starts a new read. Null answers still recover
+ * after one minute.
  */
-import type { GitHubSnippetLines } from "@legion/contracts";
+import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -328,79 +324,132 @@ type GitHubSnippet = DrawnGitHubSnippet | null;
 
 /** How many links' answers the page keeps; the oldest goes first. */
 const ANSWERS_LIMIT = 64;
-/** How long a kept answer is drawn again before the link is read again: the answer of a link at a
- *  branch or a tag, which names the commit the branch named when it was read, and a null answer,
- *  at a commit too. A commit fixes a file's lines, so lines read at a commit are drawn again for
- *  the life of the page, but a null need not be a fact of the commit: the route also answers it
- *  for a passing GitHub failure, which the server keeps nowhere, and for a reader who sees no
- *  project naming the repository, who may be granted one later. */
+/** Branches and null answers recover after one minute. Commit answers also need live authority. */
 const BRANCH_ANSWER_MS = 60_000;
 
-/** The signed-in reader every kept answer and read in flight is theirs; "" before one is known. */
-let reader = "";
-const answers = new Map<string, { readonly snippet: GitHubSnippet; readonly at: number }>();
-const reading = new Map<string, Set<(snippet: GitHubSnippet) => void>>();
+type SnippetDraw = {
+  readonly link: GitHubLineLink;
+  readonly draw: (snippet: GitHubSnippet) => void;
+  repositoryId: string | null;
+  started: boolean;
+};
 
-/**
- * Names the signed-in reader, by login, whose answers the page keeps: the authenticated shell
- * calls it with its person each time it draws. A new reader's first draw forgets every answer kept
- * for the last one and every read still out for them, whose answer then draws nothing: each is
- * what the route answered that reader, and another reader may see less.
- */
-export function setGitHubSnippetReader(login: string): void {
-  if (login === reader) return;
-  reader = login;
-  answers.clear();
-  reading.clear();
+let reader = "";
+let ready = true;
+const answers = new Map<string, {
+  readonly snippet: GitHubSnippet;
+  readonly deadline: number;
+  readonly repositoryId: string | null;
+}>();
+const reading = new Map<string, { readonly waiting: Set<SnippetDraw>; readonly serial: number }>();
+const drawings = new Set<SnippetDraw>();
+let serial = 0;
+let allInvalidatedAt = 0;
+const repositoryInvalidatedAt = new Map<string, number>();
+
+/** Withdraw matching drawings and reads without re-requesting source on an open body. A read
+ * whose repository id is not known yet checks the invalidation serial when its headers arrive. */
+export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): void {
+  serial += 1;
+  const ids = repositoryIds === undefined || repositoryIds.length === 0 ? null : new Set(repositoryIds);
+  if (ids === null) {
+    allInvalidatedAt = serial;
+    repositoryInvalidatedAt.clear();
+  } else if (reading.size !== 0) {
+    for (const id of ids) repositoryInvalidatedAt.set(id, serial);
+  }
+  for (const [key, answer] of answers) {
+    if (ids === null || answer.repositoryId === null || ids.has(answer.repositoryId)) answers.delete(key);
+  }
+  if (ids === null) reading.clear();
+  for (const drawing of drawings) {
+    if (ids === null || (drawing.repositoryId !== null && ids.has(drawing.repositoryId))) drawing.draw(null);
+  }
 }
 
-/** Draws `link`'s snippet through `draw` once its answer is known: at once from a kept answer, else
- *  when the one read of the link answers, with null for no snippet and for a read that failed,
- *  which is kept nowhere, so a later draw asks again. Lines at a commit are kept for the life of
- *  the page; every other answer, a null one at a commit included, is drawn again only while it is
- *  younger than `BRANCH_ANSWER_MS`, since a passing GitHub failure or the reader's access gave that
- *  null and the next read may give lines. Answers the cancel, after which `draw` is not called. */
+/** Set the signed-in person, their opaque verified principal ("" without one) and the current
+ * link before child bodies paint. An answer depends on the person, who sees the projects that
+ * name a repository, and on the link, so each is part of the partition. The first account read
+ * holds source requests. A later partition change withdraws drawings but never restarts them. */
+export function setGitHubSnippetReader(
+  login: string,
+  principalKey = "",
+  account: GitHubAccountStatus | null | "pending" = null
+): void {
+  const next = JSON.stringify([login, principalKey,
+    account === "pending" ? "pending" : account?.github_user_id,
+    account === "pending" ? "pending" : account?.connection_generation]);
+  const wasReady = ready;
+  if (next !== reader) {
+    reader = next;
+    invalidateGitHubSnippets();
+  }
+  ready = account !== "pending";
+  if (ready && !wasReady) {
+    for (const drawing of drawings) if (!drawing.started) startSnippet(drawing);
+  }
+}
+
+function startSnippet(drawing: SnippetDraw): void {
+  drawing.started = true;
+  const { link, draw } = drawing;
+  const key = JSON.stringify([reader, link.owner, link.repo, link.blob, link.from, link.to]);
+  const kept = answers.get(key);
+  if (kept !== undefined && Date.now() < kept.deadline) {
+    drawing.repositoryId = kept.repositoryId;
+    draw(kept.snippet);
+    return;
+  }
+  let pending = reading.get(key);
+  if (pending === undefined) {
+    pending = { waiting: new Set(), serial };
+    reading.set(key, pending);
+    const started = pending;
+    const requestStart = Date.now();
+    api.getGitHubSnippet(link.owner, link.repo, {
+      blob: link.blob, from: link.from, ...(link.to === link.from ? {} : { to: link.to }),
+    }).then((answer) => {
+      if (reading.get(key) !== started) return;
+      reading.delete(key);
+      const snippet = drawableGitHubSnippet(answer.snippet);
+      const metadata = answer.metadata;
+      const repositoryId = metadata?.repositoryId ?? null;
+      const invalidated = started.serial < allInvalidatedAt ||
+        (repositoryId !== null && started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
+      if (reading.size === 0) repositoryInvalidatedAt.clear();
+      const valid = metadata !== null && metadata !== undefined && Date.now() < metadata.deadline && !invalidated;
+      const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+      const deadline = snippet === null ? requestStart + BRANCH_ANSWER_MS :
+        valid ? Math.min(metadata.deadline, atACommit ? Infinity : requestStart + BRANCH_ANSWER_MS) : 0;
+      const drawn = snippet !== null && !valid ? null : snippet;
+      if (!invalidated && deadline > Date.now())
+        rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
+      for (const waiter of started.waiting) {
+        waiter.repositoryId = repositoryId;
+        waiter.draw(invalidated ? null : drawn);
+      }
+    }, () => {
+      if (reading.get(key) !== started) return;
+      reading.delete(key);
+      if (reading.size === 0) repositoryInvalidatedAt.clear();
+      for (const waiter of started.waiting) waiter.draw(null);
+    });
+  }
+  pending.waiting.add(drawing);
+}
+
+/** Subscribe a drawing to one read and its later withdrawal. Cancellation removes the drawing
+ * from both the retained-view set and any request still out. */
 export function requestGitHubSnippet(
   link: GitHubLineLink,
   draw: (snippet: GitHubSnippet) => void
 ): () => void {
-  const key = JSON.stringify([reader, link.owner, link.repo, link.blob, link.from, link.to]);
-  const kept = answers.get(key);
-  const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
-  if (
-    kept !== undefined &&
-    ((atACommit && kept.snippet !== null) || Date.now() - kept.at < BRANCH_ANSWER_MS)
-  ) {
-    draw(kept.snippet);
-    return () => {};
-  }
-  let draws = reading.get(key);
-  if (draws === undefined) {
-    const waiting = new Set<(snippet: GitHubSnippet) => void>();
-    draws = waiting;
-    reading.set(key, waiting);
-    const settle = (snippet: GitHubSnippet, keep: boolean): void => {
-      // A read the reader's change dropped draws nothing and is kept nowhere.
-      if (reading.get(key) !== waiting) return;
-      reading.delete(key);
-      if (keep) rememberUpTo(answers, ANSWERS_LIMIT, key, { at: Date.now(), snippet });
-      for (const waiter of waiting) waiter(snippet);
-    };
-    api
-      .getGitHubSnippet(link.owner, link.repo, {
-        blob: link.blob,
-        from: link.from,
-        ...(link.to === link.from ? {} : { to: link.to }),
-      })
-      .then(
-        (answer) => settle(drawableGitHubSnippet(answer.snippet), true),
-        () => settle(null, false)
-      );
-  }
-  const waiting = draws;
-  waiting.add(draw);
+  const drawing: SnippetDraw = { link, draw, repositoryId: null, started: false };
+  drawings.add(drawing);
+  if (ready) startSnippet(drawing);
   return () => {
-    waiting.delete(draw);
+    drawings.delete(drawing);
+    for (const pending of reading.values()) pending.waiting.delete(drawing);
   };
 }
 
@@ -421,23 +470,37 @@ export function drawGitHubSnippets(
   request: typeof requestGitHubSnippet = requestGitHubSnippet
 ): () => void {
   const cancels: (() => void)[] = [];
+  // A preserving repaint can retain a figure but cancels its previous subscription.
+  for (const figure of root.querySelectorAll("figure[data-github-snippet]")) {
+    const source = drawnSources.get(figure);
+    if (source !== undefined) figure.replaceWith(source);
+  }
   for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
     const standalone = standaloneGitHubLineLink(holder);
     if (standalone === undefined) continue;
     const { box, href, link } = standalone;
     const replaced: HTMLElement = holder.nodeName === "P" ? standalone.holder : standalone.outer;
+    let figure: HTMLElement | undefined;
+    let stopHighlighting: (() => void) | undefined;
     cancels.push(
       request(link, (snippet) => {
-        if (snippet === null || !root.contains(replaced)) return;
-        const figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
+        if (snippet === null) {
+          stopHighlighting?.();
+          if (figure !== undefined && root.contains(figure)) figure.replaceWith(replaced);
+          figure = undefined;
+          return;
+        }
+        if (!root.contains(replaced)) return;
+        figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
         if (replaced === holder && box !== undefined) {
           figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
         }
         drawnSources.set(figure, replaced);
         replaced.replaceWith(figure);
-        cancels.push(drawCodeHighlights(figure));
+        stopHighlighting = drawCodeHighlights(figure);
       })
     );
+    cancels.push(() => stopHighlighting?.());
   }
   return () => {
     for (const cancel of cancels) cancel();
@@ -453,15 +516,21 @@ export const gitHubSnippetPreviews: LinkPreviewDrawer = {
     const link = parseGitHubLineLink(href);
     if (link === undefined) return () => {};
     const cancels: (() => void)[] = [];
+    let stopHighlighting: (() => void) | undefined;
     cancels.push(
       requestGitHubSnippet(link, (snippet) => {
-        if (snippet === null) return;
+        if (snippet === null) {
+          stopHighlighting?.();
+          container.replaceChildren();
+          return;
+        }
         const figure = gitHubSnippetFigure(link, href, snippet, container.ownerDocument);
         container.replaceChildren(figure);
-        cancels.push(drawCodeHighlights(figure));
+        stopHighlighting = drawCodeHighlights(figure);
       })
     );
     return () => {
+      stopHighlighting?.();
       for (const cancel of cancels) cancel();
     };
   },

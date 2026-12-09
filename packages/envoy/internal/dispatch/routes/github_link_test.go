@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -235,5 +236,68 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
 	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
 		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	}
+}
+
+// A browser partition identifies the verified account, not its reusable email address.
+func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
+	t.Parallel()
+	read := func(principal auth.Principal, verified bool) string {
+		t.Helper()
+		sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
+		ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+			SigningKey: testSigningKey,
+			People: newMemoryPeople(),
+			Sessions: sessions,
+			Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
+				Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: principal}},
+			ServerURL: linkOrigin,
+			Lifetime: t.Context(),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		standInEventLog(ctx, 0)
+		handler, background := New(ctx)
+		cleanupRouterBackground(t, background)
+		request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
+		session, binding := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)
+		headers := []string{session}
+		if verified {
+			headers = append(headers, binding)
+		}
+		for _, header := range headers {
+			cookie, err := http.ParseSetCookie(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("whoami answered %d: %s", response.Code, response.Body.String())
+		}
+		var answer whoamiAnswer
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Login != linkEmail {
+			t.Fatalf("whoami changed the sign-in: %+v", answer)
+		}
+		return answer.PrincipalKey
+	}
+	first := read(linkPrincipal, true)
+	if first == "" || read(linkPrincipal, true) != first {
+		t.Fatal("the same principal did not keep its opaque key across requests")
+	}
+	if read(auth.Principal{Issuer: linkPrincipal.Issuer, Subject: "reassigned-subject"}, true) == first {
+		t.Fatal("the same email's new subject inherited the principal key")
+	}
+	if read(auth.Principal{Issuer: "https://another-issuer.example", Subject: linkPrincipal.Subject}, true) == first {
+		t.Fatal("another issuer inherited the principal key")
+	}
+	if read(linkPrincipal, false) != "" {
+		t.Fatal("a session without a verified principal received a principal key")
 	}
 }
