@@ -1358,11 +1358,6 @@ pull, and 19 seconds for runner setup and cleanup from the shard census.
 `50 min + 737 s = 3,737 s` rounds up to 63 minutes (3,780 s).
 The limits are `2,959.01 s < 3,000 s < 3,780 s`: row, step, then job.
 
-The old 124/125-minute sizing estimate came from the earlier incomplete `builds`-cluster run `infra-7750-cost-row-wmx5m`, on a 4-CPU Intel Xeon node at the capped size (11,535 blocks, 65,533 elements with marks).
-It used a 476 s maximum per 2× run and an estimated 825 s per 4× run; no complete 4× run was measured.
-That run preceded the editor cuts and used a slower machine than GitHub's `ubuntu-24.04` runner.
-The 124/125-minute figures were estimates, not observed CI time.
-
 A timeout bounds a run and bills nothing it does not use.
 The observed CI job took 46m 22s, or 47 billed minutes after rounding up.
 At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)

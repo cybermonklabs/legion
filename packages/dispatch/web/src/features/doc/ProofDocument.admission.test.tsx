@@ -250,7 +250,7 @@ test("a settled character in 10,000 live blocks does not fetch text until a read
   }
 });
 
-// R3 of dispatch://INFRA-7750: while a live room draws the document, a burst of its versions - a
+// While a live room draws the document, a burst of its versions - a
 // reader typing with pauses, a peer's edits - starts no read while it lasts, and each read once, when
 // the document has had neither a version nor an edit in its room for `LIVE_ROOM_VERSION_QUIET_MS`,
 // answered with the last version: the document and its version list, whose newest the read mark

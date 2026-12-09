@@ -816,7 +816,7 @@ test("a child's status move refreshes its parent's detail and no other issue's",
   }
 });
 
-// R3 of dispatch://INFRA-7750: the reads a version of a document asks for wait, while a live room
+// The reads a version of a document asks for wait, while a live room
 // draws that document on the page (`holdVersionReadsWhileLive`), until the document has had neither
 // a version nor an edit in its room for `LIVE_ROOM_VERSION_QUIET_MS`, and are asked for at once when
 // its last room leaves; the document's other events, and the versions of a document no room draws,

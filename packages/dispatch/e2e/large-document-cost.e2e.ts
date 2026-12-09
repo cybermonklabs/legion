@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   type Browser,
-  type BrowserContext,
   type CDPSession,
   expect,
   type Page,
@@ -28,6 +27,7 @@ import {
 import { connectedDot } from "./editor";
 import { installReactCommitMeasurement } from "./large-document-react-commits";
 import { buildLargeDocumentSeed, census, type LargeDocumentSeed } from "./large-document-seed";
+import { measureStartToEdit, START_TO_EDIT_TIMEOUT_MS } from "./large-document-start-to-edit";
 import { sql } from "./psql";
 import { resetDatabase, sqlLiteral } from "./seed";
 import { median } from "./shard-split";
@@ -63,11 +63,8 @@ const SETTINGS = [
 ] satisfies (Setting & { floors: { phase: FloorPhase; rate: number }[] })[];
 const PRESS_BUDGET_MS = 200;
 // The capped document's first open, on the profiled run, drew in 70.3 s on a builds node with no
-// gVisor (Job infra-7750-open-diag, 4 CPUs); a second reader's open of it drew in 13.1 s.
+// gVisor (4 CPUs); a second reader's open of it drew in 13.1 s.
 const OPEN_TIMEOUT_MS = 180_000;
-// The start-to-edit page runs at the setting's CPU slowdown from before its navigation: this is
-// its time from the navigation to the figure, and again from its Backspace to the server.
-const START_TO_EDIT_TIMEOUT_MS = 180_000;
 /** The time each run of the markdown-file mode has from its start; every open of that mode, and
  *  its start-to-edit page, waits up to what is left of it. */
 const FILE_RUN_TIMEOUT_MS = 600_000;
@@ -75,8 +72,6 @@ const FILE_RUN_TIMEOUT_MS = 600_000;
  *  README.md, "Large-document cost"). Its text names private repositories and the row's output
  *  reaches logs, so with it no line, message or diff of the row carries document text. */
 const MARKDOWN_FILE = process.env.LARGE_DOCUMENT_MARKDOWN || undefined;
-/** The key the start-to-edit page presses the moment the editor takes edits. */
-const START_KEY = "a";
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_ROOT = "#floor";
@@ -118,11 +113,6 @@ declare global {
       arrivalCount: () => number;
       textOf: (root: Element | DocumentFragment | null) => string;
       finish: () => Promise<PhaseResult>;
-    };
-    __largeDocumentStart: {
-      focusWhenEditable: (timeoutMs: number) => Promise<void>;
-      shown: (timeoutMs: number) => Promise<number>;
-      restored: () => boolean;
     };
   }
 }
@@ -306,40 +296,36 @@ async function seedDocument(
   return { key: issue.key, document, marks };
 }
 
-/** How long an open's next wait may take: the time left before `deadline`, a `performance.now()`
+/** How long the next wait may take: the time left before `deadline`, a `performance.now()`
  *  reading, rounded up so that the wait ends no sooner than the deadline, and 1 ms at least, since
  *  a Playwright timeout of 0 waits for ever. */
 function timeLeft(deadline: number): () => number {
   return () => Math.max(1, Math.ceil(deadline - performance.now()));
 }
 
-/** A reader's open of the spec: the document drawn within `timeout()`, the room connected, the
- *  editor editable, and its shape: the seed's block count and last block, or, for a markdown file,
- *  one block at least. With the seed the navigation and the checks after the drawn document keep
- *  Playwright's default timeouts; a markdown file's open waits up to `timeout()`, the time left in
- *  its run, at each wait. */
+/** A reader's open of the spec: the document drawn, the room connected, the editor editable, and
+ *  its shape: the seed's block count and last block, or, for a markdown file, one block at least.
+ *  Each wait takes the timeout `waits` answers as it begins. */
 async function openEditableSpec(
   page: Page,
   key: string,
   seed: LargeDocumentSeed | undefined,
   who: string,
-  timeout: () => number
+  waits: RunWaits
 ) {
   const started = performance.now();
-  await page.goto(`/issues/${key}/spec`, { timeout: seed ? undefined : timeout() });
+  await page.goto(`/issues/${key}/spec`, { timeout: waits.openStep() });
   await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
     "data-document-drawn",
     "true",
-    { timeout: timeout() }
+    { timeout: waits.openDrawn() }
   );
   console.log(
     `large document open (${who}): drawn in ${((performance.now() - started) / 1000).toFixed(1)} s`
   );
-  await expect(connectedDot(page)).toHaveText("connected", {
-    timeout: seed ? undefined : timeout(),
-  });
+  await expect(connectedDot(page)).toHaveText("connected", { timeout: waits.openStep() });
   await expect(page.locator(EDITOR)).toHaveAttribute("contenteditable", "true", {
-    timeout: seed ? undefined : timeout(),
+    timeout: waits.openStep(),
   });
   if (seed) {
     const shape = await page.locator(EDITOR).evaluate((editor) => ({
@@ -351,71 +337,6 @@ async function openEditableSpec(
     const drawnBlocks = await page.locator(EDITOR).evaluate((editor) => editor.childElementCount);
     expect(drawnBlocks, "the drawn editor's top-level blocks").toBeGreaterThan(0);
   }
-}
-
-/** The start-to-edit figure, on a page of its own in the measured reader's context (Alice, at the
- *  setting's viewport) that runs at `rate` from before its navigation; the measured reader's own
- *  open runs at none. From the navigation's commit the page waits for the editor to take edits and
- *  for nothing else, presses `START_KEY` the moment it does, and answers the figure
- *  (`installStartToEdit`). Backspace then takes the key out again, and the page closes once the
- *  server answers the document's text from before the key, so that the measured reader opens the
- *  document as it was. It never waits for the drawn document. The figure has
- *  `START_TO_EDIT_TIMEOUT_MS` from the navigation and the Backspace as long again to reach the
- *  server; a markdown file's run has, for each, the time left before `deadline`. A line gives the
- *  figure, the Backspace's time to the server and the page's whole time, from its `newPage` to
- *  its close, in numbers. */
-async function measureStartToEdit(
-  context: BrowserContext,
-  rate: number,
-  { key, document }: SeededDocument,
-  label: string,
-  deadline: number | undefined
-) {
-  const storedText = async () =>
-    sha256((await withoutAnswer(() => getArtifactText(document.id))).markdown);
-  const before = await storedText();
-  const opened = performance.now();
-  const page = await context.newPage();
-  let figure: number;
-  let serverBack: number;
-  try {
-    await installStartToEdit(page, EDITOR, START_KEY);
-    const cpu = await context.newCDPSession(page);
-    try {
-      await cpu.send("Emulation.setCPUThrottlingRate", { rate });
-      const toFigure = timeLeft(deadline ?? performance.now() + START_TO_EDIT_TIMEOUT_MS);
-      await page.goto(`/issues/${key}/spec`, { waitUntil: "commit", timeout: toFigure() });
-      await page.evaluate((ms) => window.__largeDocumentStart.focusWhenEditable(ms), toFigure());
-      await page.keyboard.press(START_KEY);
-      figure = await page.evaluate((ms) => window.__largeDocumentStart.shown(ms), toFigure());
-      const backspaced = performance.now();
-      const toServer = timeLeft(deadline ?? backspaced + START_TO_EDIT_TIMEOUT_MS);
-      await page.keyboard.press("Backspace");
-      await page.waitForFunction(() => window.__largeDocumentStart.restored(), undefined, {
-        timeout: toServer(),
-      });
-      // The page's edits reach the room on the socket's own time, so the server's canonical
-      // markdown is read until it is the text from before the key again, and only then the
-      // page closes: the Backspace has reached the room, and no key is left in the document.
-      await expect
-        .poll(storedText, {
-          intervals: [250, 500, 1_000],
-          message: "the server holds the document's text from before the start key",
-          timeout: toServer(),
-        })
-        .toBe(before);
-      serverBack = performance.now() - backspaced;
-    } finally {
-      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-      await cpu.detach();
-    }
-  } finally {
-    await page.close();
-  }
-  console.log(
-    `large document start-to-edit page (${label}): figure ${figure.toFixed(1)} ms, server back to its text ${serverBack.toFixed(1)} ms, page ${(performance.now() - opened).toFixed(1)} ms in all`
-  );
-  return figure;
 }
 
 function installMeasurement(page: Page, selector: string) {
@@ -602,126 +523,6 @@ function installMeasurement(page: Page, selector: string) {
       };
     },
     { selector, remoteKeys: REMOTE_KEYS }
-  );
-}
-
-/** The page side of the start-to-edit figure (`measureStartToEdit`). `focusWhenEditable` focuses
- *  the editor `selector` names the moment it carries `contenteditable="true"`, and the first
- *  trusted keydown of `key` in it starts a check on each animation frame for the caret collapsed in
- *  a text node just after `key`, where the keydown did not have it. The figure is
- *  `performance.now()` once that frame has painted, read as `afterPaint` of `installMeasurement`
- *  reads a paint, so it counts from the start of the document's own navigation. */
-function installStartToEdit(page: Page, selector: string, key: string) {
-  return page.addInitScript(
-    ({ selector, key }) => {
-      let editor: HTMLElement | undefined;
-      let atKeydown: { node: Node | null; offset: number } | undefined;
-      let typed: { node: Text; offset: number } | undefined;
-      let untyped: { index: number; text: string } | undefined;
-      const figure = Promise.withResolvers<number>();
-
-      // A message posted in the animation frame that showed the key arrives once that frame has
-      // painted. Only then does the page read what Backspace must bring back.
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        const painted = performance.now();
-        if (editor && typed) {
-          let block: Node = typed.node;
-          while (block.parentNode && block.parentNode !== editor) block = block.parentNode;
-          const upToCaret = document.createRange();
-          upToCaret.setStart(block, 0);
-          upToCaret.setEnd(typed.node, typed.offset);
-          const at = upToCaret.toString().length;
-          const text = block.textContent ?? "";
-          untyped = {
-            index: Array.prototype.indexOf.call(editor.children, block),
-            text: text.slice(0, at - 1) + text.slice(at),
-          };
-        }
-        figure.resolve(painted);
-      };
-
-      /** The caret where it stands collapsed in a text node of the editor just after `key`, and
-       *  somewhere other than at the keydown; undefined anywhere else. */
-      function caretAfterKey() {
-        const selection = getSelection();
-        const node = selection?.focusNode;
-        const offset = selection?.focusOffset ?? 0;
-        if (!editor || !selection?.isCollapsed || !(node instanceof Text) || !editor.contains(node))
-          return undefined;
-        if (offset === 0 || node.data[offset - 1] !== key) return undefined;
-        if (node === atKeydown?.node && offset === atKeydown.offset) return undefined;
-        return { node, offset };
-      }
-
-      function eachFrame() {
-        typed = caretAfterKey();
-        if (typed) channel.port2.postMessage(undefined);
-        else requestAnimationFrame(eachFrame);
-      }
-
-      document.addEventListener(
-        "keydown",
-        (event) => {
-          if (
-            atKeydown ||
-            !editor ||
-            !event.isTrusted ||
-            event.key !== key ||
-            !(event.target instanceof Node) ||
-            !editor.contains(event.target)
-          )
-            return;
-          const selection = getSelection();
-          atKeydown = { node: selection?.focusNode ?? null, offset: selection?.focusOffset ?? 0 };
-          requestAnimationFrame(eachFrame);
-        },
-        { capture: true }
-      );
-
-      window.__largeDocumentStart = {
-        focusWhenEditable(timeoutMs) {
-          const { promise, resolve, reject } = Promise.withResolvers<void>();
-          // Read on attribute changes alone: a walk of the page on each frame would slow the open.
-          const observer = new MutationObserver(take);
-          const timer = setTimeout(() => {
-            observer.disconnect();
-            reject(new Error(`the editor took no edits in ${timeoutMs} ms`));
-          }, timeoutMs);
-          function take() {
-            const live = document.querySelector(selector);
-            if (!(live instanceof HTMLElement) || live.getAttribute("contenteditable") !== "true")
-              return;
-            observer.disconnect();
-            clearTimeout(timer);
-            editor = live;
-            // In a task of its own, where a reader's click on the first blocks drawn would land.
-            setTimeout(() => {
-              live.focus();
-              resolve();
-            }, 0);
-          }
-          observer.observe(document, {
-            attributeFilter: ["contenteditable", "data-write-path"],
-            attributes: true,
-            subtree: true,
-          });
-          take();
-          return promise;
-        },
-        shown(timeoutMs) {
-          const { promise, reject } = Promise.withResolvers<never>();
-          const timer = setTimeout(
-            () => reject(new Error(`no frame showed ${key} in ${timeoutMs} ms`)),
-            timeoutMs
-          );
-          return Promise.race([figure.promise, promise]).finally(() => clearTimeout(timer));
-        },
-        restored: () =>
-          !!untyped && editor?.children.item(untyped.index)?.textContent === untyped.text,
-      };
-    },
-    { selector, key }
   );
 }
 
@@ -1265,22 +1066,28 @@ type SeededDocument = {
 
 /** One app run. The start-to-edit figure comes first, on a page of its own at the setting's CPU
  *  slowdown (`measureStartToEdit`); the measured reader and the peer then open at no slowdown, and
- *  the phases run at the setting's slowdown. The census seed names the targets; a markdown file's
- *  come from the drawn editor, and each of its opens waits up to the time left before `deadline`. */
+ *  the phases run at the setting's slowdown. `policy` names the targets, and each wait of the run
+ *  takes its timeout from `waits`. */
 async function measureApp(
   browser: Browser,
   { rate, viewport }: Setting,
-  seed: LargeDocumentSeed | undefined,
+  policy: RunPolicy,
   world: SeededDocument,
   label: string,
   profileDir: string | undefined,
-  deadline: number | undefined
+  waits: RunWaits
 ) {
+  const { seed } = policy;
   const { key, marks } = world;
-  const openTimeout = deadline === undefined ? () => OPEN_TIMEOUT_MS : timeLeft(deadline);
   const alice = await asUser(browser, "alice", { viewport });
   try {
-    const startToEdit = await measureStartToEdit(alice, rate, world, label, deadline);
+    const startToEdit = await measureStartToEdit(alice, rate, label, {
+      key,
+      selector: EDITOR,
+      storedText: async () =>
+        sha256((await withoutAnswer(() => getArtifactText(world.document.id))).markdown),
+      wait: waits.startToEdit,
+    });
     console.log(`large document start-to-edit (${label}): ${startToEdit.toFixed(1)} ms`);
     const page = await alice.newPage();
     await installMeasurement(page, EDITOR);
@@ -1290,14 +1097,9 @@ async function measureApp(
       key,
       seed,
       `${label}, measured reader${profileDir ? ", profiled" : ""}`,
-      openTimeout
+      waits
     );
-    const { local, remote } = seed
-      ? {
-          local: paragraphNear(seed, Math.floor(seed.blocks.length / 2)),
-          remote: paragraphNear(seed, Math.floor(seed.blocks.length * 0.9)),
-        }
-      : await drawnParagraphs(page);
+    const { local, remote } = await policy.targets(page);
     if (seed) {
       const drawn = await page.locator(EDITOR).evaluate((editor) =>
         [...editor.querySelectorAll("span[data-id]")].map((span) => ({
@@ -1314,7 +1116,7 @@ async function measureApp(
     const bob = await asUser(browser, "bob", { viewport });
     try {
       const peer = await bob.newPage();
-      await openEditableSpec(peer, key, seed, `${label}, peer`, openTimeout);
+      await openEditableSpec(peer, key, seed, `${label}, peer`, waits);
       const remoteText = await placeCaretAtEnd(peer, remote);
       await page.bringToFront();
       const cpu = await alice.newCDPSession(page);
@@ -1375,8 +1177,8 @@ type PhaseRuns = {
 };
 
 /** Print the runs' slowest presses and their second slowest presses, each with its fourth smallest
- *  against 200 ms. The row does not fail on either: the parent INFRA-7712's pull request makes it
- *  fail at that bound (R3; d-large-doc). */
+ *  against 200 ms. The row does not fail on either: failing at that bound belongs to the change
+ *  that cuts the presses to it. */
 function printRuns({ label, phase, slowest, secondSlowest }: PhaseRuns) {
   for (const [which, presses] of [
     ["slowest", slowest],
@@ -1410,12 +1212,57 @@ async function profileDirectory(root: string | undefined, run: number, setting: 
   return directory;
 }
 
-/** The document the row seeds: the census seed and its markdown, or, with
- *  `LARGE_DOCUMENT_MARKDOWN`, the markdown file's text and no seed. */
-async function documentToSeed(): Promise<{ seed?: LargeDocumentSeed; markdown: string }> {
-  if (MARKDOWN_FILE !== undefined) return { markdown: await readFile(MARKDOWN_FILE, "utf8") };
-  const seed = buildLargeDocumentSeed();
-  return { seed, markdown: seed.markdown };
+/** How long each wait of one run may take, as its mode decides (`RunPolicy`): each function
+ *  answers a Playwright timeout as its wait begins. */
+type RunWaits = {
+  /** An open's navigation, and each of its checks once the document is drawn; undefined keeps
+   *  Playwright's default. */
+  openStep: () => number | undefined;
+  /** An open's wait for the drawn document. */
+  openDrawn: () => number;
+  /** Each step of a start-to-edit wait that begins at `from`, a `performance.now()` reading. */
+  startToEdit: (from: number) => () => number;
+};
+
+/** What a run of the row's mode waits for, where it types and when it stops, decided once where
+ *  the row chooses its mode (`chooseMode`). */
+type RunPolicy = {
+  /** The census seed, which the seed's checks and the floors read; none for a markdown file. */
+  seed: LargeDocumentSeed | undefined;
+  /** The seconds the row's timeout allows each run beyond the census runs' measured maxima. */
+  runAllowanceSeconds: number;
+  /** The paragraphs a run types in, read once the measured reader's editor is drawn on `page`. */
+  targets: (page: Page) => Promise<{ local: Target; remote: Target }>;
+  /** One run, `label` naming it and `started`, a `performance.now()` reading, its start, measured
+   *  with its waits: the run's answer, or undefined where it was not done within the mode's limit
+   *  on a run. */
+  run: <T>(request: {
+    browser: Browser;
+    label: string;
+    started: number;
+    measureRun: (waits: RunWaits) => Promise<T>;
+  }) => Promise<T | undefined>;
+};
+
+/** The census seed's policy: an open's navigation and its checks after the drawn document keep
+ *  Playwright's default timeouts, its drawn document has `OPEN_TIMEOUT_MS`, each wait of the
+ *  start-to-edit page has `START_TO_EDIT_TIMEOUT_MS` from its own start, and a run has no limit of
+ *  its own. The seed names the targets. */
+function censusPolicy(seed: LargeDocumentSeed): RunPolicy {
+  const waits: RunWaits = {
+    openStep: () => undefined,
+    openDrawn: () => OPEN_TIMEOUT_MS,
+    startToEdit: (from) => timeLeft(from + START_TO_EDIT_TIMEOUT_MS),
+  };
+  return {
+    seed,
+    runAllowanceSeconds: 0,
+    targets: async () => ({
+      local: paragraphNear(seed, Math.floor(seed.blocks.length / 2)),
+      remote: paragraphNear(seed, Math.floor(seed.blocks.length * 0.9)),
+    }),
+    run: ({ measureRun }) => measureRun(waits),
+  };
 }
 
 /** A markdown file's run, held to its deadline: the run's answer, or undefined where the run had
@@ -1444,6 +1291,37 @@ async function withinRun<T>(
   return undefined;
 }
 
+/** A markdown file's policy: each run has `FILE_RUN_TIMEOUT_MS` from its start, which the row's
+ *  timeout allows in full, and every wait of its opens and of its start-to-edit page waits up to
+ *  what is left of it. A run not done by then prints `above 600 s` and answers nothing
+ *  (`withinRun`). The drawn editor names the targets (`drawnParagraphs`). */
+const markdownFilePolicy: RunPolicy = {
+  seed: undefined,
+  runAllowanceSeconds: FILE_RUN_TIMEOUT_MS / 1000,
+  targets: drawnParagraphs,
+  run: async ({ browser, label, started, measureRun }) => {
+    const deadline = started + FILE_RUN_TIMEOUT_MS;
+    const left = timeLeft(deadline);
+    const measured = await withinRun(browser, deadline, () =>
+      measureRun({ openStep: left, openDrawn: left, startToEdit: () => left })
+    );
+    if (measured === undefined) {
+      console.log(`large document ${label}: above ${FILE_RUN_TIMEOUT_MS / 1000} s`);
+    }
+    return measured;
+  },
+};
+
+/** The row's mode, chosen once: with `LARGE_DOCUMENT_MARKDOWN`, the markdown file's text and its
+ *  policy, else the census seed's markdown and the census policy. */
+async function chooseMode(): Promise<{ markdown: string; policy: RunPolicy }> {
+  if (MARKDOWN_FILE !== undefined) {
+    return { markdown: await readFile(MARKDOWN_FILE, "utf8"), policy: markdownFilePolicy };
+  }
+  const seed = buildLargeDocumentSeed();
+  return { markdown: seed.markdown, policy: censusPolicy(seed) };
+}
+
 // SLOW(>=2s): seeds a capped document, then measures app and floor runs at two settings.
 test("a large marked document measures its presses and prints the fourth smallest of five runs against 200 ms", async ({
   browser,
@@ -1453,19 +1331,17 @@ test("a large marked document measures its presses and prints the fourth smalles
     throw new Error("LARGE_DOCUMENT_RUNS must be an integer from 1 to 5");
   }
   const runsPerSetting = Number(runCount);
+  const { markdown, policy } = await chooseMode();
   // CI run 48206458551 measured maxima of 121.78 s at 2x and 378.83 s at 4x, including
   // the floors and each run's whole start-to-edit page. Allow 70 s for the 54.83 s seed
   // and reset/indexing. A markdown file's run may take its whole 600 s on top, at each run
   // of each setting. Add 15 per cent, leaving harness setup and teardown to the CI step's
   // larger budget (.github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget).
-  const fileSeconds =
-    MARKDOWN_FILE === undefined
-      ? 0
-      : (FILE_RUN_TIMEOUT_MS / 1000) * SETTINGS.length * runsPerSetting;
+  const fileSeconds = policy.runAllowanceSeconds * SETTINGS.length * runsPerSetting;
   test.setTimeout(Math.ceil((70 + (121.78 + 378.83) * runsPerSetting + fileSeconds) * 1150));
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
-  const { seed, markdown } = await documentToSeed();
+  const { seed } = policy;
   const world = await seedDocument(seed, markdown);
   const profileRoot = process.env.LARGE_DOCUMENT_PROFILE;
   if (!seed) console.log("large document floors: not measured with a markdown file");
@@ -1495,8 +1371,7 @@ test("a large marked document measures its presses and prints the fourth smalles
     for (let run = 1; run <= runsPerSetting; run++) {
       const started = performance.now();
       const runLabel = `${label} run ${run}/${runsPerSetting}`;
-      const deadline = seed ? undefined : started + FILE_RUN_TIMEOUT_MS;
-      const measureRun = async () => {
+      const measureRun = async (waits: RunWaits) => {
         if (run !== 1 || setting !== SETTINGS[0]) {
           // The last run's edits were real. Restore the same document, with its existing
           // quote marks, rather than starting the next sample with different words.
@@ -1524,21 +1399,17 @@ test("a large marked document measures its presses and prints the fourth smalles
         return measureApp(
           browser,
           setting,
-          seed,
+          policy,
           world,
           runLabel,
           await profileDirectory(profileRoot, run, setting),
-          deadline
+          waits
         );
       };
-      const measured =
-        deadline === undefined
-          ? await measureRun()
-          : await withinRun(browser, deadline, measureRun);
-      if (!measured) {
-        console.log(`large document ${runLabel}: above ${FILE_RUN_TIMEOUT_MS / 1000} s`);
-        return;
-      }
+      const measured = await policy.run({ browser, label: runLabel, started, measureRun });
+      // A run past its mode's limit ends the row, with no later run or setting and no failure of
+      // its own.
+      if (!measured) return;
       startToEdit.push(measured.startToEdit);
       for (const reading of app) {
         reading.slowest.push(measured[reading.phase].slowestMs);

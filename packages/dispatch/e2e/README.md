@@ -529,7 +529,7 @@ Each run measures both floors at its own setting, and in each 4× run the bare `
 For each run, the row prints each phase's and floor's press count, slowest and second slowest press, long tasks, 75th percentile and median.
 Then, for each setting, phase and floor, it prints the five runs' slowest presses with their fourth smallest, and the five runs' second slowest presses with theirs, each fourth smallest marked within or above 200 ms (the fourth smallest of five stands for the 75th percentile).
 The second slowest of 50 presses is what Core Web Vitals' interaction measure reads, since it skips one slowest interaction in each 50.
-The row does not fail on those figures: the parent INFRA-7712's pull request makes it fail at the 200 ms bound.
+The row does not fail on those figures: failing at the 200 ms bound belongs to the change that cuts the presses to it.
 In each run it also reads start-to-edit, on a page of its own that the measured reader opens first, at the setting's viewport.
 That page runs at the setting's CPU slowdown from before its navigation; the measured reader's own open, and the peer's, run at none, and the phases at the setting's slowdown as before.
 The page presses a key the moment the editor carries `contenteditable="true"`, and the figure is the time from the start of the navigation to the paint of the first frame whose caret stands just after that key.
