@@ -270,6 +270,101 @@ function itemParents(markdown: string): Items {
   return items;
 }
 
+// Shift+Tab adopts the lifted item's later siblings. An empty first adopted item needs a blank
+// line after a paragraph, or CommonMark loses it. An existing blank or a sublist already keeps
+// the item separate. Both paths keep the same words selected and map offsets after the blank.
+for (const [before, after, items] of [
+  [
+    "- Parent\n  - First\n  - \n  - Tail",
+    "- Parent\n- First\n\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "1. Parent\n   1. First\n   2. \n   3. Tail",
+    "1. Parent\n1. First\n\n   1. \n   2. Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  - [ ] \n  - Tail",
+    "- Parent\n- First\n  - [ ] \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["[ ]", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "> - Parent\n>   - First\n>   - \n>   - Tail",
+    "> - Parent\n> - First\n>\n>   - \n>   - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n    - Own\n  - \n  - Tail",
+    "- Parent\n- First\n  - Own\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["Own", "First"],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n  -\n  - Tail",
+    "- Parent\n- First\n\n  -\n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "- Parent\n  - First\n\n  - \n  - Tail",
+    "- Parent\n- First\n\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+] satisfies readonly (readonly [string, string, Items])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab keeps an adopted empty item: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf("First");
+      const to = from + "First".length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, from + 3, true)
+          : listSelectionTabEdit(before, from, to, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
+      expect(moved).toBe(after);
+      expect(itemParents(moved)).toEqual(items);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe("First");
+      expect(edit.map(from + 3)).toBe(moved.indexOf("First") + 3);
+      expect(edit.map(before.indexOf("Tail"))).toBe(moved.indexOf("Tail"));
+    });
+  }
+}
+
 /** A key and what the list is after it: its items as `itemParents` reads them, or `unchanged`
  *  where the selection touches items none of which can move, so the key is taken with no edit. */
 type Press = readonly [outdent: boolean, after: Items | "unchanged"];

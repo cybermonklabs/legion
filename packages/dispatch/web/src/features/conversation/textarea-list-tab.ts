@@ -355,7 +355,9 @@ function endingParagraph(item: Item, original: (offset: number) => number): numb
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
  *  marker column of `parent`, the item the list stands in, and the items after it, up to the
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
- *  as its children. Adds the changes to `edits` and returns where the list's last item ends. */
+ *  as its children. Where the first of those items is empty and its line follows the paragraph
+ *  the lifted item ends with, a blank line goes before it. Adds the changes to `edits` and
+ *  returns where the list's last item ends. */
 function liftItems(
   text: string,
   list: List,
@@ -381,6 +383,19 @@ function liftItems(
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
+    const bare = head.at + head.token.length + head.padding.length === head.end;
+    if (!lifts && index === last + 1 && bare) {
+      // A marker with nothing after it cannot interrupt a paragraph: it becomes more words or a
+      // setext underline. Separate the first adopted item of that kind from the lifted item's last
+      // paragraph; an existing blank or a different last block suffices. A task's box alone is
+      // words to CommonMark, so it interrupts the paragraph as the document editor writes it.
+      const paragraphEnd = endingParagraph(list.children[last], original);
+      const lineStart = head.at - head.indentEnd;
+      if (paragraphEnd !== undefined && text.indexOf("\n", paragraphEnd) + 1 === lineStart) {
+        const prefix = text.slice(lineStart, lineStart + head.prefixEnd).trimEnd();
+        edits.push({ end: lineStart, start: lineStart, text: `${prefix}\n` });
+      }
+    }
     const moved = moveItem(text, item, head, indent - head.indent, token, quotes, original, edits);
     if (moved === undefined) return undefined;
     if (lifts) {

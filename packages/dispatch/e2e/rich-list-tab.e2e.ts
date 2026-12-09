@@ -1,9 +1,6 @@
 /** @stack real
  * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
  * an issue-page row, and serves that Markdown again when each editor reopens. */
-import { fromMarkdown } from "mdast-util-from-markdown";
-
-import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import {
   createIssue,
   createPriority,
@@ -16,7 +13,13 @@ import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
+import {
+  type Item,
+  listItems,
+  markdownItems,
+  openListSpec,
+  selectionInEditor,
+} from "./list-items";
 import { expect, type Locator, test } from "./test";
 
 /** The description Dispatch stores for the priority `id`, or "" while it stores none. */
@@ -184,23 +187,6 @@ test("the keyboard exit leaves a new empty item's text as it was", async ({ page
   expect(await stored()).toMatch(/Target\n[-*+][ \t]*\n?$/);
   await expect(editor).not.toContainText("<br");
 });
-
-/** The list items CommonMark reads in `markdown`, as `listItems` reads an editor's: each item's
- *  own words, those of its first paragraph, and its parent item's. */
-function markdownItems(markdown: string): Item[] {
-  const items: Item[] = [];
-  const walk = (node: MarkdownNode, parent: string | null) => {
-    for (const child of node.children ?? []) {
-      if (child.type !== "listItem") walk(child, parent);
-      else {
-        items.push([itemWords(child), parent]);
-        walk(child, itemWords(child));
-      }
-    }
-  };
-  walk(fromMarkdown(markdown), null);
-  return items;
-}
 
 // SLOW(>=2s): Saves a real priority description with a nested empty item, then reopens it.
 // A tight list writes an item's words and its sublist on consecutive lines, where the bare marker

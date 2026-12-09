@@ -1,11 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
+import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec } from "./editor";
 
 /**
  * The list items of a Proof editor and the selection in them, as the list key rows of
- * `list-tab.e2e.ts` and `rich-list-tab.e2e.ts` read them, and the document those rows open.
+ * `list-tab.e2e.ts` and `rich-list-tab.e2e.ts` read them, the items CommonMark reads in stored or
+ * typed Markdown, and the document those rows open.
  */
 
 /** A list item's own words, its parent item's words, and its number in an ordered list. */
@@ -24,6 +27,23 @@ export function listItems(editor: Locator): Promise<Item[]> {
       return row;
     });
   });
+}
+
+/** The list items CommonMark reads in `markdown`, as `listItems` reads an editor's: each item's
+ *  own words, those of its first paragraph, and its parent item's. It reads no item numbers. */
+export function markdownItems(markdown: string): Item[] {
+  const items: Item[] = [];
+  const walk = (node: MarkdownNode, parent: string | null) => {
+    for (const child of node.children ?? []) {
+      if (child.type !== "listItem") walk(child, parent);
+      else {
+        items.push([itemWords(child), parent]);
+        walk(child, itemWords(child));
+      }
+    }
+  };
+  walk(fromMarkdown(markdown), null);
+  return items;
 }
 
 export function selectionInEditor(editor: Locator) {

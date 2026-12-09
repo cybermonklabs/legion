@@ -9,7 +9,7 @@ import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { listItems } from "./list-items";
+import { type Item, listItems, markdownItems } from "./list-items";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -789,6 +789,63 @@ for (const [key, before, editorMoved, textareaMoved] of [
     await expectSelected(field, before.indexOf("Two"), before.indexOf("Three"));
     await field.press(key);
     await expect(field).toHaveValue(textareaMoved);
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const [kind, before, after, editorItems] of [
+  [
+    "bullet",
+    "- Parent\n  - First\n  - \n  - Tail",
+    "- Parent\n- First\n\n  - \n  - Tail",
+    [
+      ["Parent", null],
+      ["First", null],
+      ["", "First"],
+      ["Tail", "First"],
+    ],
+  ],
+  [
+    "numbered",
+    "1. Parent\n   1. First\n   2. \n   3. Tail",
+    "1. Parent\n1. First\n\n   1. \n   2. Tail",
+    [
+      ["Parent", null, 1],
+      ["First", null, 2],
+      ["", "First", 1],
+      ["Tail", "First", 2],
+    ],
+  ],
+] as const) {
+  // SLOW(>=2s): Opens a real spec and a real comment, presses Shift+Tab in each one and compares
+  // their items. The comment box keeps the focus, and one undo takes back the key.
+  test(`comment: Shift+Tab adopts an empty ${kind} item as the document editor does`, async ({
+    page,
+  }) => {
+    const world = await seedWritingBoxes();
+    const { key: issue } = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: `Adopted empty ${kind} item`,
+    });
+    await openSpec(page, issue, "Tail");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "after", "Fir");
+    await page.keyboard.press("Shift+Tab");
+    const movedItems = await listItems(editor);
+    expect(movedItems).toEqual(editorItems);
+
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, before.indexOf("First") + 3);
+    await field.press("Shift+Tab");
+    await expect(field).toHaveValue(after);
+    // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
+    expect(markdownItems(await field.inputValue())).toEqual(
+      movedItems.map(([words, parent]): Item => [words, parent])
+    );
     await expect(field).toBeFocused();
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
