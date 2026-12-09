@@ -82,13 +82,13 @@ bash "$COUNTER" --report "$WORK/no-memory.json" -- TestNamed >"$WORK/report-no-m
 echo "$?" >"$WORK/report-no-mem.exit"
 bash "$COUNTER" --report "$WORK/missing.json" -- TestNamed >"$WORK/report-missing.out" 2>"$WORK/report-missing.err"
 echo "$?" >"$WORK/report-missing.exit"
-{ ev pass TestNamed/aws; ev pass TestNamed/gcp; ev pass TestNamed/memory; ev fail TestNamed; } >"$WORK/failed.json"
+{ ev pass TestNamed/aws; ev pass TestNamed/gcp; ev pass TestNamed/memory; ev pass TestNamed/onepassword; ev fail TestNamed; } >"$WORK/failed.json"
 bash "$COUNTER" --report "$WORK/failed.json" -- TestNamed >"$WORK/report-fail.out" 2>"$WORK/report-fail.err"
 echo "$?" >"$WORK/report-fail.exit"
 set -e
-judge "$([ "$(cat "$WORK/report-ok.exit")" = 0 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=1' "$WORK/report-ok.out" && echo 0 || echo 1)" \
+judge "$([ "$(cat "$WORK/report-ok.exit")" = 0 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=1 onepassword=1' "$WORK/report-ok.out" && echo 0 || echo 1)" \
   "control 3: --report passes when every store passed" "$(seen report-ok)"
-judge "$([ "$(cat "$WORK/report-no-mem.exit")" = 1 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=0' "$WORK/report-no-mem.out" && echo 0 || echo 1)" \
+judge "$([ "$(cat "$WORK/report-no-mem.exit")" = 1 ] && grep -qxF 'TestNamed aws=1 gcp=1 memory=0 onepassword=1' "$WORK/report-no-mem.out" && echo 0 || echo 1)" \
   "control 3: --report fails when a store has no pass" "$(seen report-no-mem)"
 judge "$([ "$(cat "$WORK/report-missing.exit")" = 1 ] && grep -q 'does not exist' "$WORK/report-missing.err" && echo 0 || echo 1)" \
   "control 3: --report fails on a missing report file" "$(seen report-missing)"
