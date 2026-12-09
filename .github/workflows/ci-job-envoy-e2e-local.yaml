@@ -150,6 +150,7 @@ jobs:
       - name: Refill live proof
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill

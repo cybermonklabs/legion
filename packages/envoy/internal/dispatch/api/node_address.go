@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -38,7 +39,7 @@ import (
 // another issue or of none, and a node who may not see (the kind's predicate, which refs.Node
 // binds) all answer one 404 NOT_FOUND (nodeNotFound), the same words for each, so the answer says
 // nothing of whether such a node exists.
-func FindNodeUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
+func FindNodeUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
 		return model.GraphNode{}, nodeNotFound(key, id)
