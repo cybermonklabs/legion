@@ -1,5 +1,5 @@
 /** The module that starts every one-shot subprocess a row or hook of this directory waits for,
- *  but the three stated edges below: the argv, the working directory, the environment the caller
+ *  but the two stated edges below: the argv, the working directory, the environment the caller
  *  chose, how the pipes are read, the bound that stops a child that is stuck, and the line the
  *  run that started a child prints on its own stderr when that child ends. It also holds the
  *  limit a row states for itself, which is read from the bounds of what that row waits for, and
