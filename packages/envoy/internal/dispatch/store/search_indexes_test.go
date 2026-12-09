@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // withoutSearchIndexes is a store at the head whose search indexes are dropped, as a database
@@ -307,7 +308,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		}
 		var waiting bool
 		if err := reader.QueryRow(ctx, `select exists(select 1 from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query ilike 'create index concurrently%')`).Scan(&waiting); err != nil {
+			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike 'create index concurrently%')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting
