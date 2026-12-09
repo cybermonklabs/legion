@@ -29,6 +29,25 @@ The native command's anchored `--skip` leaves the following rows to the existing
   ([What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
+## How the native package assignments are validated
+
+Both native callers request only the `packages/envoy` entry of `.github/go-legs.yaml`.
+`.github/scripts/go_legs.py` reads that entry and validates its package placement against `go list ./...` before printing a leg's arguments.
+Every package has one place: one whole-package leg, all test groups of one job, or `elsewhere` with the job that runs it.
+The Envoy race and API entries remain part of that placement validation even though their jobs execute through Bazel.
+
+The `twice` mapping is the exception to one place: each named package has a reason and runs once in each of exactly two jobs.
+It cannot also be in `elsewhere`, and each job either runs the whole package once or splits it into distinct groups.
+An undeclared duplicate, a malformed placement, a named package absent from the listing, or an invalid `twice` placement is an error.
+The helper also rejects a native job's empty legs and any mismatch between its manifest leg numbers and the launched matrix.
+On an error it prints no test arguments, so the caller's `pipefail` and `xargs -r` prevent a partial or empty test run from passing.
+
+The entry must name a job under `unlisted` whose last leg runs whole packages.
+A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
+For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before its assignment is added.
+Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
+The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
+
 ## Why the unit leg samples its Postgres connections
 
 “Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.

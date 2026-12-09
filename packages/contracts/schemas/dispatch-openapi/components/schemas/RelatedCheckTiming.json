@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "max": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "over_300ms": {
+      "type": "integer"
+    },
+    "p50": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "p95": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "count",
+    "p50",
+    "p95",
+    "max",
+    "over_300ms"
+  ],
+  "type": "object"
+}

@@ -118,6 +118,12 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
+`ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
+A different output can still suppress a native call when a full lane replaces it.
+Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
+Native status does not apply to modelled siblings in the same reusable workflow.
+The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
+
 ## Scope before checkout
 
 The `changes` job reads its ref and scope before restoring the cached Git objects and checking out the run's commit.
@@ -538,6 +544,7 @@ head, with Bazel on PATH (its header says what each shape maps to).
 Every job's log is read too: some tests are in no artifact, only in a step's log (a `go test`
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
+`--from-graph` also requires the Go toolchain and an installed Bun workspace with Playwright for native fallback inventories.
 
 ```bash
 # The scheduled run to read, by its id:
@@ -918,12 +925,12 @@ absent one fails the verdict, since nothing else says the job ran. `changes` is 
 it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
-The native `browser-image` and `pgvector-textsearch-image` jobs are not modelled by Bazel, so
-both run whole on every change too, including every merge group.
-They use lint's non-draft, non-cancelled, first-merge-group-attempt condition, with no output gate.
-ci-ok.sh reads this class rather than knowing those names, and every job of ci.yaml but those
-CI_OK_EXEMPT names is in exactly one of the four classes.
-Both image callers remain in ci-ok's `needs:`, so neither a skip nor a missing result can pass.
+The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
+Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
+ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
+Both callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
+A cancelled run or a merge-group re-run attempt does not start either caller; a failed `changes` job does not suppress them.
+ci-ok.sh reads each job's class rather than knowing its name, and every job of ci.yaml but those CI_OK_EXEMPT names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
 
@@ -1147,8 +1154,8 @@ that selects any of that job's harness steps.
 
 ## Why the browser image's build carries no label term
 
-The browser image's build has no label or selection-output gate.
-It runs the whole native image workflow on every non-draft run, as lint does.
+The browser image's build has no label or graph-selection gate.
+Its policy-only `browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous` or `formal-models-deep` dispatch.
 The image is what the shard and alone jobs of .github/workflows/dispatch-browser.yaml pin,
 so gating its build behind a label would leave a pull request that edits the Dockerfile
 writing a row whose digest the package does not hold, which the ci-images job then refuses.
@@ -3540,11 +3547,11 @@ passing no `attest_digest`, leaves it empty, so the build job runs.
 
 ## Why the browser image's build runs on a merge group too
 
-The browser-image caller runs the complete native ci-image-build.yaml workflow on every
-non-draft run, including every merge group, without a path filter or Bazel reached-target gate.
-Its condition is the same as lint's: a cancelled run and a merge-group re-run attempt do not
-start it, and a failed `changes` job does not suppress it.
-ci-ok reads the caller as always run, so its result must succeed.
+The browser-image caller runs the complete native ci-image-build.yaml workflow on every admitted non-draft run, including every merge group, without a path filter or Bazel reached-target gate.
+The `browser_image` output reads only scope policy: it is false on specialized two-build-only and deep-model-only dispatches and true otherwise.
+A cancelled run and a merge-group re-run attempt do not start it.
+A failed `changes` job does not suppress it.
+ci-ok reads the caller's policy output through the shared selected-job classification, so an admitted caller must succeed and an alone-dispatch skip is accepted.
 The shared workflow builds .github/docker/browser.Dockerfile and pushes it when the recorded
 digest does not carry this tree's recipe label.
 When the label matches, the native workflow skips the build and reports the existing row.
@@ -3565,11 +3572,11 @@ from that run in .github/ci-images.yaml.
 
 ## Why the pgvector-textsearch image build runs on every change
 
-This caller, like browser-image, runs the complete native image workflow on every non-draft
-run, including every merge group.
-Neither changed paths nor Bazel reach selects it, and it has no selection output or Bazel unit.
-It uses lint's condition and ci-ok's always-run class, so a failed `changes` job does not
-suppress it and a skipped, cancelled or absent caller cannot pass the verdict.
+This caller, like browser-image, runs the complete native image workflow on every admitted non-draft run, including every merge group.
+Neither changed paths nor Bazel reach selects it, and it has no Bazel unit.
+Its policy-only `pgvector_textsearch_image` output excludes specialized two-build-only and deep-model-only dispatches.
+The caller still runs if `changes` fails.
+ci-ok reads that policy output through the shared selected-job classification, so a skipped, cancelled or absent admitted caller cannot pass the verdict, while an alone-dispatch skip can.
 Its context is separate from .github/docker so its files do not change the browser image's recipe hash.
 `.github/scripts/ci_images.py` supplies the registered platforms and the recipe hash every build leg writes as a label.
 The `prepare` job reads the row once and compares the amd64 image config's label with that hash.

@@ -102,6 +102,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The native Go lister's package assignments and complete split-package group files.
+filegroup(
+    name = "native_go_legs",
+    srcs = [".github/go-legs.yaml"] + glob([".github/go-legs/**"]),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
@@ -357,7 +364,6 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
@@ -943,6 +949,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/model:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
+        "//packages/envoy/internal/dispatch/openapifiles:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
