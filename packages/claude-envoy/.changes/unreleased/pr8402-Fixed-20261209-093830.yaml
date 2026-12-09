@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Updated open-asks hook test quoting to use the shared POSIX shell-quoting
+  helper.
+time: 2026-12-09T09:38:30Z
+custom:
+  Issue: pr8402

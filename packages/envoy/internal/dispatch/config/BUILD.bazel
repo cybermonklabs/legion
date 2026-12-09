@@ -5,6 +5,7 @@ go_library(
     srcs = ["config.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/config",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/shellquote"],
 )
 
 go_test(
@@ -14,4 +15,5 @@ go_test(
         "token_test.go",
     ],
     embed = [":config"],
+    deps = ["//packages/envoy/internal/shellquote"],
 )

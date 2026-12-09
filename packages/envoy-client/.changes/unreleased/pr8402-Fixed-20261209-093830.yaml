@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Added shared POSIX shell-quoting helper in `src/shell-quote.ts` and
+  aligned envoy-client config and settings tests with it.
+time: 2026-12-09T09:38:30Z
+custom:
+  Issue: pr8402

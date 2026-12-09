@@ -86,6 +86,7 @@ packages/envoy:
       - internal/cipher/settingsfields
       - internal/procgroup
       - internal/shellword
+      - internal/shellquote
       - cmd/cipher-devrelay
       - cmd/cipher-refgen
       - internal/cipher/leasetime
