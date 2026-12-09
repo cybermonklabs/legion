@@ -118,7 +118,7 @@ type pendingManifest struct {
 
 func pendingEnv(t *testing.T) []string {
 	t.Helper()
-	env := []string{"HOME=" + t.TempDir(), "LANG=C.UTF-8"}
+	env := []string{"HOME=" + t.TempDir(), "LANG=C.UTF-8", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0"}
 	for _, name := range []string{"PATH", "TMPDIR", "GOCACHE", "GOMODCACHE", "GOTMPDIR", "GOTOOLCHAIN", "GOMAXPROCS", "PLAYWRIGHT_BROWSERS_PATH"} {
 		if value := os.Getenv(name); value != "" {
 			env = append(env, name+"="+value)

@@ -289,7 +289,7 @@ func (r notificationFixture) check(t *testing.T, want []string, act func() error
 
 // Every case retains its transaction/payload proof and exercises the held HTTP route.
 func TestEveryHeldReadEndingWriterNotifies(t *testing.T) {
-	// Serial: every ending route answer is held to its one-second commit bound.
+	// Not parallel: every ending route answer is held to its one-second commit bound.
 	for _, name := range []string{"approve", "deny", "judge_approve", "judge_deny"} {
 		t.Run(name, func(t *testing.T) {
 			judged := strings.HasPrefix(name, "judge_")
@@ -1127,7 +1127,7 @@ func (c *notificationCapture) reconnect(t *testing.T) {
 }
 
 func TestAHeldReadWakesOnTheDecisionNotification(t *testing.T) {
-	// Serial: this is the route's one-second bound, not a registry-only assertion.
+	// Not parallel: this is the route's one-second bound, not a registry-only assertion.
 	for _, spelling := range []string{"canonical", "uppercase", "compact", "urn"} {
 		t.Run(spelling, func(t *testing.T) {
 			r := newNotificationFixture(t, false)
@@ -1156,6 +1156,7 @@ func TestAHeldReadWakesOnTheDecisionNotification(t *testing.T) {
 }
 
 func TestAHeldReadWhoseNotificationIsLostGetsItsDecisionWithinFiveSeconds(t *testing.T) {
+	t.Parallel()
 	for _, event := range []string{"lost", "reconnected"} {
 		t.Run(event, func(t *testing.T) {
 			r := newNotificationFixture(t, false)
@@ -1219,6 +1220,7 @@ func TestAHeldReadWhoseNotificationIsLostGetsItsDecisionWithinFiveSeconds(t *tes
 }
 
 func TestAHeldReadSendsAtMostOneReadEveryFiveSeconds(t *testing.T) {
+	// Not parallel: later_genuine_ending holds the HTTP answer to answerBy's one-second commit bound.
 	for _, event := range []string{"idle", "unrelated_ids", "reconnect", "short_wait"} {
 		t.Run(event, func(t *testing.T) {
 			r := newNotificationFixture(t, false)
@@ -1363,6 +1365,7 @@ func TestAHeldReadSendsAtMostOneReadEveryFiveSeconds(t *testing.T) {
 }
 
 func TestJudgeHoldLapseAndDeadlineKeepTheirTimers(t *testing.T) {
+	// Not parallel: the initial-snapshot races and authorization cases hold answerBy's one-second commit bound.
 	for _, boundary := range []string{"judge_lapse_just_after_fallback", "held_deadline", "already_lapsed"} {
 		t.Run(boundary, func(t *testing.T) {
 			r := newNotificationFixture(t, false)
@@ -1608,7 +1611,7 @@ func (s *heldSecretStore) Describe(ctx context.Context, id string, options secre
 }
 
 func TestAHeldReadWakesWhileASecretRereadIsBlocked(t *testing.T) {
-	// Serial: the actual held HTTP answer must precede releasing secret-store I/O.
+	// Not parallel: the held HTTP answer has a one-second commit bound while secret-store I/O is blocked.
 	var current *policy.Current
 	r := newNotificationFixture(t, false, func(ctx context.Context, name string) error {
 		_, err := current.RefreshOne(ctx, name)

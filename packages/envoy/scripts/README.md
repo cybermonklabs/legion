@@ -132,7 +132,8 @@ All paths below are absolute, and every install, cache, database and output belo
 `PENDING_SOURCE_ROOT` is the candidate checkout with Git metadata and the supplied baseline commit locally available.
 `BASELINE_SHA` is required and resolved by `internal/testbaseline.Commit`, never inferred from a branch.
 `PENDING_POSTGRES_URL` is a disposable PostgreSQL server with database-creation permission and the Dispatch `vector` extension available.
-The launcher creates and drops its own broker and Dispatch databases, never the input URL's database.
+The launcher creates its own broker and Dispatch databases with `strategy file_copy` and sets `jit = off` on each before either server starts.
+It drops only databases it successfully created, never the input URL's database.
 Do not use a session database credential or a production DSN.
 The runtime needs Linux `/proc`, Bash, curl, jq, psql, Python, Bun, installed workspace dependencies, built contracts/web assets and Chromium.
 No Docker, cloud credential, token-bearing Job input or production approval credential is used.
@@ -160,6 +161,7 @@ Only the three named screenshots and three caller-data JSON files leave the brow
 The Inbox assertion runs the installed `dispatch` command at `PENDING_INPUTS/envoy-cli/bin/dispatch` as its own child process, never the repository's `bin/dispatch.ts`.
 That command runs with a private temporary home and state directory, a personal token minted for the signed-in test person, and only the Dispatch settings that `runDispatch` (`packages/dispatch/e2e/dispatch-cli.ts`) sets.
 It inherits no host configuration or credential.
+Bun children under the driver's and command's private homes use `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.
 Its capture keeps the exit status, the approval URLs and the two 251-count assertions, and no stdout or stderr.
 The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
 Worker, fixture or global teardown errors make the browser proof UNKNOWN.
@@ -246,6 +248,7 @@ The field explains an UNKNOWN run and never changes its verdict.
 
 The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
 The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed `dispatch` command's Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+The approval counts are read with `settledValue` until two tuples agree, including a stable wrong tuple, so the capped-legacy control records a measured FAIL rather than a setup timeout.
 Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
 Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
 Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.

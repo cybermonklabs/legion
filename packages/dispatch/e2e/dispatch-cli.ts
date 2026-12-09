@@ -76,6 +76,7 @@ export function runDispatch(
     env: {
       PATH: envPath,
       HOME: home,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       DISPATCH_STATE_DIR: home,
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: session,

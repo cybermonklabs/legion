@@ -258,7 +258,7 @@ func pendingStartStack(t *testing.T, root, inputs string, front *pendingFront, u
 	t.Helper()
 	admin := os.Getenv("PENDING_POSTGRES_URL")
 	if admin == "" {
-		t.Fatal("PENDING_POSTGRES_URL must name a disposable PostgreSQL server allowing CREATE DATABASE")
+		t.Fatal("PENDING_POSTGRES_URL must name a disposable PostgreSQL server with database-creation permission")
 	}
 	groupStand := pendingGroups(t)
 	cmd := exec.Command("bash", filepath.Join(root, "packages/envoy/scripts/dev-stack.sh"), "--pending-proof", "--binaries", filepath.Join(inputs, "bin"))

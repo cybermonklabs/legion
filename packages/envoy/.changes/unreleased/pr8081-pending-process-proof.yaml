@@ -22,3 +22,6 @@ body: |-
   summary names its last setup step and any HTTP status received from a failed sign-in or token mint.
   Shell function extraction matches declaration line starts, so similarly named polling
   helpers cannot replace the pending reader.
+  Proof stacks create file-copy databases and turn JIT off on each before either server starts.
+  Approval-count measurements wait for a stable tuple, including wrong counts, so controls
+  still record measured failures. Bun children in private homes disable the transpiler cache.

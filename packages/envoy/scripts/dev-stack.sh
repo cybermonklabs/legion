@@ -732,11 +732,11 @@ trap 'RESTARTS="$RESTARTS listener"' USR2
 
 echo "dev-stack: workdir $WORK_DIR" >&2
 
-# --- The two databases, created before anything is started so a server that refuses them costs
-# no process. ---
-admin_psql -c "create database ${BROKER_DB};"
+# --- The two databases, copied as files before anything is started so a server that refuses
+# them costs no process. Each ownership flag is set before any later configuration can fail. ---
+admin_psql -c "create database ${BROKER_DB} strategy file_copy;"
 BROKER_DB_CREATED=true
-admin_psql -c "create database ${DISPATCH_DB};"
+admin_psql -c "create database ${DISPATCH_DB} strategy file_copy;"
 DISPATCH_DB_CREATED=true
 echo "dev-stack: created databases $BROKER_DB and $DISPATCH_DB" >&2
 
@@ -750,6 +750,9 @@ for url in "$BROKER_DATABASE_URL" "$DISPATCH_DATABASE_URL"; do
     echo "dev-stack: refused: a database URL of this run connects to '$connected', not $want; drop any dbname= from the Postgres URL's query string" >&2
     exit 1
   fi
+  # Configure this run's database, never the admin database or the server. New sessions
+  # start with JIT off, as production's do; a database copy does not inherit that setting.
+  server_psql "$url" -v ON_ERROR_STOP=1 -q -c "alter database ${want} set jit = off;"
 done
 # The banner names the databases without any password their URL carries.
 DISPLAY_SERVER="$(pg_url_without_password "$POSTGRES_SERVER")"
