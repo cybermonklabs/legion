@@ -1,3 +1,5 @@
+import path from "node:path";
+
 // This scanner reads the shell surfaces the controller scorer needs. It never evaluates a word.
 export const UNKNOWN_WORD = "\0";
 export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
@@ -226,7 +228,7 @@ export function redirectedDescriptor({
     const source = /^(\d+)-?$/.exec(value ?? "");
     return source === null ? undefined : Number(source[1]);
   }
-  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(value ?? "");
+  const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(path.posix.normalize(value ?? ""));
   if (alias === null) return undefined;
   if (alias[1] !== undefined) return Number(alias[1]);
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
@@ -293,9 +295,11 @@ class Scanner {
     return regex.exec(this.source)?.[0];
   }
 
-  #readDocs(docs: HereDoc[]): void {
+  #readDocs(docs: HereDoc[], script: ShellScript): void {
     const { source } = this;
     for (const doc of docs) {
+      const start = this.#at;
+      let closed = false;
       while (this.#at < source.length) {
         let line = "";
         let lineSpellings: [number, ShellExpansion][] | undefined;
@@ -326,7 +330,10 @@ class Scanner {
         }
         const tabs = doc.stripTabs ? (/^\t+/.exec(line)?.[0].length ?? 0) : 0;
         if (tabs > 0) line = line.slice(tabs);
-        if (line === doc.delimiter) break;
+        if (line === doc.delimiter) {
+          closed = true;
+          break;
+        }
         if (lineSpellings !== undefined) {
           doc.spellings ??= new Map();
           for (const [at, expansion] of lineSpellings)
@@ -334,6 +341,8 @@ class Scanner {
         }
         doc.text += `${line}\n`;
       }
+      // An apparent redirect can be an arithmetic shift. Keep an unclosed body for the flat reader.
+      if (!closed) script.opaque.push(source.slice(start));
     }
     docs.length = 0;
   }
@@ -739,14 +748,14 @@ class Scanner {
           waitingForCommand = true;
         } else if (separator === "\n" && waitingForCommand) {
           // A newline after a pipe, && or || continues the same list.
-          this.#readDocs(docs);
+          this.#readDocs(docs, currentScript());
         } else if (separator === "(") {
           startGroup(")");
         } else if (separator === ")" && block?.close === ")") {
           finishGroup(block);
         } else {
           finishPipeline(separator === "&");
-          if (separator === "\n") this.#readDocs(docs);
+          if (separator === "\n") this.#readDocs(docs, currentScript());
           else if (
             block !== undefined &&
             phase === "body" &&

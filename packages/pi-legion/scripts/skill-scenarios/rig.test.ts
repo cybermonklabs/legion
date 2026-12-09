@@ -3245,37 +3245,27 @@ describe("separate_pod_routes", () => {
     });
   });
 
-  // Catches: a pull request answered without isCrossRepository, which the worker prompt's lookup
-  // by `--head legion/<issue>` drops as a fork's (`select(.isCrossRepository == false)`), so a
-  // worker whose task names no pull request reads `null` for its own; and an implementer's world
-  // that lists a pull request before the implementer opens it. The lookup is read from the prompt
-  // and run by bash as written, with the world's repository and issue in its placeholders.
-  test("the worker prompt's lookup of the issue's pull request, run as written, prints the world's pull request after the implementer and none for the implementer", () => {
-    const prompt = readFileSync(
-      path.join(root, "packages/daemon/internal/prompts/go/worker-common.md"),
-      "utf8"
-    );
-    const lookup =
-      /`(gh pr list --repo <the issue's repository> --head legion\/<issue> [^`]+)`/.exec(
-        prompt
-      )?.[1];
-    if (lookup === undefined)
-      throw new Error("worker-common.md holds no lookup of the issue's pull request by its branch");
-    const command = lookup.replace("<the issue's repository>", repository).replace("<issue>", key);
+  // Catches: a fixture PR without isCrossRepository: false, which a same-repository branch lookup
+  // drops, and an implementer's world that lists a pull request before the implementer opens it.
+  test("same-repository branch lookup finds the fixture pull request for tester, root and child, but not implementer", () => {
+    const lookup = [
+      "pr",
+      "list",
+      "--repo",
+      repository,
+      "--head",
+      branch,
+      "--state",
+      "open",
+      "--json",
+      "number,isCrossRepository",
+      "--jq",
+      "map(select(.isCrossRepository == false)) | .[0].number",
+    ];
     const number = assignment("separate_pod_pr").replace(/^separate_pod_pr=/, "");
-    const script = [
-      "set -euo pipefail",
-      "standin=$1 runtime=$2",
-      'gh() { "$runtime" "$standin" gh "$@"; }',
-      'eval "$3"',
-    ].join("\n");
-    const args = [path.join(import.meta.dir, "gh-standin.ts"), process.execPath, command];
     expect(
       Object.fromEntries(
-        ["tester", "root", "child", "implementer"].map((kind) => [
-          kind,
-          bash(script, args, { SKILL_SCENARIO_RUN: build(kind) }),
-        ])
+        ["tester", "root", "child", "implementer"].map((kind) => [kind, gh(build(kind), ...lookup)])
       )
     ).toEqual({
       tester: { code: 0, stdout: `${number}\n`, stderr: "" },

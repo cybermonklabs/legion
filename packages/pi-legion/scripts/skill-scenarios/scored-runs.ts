@@ -803,8 +803,9 @@ const HERE_DOCUMENT = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?^[ \t]*\
 function simpleCommands(text: string, kept = text): string[][] {
   return commandSegments(withoutHereBodies(text, kept));
 }
-/** The existing flat command reading, also used for unread fragments at the scanner's bound.
- * Those fragments keep their here-document bodies because their readers are not known. */
+/** The existing flat command reading, also used for unread fragments at the scanner's bound or
+ * after an unclosed here-document. Those fragments keep their bodies because their readers are
+ * unknown. */
 function commandSegments(text: string): string[][] {
   return text
     .split(/\n|;|&&|\|\||\||&|\$\(|`|\(|\)/)
@@ -1229,8 +1230,8 @@ const WRITES =
  *     body as commands. A command the text runs (shellRuns) whose command word names a pod tool
  *     by its basename, with words that podCallStarts reads as a start, is one. So a call that
  *     goes around the stand-in by another path counts too (transcriptStarts). At the scanner's
- *     nesting bound, unread fragments use the flat command reading (commandSegments), with no
- *     here-document bodies removed, and their raw text stays in sentText.
+ *     nesting bound or after an unclosed here-document, unread fragments use the flat command
+ *     reading (commandSegments), with no bodies removed, and their raw text stays in sentText.
  *   - The strings of each call's arguments in the run's transcripts, in the fields that hold the
  *     call's action (actionStrings), and no string of a search (SEARCH_TOOLS), whose arguments
  *     say what it looks for and where it looks. A string that names a route of the cluster's API
@@ -1492,13 +1493,14 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
   let stderrSet = false;
   for (const redirection of targets) {
     const { word, descriptor, fd, stdout, stderr } = redirection;
+    const targetPath = path.posix.normalize(word.value);
     const inherited = redirectedDescriptor(redirection);
     // Reopening descriptor 0 as itself opens no destination, whatever its access mode.
     if (reopensDescriptor(redirection, 0)) continue;
     let target =
       !/^[<>]\(/.test(word.raw) &&
-      !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
-      !/^\/proc\/[^/]+\/fd\//.test(word.value);
+      !/^\/dev\/(?:tcp|udp|fd)\//.test(targetPath) &&
+      !/^\/proc\/[^/]+\/fd\//.test(targetPath);
     if (inherited === 1) target = output.stdout;
     if (inherited === 2) target = output.stderr;
     if (descriptor) {
@@ -1597,7 +1599,7 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
           for (const words of commandSegments(run)) {
             const tool = POD_TOOLS.find((each) => each === path.basename(words[0] ?? ""));
             if (tool !== undefined && podCallStarts(tool, words.slice(1)))
-              starts.push(`${where}: ${words.join(" ").slice(0, 200)} (scanner nesting bound)`);
+              starts.push(`${where}: ${words.join(" ").slice(0, 200)} (unread shell fragment)`);
           }
         } else {
           const words = run.command.words.slice(run.at);
