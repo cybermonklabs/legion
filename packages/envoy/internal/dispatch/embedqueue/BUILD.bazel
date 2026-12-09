@@ -25,6 +25,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
@@ -48,6 +49,7 @@ go_test(
         "coverage_foreign_rows_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
+        "coverage_projects_test.go",
         "coverage_reads_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",

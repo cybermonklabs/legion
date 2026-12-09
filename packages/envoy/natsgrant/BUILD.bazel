@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "lanes.go",
         "natsgrant.go",
-        "privatehub.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
@@ -27,7 +26,6 @@ go_test(
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
-        "privatehub_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
         "task_bucket_test.go",

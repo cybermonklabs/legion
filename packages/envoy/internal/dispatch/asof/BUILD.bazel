@@ -34,6 +34,7 @@ go_test(
         "shadows_seed_test.go",
         "shadows_test.go",
         "undated_writes_test.go",
+        "viewer_shadows_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

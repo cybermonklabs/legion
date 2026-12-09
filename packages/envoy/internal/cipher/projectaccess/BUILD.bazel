@@ -22,6 +22,7 @@ go_library(
 go_test(
     name = "projectaccess_test",
     srcs = [
+        "developer_box_test.go",
         "export_test.go",
         "kept_project_test.go",
         "kept_test.go",

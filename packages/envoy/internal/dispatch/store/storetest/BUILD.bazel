@@ -11,8 +11,10 @@ go_library(
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
+        "pipeline.go",
         "plans.go",
         "question_map_revisions.go",
+        "request.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
@@ -65,6 +67,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "built_test.go",
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",

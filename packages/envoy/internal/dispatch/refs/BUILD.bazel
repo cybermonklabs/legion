@@ -37,6 +37,7 @@ go_library(
         "reply_blocks.go",
         "repos.go",
         "resolver.go",
+        "retired_document.go",
         "scope.go",
         "stale_lenses.go",
         "target_prefixes.go",
@@ -132,6 +133,7 @@ go_test(
         "visibility_census_seed_test.go",
         "visibility_census_test.go",
         "visibility_comparison_test.go",
+        "visibility_keyed_test.go",
         "windows_owed_backfill_test.go",
     ],
     data = [
