@@ -181,9 +181,9 @@ func TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait(t *testin
 		return fmt.Sprintf("armed %v", armed), moved
 	})
 
-	// The relay-clock reading injects its pause before arming the retry. Read the underlying
-	// fake's moment only after a deadline appears, so this check cannot sample it before that
-	// move. A design that needs no relay-clock reading at exit still owes the same 8 s wait.
+	// Each poll reads the fake's moment after its deadlines: the retry is armed only after the
+	// pause's move, so a poll that sees it reads the moved moment. A design that needs no
+	// relay-clock reading at exit still owes the same 8 s wait.
 	testwait.Until(t, "the relay to keep its doubled retry after the clock-sampling pause", func() (string, bool) {
 		armed := fake.Armed()
 		now := fake.Now()
@@ -198,7 +198,9 @@ func TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait(t *testin
 
 // newUnownedRelayRigWithProxiedPullClock leaves the binding unowned so the caller can replace
 // the relay clock before any run starts. Only the delivery connection uses link; the observer,
-// listener's main connection and session stand-in reach the server directly.
+// listener's main connection and session stand-in reach the server directly. Its receipt wait is
+// longer than the row, so no receipt deadline on the relay's clock ends the pull's wait while the
+// row moves that clock.
 func newUnownedRelayRigWithProxiedPullClock(t *testing.T, pulls *clocktest.Fake) (*relayRig, *clocktest.Fake, *testnats.Proxy) {
 	t.Helper()
 	url := testnats.URL(t)
@@ -210,9 +212,10 @@ func newUnownedRelayRigWithProxiedPullClock(t *testing.T, pulls *clocktest.Fake)
 	return rig, fake, link
 }
 
-// withholdNextSessionPull waits until the request following the server's terminal status has
-// been sent but not received by the server. Earlier statuses on that inbox have been consumed,
-// and the server has no waiting request on which to send another heartbeat.
+// withholdNextSessionPull holds back the next MSG.NEXT published after the call and waits until
+// it stands behind link. Called while a pull request already waits at the server, the held
+// request follows that request's terminal status, so its earlier statuses on the inbox have been
+// consumed and the server has no waiting request on which to send another heartbeat.
 func withholdNextSessionPull(t *testing.T, link *testnats.Proxy, sessionID string) {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
