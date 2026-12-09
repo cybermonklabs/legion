@@ -144,8 +144,9 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // (textSettings), so Postgres reads the statement as the census read it, and
 // session_authorization, role and search_path at the values that RESET gives them
 // (resetSettings), so the statement resolves its names as the census did. A build also runs with
-// the settings indexBuildSettings sets, each stated with its reason there; a drop builds nothing
-// and leaves them as the session has them. Each takes its value whatever the session, a connection
+// the settings indexBuildSettings sets, each stated with its reason there or at
+// IndexBuildMaintenanceWorkMem; a drop builds nothing and leaves them as the session has them.
+// Each takes its value whatever the session, a connection
 // option or a database default set. Each setting it sets is read first and given its value
 // back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
 // before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
