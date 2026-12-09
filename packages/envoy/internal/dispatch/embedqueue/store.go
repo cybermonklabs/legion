@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,6 +142,62 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 		return 0, fmt.Errorf("store embeddings: %w", err)
 	}
 	return stored, nil
+}
+
+// vectorHoldsQueuedText tests that the vector row e already holds a vector of the queued text q
+// for the embedder whose identity the parameter identity names, as a store of that text would
+// leave it: what scanPending reads a row as stored by, and settleStoredQueueRows deletes it by.
+func vectorHoldsQueuedText(identity string) string {
+	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
+}
+
+// settleStoredQueueRows deletes each queue row of a take that still holds the hash the take read
+// (for an issue, still its current text), is not dead, and whose vector row holds a vector of it
+// for this embedder (vectorHoldsQueuedText). It writes no row of embeddings.
+var settleStoredQueueRows = `delete from embedding_queue q
+	using unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embeddings e
+	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
+	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
+
+// settleStored takes out of rows each row scanPending read as stored, one whose vector row
+// already holds a vector of its queued text for this embedder, and settles it with no model call
+// and no store: settleStoredQueueRows deletes its queue row under the hold (writeHeld), after the
+// locks a store takes and in the store's order (lockItems, the vector rows, the queue rows), so a
+// queue row whose text changed since the read, or whose vector changed, stays for the next read.
+// The release before's scanner leaves such a row when its store lands after the activation copied
+// its claim into the queue. It answers the other rows and how many queue rows it settled.
+func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, int, error) {
+	if !slices.ContainsFunc(rows, func(row pendingRow) bool { return row.stored }) {
+		return rows, 0, nil
+	}
+	var pending, stored []pendingRow
+	for _, row := range rows {
+		if row.stored {
+			stored = append(stored, row)
+		} else {
+			pending = append(pending, row)
+		}
+	}
+	var settled int64
+	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
+		if err := lockItems(ctx, tx, stored); err != nil {
+			return err
+		}
+		kinds, ids, hashes := itemKeys(stored)
+		if _, err := tx.Exec(ctx, lockVectors, kinds, ids); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, lockQueueRows, kinds, ids, hashes); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, deps.Embedder.Identity())
+		settled = tag.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)
+	}
+	return pending, int(settled), nil
 }
 
 const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_count + 1, next_attempt_at = v.due`

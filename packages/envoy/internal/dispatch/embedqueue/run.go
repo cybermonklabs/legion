@@ -156,7 +156,9 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 }
 
 // Only the coordinator selects and reserves work. It releases the keys after each batch's last
-// write, including when the hold is lost and the outstanding batches must stop.
+// write, including when the hold is lost and the outstanding batches must stop. Each take first
+// settles the rows whose text their vector row already holds (settleStored), and a take that
+// settled rows and left none to embed reads again at once.
 func scan(ctx context.Context, deps Deps) error {
 	type outcome struct {
 		rows               []pendingRow
@@ -174,8 +176,12 @@ func scan(ctx context.Context, deps Deps) error {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
 			ready, err := deps.batchReady(ctx)
 			var rows []pendingRow
+			var settled int
 			if err == nil && ready {
 				rows, err = scanPending(ctx, deps, inFlight)
+			}
+			if err == nil {
+				rows, settled, err = settleStored(ctx, deps, rows)
 			}
 			if err != nil {
 				firstErr, stop = err, true
@@ -190,13 +196,13 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				running++
 				next = c.Now().Add(batchPause)
-				exhausted = len(rows) < deps.Embedder.Limits().MaxBatchTexts
+				exhausted = len(rows)+settled < deps.Embedder.Limits().MaxBatchTexts
 				go func() {
 					_, _, blocked, throttled, err := processRows(batchCtx, deps, rows)
 					results <- outcome{rows, blocked, throttled, err}
 				}()
 				continue
-			} else {
+			} else if settled == 0 {
 				exhausted = true
 			}
 		}

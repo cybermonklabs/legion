@@ -98,11 +98,7 @@ func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 			queueTestWindow(t, db, "takeover#1", "late success")
 			queueTestWindow(t, db, "takeover#2", "late failure")
 			queueTestWindow(t, db, "takeover#3", "not yet taken")
-			mustExec(t, db.Pool, `create table embed_stores(id text);
-				create function witness_embed_store() returns trigger language plpgsql as $$
-				begin insert into embed_stores values (new.id); return new; end $$;
-				create trigger witness_embed_store after insert or update on embeddings
-				for each row when (new.embedding is not null) execute function witness_embed_store()`)
+			witnessEmbedStores(t, db)
 			started := make(chan string, 3)
 			finish := make(chan struct{})
 			defer func() {
@@ -149,6 +145,90 @@ func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 				t.Fatalf("want one store per item, got %d stores, %d repeats and %d still queued: %v", stores, repeated, pendingCount(t, db), err)
 			}
 		})
+	}
+}
+
+// witnessEmbedStores records in embed_stores the id of each insert or update of embeddings that
+// leaves a vector in its row: each store.
+func witnessEmbedStores(t *testing.T, db *store.Store) {
+	t.Helper()
+	mustExec(t, db.Pool, `create table embed_stores(id text);
+		create function witness_embed_store() returns trigger language plpgsql as $$
+		begin insert into embed_stores values (new.id); return new; end $$;
+		create trigger witness_embed_store after insert or update on embeddings
+		for each row when (new.embedding is not null) execute function witness_embed_store()`)
+}
+
+// A queue row whose vector row already holds a vector of its queued text, for the embedder that
+// takes it, is what the release before's scanner leaves when its store lands after the activation
+// copied its claim into the queue. One take settles it: the queue row goes with no model call and
+// no store, every vector row keeps its version (ctid, xmin), and the head's counts stay the
+// source's. The control queues a newer text than each vector holds: one call embeds both texts,
+// and each is stored once.
+func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
+	for _, schema := range []string{"expand", "contract"} {
+		for _, held := range []bool{true, false} {
+			name := schema + "/the vector holds the queued text"
+			if !held {
+				name = schema + "/control: a newer text is queued"
+			}
+			t.Run(name, func(t *testing.T) {
+				db := storetest.Open(t)
+				if schema == "contract" {
+					mustExec(t, db.Pool, kepttriggers.DropSQL)
+				}
+				stop := headCoverageWorker(t, db, nil)()
+				waitForHeadCoverage(t, db)
+				stop()
+				const window, storedText = "settled#1", "A window its vector already holds"
+				seedIssue(t, db, "SETL", "SETL-1", "An issue its vector already holds")
+				saveHeadIssueVector(t, db.Pool, "SETL-1", configuredIdentity)
+				headWindowVector(t, db.Pool, window, configuredIdentity, storedText, "2025-01-01")
+				queuedText := storedText
+				if !held {
+					mustExec(t, db.Pool, `update issues set title = 'A newer title' where key = 'SETL-1'`)
+					queuedText = "A newer window text"
+				}
+				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+					select 'issue', i.key, t.text, `+contentHash("t.text")+`, i.project_key
+					from issues i cross join lateral (select `+issueText+` as text) t where i.key = 'SETL-1'`)
+				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+					values ('document_block', $1, $2, $2)`, window, queuedText)
+				witnessEmbedStores(t, db)
+				before := vectorVersions(t, db)
+				model := newPlaceEmbedder(configuredIdentity)
+				deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model})
+				if n, failed, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || n != 2 || failed != 0 || blocked {
+					t.Fatalf("the take settled or stored %d, failed %d, blocked %t: %v; want 2, 0", n, failed, blocked, err)
+				}
+				if queued := pendingCount(t, db); queued != 0 {
+					t.Fatalf("the take left %d queue rows, want none", queued)
+				}
+				var stores, items, current int
+				if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
+					(select count(distinct id) from embed_stores),
+					(select count(*) from embeddings e where e.embedding is not null and e.model = $1
+						and e.embedded_hash = e.content_hash and (e.kind = 'issue' and e.id = 'SETL-1'
+							and e.embedded_hash = (select `+issueTextHash+` from issues i where i.key = e.id)
+						or e.kind = 'document_block' and e.id = $2 and e.embedded_hash = $3))`,
+					configuredIdentity, window, queuedText).Scan(&stores, &items, &current); err != nil {
+					t.Fatal(err)
+				}
+				if current != 2 {
+					t.Fatalf("%d of the 2 items hold a vector of their queued text after the take", current)
+				}
+				if held {
+					if after := vectorVersions(t, db); len(model.calls) != 0 || stores != 0 || !maps.Equal(before, after) {
+						t.Fatalf("settling called the model %d times and stored %d vectors; vector rows before %v, after %v",
+							len(model.calls), stores, before, after)
+					}
+				} else if len(model.calls) != 1 || stores != 2 || items != 2 {
+					t.Fatalf("the newer texts took %d model calls and %d stores of %d items, want 1 call and one store of each of 2",
+						len(model.calls), stores, items)
+				}
+				requireHeadAnswer(t, db, "after the take", false)
+			})
+		}
 	}
 }
 

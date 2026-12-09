@@ -192,7 +192,7 @@ func batchBackoff(consecutiveThrottles int) time.Duration {
 type pendingRow struct {
 	kind, id, text, contentHash string
 	attempts, confirmedFailures int
-	nothing                     bool
+	nothing, stored             bool
 }
 
 type pendingKey struct{ kind, id, hash string }
@@ -214,7 +214,8 @@ func (d Deps) batchReady(ctx context.Context) (bool, error) {
 }
 
 // ProcessBatch processes one due batch under the caller's hold. Blank texts are settled
-// without calling the model. The counts describe what this batch stored versus failed.
+// without calling the model, and so is a text its vector row already holds (settleStored). The
+// counts describe what this batch stored or settled versus failed.
 //
 // A throttled whole-batch failure never counts toward any row's dead-letter threshold, however
 // many times it recurs: it is infrastructure (the provider is rate-limiting this account), never
@@ -250,7 +251,12 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	if err != nil {
 		return 0, 0, false, false, err
 	}
-	return processRows(ctx, deps, rows)
+	rows, settled, err := settleStored(ctx, deps, rows)
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
+	return settled + succeeded, failed, blocked, throttled, err
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
@@ -519,13 +525,17 @@ func somethingToEmbed(expr string) string {
 const somethingToEmbedPattern = `'[^[:space:]]'`
 
 // scanPending reads through embedding_queue_due without changing any row. At most len(inFlight)
-// rows at the head can already be reserved, so read only that many extra.
+// rows at the head can already be reserved, so read only that many extra. A row whose vector row
+// already holds a vector of its queued text for this embedder (vectorHoldsQueuedText) is read as
+// stored, without its text, for settleStored.
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}) ([]pendingRow, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select kind, id, text_snapshot, content_hash,
-		attempt_count, confirmed_failures, `+nothingToEmbed("text_snapshot")+`
-		from embedding_queue where not dead and next_attempt_at <= now()
-		order by next_attempt_at, kind, id limit $1`, limit+len(inFlight))
+	rows, err := deps.Store.Pool.Query(ctx, `select q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
+		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
+		from embedding_queue q cross join lateral (select exists (select from embeddings e
+			where e.kind = q.kind and e.id = q.id and `+vectorHoldsQueuedText("$2")+`) as stored) s
+		where not q.dead and q.next_attempt_at <= now()
+		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity())
 	if err != nil {
 		return nil, fmt.Errorf("read due embeddings: %w", err)
 	}
@@ -533,7 +543,7 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 	var pending []pendingRow
 	for len(pending) < limit && rows.Next() {
 		var row pendingRow
-		if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing); err != nil {
+		if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
 			return nil, err
 		}
 		if _, busy := inFlight[row.key()]; !busy {
