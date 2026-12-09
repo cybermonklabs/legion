@@ -458,11 +458,8 @@ export async function seedLayoutStress({
     { login: "bob" }
   );
   const documentMark = documentComment.anchor?.mark_id;
-  const documentBlock = documentComment.anchor?.block_id;
   if (typeof documentMark !== "string" || documentMark === "")
     throw new Error("The real document comment has no persisted anchor mark");
-  if (typeof documentBlock !== "string" || documentBlock === "")
-    throw new Error("The real document comment is anchored to no block");
   // The claim holder's edit opens no delayed human-edit notice between paired loads.
   await editArtifact(
     verification.id,
@@ -732,7 +729,9 @@ export async function seedLayoutStress({
     documentComment: documentComment.id,
     documentCommentOther: documentCommentOther.id,
     documentMark,
-    documentCommentNode: `${verification.slug}#b-${documentBlock}`,
+    // The editable row is the check the first thread's quote stands in (`review-seed.ts`'s
+    // verification.md), not the anchor's block, which names the check's inner paragraph.
+    documentCommentNode: `${verification.slug}#b-c-routes`,
     wholeTextStatement: `${primary.slug}#b-r-layout-text`,
     wholeTextDecision: `${primary.slug}#b-d-layout-text`,
     // A clock read, after every write: the rows pin the page clock a minute past it.

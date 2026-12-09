@@ -731,6 +731,14 @@ export async function checkLayout(
   const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
   // Set before each navigation is attempted, so a load whose ready wait fails still drains.
   let documentNeedsDrain = false;
+  // The writes the current reading's held documents made (`armWrites`), each named by its load
+  // on a body-only input, where the reading loads a candidate and a reference.
+  let readingWrites: string[] = [];
+  let heldLoad: string | undefined;
+  const takeHeldWrites = () => {
+    for (const write of disarmWrites(page))
+      readingWrites.push(heldLoad === undefined ? write : `${heldLoad}: ${write}`);
+  };
   const load = async (width: number, body?: number) => {
     await page.mouse.move(0, 0);
     await nextBodyInput(page, body);
@@ -738,8 +746,19 @@ export async function checkLayout(
     // One drain covers reads the left document started before and after this resize.
     if (documentNeedsDrain) await drainLayoutRequests(inFlight);
     documentNeedsDrain = true;
+    // A held document stays held until this navigation leaves it, and its writes stay with the
+    // reading. The next document's own load, its issue read mark among it, precedes its `open`.
+    takeHeldWrites();
     await loadSettled(page, route, address, requests);
     await waitForLayoutFonts(page);
+  };
+  // From the reader's way in until the next navigation or the reading's end the page writes
+  // nothing: no HTTP write and no document update, only presence (`armWrites`).
+  const openRoute = async (bodyOnly: boolean, loadName?: string) => {
+    if (route.open === undefined) return;
+    heldLoad = loadName;
+    armWrites(page);
+    await route.open(page, seed, { bodyOnly });
   };
   const unmodified = async (place: ReadingPlace, state?: LayoutState) => {
     failures.push(
@@ -792,12 +811,7 @@ export async function checkLayout(
     try {
       if (read.kind === "route") {
         await load(read.width);
-        if (route.open !== undefined) {
-          // From the reader's way in until the load's last reading the page writes nothing: no
-          // HTTP write and no document update, only presence (`armWrites`).
-          armWrites(page);
-          await route.open(page, seed);
-        }
+        await openRoute(false);
         await state?.act(page, seed);
         await waitForRouteSettled(page, route, requests);
         if (route.newIssuePage === true) await settleForComparison(page, inFlight);
@@ -819,6 +833,8 @@ export async function checkLayout(
         continue;
       }
       await load(read.width, read.body);
+      // Every body-only load takes the route's way in, with the external panels left closed.
+      await openRoute(true, "candidate");
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const candidate = await readBodyInput(page, read.width, read.body);
@@ -863,6 +879,7 @@ export async function checkLayout(
         true
       );
       await load(body, read.body === undefined ? undefined : body);
+      await openRoute(true, `reference at ${body} px`);
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const reference = await readBodyInput(page, body, read.body === undefined ? undefined : body);
@@ -898,7 +915,9 @@ export async function checkLayout(
       });
     } finally {
       state?.after?.(page);
-      const writes = disarmWrites(page);
+      takeHeldWrites();
+      const writes = readingWrites;
+      readingWrites = [];
       if (writes.length > 0) {
         failures.push({
           message: `${placeText(place)}: the page wrote while the route held it to none: ${writes.join("; ")}`,

@@ -48,8 +48,8 @@ export interface LayoutSeed extends ReviewSeed {
   readonly documentComment: string;
   readonly documentCommentOther: string;
   readonly documentMark: string;
-  /** The outline node of the block the first of those threads quotes: a check of the stress
-   *  issue's Verification document, whose row the preservation route edits to draw it. */
+  /** The outline node of the stress issue's Verification check `c-routes`, whose paragraph the
+   *  first of those threads quotes: the row the document route edits to draw the document. */
   readonly documentCommentNode: string;
   /** Actual primary-spec node ids, rather than an artifact the outline never reads. */
   readonly wholeTextStatement: string;
@@ -171,8 +171,15 @@ export interface LayoutRoute {
   /** Browser answers or init scripts installed before the first load, after replay routes. */
   readonly setup?: (page: Page) => Promise<void>;
   /** The reader's way to the route's own surface after each fresh load of `path`, before any
-   *  reader state: an act the page offers, never a write. Pair loads stay on `path` alone. */
-  readonly open?: (page: Page, seed: LayoutSeed) => Promise<void>;
+   *  reader state: an act the page offers, never a write. Every load of a body-only reading (an
+   *  equal-B pair's candidate and reference, and the inset, Contents and text readings) takes it
+   *  as `bodyOnly`, which draws the same body with every external panel, the comment drawer
+   *  among them, left closed (`readBodyInput`); a route reading takes the whole way in. */
+  readonly open?: (
+    page: Page,
+    seed: LayoutSeed,
+    reading: { readonly bodyOnly: boolean }
+  ) => Promise<void>;
   /** Extra samples for this route, read in order with the common widths. */
   readonly extraWidths?: readonly number[];
   readonly newIssuePage?: boolean;
@@ -472,10 +479,17 @@ export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<L
   return drawn;
 }
 
-/** Presses the first anchored thread's mark in that drawn document, as a reader does, which
- *  opens the retained comment drawer (a modal sheet through 761 px) with the document's cards. */
-async function openAnchoredComment(page: Page, seed: LayoutSeed): Promise<void> {
+/** Draws the anchored block's document by editing its row (`openAnchoredBlock`), then presses
+ *  the first anchored thread's mark in it, as a reader does, which opens the retained comment
+ *  drawer (a modal sheet through 761 px) with the document's cards. A body-only load stops at
+ *  the drawn document and leaves the drawer closed. */
+async function openAnchoredComment(
+  page: Page,
+  seed: LayoutSeed,
+  { bodyOnly }: { readonly bodyOnly: boolean }
+): Promise<void> {
   const drawn = await openAnchoredBlock(page, seed);
+  if (bodyOnly) return;
   await drawn
     .locator(`[data-id=${JSON.stringify(seed.documentMark)}]`)
     .first()
@@ -999,7 +1013,8 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     // This source mounts a document on the new page only for a block row a reader edits
     // (`StagedDocument`, `IssuePresetPanels.tsx`): an address that names a document draws the
     // outline (`slots/stage.tsx`), and the drawer draws its cards only beside a drawn document.
-    // So the route loads the Conversation and `open` edits the anchored block, as a reader does.
+    // So the route loads the Conversation and `open` edits the anchored block, as a reader does,
+    // on every load: the equal-B pair compares that drawn document with the drawer closed.
     path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
     prepare: async (context) => {

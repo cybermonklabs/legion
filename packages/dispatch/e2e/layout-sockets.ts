@@ -42,8 +42,12 @@ import { stubRecording } from "./stub/selection";
  */
 const heldWrites = new WeakMap<Page, string[]>();
 
-/** Holds `page` to no write from now until `disarmWrites`. */
+/** Holds `page` to no write from now until `disarmWrites`. A page already held is refused: a new
+ *  hold would drop the writes of the one before it unanswered. */
 export function armWrites(page: Page): void {
+  if (heldWrites.has(page)) {
+    throw new Error("armWrites: the page is already held; disarmWrites must answer its writes");
+  }
   heldWrites.set(page, []);
 }
 
