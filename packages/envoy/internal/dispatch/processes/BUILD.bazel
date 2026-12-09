@@ -25,6 +25,7 @@ go_test(
         "keyword_registration_test.go",
         "parallel_rule_test.go",
         "processes_test.go",
+        "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
     ],
     data = [
@@ -44,7 +45,6 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

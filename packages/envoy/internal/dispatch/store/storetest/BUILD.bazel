@@ -8,6 +8,7 @@ go_library(
         "holds.go",
         "large_arguments.go",
         "leases.go",
+        "linked.go",
         "locks.go",
         "log.go",
         "machine_login_revocations.go",
