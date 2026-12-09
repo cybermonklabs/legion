@@ -912,8 +912,10 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
-    // The live sessions list in the order they were set. A search lists equal matches newest first
-    // (`updated_at desc` in the search query's order), so the issue or document seeded last leads.
+    // mentionOptions (packages/dispatch/web/src/features/refs/party-options.ts) sorts agents by
+    // last_seen descending, then title. fake-envoy.ts gives these sessions tied timestamps,
+    // so alpha precedes beta. Equal search matches follow updated_at desc after the score in
+    // packages/envoy/internal/dispatch/api/search.go.
     const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
     // Autosave can make the typed query find this spec and its own issue, which the picker lists
     // after the candidates: the issue, then its spec.
@@ -933,7 +935,7 @@ for (const trigger of ["@", "#", "[["] as const) {
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
     const rows = list.getByRole("option");
-    // The candidates come first in their seeded order, and only the complete host tail may follow.
+    // Require the exact candidate prefix, with only the complete host tail allowed after it.
     await expect
       .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
         message: `the ${trigger} door's rows`,
@@ -942,7 +944,7 @@ for (const trigger of ["@", "#", "[["] as const) {
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-    // One read is safe here: the poll above settled the list, and the selection moved already.
+    // The exact candidate prefix keeps the second row a candidate even if the host tail arrives later.
     const selected = (await pickerRows(list))[1];
     const picked = candidates.get(selected);
     if (picked === undefined) throw new Error("The selected row was not a seeded reference");
