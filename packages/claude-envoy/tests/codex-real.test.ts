@@ -9,23 +9,45 @@
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
 // skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
-import { codexSessionRecordFile, readCodexSessionRecord } from "../src/codex/codex-session-record"
+import {
+  type CodexSessionRecord,
+  codexSessionRecordFile,
+  readCodexSessionRecord,
+} from "../src/codex/codex-session-record"
+import { transcriptEvents } from "../src/codex/codex-transcript"
+import {
+  type Cleanup,
+  expectReference,
+  fileContaining,
+  heldRelay,
+  messageItem,
+  personMessage,
+  preservedItems,
+  providerTexts,
+  recordedReferenceScenario,
+  recordReferenceEvidence,
+  referenceRoutes,
+} from "./real-answers-harness"
 
 const codex = process.env["LEGION_TEST_CODEX"]
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const WAIT_MS = 60_000
 
-interface ModelRequest {
+interface ModelRequest extends Record<string, unknown> {
   readonly input: readonly Record<string, unknown>[]
 }
 
@@ -35,6 +57,14 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
   let codexHome = ""
   let work = ""
   let pluginData = ""
+  let respond:
+    | ((body: ModelRequest) => Promise<Record<string, unknown>[]> | Record<string, unknown>[])
+    | undefined
+  const cleanup: Cleanup = []
+  afterEach(async () => {
+    respond = undefined
+    for (const step of cleanup.splice(0).reverse()) await step()
+  })
   /** Answers each request: a tool call for a prompt holding `RUN: <command>`, else an echo. */
   const answer = (input: readonly Record<string, unknown>[]): Record<string, unknown>[] => {
     const last = input.at(-1)
@@ -66,11 +96,14 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
   beforeAll(async () => {
     model = Bun.serve({
       async fetch(request) {
-        const body = (await request.json()) as ModelRequest
+        const { body: read, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
+        const body = read as unknown as ModelRequest
         requests.push(body)
+        recordReferenceEvidence("codex", { kind: "provider-request", index: requests.length, body })
         const id = `resp_${requests.length}`
         const events: Record<string, unknown>[] = [{ response: { id }, type: "response.created" }]
-        for (const item of answer(body.input ?? []))
+        for (const item of await (respond?.(body) ?? answer(body.input ?? [])))
           events.push({ item, type: "response.output_item.done" })
         events.push({
           response: {
@@ -93,6 +126,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         )
       },
       port: 0,
+      hostname: loopbackHost(),
     })
     codexHome = join(root, "codex-home")
     work = join(root, "work")
@@ -113,7 +147,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         'sandbox_mode = "danger-full-access"',
         "[model_providers.standin]",
         'name = "standin"',
-        `base_url = "http://127.0.0.1:${model.port}/v1"`,
+        `base_url = "${model.url.origin}/v1"`,
         'wire_api = "responses"',
         "requires_openai_auth = false",
         `[projects."${work}"]`,
@@ -134,11 +168,25 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         ],
       }),
     )
-    const build = Bun.spawnSync(
-      [process.execPath, "scripts/build.ts", "--codex-out", join(market, "plugins", "codex-envoy")],
-      { cwd: packageRoot, stderr: "pipe" },
-    )
-    if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+    const released = process.env["LEGION_TEST_CODEX_PLUGIN_DIR"]
+    if (released === undefined) {
+      const build = Bun.spawnSync(
+        [
+          process.execPath,
+          "scripts/build.ts",
+          "--codex-out",
+          join(market, "plugins", "codex-envoy"),
+        ],
+        { cwd: packageRoot, stderr: "pipe" },
+      )
+      if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+    } else {
+      // A local marketplace can install the released package without rebuilding its dist/.
+      const manifest = join(market, ".agents", "plugins", "marketplace.json")
+      const document = JSON.parse(readFileSync(manifest, "utf8"))
+      document.plugins[0].source.path = released
+      writeFileSync(manifest, JSON.stringify(document))
+    }
     for (const argv of [
       ["plugin", "marketplace", "add", market],
       ["plugin", "add", "codex-envoy@legion-test"],
@@ -162,6 +210,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       PATH: process.env["PATH"] ?? "",
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     }
   }
 
@@ -180,12 +229,11 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
       )
       // The record lands under the codex process, the hook's parent.
-      const recordFile = codexSessionRecordFile(pluginData, exec.pid)
       const deadline = Date.now() + WAIT_MS
-      let record = await readCodexSessionRecord(recordFile)
+      let record = await processRecord(exec.pid)
       while (record === undefined && Date.now() < deadline) {
         await Bun.sleep(100)
-        record = await readCodexSessionRecord(recordFile)
+        record = await processRecord(exec.pid)
       }
       expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
       if (record === undefined) return
@@ -339,5 +387,598 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       }
     },
     WAIT_MS * 2,
+  )
+
+  /** npm's codex entrypoint is a Node launcher. Follow only this child's descendants, never
+   * search the host's processes or another test's session records. */
+  async function processRecord(pid: number): Promise<CodexSessionRecord | undefined> {
+    const own = await readCodexSessionRecord(codexSessionRecordFile(pluginData, pid))
+    if (own !== undefined) return own
+    let children: string
+    try {
+      children = await readFile(`/proc/${pid}/task/${pid}/children`, "utf8")
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        return undefined
+      throw error
+    }
+    for (const child of children.trim().split(/\s+/).filter(Boolean)) {
+      const record = await processRecord(Number(child))
+      if (record !== undefined) return record
+    }
+    return undefined
+  }
+
+  async function realSetUp() {
+    const directory = join(root, `reference-${randomUUID()}`)
+    mkdirSync(directory, { recursive: true })
+    let session = ""
+    const routes = referenceRoutes(() => session, work, cleanup)
+    const listener = Bun.serve({ port: 0, hostname: loopbackHost(), fetch: routes.respond })
+    cleanup.push(async () => {
+      await listener.stop(true)
+    })
+    const config = join(directory, "config")
+    mkdirSync(join(config, "legion"), { recursive: true })
+    writeFileSync(
+      join(config, "legion", "envoy.json"),
+      JSON.stringify({
+        envoy: {
+          enabled: true,
+          url: listener.url.origin,
+          natsUrls: [process.env["LEGION_TEST_NATS_URL"]],
+        },
+        dispatch: { enabled: true, serverUrl: listener.url.origin, token: fixtureSecret("dsp") },
+      }),
+    )
+    const env = {
+      ...environment(),
+      XDG_CONFIG_HOME: config,
+      DISPATCH_STATE_DIR: join(directory, "dispatch-state"),
+    }
+    return {
+      directory,
+      routes,
+      env,
+      get session() {
+        return session
+      },
+      bindSession(id: string) {
+        session = id
+      },
+      start(prompt: string, resume = false) {
+        const from = requests.length
+        const admitted = Promise.withResolvers<void>()
+        const response = respond
+        respond = async (body) => {
+          await admitted.promise
+          return response?.(body) ?? answer(body.input ?? [])
+        }
+        cleanup.push(async () => {
+          admitted.resolve()
+        })
+        const child = Bun.spawn(
+          [
+            codex as string,
+            "exec",
+            ...(resume ? ["resume", session] : []),
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            prompt,
+          ],
+          { cwd: work, env, stderr: "pipe", stdout: "pipe", timeout: WAIT_MS },
+        )
+        const stdout = new Response(child.stdout).text()
+        const stderr = new Response(child.stderr).text()
+        cleanup.push(async () => {
+          child.kill()
+          await child.exited
+        })
+        return {
+          from,
+          async record() {
+            const record = await until(
+              `SessionStart record for real Codex PID ${child.pid}`,
+              async () => {
+                if (child.exitCode !== null)
+                  throw new Error(
+                    `Codex exited before SessionStart record (${child.exitCode})\\n${await stdout}\\n${await stderr}`,
+                  )
+                return processRecord(child.pid)
+              },
+            )
+            if (session !== "" && session !== record.session_id)
+              throw new Error("Codex resumed another session id")
+            session = record.session_id
+            admitted.resolve()
+            return record
+          },
+          async stop() {
+            child.kill()
+            await child.exited
+          },
+          async end() {
+            const code = await child.exited
+            const [out, err] = await Promise.all([stdout, stderr])
+            if (code !== 0) throw new Error(`real Codex exited ${code}\\n${out}\\n${err}`)
+          },
+        }
+      },
+    }
+  }
+
+  async function waitingItem(session: string, messageId: string) {
+    const inbox = codexInboxDirectory(pluginData, session)
+    return until(`the real MCP inbox to hold ${messageId} before PostToolUse`, async () => {
+      try {
+        for await (const name of new Bun.Glob("waiting/*.json").scan({
+          cwd: inbox,
+          onlyFiles: true,
+        })) {
+          if ((await readFile(join(inbox, name), "utf8")).includes(messageId))
+            return name.slice("waiting/".length)
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      }
+      return undefined
+    })
+  }
+
+  function tool(command: string, id: string): Record<string, unknown>[] {
+    return [
+      {
+        arguments: JSON.stringify({ cmd: command }),
+        call_id: `call_${id}`,
+        id: `fc_${id}`,
+        name: "exec_command",
+        type: "function_call",
+      },
+    ]
+  }
+
+  test("real references: same-id stopped/resume NATS barrier, PostToolUse Send and targeted issue card, then a later SessionStart list", async () => {
+    const began = performance.now()
+    const setup = await realSetUp()
+    const first = setup.start("Establish the real Codex session.")
+    await first.record()
+    await first.end()
+    const recorded = recordedReferenceScenario(setup.session)
+    const send = recorded?.send ?? personMessage("CODEX-RESUME-SEND")
+    const card = recorded?.card ?? personMessage("CODEX-RESUME-ISSUE")
+    const keep = preservedItems(setup.session)
+    const items = recorded?.items ?? [
+      messageItem(setup.session, send, { targeted: true }),
+      messageItem(setup.session, card, { targeted: true, issue: true }),
+      ...keep,
+    ]
+    setup.routes.items = items
+    setup.routes.total = recorded?.total
+    setup.routes.since = recorded?.since
+    const beforeExcluded = recorded?.pending ?? new Set([send.id, card.id])
+    const afterExcluded = new Set(beforeExcluded)
+    afterExcluded.delete(send.id)
+    afterExcluded.delete(card.id)
+    setup.routes.register(send)
+    const relay = await heldRelay(setup.session, cleanup)
+    const sendFrame = relay.hold(send)
+    const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
+    const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
+    const secondReply = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      firstReply.resolve(answer([]))
+      secondReply.resolve(answer([]))
+    })
+    let step = 0
+    respond = () =>
+      ++step === 1 ? firstReply.promise : step === 2 ? secondReply.promise : answer([])
+    const resumed = setup.start("Resume the held-frame reference.", true)
+    const record = await resumed.record()
+    expect(record.source).toBe("resume")
+    const reference = await until(
+      "Codex's first resumed provider payload",
+      () => requests[resumed.from],
+    )
+    expect(relay.released).toEqual([])
+    await sendFrame.release()
+    await cardFrame.release()
+    const sendName = await waitingItem(setup.session, send.id)
+    firstReply.resolve(tool("echo first-real-tool", "reference-first"))
+    const sendRequest = await until("PostToolUse Send in the next real provider payload", () =>
+      requests
+        .slice(resumed.from + 1)
+        .find((request) =>
+          providerTexts(request).some(
+            (text) =>
+              text.includes(send.body) &&
+              text.includes("Messages delivered to this session while it worked"),
+          ),
+        ),
+    )
+    const cardName = await waitingItem(setup.session, card.id)
+    secondReply.resolve(tool("echo second-real-tool", "reference-second"))
+    const cardRequest = await until(
+      "PostToolUse issue card in the next real provider payload",
+      () =>
+        requests
+          .slice(resumed.from + 2)
+          .find((request) =>
+            providerTexts(request).some(
+              (text) =>
+                text.includes(card.body) &&
+                text.includes("Messages delivered to this session while it worked"),
+            ),
+          ),
+    )
+    await resumed.end()
+    const inbox = codexInboxDirectory(pluginData, setup.session)
+    expect(await takenBy(inbox, sendName)).toBe("hook")
+    expect(await takenBy(inbox, cardName)).toBe("hook")
+    await fileContaining(record.transcript_path as string, send.body)
+    await fileContaining(record.transcript_path as string, card.body)
+    respond = undefined
+    const later = setup.start("Later eligible SessionStart reference.", true)
+    await later.record()
+    await later.end()
+    const after = requests[later.from]
+    if (after === undefined) throw new Error("the later SessionStart produced no provider request")
+    expectReference(
+      after,
+      items,
+      afterExcluded,
+      `Codex SessionStart after PostToolUse, provider request ${later.from + 1}`,
+      { total: setup.routes.total ?? items.length },
+    )
+    console.log(
+      `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send PostToolUse request ${requests.indexOf(sendRequest) + 1}, taken/${sendName}; issue PostToolUse request ${requests.indexOf(cardRequest) + 1}, taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+    )
+    expectReference(
+      reference,
+      items,
+      beforeExcluded,
+      `Codex SessionStart provider request ${resumed.from + 1}, both NATS frames explicitly held`,
+      { total: setup.routes.total ?? items.length },
+    )
+  })
+
+  test("real references: Codex Aside, slash-command refusal and BTW side reply survive a later SessionStart list", async () => {
+    const setup = await realSetUp()
+    const first = setup.start("Establish the command/Aside/BTW session.")
+    const record = await first.record()
+    await first.end()
+    const aside = personMessage("CODEX-ASIDE-USER-TAKE")
+    const command = personMessage("CODEX-COMMAND", "/usage")
+    const btw = personMessage("CODEX-BTW-SIDE")
+    const items = [aside, command, btw].map((message) =>
+      messageItem(setup.session, message, { targeted: true }),
+    )
+    items.push(...preservedItems(setup.session))
+    setup.routes.items = items
+    setup.routes.register(aside, "aside")
+    setup.routes.register(command)
+    const relay = await heldRelay(setup.session, cleanup)
+    const held = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      held.resolve(answer([]))
+    })
+    let replied = false
+    respond = () => {
+      if (!replied) {
+        replied = true
+        return held.promise
+      }
+      return answer([])
+    }
+    const running = setup.start("Hold the Aside running turn.", true)
+    await running.record()
+    await until("the running Codex provider payload", () => requests[running.from])
+    await relay.hold(aside, "aside").release()
+    const name = await waitingItem(setup.session, aside.id)
+    held.resolve(tool("echo aside-tool", "aside"))
+    await running.end()
+    expect(await takenBy(codexInboxDirectory(pluginData, setup.session), name)).toBe("hook")
+    await fileContaining(record.transcript_path as string, aside.body)
+    // Resume and hold a real turn so its actual plugin receives the command and side question.
+    const heldAgain = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      heldAgain.resolve(answer([]))
+    })
+    replied = false
+    respond = (body) => {
+      if (JSON.stringify(body.input).includes("Hold the side-reply turn.") && !replied) {
+        replied = true
+        return heldAgain.promise
+      }
+      return answer([])
+    }
+    const sideTurn = setup.start("Hold the side-reply turn.", true)
+    await sideTurn.record()
+    await until("the side-reply parent request", () => requests[sideTurn.from])
+    await relay.hold(command).release()
+    await until("Codex's real final command refusal", () =>
+      setup.routes.requests.find(
+        (request) =>
+          request.path.endsWith(`/messages/${command.id}/reply`) &&
+          request.body["command_outcome"] === "refused",
+      ),
+    )
+    await relay.hold(btw, "btw").release()
+    await until("Codex's actual BTW answer posted", () =>
+      setup.routes.requests.find(
+        (request) =>
+          request.path.endsWith(`/messages/${btw.id}/reply`) &&
+          typeof request.body["body"] === "string",
+      ),
+    )
+    heldAgain.resolve(answer([]))
+    await sideTurn.end()
+    respond = undefined
+    const later = setup.start("Read the later command/Aside/BTW list.", true)
+    await later.record()
+    await later.end()
+    expectReference(
+      requests[later.from] as ModelRequest,
+      items,
+      new Set(),
+      `Codex later SessionStart ${later.from + 1}, actual Aside/command/BTW paths`,
+    )
+  })
+
+  test("real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list", async () => {
+    const began = performance.now()
+    const setup = await realSetUp()
+    const from = requests.length
+    let screen = ""
+    const terminal = new Bun.Terminal({
+      cols: 110,
+      rows: 32,
+      data(pty, data) {
+        const text = new TextDecoder().decode(data)
+        screen += text
+        if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
+        if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
+      },
+    })
+    const child = Bun.spawn(
+      [
+        codex as string,
+        "--no-alt-screen",
+        "--dangerously-bypass-hook-trust",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "Establish the idle queue terminal.",
+      ],
+      { cwd: work, env: { ...setup.env, TERM: "xterm-256color" }, terminal },
+    )
+    cleanup.push(async () => {
+      child.kill()
+      await child.exited
+      terminal.close()
+    })
+    const record = await until("the real terminal's SessionStart record", async () => {
+      if (child.exitCode !== null) throw new Error(`Codex TUI exited ${child.exitCode}: ${screen}`)
+      return processRecord(child.pid)
+    })
+    setup.bindSession(record.session_id)
+    const transcript = record.transcript_path as string
+    await until("the initial terminal turn's task_complete", async () => {
+      if (child.exitCode !== null) throw new Error(`Codex TUI exited: ${screen}`)
+      const text = await readFile(transcript, "utf8")
+      return requests.length > from && text.includes('"task_complete"') ? true : undefined
+    })
+    const idle = personMessage("CODEX-IDLE-QUEUE")
+    const swept = personMessage("CODEX-END-TURN-SWEEP")
+    const items = [idle, swept].map((message) =>
+      messageItem(setup.session, message, { targeted: true }),
+    )
+    items.push(...preservedItems(setup.session))
+    setup.routes.items = items
+    setup.routes.register(idle)
+    setup.routes.register(swept)
+    const relay = await heldRelay(setup.session, cleanup)
+    const idleReply = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      idleReply.resolve(answer([]))
+    })
+    let held = false
+    respond = (body) => {
+      if (!held && providerTexts(body).some((text) => text.includes(idle.body))) {
+        held = true
+        return idleReply.promise
+      }
+      return answer([])
+    }
+    await relay.hold(idle).release()
+    const idleRequest = await until("the idle codex queue user's real provider payload", () =>
+      requests
+        .slice(from + 1)
+        .find((request) => providerTexts(request).some((text) => text.includes(idle.body))),
+    )
+    await until("the idle queue's actual UserMessage take in the transcript", async () =>
+      (await readFile(transcript, "utf8"))
+        .split("\n")
+        .flatMap((line) => transcriptEvents(line))
+        .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+    )
+    await relay.hold(swept).release()
+    const sweptName = await waitingItem(setup.session, swept.id)
+    idleReply.resolve(answer([])) // No tool call: only turnEnded's sweep can take this inbox file.
+    const sweptRequest = await until("the swept queue user's real provider payload", () =>
+      requests
+        .slice(requests.indexOf(idleRequest) + 1)
+        .find((request) => providerTexts(request).some((text) => text.includes(swept.body))),
+    )
+    await until("the end-turn queue's actual UserMessage take in the transcript", async () =>
+      (await readFile(transcript, "utf8"))
+        .split("\n")
+        .flatMap((line) => transcriptEvents(line))
+        .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+    )
+    expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe("server")
+    child.kill()
+    await child.exited
+    respond = undefined
+    const later = setup.start("Read the queue takes through SessionStart.", true)
+    await later.record()
+    await later.end()
+    expectReference(
+      requests[later.from] as ModelRequest,
+      items,
+      new Set(),
+      `Codex later SessionStart ${later.from + 1}, idle queue and end-turn sweep`,
+    )
+    console.log(
+      `Codex ${setup.session}: idle queue actual UserMessage -> provider ${requests.indexOf(idleRequest) + 1}; end-turn sweep queued/${sweptName} -> actual UserMessage -> provider ${requests.indexOf(sweptRequest) + 1}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+    )
+  })
+
+  test("real references: Codex preserves old-server message items and only final command marks bypass an absent take", async () => {
+    const setup = await realSetUp()
+    const first = setup.start("Establish the old-server compatibility session.")
+    await first.record()
+    await first.end()
+    const untaken = personMessage("CODEX-OLD-SERVER-UNTAKEN")
+    const unknown = personMessage("CODEX-NOT-KNOWN", "/not-known")
+    const items = [
+      messageItem(setup.session, untaken, { targeted: true }),
+      messageItem(setup.session, unknown, { targeted: true, command: "not_known" }),
+      ...(["ran", "refused", "not_sent"] as const).map((command) =>
+        messageItem(setup.session, personMessage(command, `/${command}`), {
+          targeted: true,
+          command,
+        }),
+      ),
+      ...preservedItems(setup.session),
+    ]
+    setup.routes.items = items
+    const current = setup.start("Read the command marks before any take.", true)
+    await current.record()
+    await current.end()
+    setup.routes.items = items.map(({ targeted: _targeted, ...item }) => item)
+    const old = setup.start("Read an old server response without targeted.", true)
+    await old.record()
+    await old.end()
+    expectReference(
+      requests[old.from] as ModelRequest,
+      setup.routes.items,
+      new Set(),
+      `Codex old-response SessionStart ${old.from + 1}`,
+    )
+    const cut = new Date().toISOString()
+    const cap = items.find((item) => item.kind === "comment")
+    if (cap === undefined)
+      throw new Error("the preserved fixture has no comment for its cap boundary")
+    const cutItems = [
+      ...items,
+      ...Array.from({ length: 30 }, (_, index) => ({
+        ...cap,
+        id: `codex-cap-${index}`,
+        text: `CAP-${index} ${"unchanged words ".repeat(40)}`,
+      })),
+    ]
+    setup.routes.items = cutItems
+    setup.routes.total = cutItems.length + 3
+    setup.routes.asOf = cut
+    const atCut = setup.start("Read the fixed-cut capped reference.", true)
+    await atCut.record()
+    await atCut.end()
+    expectReference(
+      requests[atCut.from] as ModelRequest,
+      cutItems,
+      new Set([untaken.id, unknown.id]),
+      `Codex cut/cap SessionStart ${atCut.from + 1}`,
+      { now: Date.parse(cut), asOf: cut, total: setup.routes.total },
+    )
+    expectReference(
+      requests[current.from] as ModelRequest,
+      items,
+      new Set([untaken.id, unknown.id]),
+      `Codex command-mark SessionStart ${current.from + 1}`,
+    )
+  })
+
+  test("real references: Codex resume excludes a Send really received into the preceding turn's inbox but never taken", async () => {
+    const setup = await realSetUp()
+    const held = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      held.resolve(answer([]))
+    })
+    respond = () => held.promise
+    const running = setup.start("Hold the turn before any tool or final reply.")
+    const record = await running.record()
+    await until("the real running provider request", () => requests[running.from])
+    const send = personMessage("CODEX-DELIVERED-UNTaken")
+    const items = [
+      messageItem(setup.session, send, { targeted: true }),
+      ...preservedItems(setup.session),
+    ]
+    setup.routes.items = items
+    setup.routes.register(send)
+    const relay = await heldRelay(setup.session, cleanup)
+    await relay.hold(send).release()
+    const name = await waitingItem(setup.session, send.id)
+    const events = (await readFile(record.transcript_path as string, "utf8"))
+      .split("\n")
+      .flatMap((line) => transcriptEvents(line))
+    expect(
+      events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
+    ).toEqual([])
+    await running.stop()
+    held.resolve(answer([]))
+    respond = undefined
+    const resumed = setup.start("Resume after the delivered-but-untaken Send.", true)
+    await resumed.record()
+    await resumed.end()
+    console.log(
+      `Codex ${setup.session}: real NATS Send ${send.id} observed in waiting/${name}; no transcript user take before stop; resumed SessionStart provider ${resumed.from + 1}`,
+    )
+    expectReference(
+      requests[resumed.from] as ModelRequest,
+      items,
+      new Set([send.id]),
+      `Codex delivered-but-untaken SessionStart ${resumed.from + 1}`,
+    )
+  })
+
+  test.skipIf(process.env["LEGION_TEST_CODEX_PLUGIN_DIR"] === undefined)(
+    "real references: a released Codex reader ignores targeted metadata and preserves the same field-absent response",
+    async () => {
+      const setup = await realSetUp()
+      const first = setup.start("Establish the released-reader session.")
+      await first.record()
+      await first.end()
+      const recorded = recordedReferenceScenario(setup.session)
+      const send = personMessage("RELEASED-CODEX-SEND")
+      const card = personMessage("RELEASED-CODEX-ISSUE")
+      const items = recorded?.items ?? [
+        messageItem(setup.session, send, { targeted: true }),
+        messageItem(setup.session, card, { targeted: true, issue: true }),
+        ...preservedItems(setup.session),
+      ]
+      setup.routes.items = items
+      setup.routes.total = recorded?.total
+      setup.routes.since = recorded?.since
+      const flagged = setup.start("Read the new metadata with released Codex.", true)
+      await flagged.record()
+      await flagged.end()
+      expectReference(
+        requests[flagged.from] as ModelRequest,
+        items,
+        new Set(),
+        `released Codex metadata-present request ${flagged.from + 1}`,
+        { total: setup.routes.total ?? items.length },
+      )
+      setup.routes.items =
+        recorded?.mainItems ?? items.map(({ targeted: _targeted, ...item }) => item)
+      const absent = setup.start("Read the field-absent response with released Codex.", true)
+      await absent.record()
+      await absent.end()
+      expectReference(
+        requests[absent.from] as ModelRequest,
+        setup.routes.items,
+        new Set(),
+        `released Codex metadata-absent request ${absent.from + 1}`,
+        { total: setup.routes.total ?? items.length },
+      )
+    },
   )
 })

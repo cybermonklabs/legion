@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFile, link, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { appendFile, link, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { SessionAnswer } from "@legion/contracts";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
@@ -53,8 +55,11 @@ const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 /** What the stand-in's answers route does: list `items` at once, accept and never answer, answer
  *  as a Dispatch build older than the route does, or answer `status` with Dispatch's JSON error
- *  body. */
-type Route =
+ *  body; or, `each`, answer the session's n-th read as `routes[n]` does, and every read after the
+ *  last as the last does. */
+type Route = OneRoute | { readonly kind: "each"; readonly routes: readonly OneRoute[] };
+
+type OneRoute =
   | {
       readonly kind: "list";
       readonly items: readonly SessionAnswer[];
@@ -357,18 +362,21 @@ function deadlineNamed(text: string): number {
   return Number(named[1]);
 }
 
-/** The warning the extension logged when a request kept the answers messages sent over a read
- *  that failed (`readFailed`), from Oh My Pi's own log under the session's `home`, which a warning
- *  reaches as it is written. The extension logs it once per failure episode, which runs until a
- *  read answers, so the session's log holds exactly one. */
-async function hiddenFailure(home: string): Promise<string> {
+/** The lines of Oh My Pi's own log under the session's `home` that hold `phrase`, in order: a
+ *  warning the extension logs reaches it as it is written. */
+async function logged(home: string, phrase: string): Promise<string[]> {
   const logs = path.join(home, ".omp", "logs");
   const files = await Promise.all(
     (await readdir(logs)).map((name) => readFile(path.join(logs, name), "utf8"))
   );
-  const warned = files
-    .flatMap((text) => text.split("\n"))
-    .filter((line) => line.includes("envoy: people's answers could not be read"));
+  return files.flatMap((text) => text.split("\n")).filter((line) => line.includes(phrase));
+}
+
+/** The warning the extension logged when a request kept the answers messages sent over a read
+ *  that failed (`readFailed`). The extension logs it once per failure episode, which runs until a
+ *  read answers, so the session's log holds exactly one. */
+async function hiddenFailure(home: string): Promise<string> {
+  const warned = await logged(home, "envoy: people's answers could not be read");
   expect(warned).toHaveLength(1);
   return warned[0] as string;
 }
@@ -381,10 +389,15 @@ async function hiddenFailure(home: string): Promise<string> {
  * compaction's (`[soft]` by default) and `model` lines go on the stand-in model's entry in
  * models.yml. With `twoCopies`, omp loads the extension twice: from this checkout and through a
  * hard link to it beside it, which both omp and Bun take for another file (omp loads a symlink and
- * its target once). With `warm`, the profile's model catalog is built before the session starts.
+ * its target once). `entries` names the extension files omp loads in place of this checkout's
+ * extension, in the order given, which is the order the host runs their handlers in: two builds of
+ * the plugin, each from a checkout of its own with its own installed modules, and any test-only
+ * extension between them. `env` goes into omp's environment beside the plugin's own variables.
+ * With `warm`, the profile's model catalog is built before the session starts.
  * Once the steps have settled, `until` is awaited before omp's stdin closes. Returns every request
- * the stand-in served, in order of arrival, the main loop's turns among them, and how many requests
- * had arrived when each step was sent (`sentAfter`, route changes and restarts left out).
+ * the stand-in served, in order of arrival, the main loop's turns among them, how many requests
+ * had arrived when each step was sent (`sentAfter`, route changes and restarts left out), and the
+ * directory the session's transcripts are in.
  */
 async function runSession(
   binary: string,
@@ -395,11 +408,14 @@ async function runSession(
     readonly methodOrder?: string;
     readonly model?: readonly string[];
     readonly twoCopies?: boolean;
+    readonly entries?: readonly string[];
+    readonly env?: Readonly<Record<string, string>>;
     readonly until?: Promise<unknown>;
     readonly warm?: boolean;
   } = {}
 ): Promise<{
   readonly home: string;
+  readonly sessions: string;
   readonly seen: Seen[];
   readonly turns: Seen[];
   readonly answers: Seen[];
@@ -450,7 +466,11 @@ async function runSession(
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
-      const current = route;
+      const reads = seen.filter((other) => other.path.endsWith("/answers")).length;
+      const current =
+        route.kind === "each"
+          ? (route.routes[Math.min(reads - 1, route.routes.length - 1)] as OneRoute)
+          : route;
       if (current.kind === "hang") {
         return release.promise.then(() => {
           request.answeredAfter = seen.length;
@@ -529,7 +549,7 @@ async function runSession(
     }
   }
   const extension = path.join(import.meta.dir, "envoy.ts");
-  const extensions = [extension];
+  const extensions = [...(options.entries ?? [extension])];
   if (options.twoCopies === true) {
     // Beside the original, so its relative imports resolve to the same modules a symlink's did.
     const copy = path.join(import.meta.dir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
@@ -564,6 +584,7 @@ async function runSession(
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           [ANSWERS_WAIT_RECORD_FILE]: waitRecord,
+          ...options.env,
         },
         args,
         onFrame: (frame) => {
@@ -645,6 +666,7 @@ async function runSession(
   const recorded = await readFile(waitRecord, "utf8").catch(() => "");
   return {
     home,
+    sessions,
     seen,
     turns: seen.filter(
       (request) => request.path === "/anthropic/v1/messages" && isMainTurn(request)
@@ -1594,5 +1616,348 @@ test.skipIf(skipped)(
     // so neither copy waited a deadline of its own.
     expect(session.waits.length).toBeGreaterThan(0);
     expect(session.waits.filter((wait) => wait.endedBy !== "answered")).toEqual([]);
+  }
+);
+
+// Step (6) of c-waiting-send: two builds of this plugin in one Oh My Pi, each run as the real
+// module entry of a checkout of its own with its own installed modules, neither importing the
+// other's: first `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY
+// names, then this checkout's. The build of main runs its `context` handler first and places its
+// list, which holds a person's Send targeted at the session that the session never takes (its
+// frame never comes), whose words are a fifth marker, beside items that must stay. That list's
+// record in the session file (`envoy-answers-sent`, which the build of main writes as it places
+// it) shows it held the marker before this checkout's handler ran; what reached the model is the
+// provider payload after both. This checkout's build rebuilds the older build's list from the
+// local cache that renders it exactly, or, where none does, from its own bounded read, and logs
+// which. Both builds read and write one cache, the process-wide state of
+// `@legion/envoy-client/session-answers` and the session's `answers.json`, so in one process the
+// cache always renders the older build's list exactly: the cases where none does inject that
+// fault with a test-only extension between the two (`CACHE_FAULT`), which takes away this one
+// session's cache for this one Dispatch URL, or puts a stale one in its place, and records what it
+// did. A run without the variable does not run these rows.
+const mainEntry = process.env.LEGION_TEST_MAIN_PI_ENVOY_ENTRY;
+if (mainEntry === undefined && !skipped) {
+  console.log(
+    "session-answers-omp.test.ts: LEGION_TEST_MAIN_PI_ENVOY_ENTRY is unset, so the rows of two builds (t1-t5) do not run"
+  );
+}
+
+/** What this checkout's build logs for the path it rebuilt an older build's list by: the cache
+ *  that renders the list exactly, or its own bounded read where none does; and that it left out an
+ *  older list it could not rebuild, once per session. */
+const LEGACY_FROM_CACHE =
+  "rebuilding an older extension copy's answers list from its exact matching local cache";
+const LEGACY_FROM_READ = "no local cache matches the older extension copy's answers list";
+const LEGACY_OMITTED = "envoy: an older answers list could not be rebuilt";
+
+/**
+ * The test-only fault: an extension whose `context` handler runs between the two builds', once,
+ * on the session's first request, and takes away (`CACHE_FAULT=none`) or replaces with the stale
+ * cache the file `CACHE_FAULT` names the read cache of this session for this Dispatch URL, in the
+ * process-wide state both builds share and in the session's own `answers.json`, then records what
+ * it did in `CACHE_FAULT_RECORD`. It returns no messages, so the request is the older build's, and
+ * it writes no other entry of the state, no session file and no take record, and imports neither
+ * build.
+ */
+const CACHE_FAULT = `import { appendFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export default function cacheFault(pi) {
+  let injected = false;
+  pi.on("context", async (_event, context) => {
+    const fault = process.env.CACHE_FAULT;
+    if (injected || fault === undefined) return undefined;
+    injected = true;
+    const session = context.sessionManager.getSessionId();
+    const wanted = String(process.env.DISPATCH_URL).replace(/\\/+$/, "");
+    const state = globalThis[Symbol.for("legion.pi-envoy.session-answers.v4")];
+    let url;
+    let entry;
+    for (const [key, value] of state?.sessions?.get(session) ?? []) {
+      if (key.replace(/\\/+$/, "") === wanted) {
+        url = key;
+        entry = value;
+      }
+    }
+    const stale =
+      fault === "none"
+        ? undefined
+        : { ...JSON.parse(await Bun.file(fault).text()), dispatch_url: url ?? wanted };
+    const found = entry?.cache !== undefined;
+    if (entry !== undefined) entry.cache = stale;
+    const stateRoot =
+      process.env.DISPATCH_STATE_DIR ||
+      join(process.env.XDG_STATE_HOME || join(process.env.HOME, ".local", "state"), "dispatch");
+    const file = join(stateRoot, "sessions", session, "answers.json");
+    if (stale === undefined) await rm(file, { force: true });
+    else await writeFile(file, JSON.stringify(stale));
+    const fact = { session, url, found, fault: stale === undefined ? "removed" : "replaced", file };
+    await appendFile(process.env.CACHE_FAULT_RECORD, JSON.stringify(fact) + "\\n");
+    return undefined;
+  });
+}
+`;
+
+/** A person's Send to the session, `minutesAgo` minutes ago, whose words are `text`: with
+ *  `targeted`, the field the head route sets on a message the session's own delivery reached;
+ *  without, as a Dispatch released before the field serves it. */
+function sendTo(
+  text: string,
+  minutesAgo: number,
+  targeted: boolean
+): SessionAnswer & { readonly targeted?: true } {
+  return {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id: randomUUID(),
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "alice" },
+    text,
+    owner: null,
+    ref: null,
+    href: "/agents/session-answers-omp/live",
+    ...(targeted ? { targeted: true as const } : {}),
+  };
+}
+
+/** A person's comment on an issue that reaches the session, `minutesAgo` minutes ago. */
+function commentOn(text: string, minutesAgo: number): SessionAnswer {
+  const id = randomUUID();
+  return {
+    kind: "comment",
+    relation: "commented_on_an_issue",
+    id,
+    at: new Date(Date.now() - minutesAgo * MINUTE).toISOString(),
+    author: { kind: "user", id: "bob" },
+    text,
+    owner: { issue: { key: "LEGION-1", title: "The work" } },
+    ref: `dispatch://LEGION-1/comment/${id}`,
+    href: `/issues/LEGION-1/comments/${id}`,
+  };
+}
+
+/**
+ * The extension entries of a session of two builds: main's, then `CACHE_FAULT` where `fault`
+ * names one (`none`, or a stale cache's items), then this checkout's; and the environment and the
+ * record file of that fault.
+ */
+async function twoBuilds(
+  fault?:
+    | "none"
+    | { readonly read_at: string; readonly total: number; readonly items: readonly SessionAnswer[] }
+): Promise<{
+  readonly entries: string[];
+  readonly env: Record<string, string>;
+  readonly record: string;
+}> {
+  if (mainEntry === undefined) throw new Error("LEGION_TEST_MAIN_PI_ENVOY_ENTRY is unset");
+  const head = path.join(import.meta.dir, "envoy.ts");
+  const directory = await mkdtemp(path.join(os.tmpdir(), "session-answers-fault-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const record = path.join(directory, "fault.jsonl");
+  if (fault === undefined) return { entries: [mainEntry, head], env: {}, record };
+  const extension = path.join(directory, "cache-fault.ts");
+  await writeFile(extension, CACHE_FAULT);
+  let named = "none";
+  if (fault !== "none") {
+    named = path.join(directory, "stale-cache.json");
+    await writeFile(named, JSON.stringify(fault));
+  }
+  return {
+    entries: [mainEntry, extension, head],
+    env: { CACHE_FAULT: named, CACHE_FAULT_RECORD: record },
+    record,
+  };
+}
+
+/** What the fault recorded it did, once. */
+async function faultInjected(record: string): Promise<Record<string, unknown>> {
+  const lines = (await readFile(record, "utf8")).split("\n").filter((line) => line !== "");
+  expect(lines, "the cache fault's record").toHaveLength(1);
+  return JSON.parse(lines[0] as string) as Record<string, unknown>;
+}
+
+/** Checks that the build of main placed its list first and that it held `marker`: the session file
+ *  holds that build's record of the list it placed (`envoy-answers-sent`), written before this
+ *  checkout's handler ran, with the marker in its blocks. */
+async function expectMainListHeld(sessions: string, marker: string): Promise<void> {
+  const files = (await readdir(sessions, { recursive: true }))
+    .filter((file) => file.endsWith(".jsonl"))
+    .map((file) => path.join(sessions, file));
+  const entries = (await Promise.all(files.map((file) => readFile(file, "utf8"))))
+    .flatMap((text) => text.split("\n"))
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const placed = entries.filter(
+    (entry) => entry.type === "custom" && entry.customType === "envoy-answers-sent"
+  );
+  expect(
+    JSON.stringify(placed[0] ?? null).includes(marker),
+    "the first list the session recorded placing, the build of main's, holds the Send"
+  ).toBe(true);
+}
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const kept = [answer("ask_t1", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
+    const builds = await twoBuilds();
+    const session = await runSession(
+      binary(),
+      [
+        { route: { kind: "list", items: [sendTo(marker, 1, true), ...kept] } },
+        { prompt: "First question." },
+      ],
+      { entries: builds.entries }
+    );
+    const [first, ...rest] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect(rest).toEqual([]);
+    await expectMainListHeld(session.sessions, marker);
+    expect(listOf(first)).toBe(sentList(renderSessionAnswers(kept, { now: Date.now() }).text));
+    expect(JSON.stringify(messagesOf(first))).not.toContain(marker);
+    expect(await logged(session.home, LEGACY_FROM_CACHE)).toHaveLength(1);
+    expect(await logged(session.home, LEGACY_FROM_READ)).toEqual([]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const items = [
+      sendTo(marker, 1, false),
+      answer("ask_t2", "Keep this answer.", 2),
+      commentOn("Keep this comment.", 3),
+    ];
+    const builds = await twoBuilds();
+    const session = await runSession(
+      binary(),
+      [{ route: { kind: "list", items } }, { prompt: "First question." }],
+      { entries: builds.entries }
+    );
+    const [first, ...rest] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect(rest).toEqual([]);
+    await expectMainListHeld(session.sessions, marker);
+    expect(listOf(first)).toBe(sentList(renderSessionAnswers(items, { now: Date.now() }).text));
+    expect(await logged(session.home, LEGACY_FROM_CACHE)).toHaveLength(1);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const kept = [answer("ask_t3", "Keep this answer.", 2), commentOn("Keep this comment.", 3)];
+    const builds = await twoBuilds("none");
+    const session = await runSession(
+      binary(),
+      [
+        { route: { kind: "list", items: [sendTo(marker, 1, true), ...kept] } },
+        { prompt: "First question." },
+      ],
+      { entries: builds.entries, env: builds.env }
+    );
+    const [first, ...rest] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect(rest).toEqual([]);
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
+    // The build of main's read, then this build's own, both before the request.
+    expect(session.answers).toHaveLength(2);
+    expect((session.answers[1] as Seen).index).toBeLessThan(first.index);
+    expect(listOf(first)).toBe(sentList(renderSessionAnswers(kept, { now: Date.now() }).text));
+    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
+    expect(await logged(session.home, LEGACY_FROM_CACHE)).toEqual([]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const send = sendTo(marker, 1, true);
+    const answered = answer("ask_t4", "Keep this answer.", 2);
+    const current = commentOn("The comment as Dispatch reads it now.", 3);
+    // The stale cache differs from the route's list in one controlled item, so it renders no
+    // list main's build placed, while it is still a structured list the fallback can use.
+    const staleComment = commentOn(
+      `STALE-${randomUUID().slice(0, 8)}: the comment as read before.`,
+      3
+    );
+    const stale = {
+      read_at: new Date(Date.now() - 2 * MINUTE).toISOString(),
+      total: 3,
+      items: [send, answered, staleComment],
+    };
+    const builds = await twoBuilds(stale);
+    const session = await runSession(
+      binary(),
+      [
+        {
+          route: {
+            kind: "each",
+            routes: [
+              { kind: "list", items: [send, answered, current] },
+              { kind: "error", status: 503 },
+            ],
+          },
+        },
+        { prompt: "First question." },
+      ],
+      { entries: builds.entries, env: builds.env }
+    );
+    const [first, ...rest] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect(rest).toEqual([]);
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "replaced" });
+    const list = listOf(first);
+    const cached = cachedOf(list);
+    expect(cached.readAt).toBe(stale.read_at);
+    expect(list).toBe(
+      sentList(renderSessionAnswers([answered, staleComment], { now: Date.now(), cached }).text)
+    );
+    expect(list).not.toContain(marker);
+    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
+    expect(await logged(session.home, LEGACY_OMITTED)).toEqual([]);
+  }
+);
+
+test.skipIf(skipped || mainEntry === undefined)(
+  "(t5) two builds, the cache taken away by an injected fault and this build's read failing: the request carries the failure line, not main's list, and the session is told once",
+  async () => {
+    const marker = `FIFTH-${randomUUID().slice(0, 8)}`;
+    const builds = await twoBuilds("none");
+    const session = await runSession(
+      binary(),
+      [
+        {
+          route: {
+            kind: "each",
+            routes: [
+              {
+                kind: "list",
+                items: [sendTo(marker, 1, true), answer("ask_t5", "Keep this answer.", 2)],
+              },
+              { kind: "error", status: 503 },
+            ],
+          },
+        },
+        { prompt: "First question." },
+      ],
+      { entries: builds.entries, env: builds.env }
+    );
+    const [first, ...rest] = session.turns;
+    if (first === undefined) throw new Error("no turn 1");
+    expect(rest).toEqual([]);
+    await expectMainListHeld(session.sessions, marker);
+    expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
+    expect(listOf(first)).toStartWith(FAILURE_MARKER);
+    expect(JSON.stringify(messagesOf(first))).not.toContain(marker);
+    expect(await logged(session.home, LEGACY_FROM_READ)).toHaveLength(1);
+    expect(await logged(session.home, LEGACY_OMITTED)).toHaveLength(1);
   }
 );
