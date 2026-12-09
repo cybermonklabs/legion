@@ -19,7 +19,7 @@ import (
 )
 
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	for _, row := range []struct {
 		name     string
@@ -47,10 +47,10 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if t.Failed() {
 				return
 			}
-			logged := captureLog(t)
+			logged, logger := serverLog()
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
+			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher, Logger: logger})
 
 			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
 			queue := func(key string) (sendOutcome, error) {

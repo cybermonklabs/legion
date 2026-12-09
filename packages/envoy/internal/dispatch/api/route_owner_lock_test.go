@@ -97,7 +97,10 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, row := range routeOwnerLockTable {
-		t.Run(row.name, func(t *testing.T) { holdWriterBehindOwnerLock(t, row.route, row.ready(t, routeFixture{})) })
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holdWriterBehindOwnerLock(t, row.route, row.ready(t, routeFixture{}))
+		})
 	}
 }
 

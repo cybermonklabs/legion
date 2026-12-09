@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // deliveryOracleTolerance is how far apart, relative to the larger, two floats may be and still
@@ -44,6 +48,17 @@ type deliveryOracleFixture struct {
 		File string    `json:"file"`
 	} `json:"windows"`
 	Stripped []string `json:"stripped"`
+}
+
+type deliveryOracleCounts struct {
+	requests      int
+	values        int
+	differing     int
+	moved         int
+	movedWindows  int
+	failureValues int
+	pipelines     int
+	pipelineCells int
 }
 
 // TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead is the oracle of the day parts and
@@ -94,101 +109,146 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 		t.Fatalf("fixture.json holds %d windows and %d stripped fields, want both", len(recorded.Windows), len(recorded.Stripped))
 	}
 
-	handler, database := newTestHandlerWithStore(t)
-	fixture := deliverytest.Seed(t, database.Pool, recorded.Fixture.Spec)
+	var fixture deliveryseed.Fixture
+	template := storetest.Built{Key: t.Name() + "/" + uuid.NewString(), Build: func(ctx context.Context, databaseURL string) error {
+		started := time.Now()
+		defer func() { t.Logf("delivery history build: %s", time.Since(started)) }()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer database.Pool.Close()
+		_, _, stop := newStoppableTestServer(t, testServerOptions{store: database})
+		defer stop()
+		fixture = deliverytest.Seed(t, database.Pool, recorded.Fixture.Spec)
+		return nil
+	}}
+	started := time.Now()
+	storetest.OpenBuilt(t, template).Pool.Close()
+	t.Logf("delivery history preparation and first clone: %s", time.Since(started))
 	// A history other than the recorded one would show as every measure moving; name it instead.
 	if fixture.Summary() != recorded.Fixture.Summary || !slices.Equal(fixture.Repos, recorded.Fixture.Repos) {
 		t.Fatalf("the seeded history is not the recorded one:\n seeded:   %s, repositories %v\n recorded: %s, repositories %v",
 			fixture.Summary(), fixture.Repos, recorded.Fixture.Summary, recorded.Fixture.Repos)
 	}
 
-	requests, values, differing, moved, movedWindows, failureValues, pipelines, pipelineCells := 0, 0, 0, 0, 0, 0, 0, 0
-	for _, window := range recorded.Windows {
-		var file struct {
-			Head    string                     `json:"head"`
-			Answers map[string]json.RawMessage `json:"answers"`
-		}
-		readDeliveryOracleFile(t, filepath.Join(dir, window.File), &file)
-		if file.Head != recorded.Head || len(file.Answers) == 0 {
-			t.Fatalf("%s: head %q and %d answers, want head %q and the window's answers", window.File, file.Head, len(file.Answers), recorded.Head)
-		}
-		earlier := deploysShippingOnlyEarlier(fixture, window.From, window.To)
-		var withPRsMoved []string
-		for _, target := range slices.Sorted(maps.Keys(file.Answers)) {
-			pipeline := strings.HasPrefix(target, "/api/v1/delivery/pipeline?")
-			request := target
-			if pipeline {
-				request = "/api/v1/delivery/pipeline?" + url.Values{"at": {window.To.Add(-time.Nanosecond).Format(time.RFC3339Nano)}}.Encode()
+	counts := make([]deliveryOracleCounts, len(recorded.Windows))
+	for index, window := range recorded.Windows {
+		t.Run(window.File, func(t *testing.T) {
+			t.Parallel()
+			started := time.Now()
+			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.OpenBuilt(t, template)})
+			t.Logf("delivery window clone and server: %s", time.Since(started))
+			requests, values, differing, moved, movedWindows, failureValues, pipelines, pipelineCells := 0, 0, 0, 0, 0, 0, 0, 0
+			var file struct {
+				Head    string                     `json:"head"`
+				Answers map[string]json.RawMessage `json:"answers"`
 			}
-			response := dispatchRequest(t, handler, http.MethodGet, request, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s: status = %d, body = %s", request, response.Code, response.Body.String())
+			readDeliveryOracleFile(t, filepath.Join(dir, window.File), &file)
+			if file.Head != recorded.Head || len(file.Answers) == 0 {
+				t.Fatalf("%s: head %q and %d answers, want head %q and the window's answers", window.File, file.Head, len(file.Answers), recorded.Head)
 			}
-			got := decodeDeliveryOracleTree(t, response.Body.Bytes())
-			for _, field := range recorded.Stripped {
-				if _, held := got.(map[string]any)[field]; !held {
-					t.Fatalf("GET %s answers no %s to strip", request, field)
+			earlier := deploysShippingOnlyEarlier(fixture, window.From, window.To)
+			var withPRsMoved []string
+			for _, target := range slices.Sorted(maps.Keys(file.Answers)) {
+				pipeline := strings.HasPrefix(target, "/api/v1/delivery/pipeline?")
+				request := target
+				if pipeline {
+					request = "/api/v1/delivery/pipeline?" + url.Values{"at": {window.To.Add(-time.Nanosecond).Format(time.RFC3339Nano)}}.Encode()
 				}
-				delete(got.(map[string]any), field)
-			}
-			want := decodeDeliveryOracleTree(t, file.Answers[target])
-			if strings.HasPrefix(target, "/api/v1/delivery/measures?") {
-				change, difference := takeWithPRs(t, got, want, earlier, window.Days)
-				values += 2
-				withPRsMoved = append(withPRsMoved, change)
+				response := dispatchRequest(t, handler, http.MethodGet, request, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: status = %d, body = %s", request, response.Code, response.Body.String())
+				}
+				got := decodeDeliveryOracleTree(t, response.Body.Bytes())
+				for _, field := range recorded.Stripped {
+					if _, held := got.(map[string]any)[field]; !held {
+						t.Fatalf("GET %s answers no %s to strip", request, field)
+					}
+					delete(got.(map[string]any), field)
+				}
+				want := decodeDeliveryOracleTree(t, file.Answers[target])
+				if strings.HasPrefix(target, "/api/v1/delivery/measures?") {
+					change, difference := takeWithPRs(t, got, want, earlier, window.Days)
+					values += 2
+					withPRsMoved = append(withPRsMoved, change)
+					if difference != "" {
+						differing++
+						t.Errorf("%s: GET %s: %s", window.File, target, difference)
+					}
+					// The change failure rate is compared with every other field below; this counts
+					// the values of it that comparison reads, where the recorded answer holds one.
+					failure := func(tree any) any {
+						return tree.(map[string]any)["measures"].(map[string]any)["change_failure_rate"]
+					}
+					if rate, held := failure(want).(map[string]any); held && len(rate) > 0 {
+						read, _ := compareDeliveryOracleTrees(".measures.change_failure_rate", failure(got), rate)
+						failureValues += read
+					}
+				}
+				if pipeline {
+					var cells int
+					var difference string
+					got, want, cells, difference = sharedPipelineDays(got, want)
+					pipelines, pipelineCells = pipelines+1, pipelineCells+cells
+					if difference != "" {
+						differing++
+						t.Errorf("%s: GET %s for %s: %s", window.File, request, target, difference)
+						continue
+					}
+				}
+				compared, difference := compareDeliveryOracleTrees("", got, want)
+				requests, values = requests+1, values+compared
 				if difference != "" {
 					differing++
-					t.Errorf("%s: GET %s: %s", window.File, target, difference)
-				}
-				// The change failure rate is compared with every other field below; this counts
-				// the values of it that comparison reads, where the recorded answer holds one.
-				failure := func(tree any) any {
-					return tree.(map[string]any)["measures"].(map[string]any)["change_failure_rate"]
-				}
-				if rate, held := failure(want).(map[string]any); held && len(rate) > 0 {
-					read, _ := compareDeliveryOracleTrees(".measures.change_failure_rate", failure(got), rate)
-					failureValues += read
+					t.Errorf("%s: GET %s differs from the base head's answer to %s first at %s", window.File, request, target, difference)
 				}
 			}
-			if pipeline {
-				var cells int
-				var difference string
-				got, want, cells, difference = sharedPipelineDays(got, want)
-				pipelines, pipelineCells = pipelines+1, pipelineCells+cells
-				if difference != "" {
-					differing++
-					t.Errorf("%s: GET %s for %s: %s", window.File, request, target, difference)
-					continue
-				}
+			if earlier > 0 {
+				moved, movedWindows = moved+earlier, movedWindows+1
 			}
-			compared, difference := compareDeliveryOracleTrees("", got, want)
-			requests, values = requests+1, values+compared
-			if difference != "" {
-				differing++
-				t.Errorf("%s: GET %s differs from the base head's answer to %s first at %s", window.File, request, target, difference)
+			t.Logf("%s..%s (%d days): %d deploys ship only pull requests merged before the window; the measures answers' with_prs moved by %s",
+				window.From.Format(time.DateOnly), window.To.Format(time.DateOnly), window.Days, earlier, strings.Join(slices.Compact(withPRsMoved), ", "))
+			counts[index] = deliveryOracleCounts{
+				requests:      requests,
+				values:        values,
+				differing:     differing,
+				moved:         moved,
+				movedWindows:  movedWindows,
+				failureValues: failureValues,
+				pipelines:     pipelines,
+				pipelineCells: pipelineCells,
 			}
+		})
+	}
+	t.Cleanup(func() {
+		var totals deliveryOracleCounts
+		for _, count := range counts {
+			totals.requests += count.requests
+			totals.values += count.values
+			totals.differing += count.differing
+			totals.moved += count.moved
+			totals.movedWindows += count.movedWindows
+			totals.failureValues += count.failureValues
+			totals.pipelines += count.pipelines
+			totals.pipelineCells += count.pipelineCells
 		}
-		if earlier > 0 {
-			moved, movedWindows = moved+earlier, movedWindows+1
+		t.Logf("history %s (seed %d, %d days to %s), recorded at %s: %d windows, %d requests, %d values compared, %d requests differing; "+
+			"deploys_with_prs moved in %d of the %d windows, by %d deploys in all; %d change-failure values compared; "+
+			"%d Pipeline answers read, %d Pipeline day cells compared on the days both answers show",
+			recorded.Fixture.Spec.Project, recorded.Fixture.Spec.Seed, recorded.Fixture.Spec.Days, recorded.Fixture.Spec.Now.Format(time.DateOnly),
+			recorded.Head, len(recorded.Windows), totals.requests, totals.values, totals.differing, totals.movedWindows, len(recorded.Windows), totals.moved, totals.failureValues,
+			totals.pipelines, totals.pipelineCells)
+		if totals.failureValues == 0 {
+			t.Error("no measures answer held a change-failure value to compare, so the comparison never read the change failure rate")
 		}
-		t.Logf("%s..%s (%d days): %d deploys ship only pull requests merged before the window; the measures answers' with_prs moved by %s",
-			window.From.Format(time.DateOnly), window.To.Format(time.DateOnly), window.Days, earlier, strings.Join(slices.Compact(withPRsMoved), ", "))
-	}
-	t.Logf("history %s (seed %d, %d days to %s), recorded at %s: %d windows, %d requests, %d values compared, %d requests differing; "+
-		"deploys_with_prs moved in %d of the %d windows, by %d deploys in all; %d change-failure values compared; "+
-		"%d Pipeline answers read, %d Pipeline day cells compared on the days both answers show",
-		recorded.Fixture.Spec.Project, recorded.Fixture.Spec.Seed, recorded.Fixture.Spec.Days, recorded.Fixture.Spec.Now.Format(time.DateOnly),
-		recorded.Head, len(recorded.Windows), requests, values, differing, movedWindows, len(recorded.Windows), moved, failureValues,
-		pipelines, pipelineCells)
-	if failureValues == 0 {
-		t.Error("no measures answer held a change-failure value to compare, so the comparison never read the change failure rate")
-	}
-	if pipelines == 0 {
-		t.Error("no Pipeline answer was read, so the Pipeline's oracle compared nothing")
-	}
-	if pipelineCells == 0 {
-		t.Error("no Pipeline day cell was compared, so the Pipeline's oracle compared nothing")
-	}
+		if totals.pipelines == 0 {
+			t.Error("no Pipeline answer was read, so the Pipeline's oracle compared nothing")
+		}
+		if totals.pipelineCells == 0 {
+			t.Error("no Pipeline day cell was compared, so the Pipeline's oracle compared nothing")
+		}
+	})
 }
 
 // deploysShippingOnlyEarlier is how many of the fixture's deploys started in [from, to) ship pull

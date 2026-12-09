@@ -465,9 +465,10 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // (documentText's versionOfText of docs.AskedText.Kept).
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 	t.Parallel()
-	f := newOneVersionReadFixture(t)
 	for _, read := range documentTextReads {
 		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOneVersionReadFixture(t)
 			for _, place := range []struct {
 				name      string
 				inItsRoom bool

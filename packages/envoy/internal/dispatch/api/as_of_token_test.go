@@ -7,6 +7,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -18,12 +19,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // cutTokenAnswer is the broker's answer for the machine login's read token with a cut, as the
@@ -99,24 +103,39 @@ const malformedAsOf = "yesterday"
 // otherwise.
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler, rig.database)
-	rig.settle(t)
-	cut := rig.cut(t)
-	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
-	rig.settle(t)
-	fillTextVersionsPast(t, rig.database, cut)
-	later := rig.cut(t)
+	var world *asOfWorld
+	var cut, later asof.Cut
+	template := storetest.Built{Key: t.Name() + "/" + uuid.NewString(), Build: func(ctx context.Context, databaseURL string) error {
+		started := time.Now()
+		defer func() { t.Logf("cut-token world build: %s", time.Since(started)) }()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer database.Pool.Close()
+		database.TextVersionsReachMargin = asOfReachMargin
+		broker := ciphertokentest.NewStubBroker(t)
+		handler, deps, served, stop := newStoppableRegisteredTestServer(t, testServerOptions{
+			store: database, envoyURL: newAsOfListener(t), testHooks: true, brokerTokens: stubBrokerTokens(t, broker),
+		})
+		defer stop()
+		rig := &asOfRig{brokerTokenRig: &brokerTokenRig{
+			handler: handler, deps: deps, database: database, broker: broker, served: served,
+		}, key: newBrokerCaller(t)}
+		world = seedAsOfWorld(t, rig.handler, rig.database)
+		rig.settle(t)
+		cut = rig.cut(t)
+		awaitDatabasePast(t, rig.database, cut.Time())
+		world.writeAfterTheCut(t, rig.handler)
+		rig.settle(t)
+		fillTextVersionsPast(t, rig.database, cut)
+		later = rig.cut(t)
+		return nil
+	}}
+	started := time.Now()
+	storetest.OpenBuilt(t, template).Pool.Close()
+	t.Logf("cut-token world preparation and first clone: %s", time.Since(started))
 	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
-
-	callers := rig.callers(t)
-	token := rig.cutCaller(t, cut)
-	held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == token.login })
-	if held < 0 {
-		t.Fatalf("no caller of the harness names %s, the person the cut token names", token.login)
-	}
-	reference := callers[held]
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, malformedAsOf)
 
 	rows := map[string]asOfRow{}
@@ -136,6 +155,17 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			started := time.Now()
+			rig := newAsOfRigOn(t, storetest.OpenBuilt(t, template))
+			t.Logf("cut-token route clone and server: %s", time.Since(started))
+			callers := rig.callers(t)
+			token := rig.cutCaller(t, cut)
+			held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == token.login })
+			if held < 0 {
+				t.Fatalf("no caller of the harness names %s, the person the cut token names", token.login)
+			}
+			reference := callers[held]
 			for _, read := range row.reads(world) {
 				want := rig.read(t, reference, withAsOf(t, read.target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {

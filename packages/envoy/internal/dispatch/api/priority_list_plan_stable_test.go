@@ -89,6 +89,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 
 	for _, request := range requests {
 		t.Run(request.name, func(t *testing.T) {
+			t.Parallel()
 			custom := readPlanStable(t, request.database, request.target, "force_custom_plan")
 			generic := readPlanStable(t, request.database, request.target, "force_generic_plan")
 			ratio := generic.buffers() / custom.buffers()

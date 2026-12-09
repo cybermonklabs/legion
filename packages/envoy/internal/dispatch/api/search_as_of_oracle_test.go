@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -285,29 +287,30 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsArmBlocks). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few. With
-// nothing changed and every reader, it plants the two controls of rule 6 that read every arm
-// (cutControlReadsMainAsHead, cutControlReadsExtraScan), and in each case for every reader the
-// control that makes the comment arm's check twice (cutControlReadsDoubledCheck).
+// in two changed after the cut, each for every reader and for a reader who may see few, each on a
+// clone of its own of the corpus's template (cutReadsBase), vacuumed once its case's changes are
+// made (cutReadsVacuum). With nothing changed and every reader, it plants the two controls of rule
+// 6 that read every arm (cutControlReadsMainAsHead, cutControlReadsExtraScan), and in each case for
+// every reader the control that makes the comment arm's check twice (cutControlReadsDoubledCheck).
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	database, cut := built.database, built.cut
-	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
-	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
-	args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}}, queryVector(), (&fakeEmbedder{}).Identity())
-	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject), cut)
-	if err != nil {
-		t.Fatal(err)
-	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
-	raw := cutWalkRawCounts(t, database, cut, live)
-	cutReadsEachCase(t, database, cut, func(t *testing.T, every int, reader string) {
+	cutReadsEachCase(t, cutReadsBase(false), func(t *testing.T, database *store.Store, corpus cutReadsTemplate, every int, reader string) {
+		cutReadsVacuum(t, database)
+		cut := corpus.cut
+		// The search of the corpus's project, the one with the most issues, as alice, whose model
+		// ($11) is the stand-in embedder's identity, under which the corpus's windows are embedded.
+		args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: corpus.project, limit: searchDefaultLimit,
+			who: model.Actor{Kind: "user", ID: "alice"}}, queryVector(), (&fakeEmbedder{}).Identity())
+		liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject), cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+		raw := cutWalkRawCounts(t, database, cut, live)
 		label := fmt.Sprintf("changed=1/%d reader=%s", every, reader)
 		cutWalksHold(t, database, raw, live, main, label)
 		_, mainReads := cutReadsHold(t, database, live, main, label)
@@ -333,19 +336,24 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // window and fails unless its checker finds that arm reading more than main's
 // (cutControlReadsDoubledCheck).
 //
-// It runs two scenarios of newCutReadsCorpus's fixture, each in a database of its own: original,
-// whose forty tied windows of each kind stand at the front of each arm's list, and
-// one_message_crosses_cap, where one message holds more windows at one vector than the window
-// limit (cutReadsCrossingFixture). Each adds an ask of no issue on a document of the project
-// searched (cutReadsDocumentAsk), original adds an issue row with no whole-issue event in that
-// project with a message and three asks on it and one in another project with one ask on it
-// (cutReadsEventlessIssue), and each takes its cut at the database's now after its own writes.
+// It runs two scenarios of newCutReadsCorpus's fixture, each a template of its own, which the
+// scenario writes once, before its cases start, on a copy of the tied corpus's template
+// (cutReadsScenario): original, whose forty tied windows of each kind stand at the front of each
+// arm's list, and one_message_crosses_cap, where one message holds more windows at one vector
+// than the window limit (cutReadsCrossingFixture). Each adds an ask of no issue on a document of
+// the project searched (cutReadsDocumentAsk), original adds an issue row with no whole-issue event
+// in that project with a message and three asks on it and one in another project with one ask on
+// it (cutReadsEventlessIssue), and each takes its cut at the database's now after its own writes.
 // Each runs the cases of cutReadsEachCase: no item, one in twenty and one in two changed after the
-// cut, each for every reader and for a reader who may see few.
+// cut, each for every reader and for a reader who may see few, each on a clone of its own of its
+// scenario, through a server of its own (cutReadsServer), vacuumed once its case's changes are
+// made and its server's start has ended (cutReadsVacuum).
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
-// In original each case holds three searches more by rules 1 to 6, each a case of its own: the
+// In original each case holds three searches more by rules 1 to 6, each a subtest of its own,
+// which starts once the case's own checks are done and runs beside the other two, on the case's
+// database, which none of them writes, through a server of its own (cutReadsServer): the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
 // ask and message arms keep every post in their item maps; and two searches of the project
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
@@ -392,53 +400,17 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			crossing := scenario == "one_message_crosses_cap"
-			built := newCutReadsCorpus(t, cutReadsCounts, true)
-			database, project := built.database, built.project
-			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-			// The server's pool records each statement it sends, so every routed page's own SQL and
-			// arguments are read back (searchStatementSent) rather than assumed.
-			statements := &statementCounter{}
-			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
-			})
-			// The model ($11) each statement binds: the route binds its embedder's identity, and the
-			// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
-			identity := embedder.Identity()
-			documentAsk := cutReadsDocumentAsk(t, database, handler, served, embedder, project)
-			var cut asof.Cut
-			var eventless cutEventlessIssue
-			var edited string
-			if crossing {
-				cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
-			} else {
-				eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
-				edited = cutReadsEditedComment(t, database, handler, served, embedder, project)
-				cut = cutReadsCutNow(t, database)
-			}
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			scoped := cutSearchAt(t, database, cut, identity, "",
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, true)
-			var others, filtered []cutSearch
-			var beforeFill cutSearch
-			if !crossing {
-				status, since := cutReadsFilters(t, database, project, cut)
-				cutEditedCommentStraddles(t, database, edited, since, cut)
-				writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
-					searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice}, true)
-				writtenSince.edited = edited
-				filtered = []cutSearch{
-					cutSearchAt(t, database, cut, identity, "status_"+status,
-						searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice}, true),
-					writtenSince,
-				}
-				others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
-					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice}, true)}, filtered...)
-				beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
-					searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, false)
-			}
-			cutReadsEachCase(t, database, cut, func(t *testing.T, every int, reader string) {
+			cutReadsEachCase(t, cutReadsScenario(scenario), func(t *testing.T, database *store.Store, fixture cutReadsTemplate, every int, reader string) {
+				cut, scoped := fixture.cut, fixture.scoped
 				label := fmt.Sprintf("%s changed=1/%d reader=%s", scenario, every, reader)
 				controls := every == 0 && reader == "all"
+				embedder, statements, handler, served := cutReadsServer(t, database)
+				// The server's start records alice and bob, whom the scenario's server recorded
+				// already, and takes its boot mark on detached work, which writes no table. The case
+				// waits for that work to end, then vacuums, after its last write and before its
+				// first read.
+				awaitQuietDatabase(t, database, false)
+				cutReadsVacuum(t, database)
 				arms, pages := cutSearchHolds(t, database, served, statements, handler, cut, scoped, label)
 				switch {
 				case controls && crossing:
@@ -454,25 +426,27 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 						cutControlTies(t, arms[kind])
 					}
 					cutControlPage(t, pages[0])
-					cutKeepsEventlessIssuePosts(t, arms, eventless, label)
+					cutKeepsEventlessIssuePosts(t, arms, fixture.eventless, label)
 					cutControlEventlessIssue(t, database, scoped, cut, label)
-					cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
-					cutControlBeforeFill(t, database, beforeFill, eventless, label)
-					for _, search := range filtered {
+					cutBeforeFillKeepsOtherProjectAsk(t, database, fixture.beforeFill, fixture.eventless, label)
+					cutControlBeforeFill(t, database, fixture.beforeFill, fixture.eventless, label)
+					for _, search := range fixture.filtered {
 						cutControlPostFilters(t, database, search, cut, label+" "+search.name)
 					}
 				}
 				_, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
 				if controls {
-					cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
+					cutKeepsDocumentAsk(t, arms["ask"], fixture.documentAsk, label)
 					cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
 					cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
 				}
 				if reader == "all" {
 					cutControlReadsDoubledCheck(t, database, scoped.live, mainReads, label)
 				}
-				for _, other := range others {
+				for _, other := range fixture.others {
 					t.Run(other.name, func(t *testing.T) {
+						t.Parallel()
+						_, statements, handler, served := cutReadsServer(t, database)
 						caseLabel := label + " " + other.name
 						arms, _ := cutSearchHolds(t, database, served, statements, handler, cut, other, caseLabel)
 						if controls && other.edited != "" {
@@ -608,27 +582,237 @@ func cutSearchHolds(t *testing.T, database *store.Store, served *server, stateme
 	return arms, pages
 }
 
+// cutReadsCases is each case of cutReadsEachCase, in the order of the changes whose state each
+// case holds: no item, one in twenty and one in two changed after the cut (cutReadsChangeEvery),
+// each for every reader ("all") and then for a reader who may see few ("few", cutReadsFewItems).
+// The change a case of every reader makes stays for the cases after it; the few-reader nodes of a
+// case of few stay for that case alone.
+var cutReadsCases = []struct {
+	every  int
+	reader string
+}{{0, "all"}, {0, "few"}, {20, "all"}, {20, "few"}, {2, "all"}, {2, "few"}}
+
 // cutReadsEachCase runs run as a subtest of t, named changed_1_in_<every>/<reader>, for each case
-// of the fixture in database at cut, in this order: no item, one in twenty and one in two changed
-// after the cut (cutReadsChangeEvery, whose changes stay for the cases after them), each for every
-// reader ("all") and then for a reader who may see few ("few", cutReadsFewItems, whose nodes it
-// removes again after that subtest).
-func cutReadsEachCase(t *testing.T, database *store.Store, cut asof.Cut, run func(t *testing.T, every int, reader string)) {
+// of cutReadsCases, each beside the others on a database of its own. t first makes the template
+// templateFor answers, through a clone of its own that its cleanup drops: storetest makes a
+// template in the first test that asks for it and holds every other asker until it is made, and
+// a case held there would hold one of the package's parallel slots doing nothing for as long as
+// the build runs. After its t.Parallel, a case clones the template (storetest.OpenBuilt), sets the
+// as-of searches' reach margin on the clone's store, a field of the store that no clone copies,
+// and brings the clone to the case's state (cutReadsReplay). run then reads it with what the
+// template's build recorded (cutReadsTemplateOf). The case's cleanup drops the clone once run and
+// every subtest run starts have ended, so the case keeps its state for all of them.
+func cutReadsEachCase(t *testing.T, templateFor func(t *testing.T) storetest.Built,
+	run func(t *testing.T, database *store.Store, fixture cutReadsTemplate, every int, reader string)) {
 	t.Helper()
-	for _, every := range []int{0, 20, 2} {
-		if every > 0 {
-			cutReadsChangeEvery(t, database, cut, every)
+	storetest.OpenBuilt(t, templateFor(t))
+	for at, each := range cutReadsCases {
+		t.Run(fmt.Sprintf("changed_1_in_%d/%s", each.every, each.reader), func(t *testing.T) {
+			t.Parallel()
+			template := templateFor(t)
+			database := storetest.OpenBuilt(t, template)
+			database.TextVersionsReachMargin = asOfReachMargin
+			fixture := cutReadsTemplateOf(t, template.Key)
+			cutReadsReplay(t, database, fixture.cut, at)
+			run(t, database, fixture, each.every, each.reader)
+		})
+	}
+}
+
+// cutReadsReplay brings database, a clone of a template that holds no case's change, to the state
+// of the case at at in cutReadsCases: in the cases' order, it makes the change of each case up to
+// it that makes one, with its vacuums (cutReadsChangeEvery), and writes the few-reader nodes of each
+// case of a reader who may see few, with their vacuum (cutReadsFewItems), removing them again for
+// each such case before it. So the case reads search_text_versions, artifact_versions and
+// graph_nodes, their indexes and their statistics, as the writes and vacuums of every case before
+// it leave them, and not only as their rows stand.
+func cutReadsReplay(t *testing.T, database *store.Store, cut asof.Cut, at int) {
+	t.Helper()
+	for index, step := range cutReadsCases[:at+1] {
+		if step.every > 0 && step.reader == "all" {
+			cutReadsChangeEvery(t, database, cut, step.every)
 		}
-		for _, reader := range []string{"all", "few"} {
-			if reader == "few" {
-				cutReadsFewItems(t, database, true)
-			}
-			t.Run(fmt.Sprintf("changed_1_in_%d/%s", every, reader), func(t *testing.T) { run(t, every, reader) })
-			if reader == "few" {
+		if step.reader == "few" {
+			cutReadsFewItems(t, database, true)
+			if index < at {
 				cutReadsFewItems(t, database, false)
 			}
 		}
 	}
+}
+
+// cutReadsVacuum vacuums and analyzes every table of database, a case's clone, once the case's
+// last write is done and before its first read, as newCutReadsCorpus does after its own last
+// write: a vacuum after the case's first read could remove an index-only scan's heap fetches
+// between two of its reads.
+func cutReadsVacuum(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze"); err != nil {
+		t.Fatalf("vacuum the case's database: %v", err)
+	}
+}
+
+// cutReadsServer is a server of a case's own on database, whose pool records each statement it
+// sends, so every routed page's own SQL and arguments are read back (searchStatementSent) rather
+// than assumed, with a stand-in embedder of its own, which embeds the query as the corpus's
+// windows were embedded (newCutReadsCorpus), and the routed meaning statement's bound at a cut
+// (cutRoutedStatementBound).
+func cutReadsServer(t *testing.T, database *store.Store) (*fakeEmbedder, *statementCounter, http.Handler, *server) {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	statements := &statementCounter{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
+	})
+	return embedder, statements, handler, served
+}
+
+// cutReadsTemplate is what a template of the cut reads' corpus holds that the cases cloned from it
+// address, as its build recorded it (cutReadsBuild): the cut and the project searched, the one
+// that holds the most issues (newCutReadsCorpus); and, for a scenario of
+// TestASearchAtACutKeepsMainsWindowsAndAnswers (buildCutReadsScenario), the cut the scenario took
+// after its own writes, what those writes made (documentAsk, eventless, edited) and the searches
+// its cases hold, read once on the scenario before any case changed it: scoped, the search of
+// the project searched; others, the further searches of each case of original; filtered, the two
+// of those a filter narrows; and beforeFill, the search of the project searched before the
+// embeddings project_key fill is done.
+type cutReadsTemplate struct {
+	cut                asof.Cut
+	project            string
+	documentAsk        string
+	eventless          cutEventlessIssue
+	edited             string
+	scoped, beforeFill cutSearch
+	others, filtered   []cutSearch
+}
+
+// cutReadsTemplates is each template's cutReadsTemplate, by the template's key: written once per
+// test binary by the template's build (cutReadsBuild) and read by every case cloned from it
+// (cutReadsTemplateOf), which storetest.OpenBuilt hands its clone only once that build has
+// returned. The lock keeps the map whole while one template's build writes it and a case of
+// another reads it.
+var cutReadsTemplates = struct {
+	sync.Mutex
+	byKey map[string]cutReadsTemplate
+}{byKey: map[string]cutReadsTemplate{}}
+
+// cutReadsTemplateOf is what the template of key holds (cutReadsTemplates).
+func cutReadsTemplateOf(t *testing.T, key string) cutReadsTemplate {
+	t.Helper()
+	cutReadsTemplates.Lock()
+	defer cutReadsTemplates.Unlock()
+	fixture, built := cutReadsTemplates.byKey[key]
+	if !built {
+		t.Fatalf("the template %q was cloned, but no build of this test binary recorded what it holds", key)
+	}
+	return fixture
+}
+
+// cutReadsBase answers, for the test t asking, the template of newCutReadsCorpus's corpus at
+// cutReadsCounts, with its tie group where ties is set: a copy of Open's template, which the first
+// test of the test binary to ask writes once, under its own t (cutReadsBuild).
+func cutReadsBase(ties bool) func(t *testing.T) storetest.Built {
+	key := fmt.Sprintf("api cut reads: newCutReadsCorpus at cutReadsCounts, ties %t", ties)
+	return func(t *testing.T) storetest.Built {
+		return storetest.Built{Key: key, Build: func(ctx context.Context, databaseURL string) error {
+			return cutReadsBuild(t, ctx, key, databaseURL, func(database *store.Store) cutReadsTemplate {
+				corpus := newCutReadsCorpus(t, database, cutReadsCounts, ties)
+				return cutReadsTemplate{cut: corpus.cut, project: corpus.project}
+			})
+		}}
+	}
+}
+
+// cutReadsScenario answers, for the test t asking, the template of the scenario of
+// TestASearchAtACutKeepsMainsWindowsAndAnswers that scenario names: a copy of the tied corpus's
+// template (cutReadsBase), which the scenario writes once, under its own t, before its cases start
+// (cutReadsEachCase, buildCutReadsScenario).
+func cutReadsScenario(scenario string) func(t *testing.T) storetest.Built {
+	tied := cutReadsBase(true)
+	key := "api cut reads: TestASearchAtACutKeepsMainsWindowsAndAnswers scenario " + scenario
+	return func(t *testing.T) storetest.Built {
+		base := tied(t)
+		return storetest.Built{Key: key, From: &base, Build: func(ctx context.Context, databaseURL string) error {
+			return cutReadsBuild(t, ctx, key, databaseURL, func(database *store.Store) cutReadsTemplate {
+				return buildCutReadsScenario(t, database, cutReadsTemplateOf(t, base.Key), scenario)
+			})
+		}}
+	}
+}
+
+// cutReadsBuild is the Build of the template of key: it opens a store on the template
+// databaseURL names, with the as-of searches' reach margin, which the keyword table's fill reads
+// (fillTextVersionsPast), has write bring it to the template's state, records what write answers
+// (cutReadsTemplates) and closes the store's pool before it returns, so no connection of the
+// build's is left on the template its cases clone. A write that fails ends t, the case that
+// asked first, and storetest then fails each later case with the template's error.
+func cutReadsBuild(t *testing.T, ctx context.Context, key, databaseURL string, write func(database *store.Store) cutReadsTemplate) error {
+	t.Helper()
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the template %q: %w", key, err)
+	}
+	defer database.Pool.Close()
+	database.TextVersionsReachMargin = asOfReachMargin
+	fixture := write(database)
+	cutReadsTemplates.Lock()
+	defer cutReadsTemplates.Unlock()
+	cutReadsTemplates.byKey[key] = fixture
+	return nil
+}
+
+// buildCutReadsScenario writes the scenario of TestASearchAtACutKeepsMainsWindowsAndAnswers that
+// scenario names into database, a copy of the tied corpus, whose template recorded corpus,
+// through a server of its own with the stand-in embedder (newStoppableRegisteredTestServer): an
+// ask of no issue on a document of the project searched (cutReadsDocumentAsk), then, in
+// one_message_crosses_cap, the message whose windows cross the window limit
+// (cutReadsCrossingFixture), and, in original, the issue rows with no whole-issue event
+// (cutReadsEventlessIssue) and the edited comment (cutReadsEditedComment), each scenario taking
+// its cut at the database's now after its writes (cutReadsCutNow). It then reads, once, on the
+// scenario as every case starts from it, the searches the cases hold (cutSearchAt): the search of
+// the project searched, and, in original, the search that names no project, the two searches a
+// filter narrows (cutReadsFilters), with the edited comment's times held to the updated_since
+// (cutEditedCommentStraddles), and the search before the fill. It stops the server before it
+// answers, so no session of the server's is left on the template.
+func buildCutReadsScenario(t *testing.T, database *store.Store, corpus cutReadsTemplate, scenario string) cutReadsTemplate {
+	t.Helper()
+	crossing := scenario == "one_message_crosses_cap"
+	project := corpus.project
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	handler, _, served, stop := newStoppableRegisteredTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	// The model ($11) each statement binds: the route binds its embedder's identity, and the
+	// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
+	identity := embedder.Identity()
+	fixture := cutReadsTemplate{project: project, documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
+	if crossing {
+		fixture.cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
+	} else {
+		fixture.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
+		fixture.edited = cutReadsEditedComment(t, database, handler, served, embedder, project)
+		fixture.cut = cutReadsCutNow(t, database)
+	}
+	cut := fixture.cut
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	fixture.scoped = cutSearchAt(t, database, cut, identity, "",
+		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, true)
+	if !crossing {
+		status, since := cutReadsFilters(t, database, project, cut)
+		cutEditedCommentStraddles(t, database, fixture.edited, since, cut)
+		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
+			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice}, true)
+		writtenSince.edited = fixture.edited
+		fixture.filtered = []cutSearch{
+			cutSearchAt(t, database, cut, identity, "status_"+status,
+				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice}, true),
+			writtenSince,
+		}
+		fixture.others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
+			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice}, true)}, fixture.filtered...)
+		fixture.beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
+			searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, false)
+	}
+	return fixture
 }
 
 // Mutate only the inputs compared with the present. Present item rows, events and embeddings

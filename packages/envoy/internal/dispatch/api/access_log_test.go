@@ -1503,22 +1503,22 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const degradedQuery, broadenedQuery = "lighthouse keeper", "lighthouse zzzabsent"
 	embedder := refusingQueryEmbedder{
 		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
 		refused:      degradedQuery,
 	}
+	logged, logger := serverLog()
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
 	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
 	// shape into a keyword one.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
-	logged := captureLog(t)
 
 	for _, shape := range []struct {
 		name, path string
@@ -1578,9 +1578,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
 		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, served, bound)
-		settings := searchKeywordScan
-		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		settings := served.searchKeywordScanOverride
+		served.searchKeywordScanOverride = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { served.searchKeywordScanOverride = settings })
 		release := holdMeaningStatements(t, database)
 		defer release()
 		before := len(accessLines(t, logged))
@@ -1602,11 +1602,11 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// settings long before the meaning statement runs out, so the read's own context had not
 		// ended when it failed, however late the search reads the failure.
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
-		w := newHedgeWorld(t, hedge)
+		w := newHedgeWorld(t, hedge, logger)
 		endSearchStatementsAt(t, w.served, bound)
-		settings := searchKeywordScan
-		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		settings := w.served.searchKeywordScanOverride
+		w.served.searchKeywordScanOverride = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { w.served.searchKeywordScanOverride = settings })
 		release := holdMeaningStatements(t, w.database)
 		defer release()
 		before := len(accessLines(t, logged))

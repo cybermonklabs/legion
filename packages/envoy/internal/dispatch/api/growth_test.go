@@ -46,6 +46,8 @@ func roomForOneAnswer() string {
 // test makes only the two that show writes adding up: the first still fits beside the text before
 // it, and the second, no bigger, passes the bound only with the first. Each insert costs time in the
 // size of the whole document, and making the earlier ones one at a time took most of a minute.
+// The seven kinds of growth run beside each other: each has a server and a database of its own
+// (newTestHandler), and what they share is the table's rows, which none of them writes.
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
@@ -71,6 +73,7 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 		{"a thousand table rows", tableSpec + strings.Repeat("| x | y |\n", 4_000), "A10", strings.Repeat("| x | y |\n", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			handler := newTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Repeated growth", test.spec)
 			const inserts = 2
@@ -281,9 +284,12 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 // upload may hold. Before: one choice of a 1,000,000-character option took a 1 MB document to
 // 8 MB, and an answer of 900 KB to a document with no room for it was refused and recorded
 // nowhere.
+// The two cases run beside each other: each has a server and a database of its own
+// (blockAskHandler), so neither reads what the other writes.
 func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *testing.T) {
 	t.Parallel()
 	t.Run("words", func(t *testing.T) {
+		t.Parallel()
 		prose := boundedAnswer()
 		handler, _ := blockAskHandler(t)
 		const asks = 3
@@ -311,6 +317,7 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 		}
 	})
 	t.Run("a choice of an option at the ask bound", func(t *testing.T) {
+		t.Parallel()
 		handler, _ := blockAskHandler(t)
 		// The label takes the ask bound less the question, since an upload is held to an ask's
 		// wording as a route is (validateWrittenAskBlocks). Each ">" renders escaped as seven

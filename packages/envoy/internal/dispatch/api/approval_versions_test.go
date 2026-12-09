@@ -807,6 +807,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		}, 1, bob, true},
 	} {
 		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
 			doc := open(t)
 			write.write(t, doc)
 			// The last peer to leave settles the room, which versions whatever the peers wrote.
@@ -868,6 +869,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 
 	t.Run("a write that versions nothing", func(t *testing.T) {
+		t.Parallel()
 		doc := open(t)
 		unchanged := sessionRequest(t, doc.handler, http.MethodPost, "/api/v1/artifacts/"+doc.artifactID+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "replace", "find": "A spec", "with": "A spec"}},
@@ -885,6 +887,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	})
 
 	t.Run("a version no writer is credited with", func(t *testing.T) {
+		t.Parallel()
 		// Settlement can version a change it credits to nobody, such as one written before a room
 		// reload; it is the actor of the moved approval event.
 		doc := open(t)
@@ -923,6 +926,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	// off, and on no follower's. Only the first move since the request was opened or handed back
 	// wakes anyone, so once the agent hands it back the next version's move wakes again.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
+		t.Parallel()
 		doc := open(t)
 		typist := connect(t, doc, humanPeer)
 		typeVersion := func(note string, version int) {

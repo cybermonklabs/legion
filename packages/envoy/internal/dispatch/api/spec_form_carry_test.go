@@ -232,11 +232,13 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 	t.Parallel()
 	for _, fault := range formFaults {
 		t.Run(fault.name, func(t *testing.T) {
+			t.Parallel()
 			tree, artifactID := answeredUnderTheRoot(t, fault.broken)
 			requireNoCarryOver(t, tree, artifactID, fault, 2)
 		})
 	}
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
+		t.Parallel()
 		tree, artifactID := answeredUnderTheRoot(t, twentyFiveWords)
 		if findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings; len(findings) != 0 {
 			t.Fatalf("the read of version 3 has findings %+v; want none", findings)

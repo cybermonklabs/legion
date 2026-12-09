@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -32,6 +34,9 @@ var termContainers = append(formContainers[:len(formContainers):len(formContaine
 // definition), and under another heading a term line that is no definition (Kind term_line). In
 // code or in a table cell the line is no block, so it is no definition, and no finding names lease.
 // Each row goes through the approval request route.
+// Each container/heading row runs beside the others with its own tree and fake document clock
+// (settlement is unneeded for these synchronous route checks), while its three document checks stay
+// sequential on that tree.
 func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testing.T) {
 	t.Parallel()
 	if len(termContainers) < 21 {
@@ -44,7 +49,8 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 			underTerms bool
 		}{{"under Terms", true}, {"under another heading", false}} {
 			t.Run(container.name+", "+part.name, func(t *testing.T) {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+				t.Parallel()
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 				listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 				approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 				where := "spec.md version 1 of " + listed.Key

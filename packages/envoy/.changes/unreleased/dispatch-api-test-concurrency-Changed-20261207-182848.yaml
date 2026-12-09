@@ -3,6 +3,8 @@ body: |-
   Dispatch API tests use per-server loggers and bounds instead of changing process-wide values.
   The read-drive worlds and route-tour scenarios run concurrently on isolated fixtures.
   Block-pointer tests with the same schema share one setup and run as parallel subtests.
+  The private-project sweep no longer fails its completion check when every child skips for a missing database fixture.
+  When any rig runs, the sweep still requires a project-scope refusal.
 time: 2026-12-07T18:28:48Z
 custom:
   Issue: dispatch-api-test-concurrency

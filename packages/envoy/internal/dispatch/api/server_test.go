@@ -471,14 +471,23 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
-// ends: the one a filled template's Fill stands up (storetest.Filled), whose template must hold no
-// session of the server's once Fill returns, long before t's cleanups run. It runs on a lifetime
-// of its own, ended by stop, which then runs the steps newRegisteredTestServer leaves to t's
-// cleanups, in the order those run: the wait for the server's background work
-// (waitBackgroundOf), its removal from the quiet wait's registry and its document service's
-// Shutdown. stop runs them once, however often it is called. It closes no pool: the server runs on
-// options.store, whose owner closes it once stop has returned.
+// ends: the one a filled template's Fill or a built template's Build stands up (storetest.Filled,
+// storetest.Built), whose template must hold no session of the server's once that step returns,
+// long before t's cleanups run. It runs on a lifetime of its own, ended by stop, which then runs
+// the steps newRegisteredTestServer leaves to t's cleanups, in the order those run: the wait for
+// the server's background work (waitBackgroundOf), its removal from the quiet wait's registry and
+// its document service's Shutdown. stop runs them once, however often it is called. It closes no
+// pool: the server runs on options.store, whose owner closes it once stop has returned.
 func newStoppableTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, stop func()) {
+	t.Helper()
+	handler, deps, _, stop = newStoppableRegisteredTestServer(t, options)
+	return handler, deps, stop
+}
+
+// newStoppableRegisteredTestServer is newStoppableTestServer, answering also the server Register
+// mounted, whose detached work and event horizon a template's writes wait for
+// (awaitBackgroundWrites, safeHorizon) before the template's step stops it.
+func newStoppableRegisteredTestServer(t testing.TB, options testServerOptions) (handler http.Handler, deps Deps, served *server, stop func()) {
 	t.Helper()
 	if options.lifetime == nil {
 		options.lifetime = t.Context()
@@ -486,11 +495,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
-	return handler, deps, func() {
+	return handler, deps, served, func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -500,9 +509,9 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	}
 }
 
-// buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
-// handing each step that has to run once the server is done to atEnd, in the order they register:
-// t.Cleanup for newRegisteredTestServer, which runs them last first.
+// buildTestServer builds the server newRegisteredTestServer and newStoppableRegisteredTestServer
+// answer, handing each step that has to run once the server is done to atEnd, in the order they
+// register: t.Cleanup for newRegisteredTestServer, which runs them last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -838,10 +847,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// databaseFingerprint hashes every row of every table in one statement and one snapshot, so a
+// test can tell whether a request inserted, updated or deleted any row. A test whose earlier
+// requests left writes running waits them out before its first fingerprint (awaitBackgroundWrites):
+// a write that commits between two fingerprints looks like a write by the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -856,16 +865,31 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+	var query strings.Builder
+	args := make([]any, len(tables)+1)
+	args[0] = pgx.QueryExecModeExec // Send the statement without a separate prepare round trip.
+	for i, table := range tables {
+		if i > 0 {
+			query.WriteString(" union all ")
 		}
+		fmt.Fprintf(&query,
+			`select $%d::text, count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
+			i+1, pgx.Identifier{table}.Sanitize(),
+		)
+		args[i+1] = table
+	}
+	rows, err = database.Pool.Query(ctx, query.String(), args...)
+	if err != nil {
+		t.Fatalf("query table fingerprints: %v", err)
+	}
+	fingerprint := make(map[string]string, len(tables))
+	var table, digest string
+	_, err = pgx.ForEachRow(rows, []any{&table, &digest}, func() error {
 		fingerprint[table] = digest
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read table fingerprints: %v", err)
 	}
 	return fingerprint
 }

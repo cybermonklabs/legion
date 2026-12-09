@@ -5,6 +5,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -259,9 +262,97 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	// Keep every generated body in create/edit order. Only the fixture's row/event writes
+	// are bulk SQL; the keyword fill and both measured searches still use their real paths.
+	type fixtureVersion struct {
+		Type    string                    `json:"type"`
+		Comment model.CommentEventPayload `json:"comment"`
+	}
+	var author model.Actor
+	if err := w.database.Pool.QueryRow(ctx, "select created_by from issues where key = $1", w.issue).Scan(&author); err != nil {
+		t.Fatalf("read the fixture author's stored identity: %v", err)
+	}
+	var versions []fixtureVersion
+	appendVersion := func(kind, id, body string) {
+		comment := model.Comment{
+			ID: id, IssueKey: &w.issue, Author: author, Body: body,
+			Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+		}
+		payload := model.CommentEventPayload{
+			Comment: comment, ReferenceChangesPayload: model.NewReferenceChangesPayload(model.ReferenceChanges{}),
+			ThreadLogins: []string{"alice"},
+		}
+		payload.Body, payload.BodyTruncated = model.EventBody(body)
+		versions = append(versions, fixtureVersion{kind, payload})
+	}
+	create := func(body string) string {
+		id := uuid.NewString()
+		appendVersion("comment.created", id, body)
+		return id
+	}
+	writeVersions := func() {
+		t.Helper()
+		raw, err := json.Marshal(versions)
+		if err != nil {
+			t.Fatalf("encode the fixture's comment versions: %v", err)
+		}
+		tx, err := w.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the fixture's comment versions: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var sequence int
+		if err := tx.QueryRow(ctx, "select last_seq from issues where key = $1 for no key update", w.issue).Scan(&sequence); err != nil {
+			t.Fatalf("lock the fixture's event owner: %v", err)
+		}
+		// Capture each logical write's database time in source order. A create's row clock
+		// follows its event clock; an edit's edited_at is its event's transaction time.
+		if _, err := tx.Exec(ctx, `
+			create temporary table phrase_bound_versions on commit drop as
+			with stamped as materialized (
+			  select ordinal, value->>'type' as type, value->'comment' as payload,
+			         clock_timestamp() as event_at, clock_timestamp() as row_at
+			    from jsonb_array_elements($1::jsonb) with ordinality v(value, ordinal)
+			   order by ordinal
+			)
+			select s.ordinal, s.type, (s.payload->>'id')::uuid as id, s.event_at,
+			       coalesce(c.created_at, min(s.row_at) filter (where s.type = 'comment.created')
+			                               over (partition by s.payload->>'id')) as created_at,
+			       case when s.type = 'comment.edited' then s.event_at end as edited_at,
+			       s.payload
+			  from stamped s left join public.comments c on c.id = (s.payload->>'id')::uuid`, raw); err != nil {
+			t.Fatalf("stage the fixture's ordered comment versions: %v", err)
+		}
+		for _, statement := range []struct {
+			text      string
+			arguments []any
+		}{
+			{`insert into comments (id, issue_key, author, body, created_at, edited_at)
+			 select distinct on (id) id, $1, payload->'author', payload->>'body', created_at, edited_at
+			   from phrase_bound_versions order by id, ordinal desc
+			 on conflict (id) do update set body = excluded.body, edited_at = excluded.edited_at`, []any{w.issue}},
+			{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			 select $1, $2 + ordinal, type, payload->'author',
+			        payload || jsonb_build_object('created_at', created_at, 'edited_at', edited_at),
+			        true, event_at
+			   from phrase_bound_versions order by ordinal`, []any{w.issue, sequence}},
+			{`update issues i set last_seq = e.seq, last_event_at = e.created_at,
+			         last_event_at_seq = e.seq, updated_at = greatest(i.updated_at, e.created_at)
+			   from events e where i.key = $1 and e.issue_key = i.key
+			    and e.seq = $2 + (select count(*) from phrase_bound_versions)`, []any{w.issue, sequence}},
+		} {
+			if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
+				t.Fatalf("write the fixture's comment versions: %v\n%s", err, statement.text)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the fixture's comment versions: %v", err)
+		}
+		versions = nil
+	}
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
 	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
+		create(phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
 	}
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
@@ -271,19 +362,21 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		if index >= phraseBoundChaff {
 			holding = phraseBoundTogether
 		}
-		id := w.comment(t, phraseBoundText(random, phraseBoundChars, holding))
+		id := create(phraseBoundText(random, phraseBoundChars, holding))
 		if index%phraseBoundReplacedEvery == 0 {
-			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holding))
+			appendVersion("comment.edited", id, phraseBoundText(random, phraseBoundChars, holding))
 		}
 		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
 	}
+	writeVersions()
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	for range phraseBoundEditsAfter {
 		for _, id := range posts {
-			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
+			appendVersion("comment.edited", id, phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
+	writeVersions()
 	w.fill(t, cut)
 	if _, err := w.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)

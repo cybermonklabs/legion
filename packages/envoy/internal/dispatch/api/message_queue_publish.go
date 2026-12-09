@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -126,7 +125,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	if admitted.CompareAndSwap(false, true) {
 		return false, errQueuedPublishNotStartedAtExit
 	}
-	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	s.log().Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
 	return false, errQueuedPublishWaitAtExit
 }
 

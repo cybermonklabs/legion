@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -528,27 +529,31 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	}
 }
 
-// keptKeyFormingWords is every word the rule keeps of those built around the issue key ACME-12
-// with one rune that is neither a letter, a digit nor plain punctuation (and no blank, which ends
-// a word): that rune at the key's start, in its middle and at its end, and beside a plain
-// punctuation rune, each rune beside the next one of the set in turn. Each kept word is named by
-// its rune.
-func keptKeyFormingWords(words lineWords) []string {
+// keptKeyFormingWords is every word the rule and the control each keep of those built around the
+// issue key ACME-12 with each Unicode rune that is neither a letter, a digit nor plain punctuation
+// (and no blank, which ends a word): that rune at the key's start, in its middle
+// and at its end, and beside a plain punctuation rune, each rune beside the next one of the set in
+// turn. The runes it visits and the words it builds read plainPunctuation, not the rule's or the
+// control's punctuation, so each word is built once and judged by both. Each kept word is named by
+// its rune, in the order of the runes.
+func keptKeyFormingWords(rule, control lineWords) (ruleKept, controlKept []string) {
 	const key = "ACME-12"
 	punctuation := []rune(plainPunctuation)
-	var kept []string
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if !utf8.ValidRune(r) || unicode.IsSpace(r) || plainWord(string(r), plainPunctuation) {
 			continue
 		}
 		s, p := string(r), string(punctuation[int(r)%len(punctuation)])
 		for _, form := range []string{s + key, key[:4] + s + key[4:], key + s, key + p + s, s + p + key} {
-			if !words.drops(form) {
-				kept = append(kept, fmt.Sprintf("U+%04X in %q", r, form))
+			if !rule.drops(form) {
+				ruleKept = append(ruleKept, fmt.Sprintf("U+%04X in %q", r, form))
+			}
+			if !control.drops(form) {
+				controlKept = append(controlKept, fmt.Sprintf("U+%04X in %q", r, form))
 			}
 		}
 	}
-	return kept
+	return ruleKept, controlKept
 }
 
 // Every rune outside the plain set drops a word built around an issue key, wherever it stands in
@@ -557,21 +562,21 @@ func keptKeyFormingWords(words lineWords) []string {
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
-	if kept := keptKeyFormingWords(words); len(kept) != 0 {
-		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
-	}
 	widened := words
 	widened.punctuation += "\u200b"
-	kept := keptKeyFormingWords(widened)
-	if len(kept) == 0 {
+	ruleKept, controlKept := keptKeyFormingWords(words, widened)
+	if len(ruleKept) != 0 {
+		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(ruleKept), ruleKept[:min(len(ruleKept), 5)])
+	}
+	if len(controlKept) == 0 {
 		t.Fatalf("with U+200B let back in the property still holds: it cannot fail")
 	}
-	for _, word := range kept {
+	for _, word := range controlKept {
 		if !strings.HasPrefix(word, "U+200B ") {
 			t.Fatalf("with U+200B let back in the property fails on %s, which names another rune", word)
 		}
 	}
-	t.Logf("control: with U+200B let back in, the property fails on %v", kept)
+	t.Logf("control: with U+200B let back in, the property fails on %v", controlKept)
 }
 
 // plainPunctuation's doc comment lists its runes on a line of their own, and that list is the set.
@@ -707,12 +712,12 @@ func earlyStopBody(r *rand.Rand) string {
 }
 
 // wholeTextKept is what lineWords keeps of text when every word is judged: each word drops leaves,
-// joined by single blanks. It shares only drops with keepThrough, so it reads the whole text
-// whatever the early stop does.
-func wholeTextKept(w lineWords, text string) string {
+// joined by single blanks. drops is the line's verdict on a word (lineWords.drops); it is all
+// wholeTextKept shares with keepThrough, so it reads the whole text whatever the early stop does.
+func wholeTextKept(drops func(word string) bool, text string) string {
 	var kept []string
 	for _, word := range strings.Fields(text) {
-		if !w.drops(word) {
+		if !drops(word) {
 			kept = append(kept, word)
 		}
 	}
@@ -721,6 +726,10 @@ func wholeTextKept(w lineWords, text string) string {
 
 // earlyStopBodies is how many bodies TestTheEarlyStopPrintsWhatWholeTextJudgingPrints judges.
 const earlyStopBodies = 50000
+
+// earlyStopShards divides the seeded stream into 250 consecutive runs of 200 bodies, each judged
+// by a direct parallel child.
+const earlyStopShards = 250
 
 // The line judges a text's words only until its kept text passes the cut (keepThrough), and the
 // tail it prints, the kept text cut (cut), equals the tail judging the whole text prints
@@ -731,39 +740,85 @@ const earlyStopBodies = 50000
 // the bodies whose tail was cut, and fails on none of either, which would mean it tested nothing.
 // Its control stops judging one rune early (budget 79, as `runes >= budget` would): that tail must
 // differ from the whole text's on some body, which shows the comparison can fail.
+//
+// Whole-text judging reads each token's drops verdict from a table. Every separator is blanks
+// alone and no token holds a blank, which the test checks first, so a body's words are its tokens.
+// A word absent from the table is judged by drops and fails the test. keepThrough still judges
+// every word it visits itself. One pass draws every body and records the PCG state at each shard's
+// start; each shard replays its bodies from that state. Cleanup totals the counters after every
+// direct child finishes, without a synchronous group waiting in the package's parallel-slot queue.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
-	r := rand.New(rand.NewPCG(4517, 50))
-	var stopped, cut, mismatches, controlMismatches int
-	for range earlyStopBodies {
-		body := earlyStopBody(r)
-		wholeKept := wholeTextKept(words, body)
-		whole := words.cut(wholeKept)
-		stoppedKept := words.keepThrough(body, checkResultReadingRunes)
-		if stoppedKept != wholeKept {
-			stopped++
+	for _, separator := range earlyStopSeparators {
+		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
+			t.Fatalf("the separator %q is not blanks alone, so a body's words need not be its tokens", separator)
 		}
-		if strings.HasSuffix(whole, "…") {
-			cut++
+	}
+	verdicts := make(map[string]bool, len(earlyStopTokens))
+	for _, token := range earlyStopTokens {
+		if token == "" || strings.ContainsFunc(token, unicode.IsSpace) {
+			t.Fatalf("the token %q is empty or holds a blank, so a body's words need not be its tokens", token)
 		}
-		if got := words.cut(stoppedKept); got != whole {
-			mismatches++
-			if mismatches <= 3 {
-				t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
+		verdicts[token] = words.drops(token)
+	}
+
+	source := rand.NewPCG(4517, 50)
+	r := rand.New(source)
+	perShard := (earlyStopBodies + earlyStopShards - 1) / earlyStopShards
+	var starts []rand.PCG
+	for index := range earlyStopBodies {
+		if index%perShard == 0 {
+			starts = append(starts, *source)
+		}
+		earlyStopBody(r)
+	}
+
+	var stopped, cut, mismatches, controlMismatches, unjudged atomic.Int64
+	t.Cleanup(func() {
+		t.Logf("bodies %d: the stop left out a kept word on %d, the tail was cut on %d, mismatches %d; control (budget %d): mismatches %d",
+			earlyStopBodies, stopped.Load(), cut.Load(), mismatches.Load(), checkResultReadingRunes-1, controlMismatches.Load())
+		if stopped.Load() == 0 || cut.Load() == 0 {
+			t.Fatalf("the stop left out a kept word on %d bodies and the tail was cut on %d: the run tested nothing", stopped.Load(), cut.Load())
+		}
+		if controlMismatches.Load() == 0 {
+			t.Fatalf("a stop one rune early printed the whole text's tail on every body: the comparison cannot fail")
+		}
+	})
+	for shard, start := range starts {
+		t.Run(fmt.Sprintf("shard %03d of %d", shard+1, len(starts)), func(t *testing.T) {
+			t.Parallel()
+			r := rand.New(&start)
+			judged := func(word string) bool {
+				if drops, ok := verdicts[word]; ok {
+					return drops
+				}
+				if unjudged.Add(1) <= 3 {
+					t.Errorf("a body holds the word %q, which is no token of earlyStopTokens: the table holds no verdict on it", word)
+				}
+				return words.drops(word)
 			}
-		}
-		if words.cut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
-			controlMismatches++
-		}
-	}
-	t.Logf("bodies %d: the stop left out a kept word on %d, the tail was cut on %d, mismatches %d; control (budget %d): mismatches %d",
-		earlyStopBodies, stopped, cut, mismatches, checkResultReadingRunes-1, controlMismatches)
-	if stopped == 0 || cut == 0 {
-		t.Fatalf("the stop left out a kept word on %d bodies and the tail was cut on %d: the run tested nothing", stopped, cut)
-	}
-	if controlMismatches == 0 {
-		t.Fatalf("a stop one rune early printed the whole text's tail on every body: the comparison cannot fail")
+			for range min(perShard, earlyStopBodies-shard*perShard) {
+				body := earlyStopBody(r)
+				wholeKept := wholeTextKept(judged, body)
+				whole := words.cut(wholeKept)
+				stoppedKept := words.keepThrough(body, checkResultReadingRunes)
+				if stoppedKept != wholeKept {
+					stopped.Add(1)
+				}
+				if strings.HasSuffix(whole, "…") {
+					cut.Add(1)
+				}
+				if got := words.cut(stoppedKept); got != whole {
+					if mismatches.Add(1) <= 3 {
+						t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
+					}
+				}
+				if words.cut(words.keepThrough(body, checkResultReadingRunes-1)) != whole {
+					controlMismatches.Add(1)
+				}
+			}
+		})
 	}
 }
 

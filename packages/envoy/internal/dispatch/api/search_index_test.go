@@ -746,12 +746,18 @@ func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string,
 	if len(types) != len(arguments) {
 		t.Fatalf("the statement takes %d parameters and %d arguments were given", len(types), len(arguments))
 	}
+	if len(types) == 0 {
+		return types, nil
+	}
+	quoted := make([]string, len(types))
 	for index, typeName := range types {
-		var literal string
-		if err := connection.QueryRow(ctx, "select quote_nullable(($1::"+typeName+")::text)", arguments[index]).Scan(&literal); err != nil {
-			t.Fatalf("write $%d as a literal of %s: %v", index+1, typeName, err)
-		}
-		literals = append(literals, literal+"::"+typeName)
+		quoted[index] = fmt.Sprintf("quote_nullable(($%d::%s)::text)", index+1, typeName)
+	}
+	if err := connection.QueryRow(ctx, "select array["+strings.Join(quoted, ", ")+"]", arguments...).Scan(&literals); err != nil {
+		t.Fatalf("write the statement's arguments as typed literals: %v", err)
+	}
+	for index, typeName := range types {
+		literals[index] += "::" + typeName
 	}
 	return types, literals
 }
@@ -766,10 +772,14 @@ func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []
 		t.Fatalf("describe the statement's parameters: %v", err)
 	}
 	types := make([]string, len(description.ParamOIDs))
-	for index, oid := range description.ParamOIDs {
-		if err := connection.QueryRow(ctx, "select format_type($1, null)", oid).Scan(&types[index]); err != nil {
-			t.Fatalf("name the type of $%d: %v", index+1, err)
-		}
+	if len(types) == 0 {
+		return types
+	}
+	if err := connection.QueryRow(ctx, `
+		select array(select format_type(p.oid, null)
+		               from unnest($1::oid[]) with ordinality p(oid, position)
+		              order by p.position)`, description.ParamOIDs).Scan(&types); err != nil {
+		t.Fatalf("name the statement's parameter types: %v", err)
 	}
 	return types
 }
@@ -1005,17 +1015,16 @@ func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	ctx := context.Background()
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	catalog := newPlanIndexCatalog(fixture.database)
 
-	prepared := 0
-	for _, statement := range fixture.meaningStatementPairs() {
+	for number, statement := range fixture.meaningStatementPairs() {
+		prepared := [2]string{
+			fmt.Sprintf("meaning_document_arm_%d", 2*number+1),
+			fmt.Sprintf("meaning_document_arm_%d", 2*number+2),
+		}
 		t.Run(statement.name, func(t *testing.T) {
-			for _, side := range []struct {
+			t.Parallel()
+			catalog := newPlanIndexCatalog(fixture.database)
+			for sideNumber, side := range []struct {
 				text, whose           string
 				documentArmExcluded   bool
 				readsArtifactVersions bool
@@ -1023,8 +1032,16 @@ func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 				{statement.live, "this build's", statement.documentArmExcluded, false},
 				{statement.main, "main's at 497581c7", false, true},
 			} {
-				prepared++
-				for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("meaning_document_arm_%d", prepared), side.text, statement.arguments) {
+				plans := func() []searchStatementPlan {
+					connection, err := fixture.database.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatalf("acquire a connection for the plans: %v", err)
+					}
+					defer connection.Release()
+					return searchStatementPlans(t, connection, prepared[sideNumber], side.text, statement.arguments)
+				}()
+				// No plan connection is held while a cold catalog takes one from the pool.
+				for _, plan := range plans {
 					tree := newSearchPlanTree(t, plan.plan)
 					arms, found := tree.meaningArms(t, catalog)
 					arm, documents := arms["document_block"]
@@ -1082,12 +1099,6 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	fixture := newDocumentSearchFixture(t)
 	growWithTheData(t, fixture)
 	ctx := context.Background()
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	catalog := newPlanIndexCatalog(fixture.database)
 
 	subject := func(project string) searchParameters {
 		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit}
@@ -1103,9 +1114,19 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		number := 0
 		run := func(field searchStatementField, form string, arguments []any, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
+			prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 			t.Run(name, func(t *testing.T) {
-				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
-				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
+				t.Parallel()
+				plans := func() []searchStatementPlan {
+					connection, err := fixture.database.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatalf("acquire a connection for the plans: %v", err)
+					}
+					defer connection.Release()
+					return searchStatementPlans(t, connection, prepared, field.text, arguments)
+				}()
+				catalog := newPlanIndexCatalog(fixture.database)
+				for _, plan := range plans {
 					tree := newSearchPlanTree(t, plan.plan)
 					unkeyed := 0
 					for at, node := range tree.nodes {

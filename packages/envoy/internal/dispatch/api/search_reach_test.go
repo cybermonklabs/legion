@@ -28,7 +28,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound),
-		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
+		"set local enable_indexscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte

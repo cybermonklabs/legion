@@ -774,6 +774,9 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 // write their result.
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
+	// Each row builds its own files after t.Parallel(), so all four rows build and judge concurrently
+	// without sharing mutable maps or building unused corpora before scheduling.
+	//
 	// The probe spec and padding files up to count files in all, each a file the graph logic takes.
 	padded := func(t *testing.T, count int) map[string]string {
 		files := maps.Clone(specResultsFiles)
@@ -796,15 +799,24 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	const refusedAs = "have 1 problem, so they hold no check to write a result for. The first: set too large: .dispatch/spec holds "
 	for _, row := range []struct {
 		name  string
-		files map[string]string
+		files func(*testing.T) map[string]string
 		want  string
 	}{
-		{name: "one file over MaxFiles", files: padded(t, notes.MaxFiles+1), want: refusedAs + "1001 files (limit 1000)"},
-		{name: "one byte over MaxSetSize", files: summing(t, notes.MaxSetSize+1), want: refusedAs + "16777217 bytes in its files (limit 16777216)"},
+		{
+			name:  "one file over MaxFiles",
+			files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles+1) },
+			want:  refusedAs + "1001 files (limit 1000)",
+		},
+		{
+			name:  "one byte over MaxSetSize",
+			files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize+1) },
+			want:  refusedAs + "16777217 bytes in its files (limit 16777216)",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
-			rig.github.files[specResultsCommit] = row.files
+			rig.github.files[specResultsCommit] = row.files(t)
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)), http.StatusConflict, "SPEC_FILES_REFUSED")
 			if !strings.Contains(refusal.Error, row.want) {
 				t.Errorf("the refusal %q does not say %q", refusal.Error, row.want)
@@ -818,14 +830,15 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name  string
-		files map[string]string
+		files func(*testing.T) map[string]string
 	}{
-		{name: "MaxFiles files", files: padded(t, notes.MaxFiles)},
-		{name: "files summing MaxSetSize", files: summing(t, notes.MaxSetSize)},
+		{name: "MaxFiles files", files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles) }},
+		{name: "files summing MaxSetSize", files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
-			rig.github.files[specResultsCommit] = row.files
+			rig.github.files[specResultsCommit] = row.files(t)
 			stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
 		})
 	}
