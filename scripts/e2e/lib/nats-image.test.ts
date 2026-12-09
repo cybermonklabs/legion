@@ -166,7 +166,9 @@ function hostPinProblems(name: string, text: string): string[] {
 /**
  * The tracked text files that name a host install. History is left out, as it records what was
  * run then: the dated plans under docs/plans and docs/superpowers, each package's CHANGELOG.md, and
- * its changelog fragments under .changes.
+ * its changelog fragments under .changes. So is the verbatim tool output under
+ * .github/scripts/testdata/permanent-answers, which records what go printed for a fault and
+ * installs nothing.
  */
 const pinFiles = gitNames(
   [
@@ -182,6 +184,7 @@ const pinFiles = gitNames(
     ":(exclude)docs/superpowers",
     ":(exclude)packages/*/CHANGELOG.md",
     ":(exclude)packages/*/.changes/*",
+    ":(exclude).github/scripts/testdata/permanent-answers",
   ],
   // git grep exits 1 when no file matches: the floor below then names every file it missed.
   [0, 1]
