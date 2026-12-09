@@ -52,7 +52,7 @@
 -- FROM-less lateral selects write `limit all offset 0` because sqruff 0.44.0 cannot parse an OFFSET
 -- without a FROM; the fence is the `offset 0`. Each arm still reads its own table first, so the arm
 -- is named by it. CREATE OR REPLACE VIEW replaces a view's options with the ones it states, so it
--- states security_invoker = on again (20261128165639), and graph_edge_links is made with it:
+-- states security_invoker = on again (20261128165824), and graph_edge_links is made with it:
 -- each reads its base tables under the row security of whoever reads it. The role migration's
 -- default privileges give dispatch_app select on the new view, as on every relation this login
 -- creates.

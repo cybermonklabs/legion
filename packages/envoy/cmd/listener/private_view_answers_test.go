@@ -104,17 +104,19 @@ type viewRow struct {
 //     answers every project public;
 //   - refused_after_a_key_settles_lost: a refusal after PRIV's key was held settles the view lost:
 //     PRIV and PUB unknown and every caller refused 503; with the grant back and PRIV's key deleted
-//     meanwhile, PRIV stays unknown for the carry and answers public at its end;
+//     meanwhile, and the key list written without it, PRIV stays unknown for the carry and answers
+//     public at its end;
 //   - missing_bucket: a hub with no bucket, on a view that never held a key, answers every project
 //     public;
-//   - recreated_empty_carries_the_key: the bucket deleted and created again empty: PRIV unknown for
-//     the carry, and never public while the view still carries it, PUB public; public at its end;
+//   - recreated_empty_carries_the_key: the bucket deleted and created again with the empty key list
+//     Dispatch's reconcile writes into it: PRIV unknown for the carry, and never public while the
+//     view still carries it, PUB public; public at its end;
 //   - recreated_with_the_key: the bucket deleted and created again with PRIV's key: PRIV private;
 //   - forged_after_a_valid_value: a value that is no record on PRIV's key and on limited-members, on
 //     a view that saw a valid value of each: each keeps its last valid value;
-//   - forged_with_no_valid_value: the same values on a view that never saw a valid one: PRIV
-//     unknown, and every person's limitation unknown, so every /v1 call of a token that names a
-//     person is 503, of PUB too;
+//   - forged_with_no_valid_value: the same values on a view that never saw a valid one, on keys the
+//     key list names: PRIV unknown, and every person's limitation unknown, so every /v1 call of a
+//     token that names a person is 503, of PUB too;
 //   - silent_watch: no confirmation for longer than privatebucket.FailClosedAfter: PRIV and PUB
 //     unknown, and every caller of a project refused 503; with no limited-members key, no person
 //     is limited;
@@ -122,10 +124,10 @@ type viewRow struct {
 //   - silent_watch_before_any_key: the same silence on a view that never held a key: PRIV and PUB
 //     unknown, Slack's route 503 too, and no person limited;
 //   - carry_ended_before_its_drop: the view's copy driven by hand, with no loop, as its watch
-//     drives it: a read of PRIV's key and of limited-members, then a read of a bucket created again
-//     empty, which carries both, and the view's clock past the carry's end, confirmed again before
-//     the loop's next tick would drop the carried keys (endCarry): both keys in the held set alone,
-//     so PRIV unknown and every person's limitation unknown, PUB public;
+//     drives it: a read of the key list, PRIV's key and limited-members, then a read of a bucket
+//     created again empty, which carries both, and the view's clock past the carry's end, confirmed
+//     again before the loop's next tick would drop the carried keys (endCarry): both keys in the
+//     held set alone, so PRIV unknown and every person's limitation unknown, PUB public;
 //   - limited_member_and_outsider: limited-members holds viewLimited to PRIV and PUB, and PRIV's
 //     value does not name it: the view holds it to PUB alone, current and once it has failed
 //     closed, so its claim of a PRIV role is 403 role_not_in_project; the same claim by a token of
@@ -279,6 +281,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 			name: "forged_with_no_valid_value", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
 				viewStart(t, rig)
+				rig.listKeys(t, viewPriv, privatebucket.LimitedMembersKey)
 				rig.forgeValue(t, viewPriv, []byte(forgedValue))
 				rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 			},
@@ -415,24 +418,27 @@ func viewWatcher(t *testing.T, rig *privateRig) (*kvwatch.Watcher, uint64) {
 	return watcher, watcher.Epoch()
 }
 
-// viewRecreate deletes the bucket and creates it again empty, as the hub's own user, within one
-// probe period of the view.
+// viewRecreate deletes the bucket and creates it again, as the hub's own user, within one probe
+// period of the view, holding the empty key list alone, as Dispatch's reconcile creates it again
+// when the tables hold no key.
 func viewRecreate(t *testing.T, rig *privateRig) {
 	t.Helper()
 	if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	rig.createBucket(t)
+	rig.listKeys(t)
 }
 
 // viewCarryEnded is carry_ended_before_its_drop's reach. The view's loop is never started, so
 // nothing but this drives its copy (privateProjectsCopy), with the reads its watch makes: the view
-// is set watching, as its open of the bucket sets it (watch), and the first read, of PRIV's key and
-// of a limited-members value that does not name viewMember, is its first answer, after which the
-// target and the holder register. A read of the bucket created again, empty, then carries both
-// keys for privatebucket.ReconcileEvery on the view's clock, which then moves past it, and one more
-// read confirms the view again. A running loop would drop the carried keys at its next tick
-// (endCarry), within privatebucket.ProbeEvery; with none, both stay in the held set alone.
+// is set watching, as its open of the bucket sets it (watch), and the first read, of the key list
+// that names both keys, PRIV's key and a limited-members value that does not name viewMember, is
+// its first answer, after which the target and the holder register. A read of the bucket created
+// again, empty, then carries both keys for privatebucket.ReconcileEvery on the view's clock, which
+// then moves past it, and one more read confirms the view again. A running loop would drop the
+// carried values at its next tick (endCarry), within privatebucket.ProbeEvery, and keep both keys
+// lost; with none, both stay in the held set alone.
 func viewCarryEnded(t *testing.T, rig *privateRig) {
 	t.Helper()
 	put := func(revision uint64, value privatebucket.Value) kvwatch.Entry {
@@ -449,9 +455,10 @@ func viewCarryEnded(t *testing.T, rig *privateRig) {
 	watch := privateProjectsCopy{v: rig.view}
 	first := kvwatch.Read{Epoch: 1}
 	watch.BeginRead(first)
-	watch.Apply(put(1, viewPrivValue(rig)), first)
-	watch.Apply(put(2, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
-	first.LastSeq = 2
+	watch.Apply(put(1, privatebucket.NewKeyList([]string{viewPriv, privatebucket.LimitedMembersKey})), first)
+	watch.Apply(put(2, viewPrivValue(rig)), first)
+	watch.Apply(put(3, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
+	first.LastSeq = 3
 	watch.CompleteRead(first)
 	testwait.Receive(t, "the view's first answer of the bucket", rig.view.answeredCh())
 	_, target, holder, _ := viewTokens(rig)

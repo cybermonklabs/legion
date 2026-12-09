@@ -109,7 +109,7 @@ type projectV2 struct {
 const projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
-		from projects p` + projectOpenAsksJoin + `
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
 		limit $2 offset $3`

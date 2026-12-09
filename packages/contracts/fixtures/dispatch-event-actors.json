@@ -165,6 +165,10 @@
     {
       "path": "resolution.actor",
       "kind": "actor"
+    },
+    {
+      "path": "rewrite.asked_by",
+      "kind": "actor"
     }
   ],
   "ask.follower_added": [

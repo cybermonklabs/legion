@@ -304,6 +304,8 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
+	stageTiming *stageSample
+
 	mu       sync.Mutex
 	repos    []ghrepo.Repository
 	ranked   []string
@@ -509,6 +511,8 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		}
 	}
 	opens.Wait()
+	// The table's public dispatch, GitHub and wake rows share the bounded timing sample.
+	consumers.stageTiming = newStageSample([3]string{rows[0].Name, rows[2].Name, rows[3].Name}, spec.Logger)
 	deletePreviousConsumers(ctx, js, spec)
 	return consumers, nil
 }
@@ -1155,8 +1159,17 @@ func (c *Consumers) lagOf(ctx context.Context, consumer *tableConsumer) Consumer
 // are the daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop
 // knows nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
+	c.stageTiming.start()
+	defer c.stageTiming.stop()
 	group, consumeContext := errgroup.WithContext(ctx)
 	for _, consumer := range c.table {
+		var timing *consumerSample
+		for i := range c.stageTiming.consumers {
+			if c.stageTiming.consumers[i].name == consumer.Name {
+				timing = &c.stageTiming.consumers[i]
+				break
+			}
+		}
 		group.Go(func() error {
 			handle := consumer.open()
 			if handle == nil {
@@ -1164,7 +1177,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 					return nil
 				}
 			}
-			return c.consumeConsumer(consumeContext, consumer, handle, handlers)
+			return c.consumeConsumer(consumeContext, consumer, handle, timing, handlers)
 		})
 	}
 	group.Go(func() error {
@@ -1198,7 +1211,7 @@ func (c *Consumers) retryPrivate(ctx context.Context, consumer *tableConsumer) j
 // parsed once here, for the lag watch and the handling both: the parse tokenizes the
 // acknowledgement subject and allocates. The early give-up reads the stream's age as
 // natsgrant.NotificationStreamMaxAge, since the daemon reads no stream configuration.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer, handle jetstream.Consumer, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer, handle jetstream.Consumer, timing *consumerSample, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
@@ -1209,7 +1222,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, consumer: consumer.DaemonConsumer, repositories: c.repositories(), ranked: c.rankProjects(), pool: c.pool,
-			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped}
+			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped, timing: timing}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			consumer.progress.handle(c.spec.Now())
 		}
@@ -1513,16 +1526,19 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
+	timing := run.timing.take()
+	work = withFactTiming(work, timing)
 	started := time.Now()
 	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
+	timing.mark(returnedStage)
 	took := time.Since(started)
 	stop()
+	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). So the daemon says when one did: this is the only line that reports how long a fact
-	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
-	// minutes late.
+	// above). The daemon reports every such fact, even after the bounded stage sample ends.
+	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising

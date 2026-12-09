@@ -302,7 +302,11 @@ func pinOf(pin *string) string {
 // readers, whether or not a project is private (S4). A session's own copy carries what that session sees: the hidden session as a
 // missing one where a person tied to it does not see the session, a limited member among them
 // (S5), and, for a session tied to nobody, where the session acted in a private project the
-// reader's token does not list, truly where it does (S6).
+// reader's token does not list, truly where it does (S6). One credential list decides which
+// sessions a reader may learn of, whether a person is tied to it or not (plan v120's
+// rd-session-sight-copies, deliverymask.Readers.ownSight), so S5's reader holds a token list
+// that names PRIV in every arm: the credential limit then covers PRIV, and its persons alone
+// decide.
 func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("S1_the_issue_topic_carries_a_missing_session", func(t *testing.T) {
@@ -404,6 +408,10 @@ func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T)
 			{"tied to alice and a limited member who does not see PRIV", []string{"alice", subjectLimited}, false},
 		} {
 			w := newSubjectWorld(t, &route)
+			// The reader's one credential list, here its token's with no listener list beside it,
+			// covers PRIV in every arm, so only the persons tied to the reader decide whether it
+			// learns of subjectHidden (v120's one credential rule).
+			recordTokenListExpiring(t, w.database, subjectRouted, time.Now().Add(time.Hour), subjectPriv)
 			w.listLimited(t, "TT")
 			for _, person := range arm.people {
 				withholdExec(t, w.database, `insert into session_owners (session_id, login) values ('`+subjectRouted+`', '`+person+`')`)

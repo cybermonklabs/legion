@@ -133,6 +133,98 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		}
 		t.Logf("compared %d GET rows", len(names))
 	})
+	t.Run("empty_scope_personal_bearer_answers_byte_for_byte", func(t *testing.T) {
+		minted := mintPersonalToken(t, world.rig.handler, drivePerson, "the all-public personal token with no scopes", []string{})
+		if minted.Scopes == nil || len(minted.Scopes) != 0 {
+			t.Fatal("the empty-scope personal token's mint must answer scopes []")
+		}
+		var owner string
+		var scopes []string
+		if err := world.raw.Pool.QueryRow(t.Context(), `select owner, scopes from agent_tokens where id = $1`, minted.ID).Scan(&owner, &scopes); err != nil {
+			t.Fatalf("read the empty-scope personal token's stored owner and scopes: %v", err)
+		}
+		if owner != drivePerson || scopes == nil || len(scopes) != 0 {
+			t.Fatal("the personal bearer must be stored for the drive person with a non-null empty scope array")
+		}
+		world.startPersonalPair(t)
+		bearer := personalSend("the drive person's personal bearer with no scopes", minted.Token)
+		authorization := "Bearer " + minted.Token
+		pair := newAllPublicPair(t, world, false, nil)
+		drives := maps.Clone(readRowDrives)
+		maps.Copy(drives, getWriteDrives)
+		var names []string
+		for _, route := range pair.request.served.routes() {
+			if route.Method != http.MethodGet {
+				continue
+			}
+			name := route.Method + " " + route.Pattern
+			if _, driven := drives[name]; !driven {
+				t.Errorf("%s has no drive (readRowDrives, getWriteDrives) for the empty-scope personal bearer", name)
+				continue
+			}
+			names = append(names, name)
+		}
+		for _, required := range []string{
+			"GET /api/v1/whoami", "GET /api/v1/projects",
+			"GET /api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens",
+		} {
+			if !slices.Contains(names, required) {
+				t.Errorf("%s: the empty-scope personal bearer's required anchor has no registered GET drive", required)
+			}
+		}
+		// This is the owner's request-pool regression, not the separate native-main build
+		// comparison. The empty-scope bearer's own baseline decides statuses and codes;
+		// the broker's drive.status is not its oracle on routes that require a scope.
+		for _, name := range sendOrder(t, names, drives) {
+			drive := drives[name]
+			target := world.fill(t, drive.target)
+			var baseline *httptest.ResponseRecorder
+			for _, server := range []struct {
+				who    string
+				server *rlsServer
+			}{{"the baseline", pair.baseline}, {"the request store's server", pair.request}} {
+				read := bearer.request(t, target)
+				if len(read.Header) != 2 || read.Header.Get("Authorization") != authorization ||
+					len(read.Header.Values("Authorization")) != 1 ||
+					read.Header.Get(displayTreesHeader) != "1" || len(read.Header.Values(displayTreesHeader)) != 1 {
+					t.Fatal("the personal read must carry only its bearer and the drive's display-tree header, with no DPoP proof, browser identity or cookie")
+				}
+				response := server.server.serve(t, read)
+				server.server.awaitWork(t)
+				if baseline == nil {
+					baseline = response
+				} else if difference := allPublicDifference(response, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+					t.Errorf("GET %s: %s", target, difference)
+				}
+				switch name {
+				case "GET /api/v1/whoami":
+					var identity struct {
+						Kind   string   `json:"kind"`
+						Owner  *string  `json:"owner"`
+						Scopes []string `json:"scopes"`
+					}
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &identity) != nil ||
+						identity.Kind != "agent" || identity.Owner == nil || *identity.Owner != drivePerson ||
+						identity.Scopes == nil || len(identity.Scopes) != 0 {
+						t.Errorf("GET %s: %s must authenticate the drive owner with scopes []", target, server.who)
+					}
+				case "GET /api/v1/projects":
+					var projects []model.Project
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &projects) != nil ||
+						!slices.ContainsFunc(projects, func(project model.Project) bool { return project.Key == driveProject }) {
+						t.Errorf("GET %s: %s must return the seeded drive project to the empty-scope personal bearer", target, server.who)
+					}
+				case "GET /api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens":
+					code, _ := answerCode(response)
+					if response.Code != http.StatusForbidden || code != "OAUTH_SCOPE_REQUIRED" {
+						t.Errorf("GET %s: %s must retain the empty-scope bearer's native person-scope refusal, got %d %q",
+							target, server.who, response.Code, code)
+					}
+				}
+			}
+		}
+		t.Logf("compared %d GET rows with an empty-scope personal bearer", len(names))
+	})
 	t.Run("writes_answer_alike", func(t *testing.T) {
 		// Two databases, one each, each written the same writes from the same state: the
 		// baseline's and the request store's answers must carry one status and one code.

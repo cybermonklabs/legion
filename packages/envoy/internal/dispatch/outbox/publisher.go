@@ -1369,9 +1369,13 @@ func (d *destinations) err(cause error) error {
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: event.Project, eventID: event.ID}
-	if event.Project != "" {
-		look.judgedBy(event.Project)
+	project := event.Project
+	if project == "" {
+		project = item.sourceProject
+	}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: project, eventID: event.ID}
+	if project != "" {
+		look.judgedBy(project)
 	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {

@@ -36,6 +36,12 @@ const (
 	titleCensusDeliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
+// titleCensusLookups are the title lookups the census reads by, each a function of
+// titleCensusDeliveryPackage: ResolveSessionTitles, the Delivery page's read of session_titles;
+// QueueSessionTitles, which queues that read's statement on a caller's batch; and SessionTitle,
+// which names a session out of what either answers.
+var titleCensusLookups = []string{"ResolveSessionTitles", "QueueSessionTitles", "SessionTitle"}
+
 // The kinds of statement the census lists, each the last words of a key but its ordinal.
 const (
 	// titleCensusTable is a statement that reads, writes or defines session_titles.
@@ -87,8 +93,8 @@ type titleCensusSeeds struct {
 	// Title of a struct of listenerwire, the listener's own wire shapes. Each is labeled
 	// "<package>.<type>.<field>".
 	fields map[*types.Var]string
-	// functions are delivery.ResolveSessionTitles and delivery.SessionTitle, labeled as the graph
-	// names a function.
+	// functions are the title lookups of titleCensusLookups: delivery.ResolveSessionTitles,
+	// delivery.QueueSessionTitles and delivery.SessionTitle, labeled as the graph names a function.
 	functions map[*types.Func]string
 	// carriers are the struct types that hold one of fields as their own field or promote one
 	// through an embedded field, labeled "<package>.<type>": a field of one of them holds a title
@@ -228,7 +234,7 @@ var sessionTitleCensus = map[string]titleCensusReview{
 	// SQL declarations remain separate from each function that uses them.
 	"internal/dispatch/delivery/agents.go resolveSessionTitlesQuery sql session_titles#1": {
 		reads:   "the shared title lookup statement's declaration",
-		answers: []titleCensusAnswer{{answer: "ResolveSessionTitles callers", reason: "ResolveSessionTitles runs this constant on its caller's querier (internal/dispatch/delivery/agents.go)", via: []string{"delivery.ResolveSessionTitles"}}},
+		answers: []titleCensusAnswer{{answer: "ResolveSessionTitles and QueueSessionTitles callers", reason: "ResolveSessionTitles runs this constant on its caller's querier, and QueueSessionTitles queues it on its caller's batch (internal/dispatch/delivery/agents.go)", via: []string{"delivery.ResolveSessionTitles", "delivery.QueueSessionTitles"}}},
 	},
 	"internal/dispatch/api/agents_known.go knownSessionsStatement sql route_roster title#1": {
 		reads:   "the known-sessions query's declaration",
@@ -246,9 +252,9 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the fill's origin-title statement declaration",
 		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyFill}},
 	},
-	"internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql migration sql session_titles#2": {
+	"internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql migration sql session_titles#2": {
 		reads:   "the CREATE POLICY statement, separate from ALTER TABLE",
-		answers: []titleCensusAnswer{{answer: "none", reason: "it states session_titles' policy and answers no reader (internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: "it states session_titles' policy and answers no reader (internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql)"}},
 	},
 	"internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql migration sql events origin session_title#2": {
 		reads:   "the CREATE TRIGGER predicate, separate from the function declaration",
@@ -366,7 +372,8 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		},
 	},
 
-	// Calls of the Delivery page's lookups, delivery.ResolveSessionTitles and delivery.SessionTitle.
+	// Calls of the title lookups: the Delivery page's delivery.ResolveSessionTitles, its batched
+	// delivery.QueueSessionTitles, and delivery.SessionTitle.
 	"internal/dispatch/api/decision_entries.go decisionDeciderTitles delivery.ResolveSessionTitles#1": {
 		reads: "the title of each session that decided a decision of a document's entries",
 		answers: []titleCensusAnswer{
@@ -409,16 +416,16 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			row:    "TestTheCollaboratorsOfAnIssueNameNoSessionItsReaderDoesNotSee",
 		}},
 	},
-	"internal/dispatch/api/replies_agent.go nameAgentSessions delivery.ResolveSessionTitles#1": {
-		reads: "the title of the session of each Agent row of a person's replies",
+	"internal/dispatch/api/replies.go server.readMyReplies delivery.QueueSessionTitles#1": {
+		reads: "the title of the session of each Agent row on the cut page of a person's replies, queued on the page's batch in the read's own transaction",
 		answers: []titleCensusAnswer{{
 			answer: "GET /api/v1/me/replies?kind=agent and GET /api/v2/me/threads?kind=agent: rows[].session.name",
 			mask:   "access.PartyClause",
 			row:    titleRowAgentThread,
 		}},
 	},
-	"internal/dispatch/api/replies_agent.go nameAgentSessions delivery.SessionTitle#1": {
-		reads: "the name of the session of each Agent row of a person's replies",
+	"internal/dispatch/api/replies.go server.readMyReplies delivery.SessionTitle#1": {
+		reads: "the name of the session of each Agent row on the cut page of a person's replies",
 		answers: []titleCensusAnswer{{
 			answer: "GET /api/v1/me/replies?kind=agent and GET /api/v2/me/threads?kind=agent: rows[].session.name",
 			mask:   "access.PartyClause",
@@ -534,6 +541,14 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			via:    []string{"delivery.ResolveSessionTitles"},
 		}},
 	},
+	"internal/dispatch/delivery/agents.go QueueSessionTitles sql session_titles#1": {
+		reads: "session_titles by its primary key, ResolveSessionTitles' statement queued on a caller's batch",
+		answers: []titleCensusAnswer{{
+			answer: "every caller's",
+			reason: "the statement QueueSessionTitles queues on its caller's batch, which runs in the transaction the caller sends it on, under the policy of the request role where that transaction is the request's (internal/dispatch/store/row_security_classes.go); each caller is an entry of its own (internal/dispatch/delivery/agents.go)",
+			via:    []string{"delivery.QueueSessionTitles"},
+		}},
+	},
 	"internal/dispatch/delivery/groups.go actorTitle sql session_titles#1": {
 		reads: "the title of the session a group write acts as, read as the owner by its id alone",
 		answers: []titleCensusAnswer{{
@@ -604,9 +619,9 @@ var sessionTitleCensus = map[string]titleCensusReview{
 		reads:   "the inserted event's title, which events_session_title upserts",
 		answers: []titleCensusAnswer{{answer: "none", reason: titleWhyTrigger + " (internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql)"}},
 	},
-	"internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql migration sql session_titles#1": {
+	"internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql migration sql session_titles#1": {
 		reads:   "session_titles' row security and its policy",
-		answers: []titleCensusAnswer{{answer: "none", reason: "it turns on the table's row security and states its policy, the session rule every request-role read of it meets, and answers no reader (internal/dispatch/store/migrations/20261128165637_row_security_sessions.up.sql)"}},
+		answers: []titleCensusAnswer{{answer: "none", reason: "it turns on the table's row security and states its policy, the session rule every request-role read of it meets, and answers no reader (internal/dispatch/store/migrations/20261128165808_row_security_session_titles.up.sql)"}},
 	},
 	"internal/dispatch/store/migrations/20261202060310_events_session_title_owner.up.sql migration sql session_titles#1": {
 		reads:   "events_session_title's upsert",
@@ -669,11 +684,12 @@ var sessionTitleCensus = map[string]titleCensusReview{
 //     listener's sessions: each statement of the module's sources (sqlStatementsByFunction, through
 //     stringConstants), at its declaration and at every function that uses it; and each separate
 //     statement or CREATE FUNCTION declaration in the module's .sql files, with comments left out.
-//   - a use of delivery.ResolveSessionTitles or delivery.SessionTitle, found by the function's
-//     declaration in the server's sources, so a renamed import, a call within package delivery
-//     that names it unqualified and a function value that holds it are each a use; and outside
-//     the server's sources, by the import of package delivery, including dot imports. Parser
-//     bindings exclude locals that shadow those imported names.
+//   - a use of delivery.ResolveSessionTitles, delivery.QueueSessionTitles or delivery.SessionTitle
+//     (titleCensusLookups), found by the function's declaration in the server's sources, so a
+//     renamed import, a call within package delivery that names it unqualified and a function
+//     value that holds it are each a use; and outside the server's sources, by the import of
+//     package delivery, including dot imports. Parser bindings exclude locals that shadow those
+//     imported names.
 //
 // Each entry names every answer its read feeds, each with the row that drives it and the mask that
 // holds it, or with a reason it gives no reader the title, which names a file of the module and
@@ -789,7 +805,7 @@ func titleCensusSeedsOf(graph *lockGraph) (titleCensusSeeds, error) {
 			}
 		case *types.Func:
 			if object.Pkg() != nil && object.Pkg().Path() == titleCensusDeliveryPackage && object.Signature().Recv() == nil &&
-				(object.Name() == "ResolveSessionTitles" || object.Name() == "SessionTitle") {
+				slices.Contains(titleCensusLookups, object.Name()) {
 				seeds.functions[object] = functionName(object)
 			}
 		}
@@ -826,8 +842,8 @@ func titleCensusSeedsOf(graph *lockGraph) (titleCensusSeeds, error) {
 		}
 	}
 	functions := slices.Collect(maps.Values(seeds.functions))
-	for _, want := range []string{"delivery.ResolveSessionTitles", "delivery.SessionTitle"} {
-		if !slices.Contains(functions, want) {
+	for _, name := range titleCensusLookups {
+		if want := "delivery." + name; !slices.Contains(functions, want) {
 			return seeds, fmt.Errorf("the census finds no function %s, a title lookup it reads by: point it at its replacement", want)
 		}
 	}
@@ -1062,7 +1078,7 @@ func titleCensusOutsideCalls(sources []moduleSource, root string, server map[str
 						name = node.Sel.Name
 					}
 				}
-				if name != "ResolveSessionTitles" && name != "SessionTitle" {
+				if !slices.Contains(titleCensusLookups, name) {
 					return true
 				}
 				kind := "delivery." + name
@@ -1298,6 +1314,8 @@ func sessionOf(info listenerwire.SessionInfo) Session {
 
 func ResolveSessionTitles(ids []string) map[string]string { return map[string]string{} }
 
+func QueueSessionTitles(batch *[]string, ids []string) map[string]string { return map[string]string{} }
+
 func SessionTitle(titles map[string]string, session string) string {
 	if title, ok := titles[session]; ok {
 		return title
@@ -1329,6 +1347,8 @@ type listed struct {
 type holder struct{ session *dispatchenvoy.Session }
 
 func renamedImport(ids []string) map[string]string { return dl.ResolveSessionTitles(ids) }
+
+func queued(batch *[]string, ids []string) map[string]string { return dl.QueueSessionTitles(batch, ids) }
 
 func aliased(titles map[string]string) string {
 	name := dl.SessionTitle
@@ -1367,6 +1387,8 @@ import d "github.com/sjawhar/envoy/internal/dispatch/delivery"
 func readTitles(query func(string)) { query("select actor->'origin'->>'session_title' from events") }
 
 func name(titles map[string]string) string { return d.SessionTitle(titles, "s") }
+
+func queue(batch *[]string) map[string]string { return d.QueueSessionTitles(batch, nil) }
 
 func shadowed() string {
 	d := struct{ SessionTitle func() string }{SessionTitle: func() string { return "unrelated" }}
@@ -1459,15 +1481,16 @@ func plantedTitleCensusModule(t *testing.T) (*lockGraph, []moduleSource) {
 // module (plantedTitleCensusSources), walked by the functions TestEverySessionTitleReadIsOnTheCensus
 // walks the module with. The walk finds each read of a title the planted server makes, by the
 // declaration it reads: a lookup through a renamed import, through a function value that holds it
-// and unqualified within package delivery; a Title through a pointer receiver, a local variable of
-// any name and a promoted field; the stamped origin; each field that holds a listener session
-// whole; a statement on session_titles; a command's statement on an event's origin title and its
-// lookup through an import of its own name, outside the server; and a migration's statement, but
-// not its comment. It finds no Title of another type, no write of a title, and nothing of a local
-// variable named independent. Over a reviewed table that leaves out the aliased lookup and keeps an
-// entry of a function renamed away, the census names those two and nothing else; and the review
-// check refuses a reason that rests on a read being outside the server where it is not, a mask with
-// no row, a reason that names no file, and a row no test declares.
+// and unqualified within package delivery, and the lookup a caller's batch queues; a Title through
+// a pointer receiver, a local variable of any name and a promoted field; the stamped origin; each
+// field that holds a listener session whole; a statement on session_titles; a command's statement
+// on an event's origin title and its lookups through an import of its own name, outside the
+// server; and a migration's statement, but not its comment. It finds no Title of another type, no
+// write of a title, and nothing of a local variable named independent. Over a reviewed table that
+// leaves out the aliased lookup and keeps an entry of a function renamed away, the census names
+// those two and nothing else; and the review check refuses a reason that rests on a read being
+// outside the server where it is not, a mask with no row, a reason that names no file, and a row no
+// test declares.
 func TestTheSessionTitleCensusFindsEachPlantedRead(t *testing.T) {
 	t.Parallel()
 	graph, sources := plantedTitleCensusModule(t)
@@ -1496,9 +1519,11 @@ func TestTheSessionTitleCensusFindsEachPlantedRead(t *testing.T) {
 		"planted/api/planted.go localWhole passes envoy.Session#2",
 		"planted/api/planted.go localWhole envoy.Session.Title#1",
 		"planted/api/planted.go promoted envoy.Session.Title#1",
+		"planted/api/planted.go queued delivery.QueueSessionTitles#1",
 		"planted/api/planted.go renamedImport delivery.ResolveSessionTitles#1",
 		stamped,
 		"planted/independent/planted.go name delivery.SessionTitle#1",
+		"planted/independent/planted.go queue delivery.QueueSessionTitles#1",
 		outside,
 		"planted/dotted/planted.go name delivery.SessionTitle#1",
 		"planted/bench/planted.go count sql session_titles runtime count#1",

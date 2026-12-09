@@ -327,7 +327,13 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 		queue := func(project string) sendOutcome {
 			issue := w.issue[project]
 			message := model.Message{ID: "m1-" + project, IssueKey: &issue, Body: "A note for bob's agent.", Target: new("session:" + sendsOutside)}
-			outcome, cutoff := w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
+			// The claim reads the project of the attempt it hands the queue from the message's
+			// issue (recordPendingMessageDelivery); this row reads it from the same row.
+			claimed := pending
+			if err := w.database.Pool.QueryRow(t.Context(), `select project_key from issues where key = $1`, issue).Scan(&claimed.project); err != nil {
+				t.Fatalf("read the project of %s: %v", issue, err)
+			}
+			outcome, cutoff := w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, claimed, message.ID+":btw",
 				contracts.ExpectsReplyOptional, deliverymask.NoLiveSessionPrefix+" "+sendsOutside)
 			if cutoff != nil {
 				t.Fatalf("a queued send of %s's to %s was cut off by an exit deadline nothing armed: %v", project, sendsOutside, cutoff)

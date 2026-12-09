@@ -83,14 +83,14 @@ func revisionKeys(t *testing.T, ctx context.Context, pool *Pool) []string {
 	return keys
 }
 
-// TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee (20261206023400): each of the four
-// question-map revision tables passes the request role a row only where its viewer sees what the
-// row names: question_document_revisions and question_version_revisions the document (class D),
-// question_owner_revisions the issue, else the document no issue owns (class O), and
-// question_project_revisions the project (class P). carol (seesPublic) sees PUB and not PRIV, so
-// as the request role she reads the revisions of PUB's spec, of PUB-1, of PUB's project document
-// and of PUB, and none of PRIV's. bob (seesBoth) reads every row, and so does carol once every
-// project is public and her viewer is open (the R5 fast path), as the system pool reads them.
+// TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee (20261206023400 to 20261206023403):
+// each of the four question-map revision tables passes the request role a row only where its
+// viewer sees what the row names: question_document_revisions and question_version_revisions the
+// document (class D), question_owner_revisions the issue, else the document no issue owns (class
+// O), and question_project_revisions the project (class P). carol (seesPublic) sees PUB and not
+// PRIV, so as the request role she reads the revisions of PUB's spec, of PUB-1, of PUB's project
+// document and of PUB, and none of PRIV's. bob (seesBoth) reads every row, and so does carol once
+// every project is public and her viewer is open (the R5 fast path), as the system pool reads them.
 //
 // Negative control: with no policy on the four tables, carol reads PRIV's spec, PRIV-1, PRIV's
 // project document and PRIV too.
@@ -142,9 +142,11 @@ func TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee(t *testing.T) {
 	}
 }
 
-// TestARequestWriteBumpsTheQuestionMapRevisionsOfRowsItDoesNotSee (20261206023400): a write of the
+// TestARequestWriteBumpsTheQuestionMapRevisionsOfRowsItDoesNotSee (20261206023403): a write of the
 // request role moves the question-map revisions its rows name, as a write on the system pool
-// does, since the ten trigger functions and the four bumps they call run as their owner; and the
+// does, since the nine trigger functions and the bumps they call run as their owner, and messages'
+// search-queue function, which runs as its invoker, calls question_owner_bump, which dispatch_app
+// may call and which runs as its owner; and the
 // role migration takes PUBLIC's EXECUTE from the bumps, so a trigger function that ran as its
 // invoker would fail the write. carol (seesPublic), who sees PUB and not PRIV, writes as the
 // request role one row of each trigger's table, each in a transaction of its own that she
@@ -165,7 +167,7 @@ func TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee(t *testing.T) {
 //   - project_access: a new row of PUB's list moves PUB's project revision;
 //   - projects: a new owner of PUB moves PUB's project revision.
 //
-// Negative control: with the functions run as their invoker in 20261206023400, each write fails
+// Negative control: with the functions run as their invoker in 20261206023403, each write fails
 // with 42501, since dispatch_app may not call the bumps; with PUBLIC's EXECUTE kept as well, the
 // copy tuple's trigger reads document_blocks under carol's row security and moves no revision of
 // PRIV's spec.

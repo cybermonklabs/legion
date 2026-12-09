@@ -2,7 +2,8 @@
 --
 -- Class D: reference_excerpt_freshness (20261204150510), the version at which a recorder last
 -- checked every mention a document writes, through the document it names (artifact_id), via
--- dispatch_artifact_visible, as every other row of a document (20261128165631_row_security_documents).
+-- dispatch_artifact_visible, as every other row of a document (its table's own class D migration,
+-- 20261128165710 to 20261128165727).
 -- A request reads and writes it under its viewer in two places: a version write's read phase
 -- reads the document's freshness (refs.ExcerptsMoved), and a document's removal deletes it
 -- (refs.ForgetDocument); the writer and the remover see the document. The version write's record
@@ -29,7 +30,7 @@
 -- refused, and the census answers 0. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261206113100_dispatch_app_role.
+-- It names no role, so it comes before 20261208180235_dispatch_app_role.
 
 alter table public.reference_excerpt_freshness enable row level security;
 create policy viewer on public.reference_excerpt_freshness for all to public

@@ -46,14 +46,10 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
 			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode ask edit previous: %w", err)
+		edit, err := askEditOf(previous, editedBy, at)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
 		edits[askID] = append(edits[askID], edit)
 	}
 	if err := rows.Err(); err != nil {
@@ -73,6 +69,20 @@ const askEditsStatement = `
 		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
 		where k.id = any($1::text[]::uuid[])
 		order by k.id::text, edit.id`
+
+// askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
+// replaced, who edited, and when.
+func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
+	var edit model.AskEdit
+	if err := json.Unmarshal(previous, &edit.Previous); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit previous: %w", err)
+	}
+	if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
+		return model.AskEdit{}, fmt.Errorf("decode ask edit editor: %w", err)
+	}
+	edit.At = timestampValue(at)
+	return edit, nil
+}
 
 func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))

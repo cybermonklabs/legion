@@ -135,7 +135,7 @@ var (
 	blockSites    = []Site{{"disturbed_by", SiteActor}}
 	sourceSites   = []Site{{"source.created_by", SiteActor}}
 	holderSites   = []Site{{"holders[]", SiteRoleHolder}, {"previous_holders[]", SiteRoleHolder}}
-	askEditSites  = append(slices.Clone(askSites), Site{"edited_by", SiteActor})
+	askEditSites  = append(slices.Clone(askSites), Site{"edited_by", SiteActor}, Site{"rewrite.asked_by", SiteActor})
 	askAnswerSite = append(slices.Clone(askSites), Site{"previous_answer.act", SiteAct})
 )
 
