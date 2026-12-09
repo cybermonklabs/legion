@@ -1,0 +1,62 @@
+package mergebotgithub_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+func TestNonpassingJobConclusionsCannotBecomeKnownCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		run     int64
+		unknown bool
+	}{
+		{name: "control explained failure only", run: 42},
+		{name: "control passed siblings and aggregate ci-ok failure", run: 48},
+		{name: "action_required sibling", run: 43, unknown: true},
+		{name: "unrecognized conclusion sibling", run: 44, unknown: true},
+		{name: "stale sibling", run: 45, unknown: true},
+		{name: "startup_failure sibling", run: 46, unknown: true},
+		{name: "missing conclusion sibling", run: 47, unknown: true},
+		{name: "ci-ok action_required is not aggregate failure", run: 49, unknown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads, _ := newReads(t)
+			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: row.run, Attempt: 1, Completed: true, Conclusion: "failure"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFiles := 1
+			if row.unknown {
+				wantFiles = 2
+			}
+			if len(failures.Files) != wantFiles || len(failures.Files[0]) == 0 || (row.unknown && failures.Files[1] != nil) {
+				t.Errorf("failed work was dropped or explained without evidence: files=%q, want %d entries", failures.Files, wantFiles)
+			}
+			for _, reaches := range []bool{false, true} {
+				changed := "b/b.go"
+				if reaches {
+					changed = "a/a.go"
+				}
+				cause := mergebot.FindCause(failures.Files, []mergebot.MemberChange{{Number: 7, Files: []string{changed}}})
+				cause.Cancelled = failures.Cancelled
+				verdict, named := cause.Verdict()
+				if row.unknown {
+					if cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
+						t.Errorf("unexplained sibling with reaches=%t became cause=%+v verdict=%s named=%v", reaches, cause, verdict, named)
+					}
+				} else if reaches {
+					if cause.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(named, []int{7}) {
+						t.Errorf("explained control lost blame: cause=%+v verdict=%s named=%v", cause, verdict, named)
+					}
+				} else if cause.Unknown != "" || verdict != mergebot.CauseLands || len(named) != 0 {
+					t.Errorf("explained-only control lost unrelated verdict: cause=%+v verdict=%s named=%v", cause, verdict, named)
+				}
+			}
+		})
+	}
+}

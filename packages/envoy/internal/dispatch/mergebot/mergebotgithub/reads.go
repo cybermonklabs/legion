@@ -58,10 +58,10 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // failed-target file of each failed job, in the jobs' order, and whether a job was cancelled beside
 // them. Each file is the run's artifact named mergebot.FailedTargetsArtifactPrefix and the job's
 // check run id, the `job.check_run_id` the job uploads it under, which GitHub's listing of the
-// attempt's jobs gives in each job's check_run_url (delivery.FetchedJob.CheckRunID). A failed job
-// is one GitHub concluded failure or timed_out, and a cancelled job one it concluded cancelled, but
-// for ci-ok (mergebot.CIOKCheck), which fails for any other job's failure and runs no target of
-// its own.
+// attempt's jobs gives in each job's check_run_url (delivery.FetchedJob.CheckRunID). Only success,
+// neutral and skipped count as passed: they carry no failed work to explain. Other conclusions,
+// including missing or unrecognized values, retain an unexplained entry. Only ci-ok's failure
+// conclusion is aggregation, not separate work, since it runs no configuration groups of its own.
 //
 // The file covers the targets of the step that runs the job's configuration groups
 // (mergebot.FailedTargetsStep) and nothing else the job runs (.github/ci-notes/ci.md, "Which pull
@@ -88,15 +88,20 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	var failed []delivery.FetchedJob
 	cancelled := 0
 	for _, job := range jobs {
-		if job.Conclusion == nil || job.Name == mergebot.CIOKCheck {
-			continue
+		if job.Conclusion != nil {
+			switch *job.Conclusion {
+			case "success", "neutral", "skipped":
+				continue
+			case "cancelled":
+				cancelled++
+				continue
+			case "failure":
+				if job.Name == mergebot.CIOKCheck {
+					continue
+				}
+			}
 		}
-		switch *job.Conclusion {
-		case "failure", "timed_out":
-			failed = append(failed, job)
-		case "cancelled":
-			cancelled++
-		}
+		failed = append(failed, job)
 	}
 	failures := mergebot.RunFailures{Cancelled: cancelled > 0}
 	if len(failed) == 0 {

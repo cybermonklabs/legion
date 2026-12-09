@@ -44,10 +44,11 @@ func ran(name, conclusion string) step {
 // (GitHub's status of it is completed), its steps (nil where GitHub sent no step data), and
 // whether it uploaded its failed-target file, bazel-failed-<id>.
 type fixtureJob struct {
-	id               int64
-	name, conclusion string
-	steps            []step
-	uploaded         bool
+	id         int64
+	name       string
+	conclusion any
+	steps      []step
+	uploaded   bool
 }
 
 // groupsFailed are the steps of a shard job whose configuration groups failed: the groups' step
@@ -81,6 +82,16 @@ var failedRuns = map[int64][]fixtureJob{
 		{7002, "go (leg 2)", "cancelled", []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "cancelled")}, false},
 	},
 	41: {{7101, "go (leg 1)", "cancelled", groupsFailed, true}},
+	42: {{7001, "go (leg 1)", "failure", groupsFailed, true}},
+	43: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "blocked", "action_required", nil, false}},
+	44: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "new result", "future_unknown_result", nil, false}},
+	45: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "stale job", "stale", nil, false}},
+	46: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "startup job", "startup_failure", nil, false}},
+	47: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, "no conclusion", nil, nil, false}},
+	48: {{7001, "go (leg 1)", "failure", groupsFailed, true},
+		{7201, "successful", "success", nil, false}, {7202, "neutral", "neutral", nil, false}, {7203, "skipped", "skipped", nil, false},
+		{7204, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false}},
+	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, mergebot.CIOKCheck, "action_required", nil, false}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
