@@ -66,21 +66,23 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, "notifications.x.*")
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithPromptReconnect())...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRigDeliveryBounds(t, rig)
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	relays.clock = newRelayBounds()
 	registry := rig.harness.registry
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
-	js, err := raw.JetStream()
+	js, err := raw.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

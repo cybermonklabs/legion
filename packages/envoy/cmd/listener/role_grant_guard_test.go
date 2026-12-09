@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -50,13 +51,16 @@ type grantGuardRig struct {
 // completes only when a case fires it. Each registry's cache is waited for as ready, the gate the
 // listener's own start runs, with the test binary's deadline as the wait's only bound
 // (testwait.Context).
+// Claim timers share the held route-budget clock; renewal and repair ages use the rig's own clock.
 func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	clock := &listenerClock{now: time.Now()}
 	reads := &kvwatchtest.Waits{}
+	deps := holdRouteBounds(&listenerDeps{client: client})
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
-		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t)))
+		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)),
+		store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(deps.clock))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
@@ -72,7 +76,10 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
+	deps.registry, deps.sessions = registry, sessions
+	deps.consumers = setupSessionConsumers(t, client)
+	deps.consumers.clock = deps.clock
+	withRoleClaimDrain(t, deps)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	rig := &grantGuardRig{
@@ -323,11 +330,11 @@ func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) 
 // the watcher has started, and its first read needs several round trips to the server before it
 // can complete, so the stop lands first; an open whose read completed first all the same is
 // stopped and opened again.
-func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *store.Registry {
+func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock, timers clock.Clock) *store.Registry {
 	t.Helper()
 	const opens = 10
 	for range opens {
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(timers))
 		if err != nil {
 			t.Fatalf("open the restarted listener's registry: %v", err)
 		}
@@ -402,8 +409,10 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
 		rig.ageClaim(t, role, 2*rig.liveWindow())
-		restarted := unreadRegistry(t, rig.client, rig.clock)
-		restartedDeps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions}))
+		restartedDeps := holdRouteBounds(&listenerDeps{client: rig.client, sessions: rig.deps.sessions})
+		restarted := unreadRegistry(t, rig.client, rig.clock, restartedDeps.clock)
+		restartedDeps.registry = restarted
+		withRoleClaimDrain(t, restartedDeps)
 		set := roleSetHandler(restartedDeps, "test-machine", logging.NewWithWriter("test", rig.logs))
 		if err := restarted.RoleClaimRepair().Err(); err == nil || err.Error() != "no whole read of the role claims has completed" {
 			t.Fatalf("the restarted listener's repair error is %v, want that no whole read has completed", err)

@@ -190,7 +190,7 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 
 	// A listener whose copy has completed no whole read: the view refuses, which /healthz names,
 	// and the repair's field names no read.
-	restarted := unreadRegistry(t, rig.client, rig.clock)
+	restarted := unreadRegistry(t, rig.client, rig.clock, rig.deps.clock)
 	unread := reportsOver(holdRouteBounds(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
 		caches: listenerCaches(restarted, rig.deps.sessions, nil), consumer: consumer}))
 	answer := unread.health(t, "no whole read of the role claims completed")

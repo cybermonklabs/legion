@@ -36,21 +36,23 @@ const (
 // the registry and the project's answering record beside it, and the log both write (logs).
 type handoffRig struct {
 	*legionListener
-	client   *bus.Client
-	sessions *session.SessionRegistry
-	agents   *legionagents.Store
-	handoff  *legionHandoff
-	logs     *lockedBuffer
+	client       *bus.Client
+	sessions     *session.SessionRegistry
+	sessionClock *stateClock
+	agents       *legionagents.Store
+	handoff      *legionHandoff
+	logs         *lockedBuffer
 }
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
 // test can put a session that is unresponsive but not gone. Its interest and session registries
 // and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
-// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
-// startGuardAtGiveUp), which keeps its own clock.
+// so do its bus requests (heldClient). Bus, route, handoff-read and registry-scan bounds are held.
+// Session ages stand at stream creation until the row advances sessionClock; the bucket outlives
+// the row's guard and the unresponsive window.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -59,7 +61,11 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	options := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t))}
+	sessionClock := streamCreatedClock(t, client)
+	options := []session.SessionRegistryOption{
+		session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
+		session.WithSessionClock(sessionClock.Now), session.WithSessionTTL(untilGiveUp(t) + time.Hour),
+	}
 	if liveWindow > 0 {
 		options = append(options, session.WithSessionLiveWindow(liveWindow), session.WithSessionGoneHorizon(time.Hour))
 	}
@@ -70,20 +76,20 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	logs := &lockedBuffer{}
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
-	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff}
+	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger, clock: heldToTheGiveUp(t)}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
 	return &handoffRig{
 		legionListener: &legionListener{deps: deps, mux: mux},
-		client:         client, sessions: sessions, agents: agents, handoff: handoff, logs: logs,
+		client:         client, sessions: sessions, sessionClock: sessionClock, agents: agents, handoff: handoff, logs: logs,
 	}
 }
 
@@ -476,7 +482,7 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 // the daemon released when its pod was idle (TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake).
 func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 	t.Parallel()
-	rig := newHandoffRig(t, time.Nanosecond)
+	rig := newHandoffRig(t, session.LiveWindow)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.beat(t, true, time.Now())
 	item := func(key string) contracts.Envelope {
@@ -508,6 +514,7 @@ func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register %s: %v", handoffAgent, err)
 	}
+	rig.sessionClock.advance(session.LiveWindow + time.Second)
 	if _, state := rig.sessions.Lookup(handoffAgent); state != session.Unresponsive {
 		t.Fatalf("the session reads %s, want unresponsive: the case below would prove nothing", state)
 	}

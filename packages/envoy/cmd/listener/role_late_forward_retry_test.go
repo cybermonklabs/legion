@@ -409,8 +409,8 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 // exactly once.
 //
 //   - The sender's retry, on another listener, resolves A, stores the frame and is answered 200.
-//     The rig reads that listener's store on the stream's own time, which is in time for the first
-//     publish's resolution.
+//     The rig holds that listener's issue and store times at the timeline's origin, so its
+//     store is in time for the first publish's resolution.
 //   - The frame is stored on the row's clock, and so late for the first publish's resolution, and
 //     issued on that clock just before: the stream stored it promptly after it was issued
 //     (frameStoredLate), which alone keeps the late send from withdrawing it.
@@ -493,7 +493,7 @@ func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) s
 	if err != nil || ack.Duplicate {
 		t.Fatalf("store the forward of another request on %s: %+v, %v; want it stored", subject, ack, err)
 	}
-	rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
+	rig.storeTimes.Store(ack.Sequence, rig.clock.Now())
 	return item.EventID
 }
 

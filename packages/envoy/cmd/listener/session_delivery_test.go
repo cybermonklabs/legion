@@ -64,6 +64,7 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 
 // newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
 // harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+// Route budgets and consumer-call bounds are held before the first registration (holdRouteBounds).
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
@@ -85,7 +86,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	delivery.relay = &recordingRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
-	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
@@ -1279,7 +1280,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, heldClient(t, bus.WithReplicas(1), credentials[0])...)
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -1330,7 +1331,7 @@ func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the capped stream: %v", err)
 	}
@@ -1382,7 +1383,7 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	// bus.Connect, not bus.ConnectOwningStream: an owning client's start raises the cap to the
 	// 24000 the binary compiles, on a server at or above the floor as this one is, and the
 	// server then refuses no create at all (cappedNotificationStream).
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

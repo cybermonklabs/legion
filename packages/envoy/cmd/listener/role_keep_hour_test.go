@@ -359,9 +359,11 @@ func (r *hourRig) claim(l *hourListener, sessionID, role string, entry session.S
 // (store.Registry.SetRole), the way a client's heartbeat renews the claim naming its own process;
 // one stating a process the claim does not name renews nothing, as a new process that resumed the
 // session renews nothing of the claim the process before it made (store.Registry.RenewRoleClaims).
+// The new connection's consumer-call bounds share the route's held clock.
 func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 	r.t.Helper()
 	l.route.consumers = setupSessionConsumers(r.t, l.harness.client)
+	l.route.consumers.clock = l.route.clock
 	registerThrough(r.t, subscribeHandler(l.route, "test-machine", logging.New("test")), sessionID, instance)
 }
 
@@ -2478,7 +2480,8 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// again) and the row's own writes and reads (harness.registry). No other part of the first
 		// listener judges the claim.
 		claims := clocktest.New(time.Now())
-		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now),
+			store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(first.route.clock))
 		if err != nil {
 			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
 		}

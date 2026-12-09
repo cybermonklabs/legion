@@ -78,6 +78,7 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 
 // newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
 // It waits for the registries' first scans through the shared test deadline.
+// Route and consumer-call bounds are held before the first registration (holdRouteBounds).
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
@@ -117,7 +118,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)
 	return &sessionConsumerRig{

@@ -13,15 +13,6 @@ const (
 	// sweepSessionWindow is both windows the rig's registry judges a record's age by, so a
 	// record twice this old reads gone (session.StateOf).
 	sweepSessionWindow = time.Minute
-	// sweepRecordTTL is the maximum age the rig's session bucket carries, which is also what the
-	// registry answers a record past as absent (session.SessionRegistry.Get). The sweep confirms
-	// every judgement against the bucket (session.SessionRegistry.Refresh), so a session reads
-	// gone to the pass only once its record is past this too, as a deployed listener's is: the
-	// bucket drops the record of a session that stopped heartbeating.
-	sweepRecordTTL = time.Minute
-	// sweepLapse is how far a test moves the clock to end a session: past both windows and past
-	// the record's own age, with no wait of the clock's own.
-	sweepLapse = 10 * time.Minute
 )
 
 // sweepRig is a session-consumer rig whose registry crosses the session windows on a clock the
@@ -31,14 +22,20 @@ type sweepRig struct {
 	*sessionConsumerRig
 	sweep *sessionConsumerSweep
 	now   *stateClock
+	// lapse is past the default record lifetime, which itself lies beyond the shared give-up.
+	lapse time.Duration
 }
 
-func newSweepRig(t *testing.T) *sweepRig { return newSweepRigKeeping(t, sweepRecordTTL) }
+func newSweepRig(t *testing.T) *sweepRig {
+	t.Helper()
+	return newSweepRigKeeping(t, untilGiveUp(t)+time.Hour)
+}
 
 // newSweepRigKeeping is newSweepRig whose session bucket keeps a record for ttl, so a test can
 // put the pass in front of a session its copy reads gone whose record the bucket still holds.
 func newSweepRigKeeping(t *testing.T, ttl time.Duration) *sweepRig {
 	t.Helper()
+	lapse := untilGiveUp(t) + time.Hour + time.Minute
 	client := setupPublishTestClient(t)
 	now := streamCreatedClock(t, client)
 	rig := newSessionConsumerRigOn(t, client, testnats.URL(t),
@@ -63,7 +60,8 @@ func newSweepRigKeeping(t *testing.T, ttl time.Duration) *sweepRig {
 			relays:   relays,
 			logger:   rig.harness.config.logger,
 		},
-		now: now,
+		now:   now,
+		lapse: lapse,
 	}
 }
 
@@ -103,7 +101,7 @@ func TestTheSweepDeletesTheConsumerOfASessionThatEndedWithoutDeregistering(t *te
 	rig := newSweepRig(t)
 	const sessionID = "ses_sweep_ended"
 	rig.register(t, sessionID)
-	rig.now.advance(sweepLapse)
+	rig.now.advance(rig.lapse)
 	rig.requireState(t, sessionID, session.Gone)
 
 	rig.sweep.pass(testwait.Context(t))
@@ -157,7 +155,7 @@ func TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding(t *testing
 	rig := newSweepRig(t)
 	const sessionID = "ses_sweep_unbound_task"
 	rig.register(t, sessionID)
-	rig.now.advance(sweepLapse)
+	rig.now.advance(rig.lapse)
 	rig.requireState(t, sessionID, session.Gone)
 	// A relay set whose binding this task does not hold: owned is false, as it is on the task
 	// of a machine whose other task took the binding.
@@ -176,7 +174,7 @@ func TestTheSweepDeletesNothingWhileTheSessionCacheIsNotReady(t *testing.T) {
 	rig := newSweepRig(t)
 	const sessionID = "ses_sweep_cold_cache"
 	rig.register(t, sessionID)
-	rig.now.advance(sweepLapse)
+	rig.now.advance(rig.lapse)
 	rig.requireState(t, sessionID, session.Gone)
 	rig.sweep.sessions = coldSessions{rig.harness.sessions}
 
@@ -193,12 +191,12 @@ func TestTheSweepDeletesNothingWhileTheSessionCacheIsNotReady(t *testing.T) {
 // its messages.
 func TestTheSweepKeepsTheConsumerOfASessionTheBucketStillHolds(t *testing.T) {
 	t.Parallel()
-	// The bucket keeps its records for an hour, past the lapse below, so the record stands while
-	// the windows the registry judges age by have long passed.
-	rig := newSweepRigKeeping(t, time.Hour)
+	// The bucket keeps its records beyond both the row's guard and its explicit lapse, so the
+	// record stands while the windows the registry judges age by have long passed.
+	rig := newSweepRigKeeping(t, 2*(untilGiveUp(t)+time.Hour))
 	const sessionID = "ses_sweep_bucket_holds"
 	rig.register(t, sessionID)
-	rig.now.advance(sweepLapse)
+	rig.now.advance(rig.lapse)
 	rig.requireState(t, sessionID, session.Gone)
 	if _, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("the bucket answers no record for %s (%v); this row needs one it still holds", sessionID, err)

@@ -48,6 +48,7 @@ type roleClaimRetryRig struct {
 // newRoleClaimRetryRig registers every session in sessionIDs as live and returns the route over
 // the stores they live in. A session the caller leaves out is one nothing is live under, which is
 // a holder a soft claim may supersede.
+// The registry's claim timers share the held route-budget clock.
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
@@ -56,7 +57,8 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	deps := holdRouteBounds(&listenerDeps{client: client})
+	registry, err := store.Open(testwait.Context(t), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(deps.clock))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -74,14 +76,14 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
-	outside, err := store.Open(testwait.Context(t), setupPublishTestClient(t).Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	outside, err := store.Open(testwait.Context(t), setupPublishTestClient(t).Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithTimerClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
 	t.Cleanup(outside.StopWatch)
 	waitForRegistry(t, outside)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
-	holdRouteBounds(deps)
+	deps.registry, deps.sessions = registry, sessions
+	withRoleClaimDrain(t, deps)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,

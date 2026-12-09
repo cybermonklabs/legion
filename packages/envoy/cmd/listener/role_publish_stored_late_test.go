@@ -61,7 +61,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCrashRig(t)
+			rig := newCrashRig(t, crashHeldClock())
 			const a, b, role = "ses_publate_a", "ses_publate_b", "publate"
 			const message = "a publish whose forward waits past its fence"
 			rig.gone(a)
@@ -180,7 +180,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 // it.
 func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_publate_same_a", "ses_publate_same_b", "publate-same"
 	const message = "a late forward to a holder that keeps its role"
 	rig.gone(a)
@@ -228,7 +228,7 @@ func heardUnder(t *testing.T, got []relayedFrame, message, eventID, who string) 
 // ended that copy as a mark, so the session never received it.
 func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const b, role = "ses_forged_mark_b", "forged-mark"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())
 	item.PayloadSummary = "a message whose key looks like a mark's"

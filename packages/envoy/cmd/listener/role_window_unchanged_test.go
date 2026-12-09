@@ -26,6 +26,7 @@ import (
 // connection as main opens them (bus.ConnectRoleLane over the harness's role-lane handler), so a
 // core publish on a role topic reaches the lane as it does in production. A record's age is that
 // clock against the registry's own stamp, so no real time passes on it however long a row takes.
+// Answered bus requests wait to the shared give-up; route, delivery and relay bounds are held.
 //
 // The session bucket keeps a record for windowBucketAge, past the gone horizon, which is the
 // deployed shape (ENVOY_SESSION_MAX_AGE past the gone horizon) in which a holder past the live
@@ -44,7 +45,7 @@ const windowBucketAge = 2 * session.GoneHorizon
 func newWindowRig(t *testing.T) *windowRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -59,11 +60,12 @@ func newWindowRig(t *testing.T) *windowRig {
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	// Set before the first relay starts, which gaining the binding is what does.
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
+	relays.clock = newRelayBounds()
 	relays.setOwned(true)
 	// The routes read the deps they were built over at each request, so the record set here is
 	// the one the publish route answers a role send from.
 	consumers.deps.confirmed = newConfirmedRecord(t)
-	lane, _, err := bus.ConnectRoleLane([]string{url}, "test-machine", consumers.harness.coreHandler)
+	lane, _, err := bus.ConnectRoleLane([]string{url}, "test-machine", consumers.harness.coreHandler, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}

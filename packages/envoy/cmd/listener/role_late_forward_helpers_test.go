@@ -48,10 +48,11 @@ func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL stri
 
 // newLateForwardRig is a crash rig whose listener connects as lateForwardHub's listener user, and
 // the URL of that user, on which a row starts the listener again or another one (routesOf).
+// The listener's age clock stands still between the row's explicit advances (crashHeldClock).
 func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	t.Helper()
 	listenerURL, sessionsURL := lateForwardHub(t, lateForwardMachine)
-	rig := newCrashRigAs(t, listenerURL, sessionsURL)
+	rig := newCrashRigAs(t, listenerURL, sessionsURL, crashHeldClock())
 	if machine := rig.cfg().machineID; machine != lateForwardMachine {
 		t.Fatalf("the rig's listener runs as machine %q, and its grant is rendered for %q", machine, lateForwardMachine)
 	}
@@ -65,8 +66,10 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // does. Its bounds, the route's and its delivery's, are held on clocks of their own that nothing
 // moves (holdRouteBounds, holdDeliveryBounds), as a second process has its own, so no row of a
 // retry is answered by a bound a loaded machine outlasted. Its takeover grant's answer is its own
-// session delivery's, as main.go wires it. The rig records no store of its forwards, so the
-// listener reads the stream's own time for each (crashRig.storedAt).
+// session delivery's, as main.go wires it. This listener's forwards are not delayed, so their
+// stores use each event's issue anchor. The first listener's elapsed clock models its held
+// forward, not latency here. New events take this listener's creation time; existing events keep
+// their original issue anchors (anchorIssueTimes), including forwards past withdrawals.
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
@@ -79,7 +82,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	cfg.now = rig.clock.Now
 	cfg.machineID = machine
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
-	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger)
+	delivery, err := connectSessionDelivery([]string{url}, 0, client, cfg.logger, heldClient(rig.t)...)
 	if err != nil {
 		rig.t.Fatalf("open listener %s's session delivery: %v", machine, err)
 	}
@@ -87,6 +90,21 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	holdDeliveryBounds(&cfg)
+	if rig.holdClock {
+		at := rig.clock.Now()
+		now := func() time.Time { return at }
+		rig.anchorIssueTimes(&cfg, now)
+		forward := cfg.forwardRole
+		cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(subject, item, msgID, timeout)
+			if err != nil {
+				return nil, err
+			}
+			issuedAt, _ := rig.issueTimes.Load(item.EventID) // forward applied anchorIssueTimes.
+			storedAt := time.UnixMilli(issuedAt.(int64))
+			return rig.recordStore(wait, func() time.Time { return storedAt }), nil
+		}
+	}
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
 		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})

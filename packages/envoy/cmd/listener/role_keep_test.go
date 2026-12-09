@@ -735,8 +735,13 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 			t.Fatalf("drain role %s's kept lane: %v", role, err)
 		}
 	}
+	stored, err := harness.client.JS().GetMsg(bus.Stream, kept.sequence)
+	if err != nil {
+		t.Fatalf("read the kept copy at %d: %v", kept.sequence, err)
+	}
+	expired := clocktest.New(stored.Time.Add(roleKeepWindow + time.Minute))
 
-	drain(func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) })
+	drain(expired.Now)
 	if forwards.Load() != 0 {
 		t.Fatalf("a kept copy older than %s was forwarded %d times, want none", roleKeepWindow, forwards.Load())
 	}
@@ -764,7 +769,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 
 	// The copy is still on the lane and is now well inside the window; a cursor that had not
 	// moved past it would forward it here.
-	drain(time.Now)
+	drain(cfg.now)
 	if forwards.Load() != 0 {
 		t.Fatalf("a later claim forwarded the dropped copy %d times: the cursor did not move past it", forwards.Load())
 	}
@@ -948,13 +953,18 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 			fresh = append(fresh, roleForwardDedupePrefix+item.DedupeKey)
 		}
 	}
+	last, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's last kept copy: %v", role, err)
+	}
+	expiredAt := last.Time.Add(roleKeepWindow + time.Minute)
 	walked := 0
 	now := func() time.Time {
 		walked++
 		if expired(walked) {
-			return time.Now().Add(roleKeepWindow + time.Minute)
+			return expiredAt
 		}
-		return time.Now()
+		return cfg.now()
 	}
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -1028,7 +1038,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	ctx := testwait.Context(t)
-	done := startDrain(ctx, first, role, time.Now)
+	done := startDrain(ctx, first, role, harness.config.now)
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
@@ -1115,7 +1125,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
 			drain := func(what string) {
 				t.Helper()
-				if err := drainKeptRole(testwait.Context(t), cfg, tc.role, time.Now); err != nil {
+				if err := drainKeptRole(testwait.Context(t), cfg, tc.role, cfg.now); err != nil {
 					t.Fatalf("%s drain of role %s's kept lane: %v", what, tc.role, err)
 				}
 			}
@@ -1290,7 +1300,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	// The claim is written before the listener's own registry opens, which is what a restart
 	// leaves behind: that registry restores the claim and gives it one session TTL of grace
 	// (store.ExpiredRoleClaimRetained) even while its holder's session registration is gone.
-	writer, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	writer, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)
 	}

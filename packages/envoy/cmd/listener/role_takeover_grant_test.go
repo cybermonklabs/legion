@@ -166,7 +166,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
-	var clock stateClock
+	clock := stateClock{at: time.Unix(1, 0)}
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
 		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)

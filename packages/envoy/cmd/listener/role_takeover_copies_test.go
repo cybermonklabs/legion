@@ -91,10 +91,11 @@ func (c *copiesClock) unpin() {
 
 // copiesRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
 // stand-ins of the sessions it serves as main relays them - with two clocks a row can move: the
-// session registry's (sessionClock), which judges a record live, unresponsive or gone on the
-// compiled windows, and the listener's (listenerClock), which the relays copy when they start, so
-// it is set before they do (startSessionRelays). The bounds of the listener's configuration - the
-// write window of a takeover or handover record, the read bound of a claim and of a session's
+// session registry's (sessionClock), held at stream creation until a row advances it, which judges
+// a record live, unresponsive or gone on the compiled windows, and the listener's (listenerClock),
+// which the relays copy when they start, so it is set before they do (startSessionRelays).
+// The bounds of the listener's configuration - the write window of a takeover or handover record,
+// the read bound of a claim and of a session's
 // record, a keep's, a holder resolution's and a handover's windows - hold on a third clock, which
 // nothing moves (holdRigDeliveryBounds), while the configuration's pauses run on the real clock;
 // it too is set before the relays start. The routes' own bounds hold the same way (holdRouteBounds). The
@@ -117,7 +118,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessionClock := &stateClock{}
+	sessionClock := streamCreatedClock(t, client)
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the

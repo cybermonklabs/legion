@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -41,11 +43,17 @@ type roleClaimProcessRig struct {
 // and returns the routes over it. The registration is written once and never again by these
 // tests: what each claim states is the process making it, and the record is the thing the claim
 // rule stops trusting.
+// Claim-renewal ages stay fixed; claim timers share the held route-budget clock.
 func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig {
 	t.Helper()
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
-	registerInstance(t, sessions, sessionID, holdingProcess)
+	client := setupPublishTestClient(t)
+	deps := holdRouteBounds(&listenerDeps{client: client})
+	harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{
+		store.WithClock(clocktest.New(time.Now()).Now), store.WithTimerClock(deps.clock),
+	})
+	deps.registry, deps.sessions = harness.registry, harness.sessions
+	withRoleClaimDrain(t, deps)
+	registerInstance(t, deps.sessions, sessionID, holdingProcess)
 	logs := &bytes.Buffer{}
 	return &roleClaimProcessRig{
 		deps: deps,

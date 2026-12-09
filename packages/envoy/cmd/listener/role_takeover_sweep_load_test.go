@@ -286,7 +286,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	t.Run("600 expired records finish without adding JetStream API errors", func(t *testing.T) {
 		t.Parallel()
 		server, url := testnats.Start(t)
-		rig := newCrashRigOn(t, url)
+		rig := newCrashRigOn(t, url, crashHeldClock())
 		beforeControl := takeoverAPIErrors(t, server)
 		answer, err := rig.lane.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream,
 			[]byte(`{"seq":1,"next_by_subj":"notifications.agent.burst-control-absent"}`))
@@ -338,7 +338,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	})
 	t.Run("control: 600 records inside their copy window, each with a role message past Next: the pass reads every previous holder and copies each message", func(t *testing.T) {
 		t.Parallel()
-		rig := newCrashRig(t)
+		rig := newCrashRig(t, crashHeldClock())
 		names := rig.burstRecords("young", records, roles, 10*time.Minute, true)
 		wire := watchTakeoverWire(t, rig.url)
 		cfg := rig.cfg()
@@ -361,7 +361,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	rig := newCrashRigOn(t, url)
+	rig := newCrashRigOn(t, url, crashHeldClock())
 	const role, previous = "empty-takeover", "ses_empty_takeover"
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-2 * time.Hour).UnixMilli()}
 	cfg := rig.cfg()
@@ -390,7 +390,7 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
-			rig := newCrashRigOn(t, url)
+			rig := newCrashRigOn(t, url, crashHeldClock())
 			// A forward resolved before the claim was stored at claim+50m. The first sweep runs
 			// at claim+61m, when the record expired but the copy is still eligible.
 			names := rig.burstRecords("delayed", 1, 1, 50*time.Minute, true)
@@ -427,7 +427,7 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 
 func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const role, previous = "takeover-lost-tail", "ses_takeover_lost_tail"
 	first := rig.lateForward(previous, role, "the forward the pass copies")
 	rig.lateForward(previous, role, "the forward removed during the pass")
@@ -480,7 +480,7 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 // which is what the record's hour is for.
 func TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning(t *testing.T) {
 	t.Parallel()
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_life_a", "ses_life_b", "life"
 	// bound is the record's life and one sweep interval; lateAt, when the row stores its late
 	// forward, is inside the fence after the claim and before the record's hour ends.
