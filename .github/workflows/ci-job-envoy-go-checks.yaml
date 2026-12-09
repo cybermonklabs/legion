@@ -131,7 +131,7 @@ jobs:
       # 144997790564, 145055836244, 145334578050 and 145842733003). 2 minutes is more than six
       # times the longest, so a stalled mirror ends this step there and not at the job's 33
       # minutes.
-      - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+      - name: Install zsh for the zsh row of packages/envoy/scripts/dispatch-acceptance/outside-edge-refusals-input.test.ts
         timeout-minutes: 2 # 120 s > 6 × 18 s = 108 s.
         run: |
           if ! zsh --version 2>/dev/null; then
