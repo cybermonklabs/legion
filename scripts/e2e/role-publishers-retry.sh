@@ -621,6 +621,10 @@ unit_tests pi-legion extensions/legion.test.ts 'a resumed worker restores its re
   1 "$evidence/omp-transcript-restore.log"
 unit_tests claude-envoy tests/legion-phase-hook.test.ts '^the architect notice a resumed worker.s reminder earns names what the worker last said before its relaunch$' \
   1 "$evidence/claude-file-restore.log"
+unit_tests pi-legion extensions/legion.test.ts 'a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends$' \
+  1 "$evidence/omp-transcript-overflow.log"
+unit_tests claude-envoy tests/legion-phase-hook.test.ts '^a relaunch from the state file keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends$' \
+  1 "$evidence/claude-file-overflow.log"
 
 go_companion() {
   local package=$1 name=$2 log=$3 binary status=0

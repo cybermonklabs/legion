@@ -12,9 +12,11 @@ body: |-
   transcript entry and restored with it): overlapping replies for the same key merge positive
   waits by maximum, no-wait failures and keyed keeps preserve a live floor, replies for a settled
   or retired key are ignored before mutating state or logging, reminders to the worker are not
-  delayed, and the notice is published again at the first reminder at or after the floor. A 401
-  `BROKER_TOKEN_NOT_ACTIVE` whose token the session's refreshable credential dropped is pending
-  the same way.
+  delayed, and the notice is published again at the first reminder at or after the floor. A
+  `Retry-After` whose wait is too long for a finite number of milliseconds keeps the largest
+  finite not-before time, so a relaunched worker's restored entry still holds the wait and its
+  architect is not told early. A 401 `BROKER_TOKEN_NOT_ACTIVE` whose token the session's
+  refreshable credential dropped is pending the same way.
 time: 2026-12-07T22:35:18Z
 custom:
   Issue: phase-reminder-final-refusal

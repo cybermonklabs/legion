@@ -605,7 +605,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
       if (waitMs > 0) {
-        reportNotBefore = Math.max(reportNotBefore ?? 0, repliedAt + waitMs);
+        // The shared parser reads a valid decimal Retry-After too long for a number as Infinity,
+        // and the record's JSON writes Infinity as null, which the restore drops: a relaunched host
+        // would tell the architect before the wait. The largest finite floor keeps the whole wait.
+        const until = repliedAt + waitMs;
+        reportNotBefore = Math.max(
+          reportNotBefore ?? 0,
+          Number.isFinite(until) ? until : Number.MAX_VALUE
+        );
         writeEntry();
       }
       // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
