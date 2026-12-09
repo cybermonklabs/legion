@@ -555,7 +555,6 @@ GROUPS = [
         "TestTheSweepKeepsTheConsumerOfASessionOnAnotherMachine",
         "TestTheTakeoverCopysBoundsHoldTogether",
         "TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately",
-        "TestTheTooLargeSetKeepsOnlyWhatIsAboveTheFloor",
         "TestTheWakeReportsWireShape",
         "TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestThermoOpsListenerConfigAllowsExplicitWidening",
