@@ -27,7 +27,6 @@ import {
   useState,
 } from "react";
 
-import type { ListIssuesV2Page } from "../../api/client";
 import { issueProject } from "../../lib/issue-key";
 import { type RankMoveAdapter, type RankMovePlan, useRankMove } from "../issue/rank-moves";
 import { ISSUE_ROW_ATTRIBUTE } from "../project/issues-table-model";
@@ -37,8 +36,9 @@ import type { PlaceRect } from "../shell/ViewportAnchor";
 import { issuesListQueryKey, type ListAddress, listParameters } from "./list-declaration";
 import { ISSUES_KEYS } from "./list-keys";
 import { type ListIssue, listGroupValue } from "./list-order";
+import type { ListPage } from "./list-pages";
 
-type Pages = readonly { readonly key: QueryKey; readonly page: ListIssuesV2Page }[];
+type Pages = readonly { readonly key: QueryKey; readonly page: ListPage }[];
 interface RankWriter {
   move(
     key: string,
@@ -103,7 +103,7 @@ function placeInPages(pages: Pages, key: string, placement: Placement, address: 
       const items = rows.slice(start, end);
       return items.every((row, index) => row === entry.page.items?.[index])
         ? entry
-        : { ...entry, page: { ...entry.page, items } };
+        : { ...entry, page: { ...entry.page, items, rankPlacement: true as const } };
     }),
   };
 }
@@ -134,7 +134,7 @@ export function useListMoves(
       // offset is 0.
       read: () =>
         client
-          .getQueriesData<ListIssuesV2Page>({
+          .getQueriesData<ListPage>({
             queryKey: ["issues-list", listParameters(address)],
             type: "active",
           })

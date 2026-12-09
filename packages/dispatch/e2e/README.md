@@ -619,10 +619,15 @@ The same file contains three failed-read regressions, run off-pod on a server wh
 - `c-quiet rank failure`: an event changes one loaded page; `page.route` answers its rank read with 500.
   The rows say "Rank not read", and each Retry press sends one more rank request.
   The row presses Retry with keyboard focus and Enter, so pointer-driven issue previews do not add reads to the Retry count.
+  While the retried read is out, the row keeps "Rank not read", the last failure's reason and Retry, and Retry keeps the focus.
+  A Retry that succeeds takes the line away and hands the focus to the row, not to a link of the row, whose focus would open a preview that reads the issue.
 
 - `c-quiet rank drag`: two held drags receive a failed rank response and a real inherited-chain response.
   Row heights stay unchanged until release; the drag helper rejects a scrolled view, and the server's fresh order must put the moved row at the pointer's target place.
   The chain is seeded with issue create and patch API calls, as in `issues-list-inherited-rank.e2e.ts`.
+  A drop places the rows at once, but the placed keys' rank read starts only once the server has answered that page; a refused move's rollback starts the read of the restored keys.
+  That read records the rank each row of the answered page held when it was sent, so the move's own `issue.updated`, whose `changed` names `rank` and none of `blocked_by`, `closed_at` and `status`, reads nothing again when its rank equals the recorded one.
+  An event with another rank, or with no `changed` list, still marks the read.
 
 - `c-quiet page failure`: an event marks three held pages and `page.route` fails page 0.
   Nothing is read again after the quiet window or a hide/show.

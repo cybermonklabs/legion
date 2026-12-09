@@ -25,7 +25,12 @@ import { countListRead, listEventMark, markListPageRead } from "./list-refresh";
 /** A page as the list holds it: the server's answer, its `items` the page's own rows, and
  *  `overlap` the row the answer began with, the last row held before the page (null on the first
  *  page). Every answer's `offset` is 0 and its `total` the count of the whole filtered list. */
-export type ListPage = ListIssuesV2Page & { readonly overlap: ListIssue | null };
+export type ListPage = ListIssuesV2Page & {
+  readonly overlap: ListIssue | null;
+  /** The rows were placed locally, not answered by the server. Rank reads wait for that answer;
+   *  a rollback restores the unmarked page and a server answer carries no placement mark. */
+  readonly rankPlacement?: true;
+};
 
 /** The request for the page at `place`, with `before` the rows held before it. Values come from
  *  the declaration, including Mine/Triage's fixed filters; the v2 document checks each

@@ -12,6 +12,7 @@ import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import { isTimestamp } from "../../lib/timestamps";
 import { issuesListRankQueryKey, rankWords } from "./list-declaration";
+import type { ListPage } from "./list-pages";
 
 /** Hand-declared delivery-rank contract: blocked-by inheritance and dated stack lending.
  *  The route and inheritance fields come from public PR #7693. Replace these with the
@@ -48,6 +49,14 @@ export type DeliveryRankAnswer = { readonly read_at: string } & (
       };
     }
 );
+
+/** The server answer with the answered page's ranks at send time. Kept on the data, rather
+ *  than its object identity, so query structural sharing preserves the event inclusion check. */
+type DeliveryRankRead = DeliveryRankAnswer & {
+  readonly pageRanks?: Readonly<Record<string, string>>;
+};
+
+type RankPage = ListIssuesV2Page & Pick<ListPage, "rankPlacement">;
 
 const timestamp = z.string().refine(isTimestamp);
 const pullRequest = z.object({ repository: z.string(), number: z.number().int().positive() });
@@ -101,10 +110,22 @@ export function issueListRankQuery(issues: readonly string[]) {
   return queryOptions({
     staleTime: Number.POSITIVE_INFINITY,
     queryKey: issuesListRankQueryKey(issues),
-    queryFn: async ({ signal }): Promise<DeliveryRankAnswer> => {
+    queryFn: async ({ client, queryKey, signal }): Promise<DeliveryRankRead> => {
+      const page = client
+        .getQueryCache()
+        .findAll({ queryKey: ["issues-list"], type: "active" })
+        .find(
+          (page) =>
+            (page.state.data as RankPage | undefined)?.rankPlacement !== true &&
+            pageHasRankKeys(page, { queryKey })
+        )?.state.data as RankPage | undefined;
+      const pageRanks =
+        page === undefined
+          ? undefined
+          : Object.fromEntries((page.items ?? []).map((issue) => [issue.key, issue.rank]));
       const parsed = answerSchema.safeParse(await api.readDeliveryRank(issues, signal));
       if (!parsed.success) throw new Error(rankWords.invalidAnswer, { cause: parsed.error });
-      return parsed.data;
+      return pageRanks === undefined ? parsed.data : { ...parsed.data, pageRanks };
     },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -114,23 +135,28 @@ export function issueListRankQuery(issues: readonly string[]) {
 }
 
 export interface IssueListRankMark {
-  readonly read: UseQueryResult<DeliveryRankAnswer, Error>;
+  readonly read: UseQueryResult<DeliveryRankRead, Error>;
   readonly entry: OrderEntry | undefined;
   readonly lending: readonly StackLending[];
 }
 
 /** The across table observes each loaded, nonempty page once, not each mounted/virtual row.
+ *  Locally placed rows wait for their page's server answer before sending the new keys' read.
  *  The returned map projects answers onto the page's keys; it never uses rank order as row order. */
 export function useIssueListRanks(
-  pages: readonly (ListIssuesV2Page | undefined)[]
+  pages: readonly (RankPage | undefined)[]
 ): ReadonlyMap<string, IssueListRankMark> {
-  const keys = pages.flatMap((page) => {
-    const issues = page?.items?.map((issue) => issue.key) ?? [];
-    return issues.length === 0 ? [] : [issues];
+  const rankedPages = pages.flatMap((page) =>
+    page?.items?.length ? [{ page, issues: page.items.map((issue) => issue.key) }] : []
+  );
+  const reads = useQueries({
+    queries: rankedPages.map(({ page, issues }) => ({
+      ...issueListRankQuery(issues),
+      enabled: page.rankPlacement !== true,
+    })),
   });
-  const reads = useQueries({ queries: keys.map(issueListRankQuery) });
   const marks = new Map<string, IssueListRankMark>();
-  for (const [at, issues] of keys.entries()) {
+  for (const [at, { issues }] of rankedPages.entries()) {
     const read = reads[at]!;
     const answer = read.data;
     const entries = new Map(
@@ -155,7 +181,7 @@ export function useIssueListRanks(
 
 const waitingForPages = new WeakSet<Query>();
 
-function pageHasRankKeys(page: Query, rank: Query): boolean {
+function pageHasRankKeys(page: Query, rank: Pick<Query, "queryKey">): boolean {
   const items = (page.state.data as ListIssuesV2Page | undefined)?.items;
   return (
     items != null &&
@@ -243,7 +269,7 @@ export function issuesListRankRefreshTargets(
         if (access) return !deferRankRefresh(query, client);
         const key = event.issue_key;
         if (key === null) return false;
-        const answer = data as DeliveryRankAnswer;
+        const answer = data as DeliveryRankRead;
         const scope = new Set(query.queryKey.slice(1));
         const done = new Set<string>();
         if ("order" in answer) {
@@ -258,6 +284,17 @@ export function issuesListRankRefreshTargets(
         if (moved("blocked_by") && blockers?.some((key) => scope.has(key)))
           return !deferRankRefresh(query, client);
         if (!scope.has(key)) return false;
+        // A rank update cannot change a read that already holds it, unless other rank inputs moved.
+        if (
+          event.type === "issue.updated" &&
+          changes?.has("rank") &&
+          !changes.has("blocked_by") &&
+          !changes.has("closed_at") &&
+          !changes.has("status") &&
+          typeof event.payload.rank === "string" &&
+          answer.pageRanks?.[key] === event.payload.rank
+        )
+          return false;
         return (
           (moved("rank") ||
             moved("blocked_by") ||

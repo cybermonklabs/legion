@@ -171,6 +171,68 @@ for (const failure of ["unread", "failed"] as const) {
   });
 }
 
+for (const [first, outcome] of [
+  ["unread", "success"],
+  ["failed", "failure"],
+  ["failed", "success"],
+] as const) {
+  test(`R8 keyboard Retry: ${first} keeps its line and focus while held, then ${outcome} answers the Retry hand-off`, async () => {
+    const retried = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const reason = first === "unread" ? fixture.unread.unread.reason : "The rank reader is busy.";
+    const r = await draw(async () => {
+      attempts += 1;
+      if (attempts > 1) return retried.promise;
+      if (first === "unread") return fixture.unread;
+      throw new ApiError(503, { code: "RANK_BUSY", error: reason });
+    });
+    const element = r.row("BRAVO-61");
+    const row = within(element);
+    await waitFor(() => expect(row.getByRole("status")).toHaveTextContent(reason));
+    const status = row.getByRole("status");
+    const retry = row.getByRole("button", { name: "Retry" });
+    const pages = r.list.mock.calls.length;
+    const title = element.querySelector<HTMLElement>("[data-issue-link]")!;
+    const titleFocus = spyOn(title, "focus");
+    const user = userEvent.setup();
+    try {
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(r.ranks).toHaveBeenCalledTimes(2));
+      expect(row.getByRole("status")).toBe(status);
+      expect(status).toHaveTextContent(reason);
+      expect(row.getByRole("button", { name: "Retry" })).toBe(retry);
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expect(retry).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        if (outcome === "failure")
+          retried.reject(new ApiError(503, { code: "RANK_BUSY", error: "Still busy." }));
+        else retried.resolve(fixture.answers[0]);
+      });
+      if (outcome === "failure") {
+        await waitFor(() => expect(status).toHaveTextContent("Still busy."));
+        expect(row.getByRole("button", { name: "Retry" })).toBe(retry);
+        expect(retry).toHaveFocus();
+        expect(retry).not.toHaveAttribute("aria-disabled");
+      } else {
+        await waitFor(() => expect(row.queryByRole("status")).toBeNull());
+        await waitFor(() => expect(element).toHaveFocus());
+        expect(element).toHaveAttribute("tabindex", "-1");
+        expect(row.getByText("Own rank")).toBeInTheDocument();
+      }
+      // The Retry's own hand-off wins over the table's walk back to the title link.
+      expect(titleFocus).not.toHaveBeenCalled();
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+      expect(r.list.mock.calls).toHaveLength(pages);
+    } finally {
+      await act(async () => retried.resolve(fixture.answers[0]));
+    }
+  });
+}
+
 // The app's defaults give a failed read two quick retries, 500 ms apart (`queryRetry`); the rank
 // read takes none. Its rows say so with Retry, and each press is one request.
 test("R8 not-read under the app's defaults: a failed rank read is one request, and each Retry press one more", async () => {

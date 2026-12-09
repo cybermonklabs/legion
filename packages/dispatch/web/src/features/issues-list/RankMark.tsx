@@ -1,10 +1,14 @@
 import { useDndMonitor } from "@dnd-kit/core";
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import { CappedGroup, type OpenedGroups } from "../../components/CappedGroup";
+import { heldPress } from "../../components/held-press";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { ISSUE_ROW_ATTRIBUTE } from "../project/issues-table-model";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { rankWords } from "./list-declaration";
 import type { IssueListRankMark } from "./list-rank";
@@ -53,17 +57,32 @@ export function RankMarks({
 export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
   const context = useContext(RankMarksContext);
   const mark = context?.marks.get(issueKey);
+  const root = useRef<HTMLDivElement>(null);
+  const retried = useRef(false);
+  const retryRef = useFocusHandOff(
+    () => root.current?.closest<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}]`),
+    retried
+  );
+  const lastFailure = useRef<unknown>(null);
+  if (mark?.read.error != null) lastFailure.current = mark.read.error;
+  // A failure answers the press without removing Retry; no later update owes its focus.
+  useEffect(() => {
+    retried.current = false;
+  }, [mark?.read.dataUpdatedAt, mark?.read.errorUpdateCount, retried]);
   if (mark === undefined || context === undefined) return null;
   const { read, entry, lending } = mark;
   const answer = read.data;
   let reason: string | undefined;
-  if (read.isError) reason = apiErrorMessage(read.error, rankWords.failed);
+  // A retry of an unanswered read clears its error while out, but keeps the last reason drawn.
+  if (read.isError || standsFailed(read))
+    reason = apiErrorMessage(read.error ?? lastFailure.current, rankWords.failed);
   else if (answer !== undefined && "unread" in answer) reason = answer.unread.reason;
   else if (answer !== undefined && entry === undefined) reason = rankWords.missing;
 
   return (
     <div
       className={`min-h-4 min-w-0 space-y-1 text-xs [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+      ref={root}
     >
       {reason !== undefined ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2" role="status">
@@ -71,9 +90,12 @@ export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
             {rankWords.notRead}: {reason}
           </span>
           <button
-            aria-disabled={read.isFetching || undefined}
             className="shrink-0 underline"
-            onClick={() => void read.refetch({ cancelRefetch: false })}
+            {...heldPress(read.isFetching, () => {
+              retried.current = true;
+              void read.refetch({ cancelRefetch: false });
+            })}
+            ref={retryRef}
             type="button"
           >
             {rankWords.retry}

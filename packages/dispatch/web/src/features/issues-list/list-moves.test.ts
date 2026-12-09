@@ -6,23 +6,38 @@ import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { issue } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type ListIssuesV2Page, type ListIssuesV2Query } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
 import { projectIssuesQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
-import type { Issue } from "../../api/types";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
+import type { DispatchEvent, Issue } from "../../api/types";
+import { issueProject } from "../../lib/issue-key";
 import { staleBoardMessage } from "../issue/rank-moves";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import rankFixture from "./fixtures/list-rank.json";
 import { IssuesListPage } from "./IssuesListPage";
-import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list-declaration";
+import {
+  defaultListAddress,
+  issuesListQueryKey,
+  issuesListRankQueryKey,
+  type ListAddress,
+} from "./list-declaration";
 import { ListMoveRows, type ListMoves, useListMoves } from "./list-moves";
 import { compareListIssues, type ListIssue, listPosition } from "./list-order";
 import { issueListPageQuery, type ListPage } from "./list-pages";
+import { useIssueListRanks } from "./list-rank";
+import { readListCapture } from "./list-test-capture";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -73,9 +88,11 @@ function ranked(rows: readonly ListIssue[], address: ListAddress): ListIssue[] {
 
 /** A headless instance of the real list controls, page queries and project rank writers. Keys
  *  go through KeymapProvider; drops call the very onDragEnd installed on DndContext. */
-function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
+function rig(overrides: Partial<ListAddress> = {}, source = rows(), readRanks = false) {
   const address = { ...defaultListAddress, ...overrides };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  trackQueryFetches(client);
+  const ranks = spyOn(api, "readDeliveryRank").mockResolvedValue(rankFixture.unread);
   let server = source;
   const original = [
     heldPage(source.slice(0, 100), null),
@@ -113,6 +130,7 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
       })),
     });
     const held = queries.flatMap((query) => query.data?.items ?? []);
+    useIssueListRanks(readRanks ? queries.map((query) => query.data) : []);
     moves = useListMoves(address, held, root, () => {});
     return createElement(
       "div",
@@ -147,6 +165,7 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     client.clear();
     reads.mockRestore();
     patch.mockRestore();
+    ranks.mockRestore();
   });
   const held = () =>
     [0, 1].flatMap(
@@ -185,12 +204,14 @@ function rig(overrides: Partial<ListAddress> = {}, source = rows()) {
     answer,
     client,
     drop,
+    gates,
     held,
     original,
     patch,
     places,
     press,
     reads,
+    ranks,
     source,
     untouched,
   };
@@ -219,6 +240,7 @@ function drawPage(initialEntry = "/issues") {
   const gate = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockImplementation(() => gate.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  trackQueryFetches(client);
   const view = render(
     createElement(
       MemoryRouter,
@@ -241,31 +263,114 @@ function drawPage(initialEntry = "/issues") {
     [...view.container.querySelectorAll("[data-issue-key]")].map((row) =>
       row.getAttribute("data-issue-key")
     );
-  return { client, drawn, gate, patch, source, view };
+  return { client, drawn, gate, patch, ranks, read, source, view };
 }
 
 /** This drives the real page: removing its move wiring must fail the placement assertion. */
-test("M1: Shift+J places row 5 after row 6 at once and PATCHes its shown neighbours", async () => {
-  const { client, drawn, gate, patch, source, view } = drawPage();
-  await waitFor(() => expect(drawn()).toHaveLength(10));
-  const row = view.container.querySelector<HTMLElement>(`[data-issue-key="${source[5]!.key}"]`)!;
-  act(() => row.focus());
-  await userEvent.setup().keyboard("{Shift>}J{/Shift}");
-  const expected = source.map((row) => row.key);
-  [expected[5], expected[6]] = [expected[6]!, expected[5]!];
-  expect(drawn()).toEqual(expected);
-  expect(row).toHaveFocus();
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-  expect(patch).toHaveBeenCalledWith(
-    source[5]!.key,
-    { rank: { after: source[6]!.key, before: source[7]!.key } },
-    keyedAttempt
-  );
-  expect(screen.getByRole("status", { name: "Issue move" })).toHaveTextContent(
-    `${source[5]!.key} → position 7 of 10`
-  );
-  await act(async () => gate.resolve(issue));
-  await waitFor(() => expect(client.isFetching()).toBe(0));
+test("M1: Shift+J places row 5 at once, but reads its ranks only after the server's page and ignores the move's equal-rank event", async () => {
+  const capture = await readListCapture();
+  const template = capture.refresh.find((row) => row.id === "E2")!.event;
+  await onFakeClock(async () => {
+    const { client, drawn, gate, patch, ranks, read, source, view } = drawPage();
+    const pageAnswer = Promise.withResolvers<ListIssuesV2Page>();
+    try {
+      await waitFor(() => expect(drawn()).toHaveLength(10));
+      await waitFor(() => expect(ranks).toHaveBeenCalledTimes(1));
+      const row = view.container.querySelector<HTMLElement>(
+        `[data-issue-key="${source[5]!.key}"]`
+      )!;
+      act(() => row.focus());
+      await userOnFakeClock().keyboard("{Shift>}J{/Shift}");
+      const placed = [...source];
+      [placed[5], placed[6]] = [placed[6]!, placed[5]!];
+      const expected = placed.map((row) => row.key);
+      expect(drawn()).toEqual(expected);
+      expect(row).toHaveFocus();
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+      expect(patch).toHaveBeenCalledWith(
+        source[5]!.key,
+        { rank: { after: source[6]!.key, before: source[7]!.key } },
+        keyedAttempt
+      );
+      expect(screen.getByRole("status", { name: "Issue move" })).toHaveTextContent(
+        `${source[5]!.key} → position 7 of 10`
+      );
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(ranks).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
+      const server = ranked(placed, defaultListAddress);
+      const moved = server.find((row) => row.key === source[5]!.key)!;
+      read.mockImplementation(() => pageAnswer.promise);
+      await act(async () => gate.resolve({ ...issue, key: moved.key, rank: moved.rank }));
+      await tick(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(ranks).toHaveBeenCalledTimes(1);
+      await act(async () => pageAnswer.resolve(page(server, 10)));
+      await tick(0);
+      expect(ranks.mock.calls.map(([keys]) => keys)).toEqual([
+        source.map((row) => row.key),
+        expected,
+      ]);
+      expect(drawn()).toEqual(expected);
+      read.mockResolvedValue(page(server, 10));
+      // The move's own event, as Dispatch sends it for the row the server's page just answered.
+      const event = {
+        ...template,
+        issue_key: moved.key,
+        project: issueProject(moved.key),
+        created_at: moved.updated_at,
+        payload: {
+          ...template.payload,
+          key: moved.key,
+          number: Number(moved.key.slice(2)),
+          project: issueProject(moved.key),
+          title: moved.title,
+          status: moved.status,
+          rank: moved.rank,
+          labels: moved.labels ?? [],
+          assignee: moved.assignee,
+          priority: moved.priority,
+          resolved_priority: moved.resolved_priority,
+          priority_from: moved.priority_from,
+          parent: moved.parent,
+          ancestors: [],
+          claim: moved.claim,
+          created_at: moved.created_at,
+          updated_at: moved.updated_at,
+          closed_at: moved.closed_at,
+          changed: ["rank"],
+        },
+        issue_list: {
+          status: moved.status,
+          labels: moved.labels ?? [],
+          assignee: moved.assignee,
+          resolved_priority: moved.resolved_priority,
+          parent: moved.parent,
+          ancestors: [],
+        },
+      } as DispatchEvent;
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(client, eventRefreshTargets(event, "alice")));
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(ranks).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(2);
+      const different = {
+        ...event,
+        payload: { ...event.payload, rank: `${moved.rank}m` },
+      } as DispatchEvent;
+      act(() => refreshQueries(client, eventRefreshTargets(different, "alice")));
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(ranks).toHaveBeenCalledTimes(3);
+      expect(client.isFetching()).toBe(0);
+    } finally {
+      await act(async () => {
+        gate.resolve(issue);
+        pageAnswer.resolve(page(source, 10));
+      });
+      act(() => view.unmount());
+      client.clear();
+    }
+  });
 });
 
 test("M2: Shift+K on row zero does nothing", async () => {
@@ -412,6 +517,73 @@ test("M11: an event-marked page reads after the answer, never over the placed ro
   expect(r.held()[6]?.key).toBe(r.source[5]!.key);
   await r.answer();
   expect(r.places).toEqual([0]);
+});
+
+test("M11 rank: event-marked placed keys stay unread until the server answers their page", async () => {
+  await onFakeClock(async () => {
+    const r = rig({}, rows(), true);
+    try {
+      await tick(0);
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+      await r.drop(5, 6);
+      const placed = r
+        .held()
+        .slice(0, 100)
+        .map((row) => row.key);
+      act(() =>
+        refreshQueries(r.client, [{ queryKey: issuesListRankQueryKey(placed), exact: true }])
+      );
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+      expect(r.reads).not.toHaveBeenCalled();
+      await r.answer();
+      await tick(0);
+      expect(r.ranks.mock.calls.map(([keys]) => keys)).toEqual([
+        r.source.slice(0, 100).map((row) => row.key),
+        r.source.slice(100).map((row) => row.key),
+        placed,
+      ]);
+      expect(r.places).toEqual([0]);
+    } finally {
+      act(() => {
+        for (const restore of restores.splice(0).reverse()) restore();
+      });
+    }
+  });
+});
+
+test("M11 rank rollback: a refusal re-enables the original keys' marked rank read before the page answers", async () => {
+  await onFakeClock(async () => {
+    const r = rig({}, rows(), true);
+    const pageAnswer = Promise.withResolvers<ListIssuesV2Page>();
+    try {
+      await tick(0);
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+      await r.drop(5, 6);
+      const originalKeys = r.source.slice(0, 100).map((row) => row.key);
+      act(() =>
+        refreshQueries(r.client, [{ queryKey: issuesListRankQueryKey(originalKeys), exact: true }])
+      );
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(r.ranks).toHaveBeenCalledTimes(2);
+      r.reads.mockImplementation(() => pageAnswer.promise);
+      await act(async () => {
+        r.gates[0]!.reject(
+          new ApiError(403, { code: "FORBIDDEN", error: "You cannot move this issue." })
+        );
+      });
+      await tick(0);
+      expect(r.held()).toEqual(r.source);
+      expect(r.ranks).toHaveBeenCalledTimes(3);
+      expect(r.ranks.mock.calls[2]![0]).toEqual(originalKeys);
+      expect(r.places).toEqual([]);
+    } finally {
+      await act(async () => pageAnswer.resolve(page(r.source.slice(0, 100))));
+      act(() => {
+        for (const restore of restores.splice(0).reverse()) restore();
+      });
+    }
+  });
 });
 
 test("M12: priority sort has no move by key or drag and draws no drag handle", async () => {

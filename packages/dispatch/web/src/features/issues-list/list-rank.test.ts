@@ -404,7 +404,9 @@ test("R8 read: boundary validation rejects wrong nested fields and accepts eithe
     const answer = { ...fixture.unread, unread: { ...fixture.unread.unread, code } };
     r.answer(answer);
     await act(async () => {
-      await expect(r.client.fetchQuery({ ...options, staleTime: 0 })).resolves.toEqual(answer);
+      await expect(r.client.fetchQuery({ ...options, staleTime: 0 })).resolves.toMatchObject(
+        answer
+      );
     });
   }
 });
@@ -417,9 +419,37 @@ test("R8 refresh: only rank, done-boundary, link and access changes mark the aff
     // Schema-derived unit transition, not a rewritten capture: a new outside issue blocks a held key.
     payload: { ...event("E7").payload, changed: ["blocked_by"], blocked_by: ["BRAVO-76"] },
   } as DispatchEvent;
-  const cases: readonly [string, DispatchEvent, readonly number[]][] = [
+  const includedRank = "included-rank";
+  const included = { [event("E2").issue_key!]: includedRank };
+  const rankChange = (rank: string, changed: string[] | undefined): DispatchEvent =>
+    ({
+      ...event("E2"),
+      payload: { ...event("E2").payload, rank, changed },
+    }) as DispatchEvent;
+  const cases: readonly [
+    string,
+    DispatchEvent,
+    readonly number[],
+    Readonly<Record<string, string>>?,
+  ][] = [
     ["retitle", event("E1"), []],
     ["held board move", event("E2"), [0]],
+    ["held rank already read", rankChange(includedRank, ["rank"]), [], included],
+    ["held rank differs from read", rankChange("another-rank", ["rank"]), [0], included],
+    ["unknown changes with equal rank", rankChange(includedRank, undefined), [0], included],
+    [
+      "equal rank with blocked_by change",
+      rankChange(includedRank, ["rank", "blocked_by"]),
+      [0],
+      included,
+    ],
+    [
+      "equal rank with closed_at change",
+      rankChange(includedRank, ["rank", "closed_at"]),
+      [0],
+      included,
+    ],
+    ["equal rank with status change", rankChange(includedRank, ["rank", "status"]), [0], included],
     ["rank input board move", event("E3"), [0]],
     ["done boundary reopen", event("E4"), [0]],
     ["held issue closed", event("E11"), [1]],
@@ -442,11 +472,14 @@ test("R8 refresh: only rank, done-boundary, link and access changes mark the aff
     ["project rename", event("E24"), []],
     ["access", event("E22"), [0, 1]],
   ];
-  for (const [name, event, expected] of cases) {
+  for (const [name, event, expected, pageRanks] of cases) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       fixture.page_keys.forEach((keys, at) => {
-        client.setQueryData(issuesListRankQueryKey(keys), fixture.answers[at]);
+        client.setQueryData(issuesListRankQueryKey(keys), {
+          ...fixture.answers[at],
+          ...(pageRanks === undefined ? {} : { pageRanks }),
+        });
       });
       const unanswered = client
         .getQueryCache()
@@ -475,7 +508,9 @@ test("R8 retry: retrying an unread continuation reads that page's ranks alone", 
   r.answer(fixture.unread);
   act(() => r.hook.result.current.pages.loadNext());
   await waitFor(() =>
-    expect<unknown>(r.hook.result.current.ranks.get("ALPHA-6")?.read.data).toEqual(fixture.unread)
+    expect<unknown>(r.hook.result.current.ranks.get("ALPHA-6")?.read.data).toMatchObject(
+      fixture.unread
+    )
   );
   r.answer(fixture.answers[1]);
   await act(async () => {
@@ -531,6 +566,71 @@ test("R8 scheduler: an initial in-flight answer is checked after arrival; rank d
       observer.destroy();
       client.clear();
       focusManager.setFocused(undefined);
+    }
+  });
+});
+
+test("R8 scheduler: an event during the post-move rank read compares the page ranks held when it sent", async () => {
+  const capture = await readListCapture();
+  const captured = capture.refresh.find((row) => row.id === "E2")!.event;
+  await onFakeClock(async () => {
+    const r = await rig();
+    const answer = Promise.withResolvers<unknown>();
+    try {
+      const changed = {
+        ...r.pages[0]!,
+        items: inListOrder([...r.pages[0]!.items!].reverse(), r.address),
+      };
+      const finalKeys = changed.items.map((issue) => issue.key);
+      const moved = changed.items.find((issue) => issue.key === captured.issue_key)!;
+      const event = {
+        ...captured,
+        payload: { ...captured.payload, changed: ["rank"], rank: moved.rank },
+      } as DispatchEvent;
+      r.pages[0] = changed;
+      r.answer(answer.promise);
+      await act(async () => {
+        await r.client.refetchQueries({ queryKey: issuesListQueryKey(r.address, 0), exact: true });
+      });
+      await tick(0);
+      expect(r.requests.map(({ issues }) => issues)).toEqual([fixture.page_keys[0]!, finalKeys]);
+      expect(r.hook.result.current.ranks.get(moved.key)?.read.isFetching).toBe(true);
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      act(() => refreshQueries(r.client, eventRefreshTargets(event, "alice")));
+      // A later cache write must not replace the page facts this in-flight read sent with.
+      act(() =>
+        r.client.setQueryData(issuesListQueryKey(r.address, 0), {
+          ...changed,
+          items: changed.items.map((issue) =>
+            issue.key === moved.key ? { ...issue, rank: `${issue.rank}newer` } : issue
+          ),
+        })
+      );
+      await act(async () => answer.resolve(fixture.answers[0]));
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(r.requests).toHaveLength(2);
+      expect(r.list).toHaveBeenCalledTimes(2);
+
+      const different = {
+        ...event,
+        payload: { ...event.payload, rank: `${moved.rank}m` },
+      } as DispatchEvent;
+      const next = Promise.withResolvers<unknown>();
+      r.answer(next.promise);
+      act(() => {
+        void r.hook.result.current.ranks.get(moved.key)!.read.refetch();
+      });
+      await tick(0);
+      expect(r.requests).toHaveLength(3);
+      act(() => refreshQueries(r.client, eventRefreshTargets(different, "alice")));
+      await act(async () => next.resolve(fixture.answers[0]));
+      await tick(2 * MIN_REFETCH_INTERVAL_MS);
+      expect(r.requests).toHaveLength(4);
+      expect(r.hook.result.current.ranks.get(moved.key)?.read.isFetching).toBe(false);
+    } finally {
+      answer.resolve(fixture.answers[0]);
+      act(() => r.hook.unmount());
+      r.client.clear();
     }
   });
 });
