@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Dispatch process that starts behind more held CI heads than one CI reconcile pass reads now repairs the records of completed heads and reads the CI-results runs an event missed in its first pass, where before the held heads took each pass's whole bound. The pass takes up heads the newest event first beside either listener, so a head pushed since the heads the process before it waited on is read ahead of them, and leaves a fifth of its bound to the CI-results runs (`cireconcile.CIResultsShare`), taking up the heads it left in what the runs leave of it. A process's first pass also reads, before it takes up any head, the CI record of each head it takes up from the CI bucket alone, and logs `ci reconcile start: no record for head` for each head with no record and `ci reconcile start: records read` with `heads_inspected`, `records_missing`, `records_uncarried` and `complete`; it looks for each record under every spelling of its repository the bucket's keys hold, letter case aside, which the pass's first read of the bucket's marks takes from the keys it already scans. Each pass logs `ci reconcile repaired a head's CI record` for each head whose read made its record or moved its snapshot, and none for a write that only restores metadata.
+time: 2026-12-09T13:01:28Z
+custom:
+    Issue: LINUX-3313

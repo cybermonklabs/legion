@@ -40,7 +40,9 @@ import (
 // itself answers with, in its own casing, and every record and every settlement is keyed by those
 // rather than the row's.
 const (
-	rowRepository    = "acme/widgets"
+	rowOwner         = "acme"
+	rowName          = "widgets"
+	rowRepository    = rowOwner + "/" + rowName
 	gitHubOwner      = "Acme"
 	gitHubName       = "Widgets"
 	gitHubRepository = gitHubOwner + "/" + gitHubName

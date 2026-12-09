@@ -174,8 +174,9 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	}
 }
 
-// CarriesHead answers from the bucket, for a record another store wrote, which this writer's own
-// process never wrote and no cache of its own could answer for: false for a head no record is held
+// ReadHead answers from the bucket, for a record another store wrote, which this writer's own
+// process never wrote and no cache of its own could answer for. It finds every record but the
+// absent head's, and says it carries its head: false for a head no record is held
 // of, for a record that carries nothing on by itself -- commit statuses alone, or a completed suite
 // that holds nothing -- and for a record no webhook marked: one Dispatch's read made, and one
 // written without the mark, as every record written before it is. It is true for a record a
@@ -187,12 +188,12 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 // marks past the revision before each write (ReadMarks) finds the webhook mark, no earlier than
 // the write, on every record the listener's webhook route wrote (Store.Record, Store.RecordSuite),
 // whether or not it carries its head, and none on a record only the writer's own writes made, the
-// overflowed one among them, nor on one written without the mark; CarriesHead says the record
+// overflowed one among them, nor on one written without the mark; ReadHead says the record
 // overflowed for the overflowed record alone. The control for the record written without the mark
 // is the rule that a record carries its head unless a read made it, under which that record
 // carries its head; the control for the marks is a read that takes every record's last event for
 // a mark, marked or not, under which the record of a commit status alone reads marked.
-func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
+func TestReadHeadReadsWhetherTheBucketHoldsTheHeadsRecordAndWhetherItCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -283,9 +284,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		if err := c.write(sha); err != nil {
 			t.Fatalf("%s: write the record: %v", c.name, err)
 		}
-		carriage, err := writer.CarriesHead(owner, repo, c.number, sha)
-		if err != nil || carriage.Carried != c.want || carriage.Overflowed != (c.number == "47") {
-			t.Fatalf("%s: CarriesHead = %+v (%v), want carried %t, overflowed %t", c.name, carriage, err, c.want, c.number == "47")
+		record, err := writer.ReadHead(owner, repo, c.number, sha)
+		if err != nil || record.Carried != c.want || record.Overflowed != (c.number == "47") || record.Found != (c.number != "40") {
+			t.Fatalf("%s: ReadHead = %+v (%v), want carried %t, overflowed %t, found %t", c.name, record.Carriage, err, c.want, c.number == "47", c.number != "40")
 		}
 		marks, err := writer.ReadMarks(ctx, time.Now(), time.Time{}, before.Cursor)
 		if marked := !marks.Newest.IsZero(); err != nil || marked != c.marked {

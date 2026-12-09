@@ -80,8 +80,9 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
 	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
 	// events write, so beside a listener that marks records a pass with no unread head reads
-	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
-	// workflows of each project's default repository
+	// nothing of GitHub for heads. After the heads, or once only a fifth of the pass's bound is
+	// left (cireconcile.CIResultsShare), when it takes up the heads it left after them, it lists
+	// the runs of the two CI-results workflows of each project's default repository
 	// created since its last listing of them, never before 7 days ago, and in a process's first
 	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
 	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose

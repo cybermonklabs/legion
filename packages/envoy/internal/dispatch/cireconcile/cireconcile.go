@@ -79,7 +79,14 @@
 // re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
 // sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
 // recorded of with the reader of CI-results runs (delivery.CIResults), at most
-// CIResultsReadsPerPass of them, under the same bound, pace and limits.
+// CIResultsReadsPerPass of them, under the same bound, pace and limits. The heads leave the runs a
+// fifth of the pass's bound (CIResultsShare), and the heads they left are taken up in what the runs
+// leave of it, so heads that outlast a bound never keep the runs from being read.
+//
+// A process's first pass reads the records of the heads it takes up from the CI bucket alone
+// before it takes up any, and logs what the bucket holds of them (readStart); every pass logs each
+// head whose read repaired its record (noteRepair). So the log shows what a new process started
+// with and what its passes mended, which the pass line's counts do not.
 //
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
 // ends before the pass after it is due and always logs its one line. The pass is a read of
@@ -242,10 +249,12 @@ type Reconciler struct {
 	servingSince time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). Only Pass touches
-	// them.
+	// repositories projects default to with the App's installations (checkApp). startRead says
+	// this process's start read has run (readStart), at its first pass that read the heads it
+	// takes up. Only Pass touches them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
+	startRead    bool
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
 	// CIResultsRetention ago, an unfinished sweep's resume position, and when a listing last

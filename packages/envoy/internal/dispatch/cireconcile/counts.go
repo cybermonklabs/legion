@@ -110,9 +110,10 @@ func (c *counts) mark(head pullHead) {
 // read mends (heads_given_up), whether it ran beside a listener that marks records
 // (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
 // whether its own bound ended it (deadline_reached) and how long it took. Then the pages of the
-// listings of CI-results runs it asked GitHub for after the heads (ci_results_run_pages), the
-// completed runs those listed (ci_results_runs_listed), those it read because no read of their
-// latest attempt was recorded (ci_results_runs_read), and of those the reads that recorded the
+// listings of CI-results runs it asked GitHub for once the heads were taken up or had spent their
+// share of its bound (CIResultsShare) (ci_results_run_pages), the completed runs those listed
+// (ci_results_runs_listed), those it read because no read of their latest attempt was recorded
+// (ci_results_runs_read), and of those the reads that recorded the
 // run's results (ci_results_runs_recorded), refused the run (ci_results_runs_refused), found it
 // not completed (ci_results_runs_pending) or failed (ci_results_runs_failed), and the runs it left
 // unread once it had read CIResultsReadsPerPass (ci_results_runs_capped). These stay in the

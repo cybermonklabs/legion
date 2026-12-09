@@ -24,7 +24,7 @@ const maxPages = 100
 // Reconciler is its caller's to choose; *cistore.Writer satisfies it. Its three record calls
 // answer whether what they wrote changed the head's record, which is how a pass knows a record to
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
-// CarriesHead is what the pass asks before it reads a head and after, and ReadMarks what it asks
+// ReadHead is what the pass asks before it reads a head and after, and ReadMarks what it asks
 // as it begins, to tell the listener it runs beside (Pass). VerifyRequests,
 // MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
 // until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
@@ -33,7 +33,7 @@ type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
-	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
+	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)

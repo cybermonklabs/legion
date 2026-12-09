@@ -57,6 +57,17 @@ const CIResultsSweepReach = CIResultsRerunLimit + CIResultsRunTimeLimit + CIResu
 // watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
+// CIResultsShare is how much of a pass's bound (Reconciler.PassTimeout) its heads leave to the
+// CI-results runs, one part in CIResultsShare: a bound pass with a reader of the runs
+// (Reconciler.CIResults) stops taking up heads once only that part of its bound is left, a minute
+// of a 5-minute pass, reads the runs (readCIResultsRuns), and then takes up the heads it left in
+// what remains (Pass). So a backlog of heads larger than one bound reads, which a new process's
+// first passes can hold, never keeps the runs from being read, and the heads lose no time the runs
+// do not use. The heads still come first: the head under way when the part begins is read whole,
+// and the runs' reads then go on past their part while the bound lasts, each paced as a head's
+// requests are, at most CIResultsReadsPerPass of them.
+const CIResultsShare = 5
+
 // CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
 // than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
 // attempt of a run created before the watermark, whose workflow_run event was lost, is listed only
@@ -98,7 +109,8 @@ type ciRunsListing struct {
 	from, resume, sweptAt time.Time
 }
 
-// readCIResultsRuns reads each CI-results run an event missed, once the pass has taken up its heads.
+// readCIResultsRuns reads each CI-results run an event missed, once the pass has taken up its heads
+// or left the rest of its bound to the runs (CIResultsShare).
 // For each repository a project defaults to (projectDefaults), under the name it has now, by the
 // rename pairs the reader of CI-results runs was built with (delivery.CIResults.Renames), it lists
 // the runs of each of the two CI-results workflows created at or after that listing's watermark,
