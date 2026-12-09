@@ -72,7 +72,7 @@ func heldVersionBlocks(
 		return "", nil, newer
 	}
 	if err != nil {
-		logTo(logger).Warn(warning, "artifact", artifactID, "error", err)
+		logTo(logger).Warn(warning, "artifact", artifactID, "error", LoggedError(err))
 		return stored, nil, nil
 	}
 	return held, heldBlocks, nil
