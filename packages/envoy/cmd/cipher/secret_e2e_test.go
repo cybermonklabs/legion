@@ -10,13 +10,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -166,33 +168,87 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 	t.Setenv("AGENT_SECRETS_KEY_DIR", writeKeyDir(t, key, enrollmentID))
 }
 
-// TestSecretCreateIsServedByTheBrokerAtOnce drives a create end to end: the CLI writes to the
+// runE2E runs `agent-secrets secret <args>` as an e2e form: in-process, with the fakes stores
+// holds (runSecretOn).
+func runE2E(t *testing.T, stores *testStores, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	return runSecretOn(t, stores, args...)
+}
+
+// e2eWrite runs the write form args (runE2E) and fails t unless it exits 0 and prints answer, the
+// broker's own answer to the form's signed reread, and no "broker: rereading" line, which a form
+// prints when the broker only accepted its reread and said nothing of what it serves.
+func e2eWrite(t *testing.T, stores *testStores, answer string, args ...string) {
+	t.Helper()
+	stdout, stderr, code := runE2E(t, stores, args...)
+	if code != 0 || !strings.Contains(stdout, answer) || strings.Contains(stdout, "broker: rereading") {
+		t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want 0 with the broker's answer %q to the signed reread, and no broker: rereading line", strings.Join(args, " "), code, stdout, stderr, answer)
+	}
+}
+
+// e2eView is what list and show print of a secret with --json, of the fields the e2e tests read.
+type e2eView struct {
+	Name     string     `json:"name"`
+	Owner    string     `json:"owner"`
+	Tier     string     `json:"tier"`
+	HasValue bool       `json:"has_value"`
+	Deleted  *time.Time `json:"deleted"`
+}
+
+// e2eList is `secret list --json` (runE2E), each row by its name.
+func e2eList(t *testing.T, stores *testStores) map[string]e2eView {
+	t.Helper()
+	stdout, stderr, code := runE2E(t, stores, "list", "--json")
+	if code != 0 {
+		t.Fatalf("secret list --json: exit %d, stderr %q", code, stderr)
+	}
+	var rows []e2eView
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatalf("secret list --json printed %q: %v", stdout, err)
+	}
+	byName := map[string]e2eView{}
+	for _, row := range rows {
+		byName[row.Name] = row
+	}
+	return byName
+}
+
+// e2eShow is `secret show NAME --json` (runE2E).
+func e2eShow(t *testing.T, stores *testStores, name string) e2eView {
+	t.Helper()
+	stdout, stderr, code := runE2E(t, stores, "show", name, "--json")
+	if code != 0 {
+		t.Fatalf("secret show %s --json: exit %d, stderr %q", name, code, stderr)
+	}
+	var view e2eView
+	if err := json.Unmarshal([]byte(stdout), &view); err != nil {
+		t.Fatalf("secret show %s --json printed %q: %v", name, stdout, err)
+	}
+	return view
+}
+
+// TestSecretE2ECreateIsServedByTheBrokerAtOnce drives a create end to end: the CLI writes to the
 // store and the broker serves the secret on its very next read, no reload.
-func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:103); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (secretStdin set at secret_e2e_test.go:106).
+func TestSecretE2ECreateIsServedByTheBrokerAtOnce(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the test process's signal handling (runSecretOn, through runChild and watchSignalsWhileChildRuns); it sets package variables the package's other tests read (secretStdin, through useStdin; runningChildren, through runChild).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
 		useRigSession(t, rig)
-		stdin := secretStdin
-		secretStdin = strings.NewReader("fresh-v1")
-		t.Cleanup(func() { secretStdin = stdin })
-		var out, errOut bytes.Buffer
-		if code := runSecretForms(stores.env(), []string{"create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent"}, &out, &errOut); code != 0 {
-			t.Fatalf("create: exit %d, stderr %s", code, errOut.String())
-		}
-		if !strings.Contains(out.String(), "broker: serving FRESH_KEY") {
-			t.Fatalf("stdout %q must confirm the broker serves it", out.String())
+		useStdin(t, "fresh-v1")
+		stdout, stderr, code := runE2E(t, stores, "create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent")
+		if code != 0 || !strings.Contains(stdout, "broker: serving FRESH_KEY") {
+			t.Fatalf("create: exit %d, stdout %q, stderr %q; want 0 with stdout confirming the broker serves it", code, stdout, stderr)
 		}
 	})
 }
 
-// TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce: the broker stops serving a secret the
+// TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce: the broker stops serving a secret the
 // moment the CLI deletes it, and serves it again the moment the CLI restores it, each on the
 // CLI's own reread. On a store with no call that restores (1Password), restore is refused, naming
 // the 1Password app's Archive, and the retag is of TEST_SECRET, which is still active: a 1Password
 // write needs the one active item. A retag the broker would refuse is reported, and exits 1.
-func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
+func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the test process's signal handling (runSecretOn, through runChild and watchSignalsWhileChildRuns); it sets a package variable the package's other tests read (runningChildren, through runChild).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, held, stores := e2eRig(t, store)
@@ -215,7 +271,7 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 		}
 		steps = append(steps, step{args: retag, stdout: "broker: serving " + retag[1]})
 		for _, step := range steps {
-			stdout, stderr, code := runSecretOn(t, stores, step.args...)
+			stdout, stderr, code := runE2E(t, stores, step.args...)
 			if code != step.code || !strings.Contains(stdout, step.stdout) || !strings.Contains(stderr, step.stderr) {
 				t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want %d with stdout %q and stderr %q", strings.Join(step.args, " "), code, stdout, stderr, step.code, step.stdout, step.stderr)
 			}
@@ -223,26 +279,26 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
 		// and the broker's refusal is reported, exit 1.
 		held.put(policytest.Secret("NO_VALUE_KEY", rig.Operator, policy.TierAgent, ""))
-		stdout, stderr, code := runSecretOn(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
+		stdout, stderr, code := runE2E(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {
 			t.Fatalf("retag of a secret with no value: exit %d, stdout %q, stderr %q; want 1 with the broker's refusal", code, stdout, stderr)
 		}
 	})
 }
 
-// TestASecretWriteWithNoBrokerIdentityIsStillServedAtOnce: a create run where this process has no
-// broker identity at all sends its reread with no proof, which the real broker answers 202 at
+// TestSecretE2EWriteWithNoBrokerIdentityIsStillServedAtOnce: a create run where this process has
+// no broker identity at all sends its reread with no proof, which the real broker answers 202 at
 // once and says nothing more of. The form exits 0, the write standing, and the broker still
 // rereads the name after that answer and serves the new secret, with no reload. The line it
 // prints about the unchecked view is TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned's.
-func TestASecretWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:160); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+func TestSecretE2EWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv, withNoBrokerIdentity); it changes the test process's signal handling (runSecretOn, through runChild and watchSignalsWhileChildRuns); it sets package variables the package's other tests read (secretStdin, through useStdin; runningChildren, through runChild).
 	onE2EStores(t, func(t *testing.T, store string) {
 		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
 		withNoBrokerIdentity(t)
 		useStdin(t, "fresh-v1")
-		stdout, stderr, code := runSecretOn(t, stores, "create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent")
+		stdout, stderr, code := runE2E(t, stores, "create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent")
 		if code != 0 || !strings.Contains(stdout, "broker: rereading FRESH_KEY from ") || strings.Contains(stdout, "broker: serving") {
 			t.Fatalf("create with no broker identity: exit %d, stdout %q, stderr %q; want 0 and the reread sent with no proof", code, stdout, stderr)
 		}
@@ -252,5 +308,95 @@ func TestASecretWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
 		}) {
 			t.Fatalf("the broker did not serve FRESH_KEY after the create's reread, %s before the test binary's deadline; want the reread a call with no proof asked for run after its answer", waitMargin)
 		}
+	})
+}
+
+// TestSecretE2EFormsAreServedByTheBroker drives every secret form through the real broker rig.
+// list and show read the store through the CLI's client: the two fixtures, then each change. Each
+// write prints the broker's own answer to its signed reread, serving after create, set and retag
+// and deleted after delete, and never a "broker: rereading" line, which an answer the broker only
+// accepted prints (e2eWrite). The value create and set wrote is read from the store without the
+// CLI (e2eStore.value). restore brings the secret back where the store restores, and is refused,
+// naming the 1Password app's Archive, where it does not.
+func TestSecretE2EFormsAreServedByTheBroker(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the test process's signal handling (runSecretOn, through runChild and watchSignalsWhileChildRuns); it sets package variables the package's other tests read (secretStdin, through useStdin; runningChildren, through runChild).
+	onE2EStores(t, func(t *testing.T, store string) {
+		rig, held, stores := e2eRig(t, store)
+		t.Setenv("AGENT_SECRETS_URL", rig.URL)
+		useRigSession(t, rig)
+		listed := e2eList(t, stores)
+		for name, tier := range map[string]string{"TEST_SECRET": policy.TierHuman, "TEST_AUTO_SECRET": policy.TierAgent} {
+			if row, ok := listed[name]; !ok || row.Owner != rigOperator || row.Tier != tier || !row.HasValue || row.Deleted != nil {
+				t.Fatalf("list: %s is %+v (listed %t); want it owned by %s, %s tier, with a value, not deleted", name, row, ok, rigOperator, tier)
+			}
+		}
+		if view := e2eShow(t, stores, "TEST_AUTO_SECRET"); view.Owner != rigOperator || view.Tier != policy.TierAgent || !view.HasValue {
+			t.Fatalf("show TEST_AUTO_SECRET: %+v; want it owned by %s, agent tier, with a value", view, rigOperator)
+		}
+
+		const name = "FORMS_KEY"
+		served := "broker: serving " + name + " from "
+		useStdin(t, "forms-v1")
+		e2eWrite(t, stores, served, "create", name, "--owner", rigOperator, "--tier", policy.TierAgent)
+		if value := held.value(name); value != "forms-v1" {
+			t.Fatalf("after create the store holds %q for %s; want forms-v1, the value create was given", value, name)
+		}
+		if row, ok := e2eList(t, stores)[name]; !ok || row.Tier != policy.TierAgent || !row.HasValue {
+			t.Fatalf("list after create: %s is %+v (listed %t); want agent tier with a value", name, row, ok)
+		}
+		useStdin(t, "forms-v2")
+		e2eWrite(t, stores, served, "set", name)
+		if value := held.value(name); value != "forms-v2" {
+			t.Fatalf("after set the store holds %q for %s; want forms-v2, the value set was given", value, name)
+		}
+		e2eWrite(t, stores, served, "retag", name, "--tier", policy.TierHuman)
+		if view := e2eShow(t, stores, name); view.Tier != policy.TierHuman {
+			t.Fatalf("show after retag: %+v; want human tier", view)
+		}
+		e2eWrite(t, stores, "broker: "+name+" is deleted in ", "delete", name)
+		if view := e2eShow(t, stores, name); view.Deleted == nil {
+			t.Fatalf("show after delete: %+v; want it deleted", view)
+		}
+		if held.restores {
+			e2eWrite(t, stores, served, "restore", name)
+			if view := e2eShow(t, stores, name); view.Deleted != nil {
+				t.Fatalf("show after restore: %+v; want it restored", view)
+			}
+			return
+		}
+		if stdout, stderr, code := runE2E(t, stores, "restore", name); code != 1 || !strings.Contains(stderr, "from the 1Password app's Archive") {
+			t.Fatalf("restore on a store that cannot restore: exit %d, stdout %q, stderr %q; want 1 naming the 1Password app's Archive", code, stdout, stderr)
+		}
+		if view := e2eShow(t, stores, name); view.Deleted == nil {
+			t.Fatalf("show after a refused restore: %+v; want it still deleted", view)
+		}
+	})
+}
+
+// notFound is a store's words for a secret it does not hold, as show prints them: "not found",
+// or AWS's ResourceNotFoundException.
+var notFound = regexp.MustCompile(`(?i)not ?found`)
+
+// TestSecretE2EShowOfASecretDeletedBehindTheBrokerIsNotFound: a secret the store holds is shown;
+// then it is deleted for good through the store's own client, not the CLI, the store's own List no
+// longer returns it, and secret show fails, saying it is not found (notFound).
+func TestSecretE2EShowOfASecretDeletedBehindTheBrokerIsNotFound(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the test process's signal handling (runSecretOn, through runChild and watchSignalsWhileChildRuns); it sets a package variable the package's other tests read (runningChildren, through runChild).
+	onE2EStores(t, func(t *testing.T, store string) {
+		rig, held, stores := e2eRig(t, store)
+		t.Setenv("AGENT_SECRETS_URL", rig.URL)
+		useRigSession(t, rig)
+		if stdout, stderr, code := runE2E(t, stores, "show", "TEST_AUTO_SECRET"); code != 0 {
+			t.Fatalf("show before the delete: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+		}
+		held.remove("TEST_AUTO_SECRET")
+		if held.listed("TEST_AUTO_SECRET") {
+			t.Fatal("the store's own List still returns TEST_AUTO_SECRET after it was deleted for good")
+		}
+		stdout, stderr, code := runE2E(t, stores, "show", "TEST_AUTO_SECRET")
+		if code != 1 || !notFound.MatchString(stderr) {
+			t.Fatalf("show after the delete behind the broker: exit %d, stdout %q, stderr %q; want 1 saying not found", code, stdout, stderr)
+		}
+		t.Logf("show after the delete behind the broker: exit 1, stderr %q", stderr)
 	})
 }
