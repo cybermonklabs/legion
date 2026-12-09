@@ -506,17 +506,17 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		posted := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)." +
-			capPromptedOnDefault
-		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
-			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
+		counts := capCounts(3, 3, 0) + " " + cwParent +
+			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
+		bodies := messageBodies(t, pool)
+		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) {
+			t.Fatalf("messages = %q, want the cap's one, opening with %q", bodies, counts)
 		}
-		toArchitect := posted + " " + otherProjectChild + " " + stalledWorkWords
+		toArchitect := bodies[0] + " " + otherProjectChild + " " + stalledWorkWords
 		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
 			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
 		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}

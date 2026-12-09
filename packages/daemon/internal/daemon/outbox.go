@@ -3004,13 +3004,13 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 
 // capPrompt publishes the review round cap's prompt (record.CapPrompt) to the Envoy topic of the
 // claim the row names, the worker on the step of one agent of the task (workflow's capAgents), and
-// to nothing else. The prompt asks that agent for work — one list, agreed with the task's other
-// agents, of every finding still open, and one final patch that closes it — so it must reach the
-// agent: it publishes with keep and names no source session, through the flow every kept role
-// message takes (publishKeptToRole, which says what each answer does to the row). A role whose pod
-// an idle release took is woken, and the attempts after the resume has launched publish to its
-// woken session; a role no session holds yet makes the row its keeper for up to an hour after the
-// later of the row's making and the role's last ready (keptRoleMessageHoldBound,
+// to nothing else. The prompt asks that agent for work — a revised plan that answers every finding,
+// which the task's agents then finish together in place of another review round — so it must
+// reach the agent: it publishes with keep and names no source session, through the flow every
+// kept role message takes (publishKeptToRole, which says what each answer does to the row). A role
+// whose pod an idle release took is woken, and the attempts after the resume has launched publish
+// to its woken session; a role no session holds yet makes the row its keeper for up to an hour
+// after the later of the row's making and the role's last ready (keptRoleMessageHoldBound,
 // keptRoleMessageEnded). It rides the role-message lane (record.LaneRoleMessage), so it waits
 // behind no architect notice of its issue, and it stops nothing it reaches.
 //

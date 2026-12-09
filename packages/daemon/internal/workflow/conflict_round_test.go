@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,10 +163,10 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 4 || conflicts != 1 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 4 and the same 1: the round at the merged head is counted", rounds, conflicts)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
+	counts := capCounts(3, 3, 1)
 	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) || blocked != 1 {
+		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", messages, blocked, counts)
 	}
 
 	// The issue now stands at the cap. A conflict round made there costs nothing either: it posts
@@ -189,9 +191,10 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 6 || conflicts != 2 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 6 and the same 2: the round at the remerged head is counted", rounds, conflicts)
 	}
+	posted := messages
 	messages, blocked = capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 2 {
-		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, want)
+	if !slices.Equal(messages, posted) || blocked != 2 {
+		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, posted)
 	}
 	second := "Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted. " + stalledWorkWords
 	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {

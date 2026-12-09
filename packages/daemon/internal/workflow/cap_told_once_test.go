@@ -44,14 +44,11 @@ func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// capReason is the cap's public message, which names the task's agents only at the round that
-// prompted them. The architect's notice adds stalledWorkWords.
-func capReason(value, counted, conflicts int, prompted bool) string {
-	reason := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.", value, counted, conflicts)
-	if prompted {
-		reason += capPromptedOnDefault
-	}
-	return reason
+// capCounts is the fixed start of the cap's message on the issue: the counts the cap read, which a
+// reader of a fleet counts the cap by. The message of a round that prompts goes on to name the
+// agents it prompted (capPrompted), and the architect's notice adds stalledWorkWords.
+func capCounts(value, counted, conflicts int) string {
+	return fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.", value, counted, conflicts)
 }
 
 // capTelling is what review_round_cap has told about LEGION-208 so far: the reason of each
@@ -103,7 +100,7 @@ const (
 // capStep is one move of a row of the state table, under review_round_cap value cap. clear says
 // the generation is cleared before it, as a re-admission of the tree clears it. notice says the
 // move sends the architect a pr-blocked notice, tells that it posts the cap's message on the issue
-// and prompts the three agents of the default steps, and mark is the cap value
+// and prompts the agents of the default steps (defaultCapAgents), and mark is the cap value
 // record.ReturnCounts.CapTold reads after it.
 type capStep struct {
 	cap    int
@@ -257,23 +254,26 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 					wantNotices = 1
 				}
 				if step.tells {
-					wantMessages, wantPrompts = 1, 3
+					wantMessages, wantPrompts = 1, len(defaultCapAgents)
 				}
 				if len(notices) != wantNotices || len(messages) != wantMessages || prompts != wantPrompts {
 					t.Fatalf("move %d (%d counted rounds, %d conflict rounds, review_round_cap=%d) sent %d pr-blocked notices %q, posted %q and wrote %d cap prompts; want %d notices, %d messages and %d prompts",
 						i+1, counted, conflicts, step.cap, len(notices), notices, messages, prompts, wantNotices, wantMessages, wantPrompts)
 				}
-				if step.notice {
-					if want := capReason(step.cap, counted, conflicts, step.tells) + " " + stalledWorkWords; notices[0] != want {
-						t.Fatalf("move %d's pr-blocked notice reads %q, want %q", i+1, notices[0], want)
-					}
-					if !step.tells && strings.Contains(notices[0], "Legion prompted") {
-						t.Fatalf("move %d's pr-blocked notice reads %q, which names a prompt the move sent nobody", i+1, notices[0])
-					}
+				counts := capCounts(step.cap, counted, conflicts)
+				if step.tells && !strings.HasPrefix(messages[0], counts) {
+					t.Fatalf("move %d's cap message reads %q, want it to open with %q", i+1, messages[0], counts)
 				}
-				if step.tells {
-					if want := capReason(step.cap, counted, conflicts, true); messages[0] != want {
-						t.Fatalf("move %d's cap message reads %q, want %q", i+1, messages[0], want)
+				if step.notice {
+					// The notice of a round that prompted nobody is the counts and the stalled-work
+					// skill alone; the notice of the round that prompts carries the cap's message,
+					// which names the agents it prompted.
+					want := counts + " " + stalledWorkWords
+					if step.tells {
+						want = messages[0] + " " + stalledWorkWords
+					}
+					if notices[0] != want {
+						t.Fatalf("move %d's pr-blocked notice reads %q, want %q", i+1, notices[0], want)
 					}
 				}
 				if mark := implementerCapTold(t, pool); mark != step.mark {

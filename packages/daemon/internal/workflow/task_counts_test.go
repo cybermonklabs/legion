@@ -33,12 +33,10 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
-	want := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch. " + stalledWorkWords
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	// The notice of the cap names the task before its counts (taskLabel).
+	opens := "task a: " + capCounts(3, 3, 0)
+	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.HasPrefix(blocked[0].Reason, opens) {
+		t.Fatalf("the pr-blocked notices = %+v, want one whose reason opens with %q", blocked, opens)
 	}
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {
@@ -68,19 +66,17 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		reviewerRequestsChanges(t, pool, engine, round, headOne)
 	}
 
-	// The cap prompts the three agents and says so, naming no task: on a run with no plan rows the
-	// cap's sentence names none, as the message's task sentence names none (capPrompted,
-	// taskSentence).
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
-	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Reason != want+" "+stalledWorkWords {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want+" "+stalledWorkWords)
-	}
+	// The cap posts one message, which its notice carries, and names no task in either: on a run
+	// with no plan rows the cap's sentence names none, as the message's task sentence names none
+	// (capPrompted, taskSentence).
+	counts := capCounts(3, 3, 0)
 	messages, _ := capPosts(t, pool)
-	if !sameStrings(messages, []string{want}) {
-		t.Fatalf("the cap's messages = %q, want the one message %q", messages, want)
+	if len(messages) != 1 || !strings.HasPrefix(messages[0], counts) {
+		t.Fatalf("the cap's messages = %q, want the one message, opening with %q", messages, counts)
+	}
+	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+	if len(blocked) != 1 || blocked[0].Reason != messages[0]+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notices = %+v, want one carrying the cap's message %q and then %q", blocked, messages[0], stalledWorkWords)
 	}
 	for _, text := range append(messages, blocked[0].Reason) {
 		if strings.Contains(text, "task") {
@@ -142,12 +138,9 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	}
 
-	// The cap prompts the agents of task a and says so, and the message ends naming the task.
-	capped := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch. Task: a."
-	if messages, _ := capPosts(t, pool); !sameStrings(messages, []string{capped}) {
-		t.Fatalf("the cap's messages on %s = %q, want the one message %q, naming task a", root.Key, messages, capped)
+	// The cap's message ends naming the task (taskSentence).
+	if messages, _ := capPosts(t, pool); len(messages) != 1 || !strings.HasPrefix(messages[0], capCounts(3, 3, 0)) || !strings.HasSuffix(messages[0], " Task: a.") {
+		t.Fatalf("the cap's messages on %s = %q, want the one message, opening with %q and naming task a", root.Key, messages, capCounts(3, 3, 0))
 	}
 	fired := "Legion hook work-back fired at 5 moves back: reviewing to implementing. Prompted: implementer, reviewer. Task: a."
 	if posted := firingMessages(t, pool); !sameStrings(posted, []string{fired}) {

@@ -1962,7 +1962,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 These arrive as messages on the Dispatch issue:
 
-- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open, which the implementer records on the issue and closes with one final patch.`** The
+- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the planner, the implementer, the tester and the reviewer to revise the plan and finish it together on Envoy, in place of another review round.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
   rows)
   ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
@@ -1970,10 +1970,12 @@ These arrive as messages on the Dispatch issue:
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
   message's second number names. A request for changes at a head that only conflicts with its base
   counts. The daemon posts it,
-  tells the architect and sends each agent of the task's implementation, testing and review steps
-  a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
-  open, each with its file, its line and what closes it, and have the agent of the implementation
-  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  tells the architect and sends each agent of the task's planning, implementation, testing and
+  review steps a prompt on its role topic: the architect gives its choice of remedy to the planner
+  and the tester, who agree on Envoy a revised plan that answers every finding, and the
+  implementer, the tester and the reviewer finish it together on Envoy in place of another review
+  round. On a task with no planner step, the architect, who writes its plan, revises it with the
+  tester. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
   session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
@@ -1983,7 +1985,7 @@ These arrive as messages on the Dispatch issue:
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
   decision that needs your authority. For an issue with a plan, the rounds are one task's: the
   line names that task among the agents it prompted and ends with it:
-  `… the reviewer of task a to agree … one final patch. Task: a.`
+  `… the reviewer of task a to revise the plan … in place of another review round. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that

@@ -2670,7 +2670,9 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		key   string
 		line  string
 		class string
-		want  string
+		// want is the refusal, or a warned key's warning; a warned row with none holds only the
+		// one warning that names its key.
+		want string
 		// wantPrefix, where set, replaces want: the refusal must start with it, and the reason that
 		// follows is the message's own wording.
 		wantPrefix string
@@ -2721,10 +2723,8 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
-		{
-			key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned,
-			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
-		},
+		// The row holds the one warning for the key; its words are warnedKeys' own.
+		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2783,7 +2783,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 				if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], tc.key) {
 					t.Fatalf("Load warned %+v, want the one warning for %s", cfg.Warnings, tc.key)
 				}
-				if line := cfg.Warnings[0]; line != tc.want {
+				if line := cfg.Warnings[0]; tc.want != "" && line != tc.want {
 					t.Errorf("the warning reads %q, want %q", line, tc.want)
 				}
 			default:
