@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `RowText` now renders through one `DrawnText` component whether drawing from the client parse or
+  a server `DisplayTree`, preventing full markdown DOM and portal remounts when server trees arrive
+  after initial render.
+time: 2026-12-09T07:10:00Z
+custom:
+    Issue: pr8366
