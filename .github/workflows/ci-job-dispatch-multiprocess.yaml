@@ -119,6 +119,7 @@ jobs:
       - name: Two-process tests of the Dispatch server
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-multiprocess
@@ -261,6 +262,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: dispatch-migration-locks
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-migration-locks
