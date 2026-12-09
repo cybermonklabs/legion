@@ -237,12 +237,8 @@ func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	}
 }
 
-// TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant: the lifetime a request the judge
-// holds gets is the shortest judge seconds of the keys it decides, read before the max-grant tags.
-// A human-tier judge key whose max-grant is shorter than the fifteen-minute default, asked with no
-// lifetime, gets its judge seconds rather than the max-grant's refusal; and a key the session gets
-// at once beside it, whose own judge tag gives the judge fewer seconds, neither bounds the
-// request nor is named in a refusal, since the judge decides nothing of it.
+// The judge shortens only by the caps of keys it actually decides. Ordinary
+// max-grant checks still apply to automatic companions after that selection.
 func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 	t.Parallel()
 	unsigned := func(t *testing.T, m *Machine, key *ecdsa.PrivateKey, names ...string) string {
@@ -263,33 +259,29 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 		capped.Tags[policy.TagMaxGrant] = "10m"
 		retag(t, m, capped)
 		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY"), "")
-		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
-			t.Fatalf("a request naming no lifetime for a judge key with judge 300 and max-grant 10m = %+v, %v; want it held for the judge, for 300 seconds", req, err)
+		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
+			t.Fatalf("an unsigned judge request with max-grant 10m = %+v, %v; want 600 seconds", req, err)
 		}
 	})
-	t.Run("a key got at once with fewer judge seconds", func(t *testing.T) {
+	t.Run("an automatic companion's ordinary cap still applies", func(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
-		retag(t, m, policytest.Judged(policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"), 60, ""))
-		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY", "AGENT_KEY"), "")
-		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
-			t.Fatalf("a request naming no lifetime for a judge key (600) beside a key got at once (60) = %+v, %v; want it held for the judge, for 600 seconds", req, err)
-		}
-		if err := m.Cancel(t.Context(), req.ID, enr); err != nil {
-			t.Fatalf("cancel the first request: %v", err)
-		}
-		req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"), "")
-		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
-			t.Fatalf("a request for 300 seconds of the same two keys = %+v, %v; want it held for the judge, for 300 seconds, with AGENT_KEY's 60 no bound", req, err)
+		companion := policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1")
+		companion.Tags[policy.TagMaxGrant] = "1m"
+		retag(t, m, companion)
+		for _, compact := range []string{
+			unsigned(t, m, key, "DEEL_API_KEY", "AGENT_KEY"),
+			signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"),
+		} {
+			if req, err := m.Create(t.Context(), enr, compact, ""); !errors.Is(err, ErrGrantRequiresLifetime) {
+				t.Fatalf("request above an automatic companion's cap = %+v, %v", req, err)
+			}
 		}
 	})
 }
 
-// TestJudgeSecondsBoundOnlyARequestTheJudgeHolds: a key's judge seconds are the judge's bound,
-// so they hold a request only when the judge decides it. A judge key beside a key with no judge
-// tag is its person's request whole, and so is a judge key on a broker beside which no judge runs:
-// each may ask for longer than the judge seconds, is written pending for its person with the
-// lifetime it asked for, and is in no held answer.
+// Person routes retain ordinary selection, but the same effective max-grant
+// caps every route, including a handover or a broker with no judge.
 func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -306,8 +298,12 @@ func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"))
 			m.JudgeRemote = !c.noJudge
 			req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, c.names...), "")
-			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
-				t.Fatalf("a person's request for 600 seconds beside a judge key whose judge grants 300 = %+v, %v; want it written pending for its person, for 600 seconds", req, err)
+			if !errors.Is(err, ErrGrantRequiresLifetime) {
+				t.Fatalf("600 seconds above the key's 300-second cap = %+v, %v", req, err)
+			}
+			req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, c.names...), "")
+			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
+				t.Fatalf("a person-routed request within the cap = %+v, %v", req, err)
 			}
 			if held := heldRecords(t, m); len(held) != 0 {
 				t.Errorf("the held answer names %+v; want nothing", held)

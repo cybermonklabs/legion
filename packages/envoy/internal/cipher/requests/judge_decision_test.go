@@ -23,40 +23,35 @@ import (
 // record.JudgeActor of it.
 const judgeModel = "claude-opus-4-6"
 
-// adminSecretName is the administrator's credential these tests ask for, and adminSecret the
-// secret itself: human tier and the operator's own, carrying the requesters list and the hour's
-// cap the admin tag demands of a secret beside the tag (policy.TagRules, which refuses an admin
-// secret that is agent tier, lists nobody or caps nothing), and a judge tag of 900 seconds, which
-// a person approving every release of it outranks. A test that wants it puts it into its own
-// fixture's store rather than fixtureSecrets holding it, so every other test's policy is the one
-// it has always been.
+// adminSecret is a valid human-only administrator fixture. Judge-tier admin
+// metadata is refused by the loader, not used to bypass its runtime defense.
 const adminSecretName = "ADMIN_CONSOLE_KEY"
 
 func adminSecret() memory.Secret {
 	s := policytest.ListedSecret(adminSecretName, fixtureOperator, policy.TierHuman, fixtureOperator, "admin-v1")
 	s.Tags[policy.TagAdmin] = policy.AdminTrue
-	return policytest.Judged(s, 900, "")
+	return s
 }
 
-// federationSecretName is the operator's human-tier anthropic-federation secret with no admin tag,
-// whose judge tag gives the judge 900 seconds of it, and which a person approves every release of
-// all the same.
+// federationSecretName is a human-tier federation credential.
 const federationSecretName = "FEDERATION_ADMIN_KEY"
 
 func federationSecret() memory.Secret {
-	return policytest.Judged(policytest.TypeSecret(federationSecretName, fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), 900, "")
+	return policytest.TypeSecret(federationSecretName, fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation))
 }
 
-// newJudgeFixture is newFixture with judge tags that let the judge decide up to 900 seconds of
-// DEEL_API_KEY, the operator's own human-tier secret, and of SHARED_KEY, the shared one: the two
-// records' approvers are a person's login and record.AnyoneApprover, which is the difference the
-// grant's approver turns on. The judge tag alone makes a key the judge's; whether the key is
-// behind the proxy is no part of who decides it. adminSecret and federationSecret carry a
-// judge tag of their own, the tags no owner must be able to write past, since a secret whose
-// release a person approves (policy.Secret.PersonApprovesEveryRelease) does not answer to its
-// judge tag. The chain verifier reads the same live policy (record.ChainVerifier.JudgeSeconds). A
-// judge runs beside the broker (JudgeRemote), so a request for a judge key is held for it; a test
-// of a broker beside which no judge runs sets m.JudgeRemote to false.
+// newJudgeFixture is newFixture with judge-tier tags (policytest.JudgeTags: tier judge, a
+// 900-second max-grant, guidance and a target kind) on DEEL_API_KEY, the operator's own secret,
+// and on SHARED_KEY, the shared one: the two records' approvers are a person's login and
+// record.AnyoneApprover, which is the difference the grant's approver turns on. The judge tier
+// alone makes a key the judge's; whether the key is behind the proxy is no part of who decides it.
+// adminSecret and federationSecret are human tier and stay so: the load refuses judge-tier
+// metadata on an administrator's or a federation credential (policy.ReasonAdminTier,
+// policy.ReasonTypeHumanTier), and a person approves every release of either
+// (policy.Secret.PersonApprovesEveryRelease). The chain verifier reads the same live policy
+// (record.ChainVerifier.JudgeSeconds). A judge runs beside the broker (JudgeRemote), so a request
+// for a judge key is held for it; a test of a broker beside which no judge runs sets
+// m.JudgeRemote to false.
 func newJudgeFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enrollmentID, key, _ := newFixture(t)
@@ -496,14 +491,14 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 // TestTheJudgeSettlesNoAdminSecret: an admin-tagged secret promises that a person approves every
 // release of it, and the judge is no person. Its run checks the tag itself before it asks a
 // model anything (judge's admin check) and then spends up to twenty seconds on the model call,
-// in which the tag can be added or a judge tag written for a name that already carries it, so
+// in which the admin tag can be added to a judge-tier name, so
 // the decision transaction checks it again: the judge's approval of such a name is refused,
 // neither granted nor denied, and the request waits for the person who decides it.
 //
-// The judge tag is the point. This fixture's tags give the judge 900 seconds of the name
-// (adminSecret), which is exactly the deployment the defect allowed — a judge tag written on an
-// administrator's secret — and the transaction refuses it all the same: the admin tag's promise
-// outranks the judge tag, and whoever writes the judge tag cannot undo it.
+// The tier is the point. An administrator's secret is never judge tier, whatever tags its owner
+// writes, so the judge's approval of one is refused as a request the model judge may not decide
+// (record.ErrNotJudgeable), and nothing is written: the admin tag's promise outranks every tag of
+// the judge tier.
 //
 // The guard is the judge's alone: the same admin secret, on the same request, is still the
 // owner's to approve, which is the path a person has had all along.
@@ -514,8 +509,8 @@ func TestTheJudgeSettlesNoAdminSecret(t *testing.T) {
 	req := pendingJudgeable(t, m, enr, key, "INFRA-1353 wants the admin console", 600, adminSecretName)
 
 	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
-	if !errors.Is(err, record.ErrNotApprover) {
-		t.Fatalf("the judge's approval of an administrator's secret = %+v, %v; want record.ErrNotApprover", dec, err)
+	if !errors.Is(err, record.ErrNotJudgeable) {
+		t.Fatalf("the judge's approval of a human-only administrator credential = %+v, %v; want record.ErrNotJudgeable", dec, err)
 	}
 	got := readDecided(t, m, *req.RecordID)
 	if got.events != 0 || got.state != "pending" || got.decidedBy != "" || len(got.approvers) != 0 {
@@ -533,16 +528,16 @@ func TestTheJudgeSettlesNoAdminSecret(t *testing.T) {
 
 // TestTheJudgeDecidesNoFederationSecret: an Anthropic federation secret's token can be an
 // organization administrator's, so a person approves every release of one, as of an admin secret,
-// whatever seconds its judge tag gives the judge — and this fixture's tag gives it 900. The
-// judge does not hold a request for it, the held answer does not name it, and the judge's
-// approval is refused and leaves the request pending with no request.judged row; the owner's
-// approval grants it.
+// and the secret is human tier, which no judge decides. The judge does not hold a request for it,
+// the held answer does not name it, and the judge's approval is refused as a request the model
+// judge may not decide (record.ErrNotJudgeable) and leaves the request pending with no
+// request.judged row; the owner's approval grants it.
 func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	retag(t, m, federationSecret())
 	if _, decided := m.judgeKey(m.Policy.Get(), federationSecretName); decided {
-		t.Fatalf("judgeKey(%s) = true under a 900-second rules entry; want the judge to decide no federation key", federationSecretName)
+		t.Fatalf("judgeKey(%s) = true for a human-tier federation key; want the judge to decide no federation key", federationSecretName)
 	}
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants the Anthropic admin key", 600, federationSecretName)
 	if held := heldRecords(t, m); len(held) != 0 || req.JudgeDeciding {
@@ -550,8 +545,8 @@ func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 	}
 
 	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, audit.Judged{Verdict: "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
-	if !errors.Is(err, record.ErrNotApprover) {
-		t.Fatalf("the judge's approval of a federation secret = %+v, %v; want record.ErrNotApprover", dec, err)
+	if !errors.Is(err, record.ErrNotJudgeable) {
+		t.Fatalf("the judge's approval of a human-only federation credential = %+v, %v; want record.ErrNotJudgeable", dec, err)
 	}
 	got := readDecided(t, m, *req.RecordID)
 	if got.events != 0 || got.state != "pending" || got.decidedBy != "" || len(got.approvers) != 0 {
