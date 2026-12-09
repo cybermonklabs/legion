@@ -52,7 +52,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
