@@ -8,10 +8,16 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
+## Why the push paths name the workspace modules
+
+Every module that go.work uses contributes to the versions legion builds with.
+The push paths already include packages/daemon and packages/envoy, whose subtree also holds packages/envoy/infra.
+The tools module is outside those trees, so the paths name tools/go.mod and tools/go.sum separately.
+
 ## Why the workflow level permissions block is empty, and the four stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
-pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
+pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_floor,
 publish, worker_image, worker_image_attest, worker_image_release); nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
@@ -118,9 +124,9 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change the go_notices filter selects, which names release.yaml, the target list, the check
-and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
-runs it after the module cache that filter restores: it reads the step that
+every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
+`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and

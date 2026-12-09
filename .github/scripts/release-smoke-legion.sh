@@ -6,6 +6,7 @@ version=$(out/legion-linux-amd64/legion version)
 echo "$version"
 lines=$(printf '%s\n' "$version" | wc -l)
 test "$lines" -eq 2
+# shellcheck disable=SC2153 # VERSION is the build step's environment stamp, not its printed version.
 test "$(printf '%s\n' "$version" | sed -n '1p')" = "legion v$VERSION commit $GITHUB_SHA"
 test "$(printf '%s\n' "$version" | sed -n '2p')" = "plugins @sjawhar/pi-legion $PI_LEGION_VERSION @sjawhar/pi-envoy $PI_ENVOY_VERSION"
 contracts=$(out/legion-linux-amd64/legion version --contracts)

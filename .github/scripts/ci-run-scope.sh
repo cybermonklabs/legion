@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the changes job's scope outputs before its base and filter steps run.
+# Writes the changes job's scope outputs before its base and Bazel selection steps run.
 # Inputs from the runner: GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_OUTPUT.
 # Inputs from the step's env: IS_MAIN from the ref step, EVERY_JOB,
 # TWO_BUILDS_PREVIOUS and FORMAL_MODELS_DEEP from the workflow's dispatch inputs.

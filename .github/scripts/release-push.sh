@@ -241,9 +241,8 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; release.yaml's publish job, which names the archives it
 #            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. ci_job_reads.py,
-#            CI's model of the go commands those run, reads the list as data
-#            and holds no rule of it: a list this refuses fails lint's notices
+#            target's notices in lint and in ci-caches.yaml. No other reader
+#            holds a rule of the list: a list this refuses fails lint's notices
 #            step and its release path check, which a change to the list
 #            runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
@@ -480,8 +479,9 @@ leak_guard() {
       on_exit_remove "$dir"
       archive=$dir/gitleaks.tar.gz
       if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+        if ! { [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive"; }; then
           fail_error "$setup the job's scanner archive could not be read"
+        fi
         reused=true
       else
         curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
@@ -1273,6 +1273,7 @@ case "$command" in
     # would meet the same budget: gh-read.sh has named it, and nothing is written.
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
+      # shellcheck disable=SC2016 # $owner, $name and $tag are GraphQL variables.
       is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
         -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
         -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
