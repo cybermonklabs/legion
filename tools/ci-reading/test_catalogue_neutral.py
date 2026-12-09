@@ -2,18 +2,18 @@
 
 The CLI fixture mapping is an explicit allowlist, not search-and-replace:
   {schema_version: 1, revision: str, input_root: str, outside_members: [...],
-   preserved_members: [...], transforms: [...]}, a closed envelope.
+   transforms: [...]}, a closed envelope of five required keys.
 input_root is relative to the catalogue's directory; member paths are relative
 POSIX paths within that root. The output mirrors that root: every file under
 the catalogue directory, plus each outside_members file, which must lie outside
 the catalogue directory. No other sibling of the catalogue directory is copied.
-A preserved member {member, sha256} (bare hex) is copied byte for byte, is
-never a transform target, and is exempt from the scan for leftover old values.
 Mapping and ledger paths are private, outside the output tree.
 
 A pointer entry is {kind: "pointer", member, pointer, type, old, value, reason}.
 A raw entry is {kind: "raw", member, start, end, old_hex, value_hex, type, reason};
 its half-open offsets refer to ORIGINAL bytes, even after length-changing edits.
+In a valid JSON member a raw span lies inside one string value, and the edit
+keeps every key, array length, value kind and unedited value.
 Types used here are string and decimal_id (canonical positive int64 string).
 Reasons are private_authority, private_document, private_repository,
 private_actor, private_deployment, private_machine and private_source_path.
@@ -32,14 +32,19 @@ Each ledger transform retains its mapping entry and records value for a digest.
 The public manifest is a sorted array of {path, sha256}, with bare hex hashes.
 The digest file is sha256:<hash of RFC8785 manifest bytes> followed by newline.
 The manifest and digest are excluded when placed inside the output tree.
+Publication claims each destination with an exclusive create, so one that
+another writer creates after the checks is refused and left as it is.
 
 The tiny CLI fixtures are authored here from invented example values. They do
 not stand in for the G35/G36/G37 methods: those require all three selected real
 neutral inputs, never fall back to fixtures, and never skip missing inputs.
 """
 
+import contextlib
 import copy
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -48,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import urlsplit
 
 
@@ -159,6 +165,14 @@ def _rows(files):
     ]
 
 
+def _neutralizer_module():
+    """The neutralizer as a module, for the publication controls that run it in this process."""
+    spec = importlib.util.spec_from_file_location("api42_neutralize", NEUTRALIZER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 OLD = {
     "authority": "dispatch://PRIVATE-7/artifact/authority",
     "artifact": "dispatch://PRIVATE-7/artifact/source",
@@ -199,14 +213,12 @@ CATALOGUE = BUNDLE + "catalogue.json"
 BROKEN = [BUNDLE + "cases/" + name for name in (
     "duplicate.json", "nonfinite.json", "utf8.json", "truncated.json", "trailing.json"
 )]
-# Byte-identical in both trees although it holds a private value.
-PRESERVED = BUNDLE + "notes/preserved.json"
 # A sibling of the catalogue directory that outside_members does not name.
 UNBOUND = "definitions/unbound-review.md"
 UNBOUND_BYTES = b"Review notes outside the bound tree, in neutral words only.\n"
 
 
-def _fixture_files(values, preserved=False):
+def _fixture_files(values):
     """Author original/neutral fixtures independently, with explicit raw spans."""
     files, spans = {}, []
 
@@ -278,8 +290,6 @@ def _fixture_files(values, preserved=False):
     })
     for name in ("Zeta.txt", "alpha.txt", "x-y.txt", "x/child.txt", "é.txt", "😀.txt", "Ｚ.txt"):
         files[BUNDLE + "notes/" + name] = b"unchanged neutral bytes\n"
-    if preserved:
-        files[PRESERVED] = _json_bytes({"machine": OLD["machine"]})
     source_names = sorted(name for name in files if name.startswith(BUNDLE))
     files[CATALOGUE] = _json_bytes({
         "schema_revision": 1, "contract": {"artifact": values["authority"], "version": "42"},
@@ -354,7 +364,6 @@ def _mapping(original, neutral, spans):
         })
     return {"schema_version": 1, "revision": "derived-fixture-1", "input_root": "..",
             "outside_members": ["definitions/spec.md"],
-            "preserved_members": [],
             "transforms": transforms}
 
 
@@ -375,18 +384,25 @@ class NeutralizerCLITests(unittest.TestCase):
         self.mapping = _mapping(self.original, self.neutral, self.spans)
         self.mapping_path = self.root / "mapping.json"
 
-    def run_neutralizer(self, mapping=None, tag="run", outputs=None):
-        self.assertTrue(NEUTRALIZER.is_file(), "missing neutralizer implementation: api42-neutralize.py")
-        self.mapping_path.write_bytes(_json_bytes(self.mapping if mapping is None else mapping))
+    def output_paths(self, tag, outputs=None):
         paths = {
             "out": self.root / (tag + "-tree"), "ledger-out": self.root / (tag + "-ledger.json"),
             "manifest-out": self.root / (tag + "-manifest.json"), "digest-out": self.root / (tag + "-digest.txt"),
         }
         paths.update(outputs or {})
-        argv = [sys.executable, str(NEUTRALIZER), "--catalogue", str(self.source / CATALOGUE),
-                "--mapping", str(self.mapping_path)]
+        return paths
+
+    def cli_args(self, paths):
+        args = ["--catalogue", str(self.source / CATALOGUE), "--mapping", str(self.mapping_path)]
         for flag, path in paths.items():
-            argv.extend(("--" + flag, str(path)))
+            args.extend(("--" + flag, str(path)))
+        return args
+
+    def run_neutralizer(self, mapping=None, tag="run", outputs=None):
+        self.assertTrue(NEUTRALIZER.is_file(), "missing neutralizer implementation: api42-neutralize.py")
+        self.mapping_path.write_bytes(_json_bytes(self.mapping if mapping is None else mapping))
+        paths = self.output_paths(tag, outputs)
+        argv = [sys.executable, str(NEUTRALIZER)] + self.cli_args(paths)
         result = subprocess.run(argv, cwd=self.root, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
         self.assertEqual(_tree(self.source), {**self.original, UNBOUND: UNBOUND_BYTES},
@@ -407,6 +423,18 @@ class NeutralizerCLITests(unittest.TestCase):
         for path in paths.values():
             if not (outputs and path in outputs.values()):
                 self.assertFalse(path.exists(), f"refusal published partial output: {path.name}")
+        return result
+
+    def raw_entry(self, member, start, end, value, reason="private_source_path"):
+        return {"kind": "raw", "member": member, "start": start, "end": end,
+                "old_hex": self.original[member][start:end].hex(), "value_hex": value.hex(),
+                "type": "string", "reason": reason}
+
+    def without_input_pointers(self, *pointers):
+        mapping = copy.deepcopy(self.mapping)
+        mapping["transforms"] = [entry for entry in mapping["transforms"] if not (
+            entry["kind"] == "pointer" and entry["member"] == INPUT and entry["pointer"] in pointers)]
+        return mapping
 
     def test_typed_pointer_replacements_preserve_every_other_value(self):
         paths = self.success()
@@ -448,6 +476,57 @@ class NeutralizerCLITests(unittest.TestCase):
                     self.assertEqual((right.defect, right.detail), (left.defect, left.detail))
                     defects.add(left.defect)
         self.assertEqual(defects, {"duplicate_key", "non_finite_number", "invalid_utf8", "syntax"})
+
+    def test_raw_edit_inside_a_valid_json_string_value_keeps_every_other_value(self):
+        data = self.original[INPUT]
+        actor = data.index(b'"' + OLD["actor"].encode() + b'"') + 1
+        neutral_actor = b'"actor": "' + NEW["actor"].encode() + b'"'
+        for tag, end, value, spliced in (
+            ("whole-content", actor + len(OLD["actor"]), NEW["actor"], NEW["actor"]),
+            ("substring", actor + len("private-actor"), "actor-2", "actor-2-long-name"),
+        ):
+            with self.subTest(tag=tag):
+                mapping = self.without_input_pointers("/actor")
+                mapping["transforms"].append(self.raw_entry(INPUT, actor, end, value.encode(), REASONS["actor"]))
+                result, paths = self.run_neutralizer(mapping=mapping, tag=tag)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                actual = _tree(paths["out"])
+                expected = self.neutral[INPUT].replace(neutral_actor, b'"actor": "' + spliced.encode() + b'"')
+                self.assertEqual(actual[INPUT], expected, "a byte outside the raw span changed")
+                self.assertEqual(strict_json(actual[INPUT]), {**strict_json(self.neutral[INPUT]), "actor": spliced})
+                if spliced == NEW["actor"]:
+                    self.assertEqual(actual, self.neutral)
+                self.assertEqual(strict_json(actual[ALPHA])["documents"][0]["digest"], _sha(actual[INPUT]))
+                self.assertEqual(strict_json(actual[EVIDENCE])["reference"]["files"][0]["digest"], _sha(actual[INPUT]))
+
+    def test_refuses_raw_edits_that_change_valid_json_keys_or_structure(self):
+        data = self.original[INPUT]
+        key = data.index(b'"unmapped_large_id"') + 1
+        value = data.index(b'"9007199254743999"') + 1
+        runs = data.index(b'"runs": ["') + len(b'"runs": ["')
+        second = runs + len(OLD["repository_id"]) + len(b'", "')
+        cases = (
+            # Renames a key; the key is no protected field, and the JSON stays valid.
+            ("key-edit", (), (key, key + len("unmapped"), b"renamed"), "is not inside one JSON string value"),
+            # Closes the string and adds a member and an array; numbers and validity are unchanged.
+            ("member-injection", (), (value, value + len("9007199254743999"),
+                                      b'neutral-id", "injected": "neutral", "list": ["x"], "tail": "neutral'),
+             "change the keys of the object"),
+            # Closes one array element and adds another.
+            ("array-element-injection", ("/runs/1",),
+             (second, second + len(OLD["run_id"]), NEW["run_id"].encode() + b'", "neutral-extra'),
+             "change the length of the array"),
+            # One span across two array elements puts them in the other order.
+            ("array-reorder", ("/runs/0", "/runs/1"),
+             (runs, second + len(OLD["run_id"]), NEW["run_id"].encode() + b'","' + NEW["repository_id"].encode()),
+             "is not inside one JSON string value"),
+        )
+        for tag, pointers, (start, end, replacement), cause in cases:
+            with self.subTest(tag=tag):
+                mapping = self.without_input_pointers(*pointers)
+                mapping["transforms"].append(self.raw_entry(INPUT, start, end, replacement))
+                result = self.refusal(mapping, tag)
+                self.assertIn(cause.encode(), result.stderr)
 
     def test_bound_digests_use_independent_sources_and_keep_wrong_relationships(self):
         paths = self.success()
@@ -517,6 +596,60 @@ class NeutralizerCLITests(unittest.TestCase):
         self.refusal(self.mapping, "same-source", {"out": self.source})
         out = self.root / "private-leak-tree"
         self.refusal(self.mapping, "ledger-in-public", {"out": out, "ledger-out": out / "ledger.json"})
+
+    def test_claim_refuses_every_occupied_path_and_leaves_it_intact(self):
+        module = _neutralizer_module()
+        empty, regular, dangling = self.root / "empty-directory", self.root / "regular-file", self.root / "dangling"
+        empty.mkdir()
+        regular.write_bytes(b"another writer's bytes\n")
+        dangling.symlink_to(self.root / "nowhere")
+        for path in (empty, regular, dangling):
+            for directory in (True, False):
+                with self.subTest(path=path.name, directory=directory):
+                    with self.assertRaises(FileExistsError):
+                        module.claim(path, directory)
+        self.assertEqual(list(empty.iterdir()), [])
+        self.assertEqual(regular.read_bytes(), b"another writer's bytes\n")
+        self.assertEqual(os.readlink(dangling), str(self.root / "nowhere"))
+        self.assertFalse(os.path.lexists(self.root / "nowhere"))
+        module.claim(self.root / "new-directory", True)
+        self.assertEqual(list((self.root / "new-directory").iterdir()), [])
+        module.claim(self.root / "new-file", False)
+        self.assertEqual((self.root / "new-file").read_bytes(), b"")
+
+    def test_refuses_a_destination_that_appears_after_validation(self):
+        module = _neutralizer_module()
+        self.mapping_path.write_bytes(_json_bytes(self.mapping))
+        for flag in ("out", "ledger-out", "manifest-out", "digest-out"):
+            with self.subTest(flag=flag):
+                paths = self.output_paths("race-" + flag)
+                competitor = paths[flag]
+                target = competitor.resolve()
+
+                # Another writer takes the destination after every check, just before this run claims it.
+                def barrier(path, directory, claim=module.claim, competitor=competitor, target=target):
+                    if Path(path) == target:
+                        if directory:
+                            competitor.mkdir()
+                        else:
+                            competitor.write_bytes(b"another writer's bytes\n")
+                    return claim(path, directory)
+
+                stderr = io.StringIO()
+                with mock.patch.object(module, "claim", barrier), contextlib.redirect_stderr(stderr):
+                    code = module.main(self.cli_args(paths))
+                self.assertEqual(code, 1, "a destination that appeared before publication was replaced")
+                self.assertIn(f"{target} appeared while the outputs were written", stderr.getvalue())
+                if flag == "out":
+                    self.assertEqual(list(competitor.iterdir()), [], "the other writer's directory changed")
+                else:
+                    self.assertEqual(competitor.read_bytes(), b"another writer's bytes\n")
+                for other, path in paths.items():
+                    if other != flag:
+                        self.assertFalse(os.path.lexists(path), f"refusal left this run's {other}")
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.endswith(".partial")], [],
+                         "refusal left a staged output")
+        self.assertEqual(_tree(self.source), {**self.original, UNBOUND: UNBOUND_BYTES})
 
     def test_refuses_wrong_old_values_types_and_raw_bytes(self):
         for kind in ("pointer", "raw", "digest"):
@@ -636,32 +769,6 @@ class NeutralizerCLITests(unittest.TestCase):
         ledger = strict_json(paths["ledger-out"].read_bytes())
         self.assertNotIn(UNBOUND, [row["path"] for row in ledger["inputs"]])
 
-    def test_preserved_member_is_copied_unchanged_unscanned_and_never_targeted(self):
-        self.original, self.spans = _fixture_files(OLD, preserved=True)
-        self.neutral, _ = _fixture_files(NEW, preserved=True)
-        for name, data in self.original.items():
-            path = self.source / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        self.mapping = _mapping(self.original, self.neutral, self.spans)
-        self.mapping["preserved_members"] = [
-            {"member": PRESERVED, "sha256": hashlib.sha256(self.original[PRESERVED]).hexdigest()},
-        ]
-        paths = self.success()
-        actual = (paths["out"] / PRESERVED).read_bytes()
-        self.assertEqual(actual, self.original[PRESERVED])
-        self.assertIn(OLD["machine"].encode(), actual, "the leftover scan must skip a preserved member")
-        mapping = copy.deepcopy(self.mapping)
-        mapping["transforms"].append({"kind": "pointer", "member": PRESERVED, "pointer": "/machine", "type": "string",
-                                      "old": OLD["machine"], "value": NEW["machine"], "reason": REASONS["machine"]})
-        self.refusal(mapping, "preserved-target")
-        mapping = copy.deepcopy(self.mapping)
-        mapping["preserved_members"][0]["sha256"] = hashlib.sha256(b"other bytes").hexdigest()
-        self.refusal(mapping, "preserved-sha256")
-        mapping = copy.deepcopy(self.mapping)
-        mapping["preserved_members"] = []
-        self.refusal(mapping, "unpreserved-leftover")
-
     def test_refuses_unbound_or_misplaced_outside_members_and_unknown_envelope_keys(self):
         for tag, members in (("outside-missing", ["definitions/spec.md", "definitions/missing.md"]),
                              ("outside-in-catalogue", ["definitions/spec.md", BUNDLE + "README.md"]),
@@ -672,7 +779,20 @@ class NeutralizerCLITests(unittest.TestCase):
                 self.refusal(mapping, tag)
         mapping = copy.deepcopy(self.mapping)
         mapping["search_everywhere"] = True
-        self.refusal(mapping, "unknown-envelope-key")
+        result = self.refusal(mapping, "unknown-envelope-key")
+        self.assertIn(b"unknown keys search_everywhere", result.stderr)
+        # preserved_members is no key of the envelope, empty or not: no member is copied unscanned.
+        readme = BUNDLE + "README.md"
+        for tag, rows in (("preserved-empty", []), ("preserved-bypass", [
+                {"member": readme, "sha256": hashlib.sha256(self.original[readme]).hexdigest()}])):
+            mapping = copy.deepcopy(self.mapping)
+            if rows:
+                mapping["transforms"] = [entry for entry in mapping["transforms"] if readme not in (
+                    entry["member"], entry.get("recipe", {}).get("member"))]
+            mapping["preserved_members"] = rows
+            with self.subTest(tag=tag):
+                result = self.refusal(mapping, tag)
+                self.assertIn(b"unknown keys preserved_members", result.stderr)
         mapping = copy.deepcopy(self.mapping)
         del mapping["outside_members"]
         self.refusal(mapping, "missing-envelope-key")

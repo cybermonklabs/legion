@@ -18,7 +18,6 @@ other key is allowed):
      "revision": "<string>",
      "input_root": "<relative POSIX path>",
      "outside_members": ["<member>", ...],
-     "preserved_members": [{"member": "<member>", "sha256": "<bare hex>"}, ...],
      "transforms": [<transform>, ...]}
 
 input_root names the catalogue's directory or one of its ancestors, relative
@@ -27,9 +26,7 @@ input_root, with no empty, "." or ".." segment and no backslash. The output
 tree mirrors input_root and holds exactly every file under the catalogue's
 directory plus each outside_members file. An outside member must lie outside
 the catalogue's directory; any other file outside it is neither read nor
-copied. A preserved member is an input copied byte for byte: its input bytes
-must match the sha256, no transform may target it, and the leftover scan
-skips it. The input tree holds no symlink, and nothing changes it.
+copied. The input tree holds no symlink, and nothing changes it.
 
 Each transform has a closed key set. reason is one of private_authority,
 private_document, private_repository, private_actor, private_deployment,
@@ -49,7 +46,11 @@ canonical positive int64 decimal string, without a leading zero.
         values may contain arbitrary bytes, including invalid UTF-8.
         decimal_id values must still be canonical positive int64 strings.
         A raw edit must keep the member's strict-parse result: valid, or the
-        same defect class and detail. JSON number values cannot change.
+        same defect class and detail. In a valid JSON member the span lies
+        inside one string value, between its quotes, and the edited member
+        keeps every object's keys in order, every array's length, every
+        value's kind and every value no transform edits. In a malformed JSON
+        member no number value changes.
 
     {"kind": "digest", "member", "pointer", "old", "reason": "bound_digest",
      "recipe"}
@@ -68,22 +69,27 @@ Global checks, all before anything is written:
 - No pointer or digest crosses a protected field: case_id, components,
   operation, reasons, code, outcome, item_states or observations. The one
   exception is the string item_id of a reasons entry, under a private reason.
-  A raw span inside a valid JSON member is checked at its token's pointer.
+  A raw span inside a valid JSON member is checked at its string value's pointer.
 - For each type, pointer and raw transforms form one injective function from
   old to value, comparing a pointer string's UTF-8 bytes with raw bytes.
 - decimal_id values keep the order of their olds, keep whether each is above
   2**53-1, and equal no string or integer of any original JSON document.
-- No output file but a preserved member holds the bytes of any declared old
-  value. A digest old is refused in every such file but Markdown prose, which
-  may quote an original digest without binding it.
+- No output file holds the bytes of any declared old value. A digest old is
+  refused in every output file but Markdown prose, which may quote an
+  original digest without binding it.
 
-Outputs are staged in temporary siblings and renamed into place only after
-every check passes. No output path may exist beforehand; --out may not be the
-input root or inside it; --ledger-out, --manifest-out and --digest-out may
-not be inside the input root; --ledger-out and --mapping may not be inside
---out. The manifest is the array of {"path", "sha256"} rows (bare hex) of the
-tree's files, sorted by UTF-8 path bytes, leaving out the manifest and digest
-when they sit inside --out. The digest file is "sha256:" and the hash of the
+Outputs are staged in temporary siblings only after every check passes. Each
+destination is then claimed by an exclusive create (mkdir, or open with
+O_CREAT|O_EXCL), which fails when anything exists there, and each staged
+output is renamed over its own claim. A destination another writer creates
+after the checks is refused and left as it is, and the refused run removes
+its staged outputs, claims and published outputs. No output path may exist
+beforehand; --out may not be the input root or inside it; --ledger-out,
+--manifest-out and --digest-out may not be inside the input root; --ledger-out
+and --mapping may not be inside --out. The manifest is the array of
+{"path", "sha256"} rows (bare hex) of the tree's files, sorted by UTF-8 path
+bytes, leaving out the manifest and digest when they sit inside --out. The
+digest file is "sha256:" and the hash of the
 manifest's RFC 8785 bytes, then a newline. The ledger, written mode 0600,
 holds mapping_revision, mapping_sha256 (bare hex of the mapping's bytes),
 inputs and outputs (rows like the manifest's; inputs are the files read),
@@ -91,6 +97,7 @@ transforms (each mapping entry, plus value for a digest) and manifest_digest.
 """
 
 import argparse
+import contextlib
 from decimal import Decimal
 import hashlib
 import heapq
@@ -105,10 +112,7 @@ import tempfile
 
 
 PROG = "api42-neutralize"
-ENVELOPE_KEYS = frozenset({
-    "schema_version", "revision", "input_root", "outside_members", "preserved_members", "transforms",
-})
-PRESERVED_KEYS = frozenset({"member", "sha256"})
+ENVELOPE_KEYS = frozenset({"schema_version", "revision", "input_root", "outside_members", "transforms"})
 TRANSFORM_KEYS = {
     "pointer": frozenset({"kind", "member", "pointer", "type", "old", "value", "reason"}),
     "raw": frozenset({"kind", "member", "start", "end", "old_hex", "value_hex", "type", "reason"}),
@@ -133,7 +137,6 @@ MAX_INT64 = 2**63 - 1
 MAX_DEPTH = 200
 
 HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
-SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 DIGEST_VALUE = re.compile(r"sha256:[0-9a-f]{64}")
 DECIMAL_ID = re.compile(rb"[1-9][0-9]{0,18}")
 ARRAY_INDEX = re.compile(r"0|[1-9][0-9]*")
@@ -340,11 +343,11 @@ def resolve_value(label, value, tokens, pointer):
     return value
 
 
-def check_protected(label, tokens, reason, allow_item_id=True):
+def check_protected(label, tokens, reason):
     for position, token in enumerate(tokens):
         if token not in PROTECTED_KEYS:
             continue
-        if (allow_item_id and token == "reasons" and position == len(tokens) - 3
+        if (token == "reasons" and position == len(tokens) - 3
                 and ARRAY_INDEX.fullmatch(tokens[position + 1]) and tokens[-1] == "item_id"
                 and reason in PRIVATE_REASONS):
             continue
@@ -415,7 +418,6 @@ def check_member(name, label):
     if name.startswith("/") or "\\" in name or "\x00" in name or any(
             part in ("", ".", "..") for part in name.split("/")):
         refuse(f"{label} {name!r} is not a relative POSIX path without '.', '..' or empty segments")
-    return name
 
 
 def check_typed(label, type_, text, what):
@@ -441,21 +443,13 @@ def load_mapping(data):
     if (not isinstance(root, str) or not root or root.startswith("/")
             or "\\" in root or "\x00" in root):
         refuse("mapping input_root is not a relative POSIX path")
-    for key in ("outside_members", "preserved_members", "transforms"):
+    for key in ("outside_members", "transforms"):
         if not isinstance(mapping[key], list):
             refuse(f"mapping {key} is not a list")
     for name in mapping["outside_members"]:
         check_member(name, "outside_members entry")
     if len(set(mapping["outside_members"])) != len(mapping["outside_members"]):
         refuse("outside_members repeats a member")
-    preserved = []
-    for row in mapping["preserved_members"]:
-        require_keys(row, PRESERVED_KEYS, "preserved_members entry")
-        preserved.append(check_member(row["member"], "preserved_members member"))
-        if not isinstance(row["sha256"], str) or not SHA256_HEX.fullmatch(row["sha256"]):
-            refuse(f"preserved member {row['member']}: sha256 is not 64 lowercase hex digits")
-    if len(set(preserved)) != len(preserved):
-        refuse("preserved_members repeats a member")
     for index, entry in enumerate(mapping["transforms"]):
         check_transform(index, entry)
     return mapping
@@ -721,6 +715,7 @@ def string_target(label, entry, corpus):
 
 
 def raw_location(label, entry, corpus):
+    """A raw edit's span and value, and in a valid JSON member the start of its string value."""
     member = entry["member"]
     data = corpus.files[member]
     start, end = entry["start"], entry["end"]
@@ -729,30 +724,21 @@ def raw_location(label, entry, corpus):
     old, new = bytes.fromhex(entry["old_hex"]), bytes.fromhex(entry["value_hex"])
     if data[start:end] != old:
         refuse(f"{label}: the bytes at [{start}, {end}) do not equal old_hex")
-    if corpus.defect(member) is None:
-        for opening, (closing, path, is_key) in corpus.string_paths(member, label).items():
-            if start < closing and opening < end:
-                check_protected(label, path, entry["reason"], allow_item_id=not is_key)
-    return start, end, new
+    if corpus.defect(member) is not None:
+        return start, end, new, None
+    # Only the text between a string value's quotes; never a key, a quote or other JSON syntax.
+    for opening, (closing, path, is_key) in corpus.string_paths(member, label).items():
+        if opening < start and end < closing and not is_key:
+            check_protected(label, path, entry["reason"])
+            return start, end, new, opening
+    refuse(f"{label}: span [{start}, {end}) is not inside one JSON string value of the valid JSON member")
 
 
-def number_values(data, tree=None):
-    """Collect JSON numbers without using binary floating-point comparisons.
+def number_values(data):
+    """The numbers of a malformed JSON member, in order, without binary floating-point comparisons.
 
-    Valid JSON numbers are keyed by their paths. For a malformed member,
-    lex numbers outside strings, retaining their order despite shifted offsets.
+    Numbers are lexed outside strings, so their order survives the shifted offsets of an edit.
     """
-    if tree is not None:
-        values, pending = {}, [(tree, ())]
-        while pending:
-            node, path = pending.pop()
-            if node.kind == "number":
-                values[path] = Decimal(data[node.start:node.end].decode("ascii"))
-            elif node.kind == "object":
-                pending.extend((child, path + (key,)) for key, child in node.value.items())
-            elif node.kind == "array":
-                pending.extend((child, path + (index,)) for index, child in enumerate(node.value))
-        return values
     values, pos = [], 0
     while (match := _LEXEME.search(data, pos)) is not None:
         start = match.start()
@@ -772,6 +758,39 @@ def number_values(data, tree=None):
                 and (pos == len(data) or data[pos] in b" \t\r\n]},:")):
             values.append(Decimal(token.group().decode("ascii")))
     return tuple(values)
+
+
+def check_structure(member, edited, before, after):
+    """Refuse unless after keeps before's keys, array lengths, kinds and unedited values.
+
+    before and after are (bytes, span tree) of a valid JSON member. edited holds the start
+    offsets, in before, of the string values the transforms replace. A number compares as a
+    decimal of its token, never as a binary float.
+    """
+    (old_data, old_tree), (new_data, new_tree) = before, after
+    pending = [(old_tree, new_tree, "")]
+    while pending:
+        old, new, pointer = pending.pop()
+        if old.kind != new.kind:
+            refuse(f"transforms change the JSON {old.kind} at {pointer or 'the root'} in {member} into a {new.kind}")
+        if old.kind == "object":
+            if [key.value for key, _ in old.items] != [key.value for key, _ in new.items]:
+                refuse(f"transforms change the keys of the object at {pointer or 'the root'} in {member}")
+            pending.extend((old_child, new_child, pointer + "/" + key.value.replace("~", "~0").replace("/", "~1"))
+                           for (key, old_child), (_, new_child) in zip(old.items, new.items))
+        elif old.kind == "array":
+            if len(old.value) != len(new.value):
+                refuse(f"transforms change the length of the array at {pointer or 'the root'} in {member}")
+            pending.extend((old_child, new_child, f"{pointer}/{index}")
+                           for index, (old_child, new_child) in enumerate(zip(old.value, new.value)))
+        elif old.start not in edited:
+            if old.kind == "number":
+                changed = (Decimal(old_data[old.start:old.end].decode("ascii"))
+                           != Decimal(new_data[new.start:new.end].decode("ascii")))
+            else:
+                changed = old.value != new.value
+            if changed:
+                refuse(f"transforms change the unedited JSON value at {pointer or 'the root'} in {member}")
 
 
 def render(data, spans, replacements):
@@ -869,26 +888,26 @@ def digest_order(steps):
     return order
 
 
-def apply_transforms(entries, corpus, preserved):
+def apply_transforms(entries, corpus):
     edits, replacements = {}, {}
     pairs, steps, scan, digest_scan = [], [], {}, {}
-    raw_members = set()
+    raw_members, edited_strings = set(), {}
     for index, entry in enumerate(entries):
         kind, member = entry["kind"], entry["member"]
         label = f"transform #{index} ({kind} {member})"
         if member not in corpus.files:
             refuse(f"{label}: member is not in the tree (the catalogue directory or outside_members)")
-        if member in preserved:
-            refuse(f"{label}: member is preserved; no transform may target it")
         if kind == "raw":
-            start, end, new = raw_location(label, entry, corpus)
+            start, end, new, string_start = raw_location(label, entry, corpus)
             replacements[index] = new
             old, value = bytes.fromhex(entry["old_hex"]), new
             raw_members.add(member)
         else:
             node, tokens = string_target(label, entry, corpus)
-            start, end = node.start, node.end
+            start, end, string_start = node.start, node.end, node.start
         edits.setdefault(member, []).append((start, end, index))
+        if string_start is not None:
+            edited_strings.setdefault(member, set()).add(string_start)
         if kind == "digest":
             recipe = entry["recipe"]
             if recipe["member"] not in corpus.files:
@@ -912,37 +931,21 @@ def apply_transforms(entries, corpus, preserved):
     check_pseudonyms(pairs, corpus)
 
     rendered = {member: render(corpus.files[member], spans, replacements) for member, spans in edits.items()}
-    digest_members = {step.member for step in steps}
-    rewritten_paths = {}
     for member, data in rendered.items():
         before, after = corpus.defect(member), parse_result(data)[1]
         if before != after:
             refuse(f"transforms change the strict JSON result of {member} from "
                    f"{before[0] if before else 'valid'} to {after[0] if after else 'valid'}"
                    + (" (detail)" if before and after and before[0] == after[0] else ""))
-        if member in raw_members and corpus.is_json(member):
-            old_tree = corpus.tree(member, member) if before is None else None
-            new_tree = _SpanParser(data).parse() if after is None else None
-            if number_values(corpus.files[member], old_tree) != number_values(data, new_tree):
-                refuse(f"transforms change a JSON number value in {member}")
-            if new_tree is not None and member in digest_members:
-                rewritten_paths[member] = string_token_paths(new_tree)
-
-    # Raw splices can move or rename JSON fields without overlapping a digest
-    # token. Use the token's resulting path when ordering digest dependencies.
-    by_index = {step.index: step for step in steps}
-    for member, paths in rewritten_paths.items():
-        shift = 0
-        for start, end, index in edits[member]:
-            if index in replacements:
-                shift += len(replacements[index]) - (end - start)
-                continue
-            token = paths.get(start + shift)
-            if token is None or token[2]:
-                refuse(f"transform #{index}: raw edits no longer leave its digest token as a JSON value")
-            step = by_index[index]
-            step.tokens = token[1]
-            check_protected(step.label, step.tokens, step.entry["reason"])
+        # A pointer or digest edit swaps one string token for another; only raw bytes can
+        # close a string and so add, move or rename a field.
+        if member not in raw_members:
+            continue
+        if before is None:
+            check_structure(member, edited_strings[member], (corpus.files[member], corpus.tree(member, member)),
+                            (data, _SpanParser(data).parse()))
+        elif corpus.is_json(member) and number_values(corpus.files[member]) != number_values(data):
+            refuse(f"transforms change a JSON number value in {member}")
 
     values = {}
     for step in digest_order(steps):
@@ -965,14 +968,9 @@ def apply_transforms(entries, corpus, preserved):
 
     outputs = {name: render(data, edits[name], replacements) if name in edits else data
                for name, data in corpus.files.items()}
-    for name in preserved:
-        if outputs[name] != corpus.files[name]:
-            refuse(f"preserved member {name} would change")
     olds = sorted(scan.items(), key=lambda item: item[1])
     digest_olds = sorted(digest_scan.items(), key=lambda item: item[1])
     for name in sorted(outputs, key=lambda name: name.encode("utf-8")):
-        if name in preserved:
-            continue
         # A Markdown member is prose: a digest it quotes describes the original bytes and binds
         # nothing, so only the private values themselves are refused there.
         checked = olds if name.endswith(".md") else olds + digest_olds
@@ -992,14 +990,27 @@ def apply_transforms(entries, corpus, preserved):
 
 # Publication.
 
+def claim(path, directory):
+    """Create an empty directory or file at path; FileExistsError if any path is there.
+
+    mkdir and O_CREAT|O_EXCL never replace anything, a dangling symlink included, so a
+    staged output renamed over its own claim replaces no other writer's path. Linux's
+    renameat2 RENAME_NOREPLACE would do both at once, but under gVisor it fails with EINVAL.
+    """
+    if directory:
+        os.mkdir(path, 0o700)
+    else:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600))
+
+
 def publish(out, tree, side_files):
-    """Stage every output in a temporary sibling, then rename each into place."""
+    """Stage every output in a temporary sibling, claim each destination, then rename each over its claim."""
     mask = os.umask(0)
     os.umask(mask)
-    staged, published = [], []
+    staged, claimed, published = [], [], []
     try:
         staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.", suffix=".partial", dir=out.parent))
-        staged.append((staging, out))
+        staged.append((staging, out, True))
         os.chmod(staging, 0o777 & ~mask)
         for name, data in tree.items():
             path = staging.joinpath(*name.split("/"))
@@ -1007,24 +1018,41 @@ def publish(out, tree, side_files):
             path.write_bytes(data)
         for final, data, private in side_files:
             descriptor, temporary = tempfile.mkstemp(prefix=f".{final.name}.", suffix=".partial", dir=final.parent)
-            staged.append((Path(temporary), final))
+            staged.append((Path(temporary), final, False))
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(data)
             if not private:
                 os.chmod(temporary, 0o666 & ~mask)
-        for temporary, final in staged:
-            if os.path.lexists(final):
+        for temporary, final, directory in staged:
+            try:
+                claim(final, directory)
+            except FileExistsError:
                 refuse(f"{final} appeared while the outputs were written")
-        for temporary, final in staged:
+            claimed.append(final)
+        for temporary, final, directory in staged:
             os.rename(temporary, final)
             published.append(final)
     except BaseException:
-        for path in [temporary for temporary, final in staged if final not in published] + published:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            elif os.path.lexists(path):
-                path.unlink()
+        for temporary, final, directory in staged:
+            if final in published:
+                discard(final, directory)
+                continue
+            discard(temporary, directory)
+            if final in claimed:
+                # Still this run's empty claim; rmdir refuses to take anything put inside it.
+                with contextlib.suppress(OSError):
+                    if directory:
+                        os.rmdir(final)
+                    else:
+                        os.unlink(final)
         raise
+
+
+def discard(path, directory):
+    if directory:
+        shutil.rmtree(path, ignore_errors=True)
+    elif os.path.lexists(path):
+        os.unlink(path)
 
 
 def neutralize(args):
@@ -1055,17 +1083,8 @@ def neutralize(args):
     files = read_inputs(bundle_prefix, input_root, mapping["outside_members"])
     check_destinations_against_inputs(in_tree, input_root, mapping_path, files)
 
-    preserved = set()
-    for row in mapping["preserved_members"]:
-        name = row["member"]
-        if name not in files:
-            refuse(f"preserved member {name} is not in the tree")
-        if sha256_hex(files[name]) != row["sha256"]:
-            refuse(f"preserved member {name} does not match its sha256")
-        preserved.add(name)
-
     corpus = Corpus(files)
-    outputs, ledger_transforms = apply_transforms(mapping["transforms"], corpus, preserved)
+    outputs, ledger_transforms = apply_transforms(mapping["transforms"], corpus)
 
     manifest = rows(outputs)
     digest = "sha256:" + sha256_hex(canonical("manifest", manifest))
