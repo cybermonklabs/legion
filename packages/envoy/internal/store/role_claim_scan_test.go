@@ -367,10 +367,10 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("a wait for the connection past the deadline", func(t *testing.T) {
 		t.Parallel()
-		server := startRoleScanServer(t, claimsOnly(3000))
+		server := startRoleScanServer(t, claimsOnly(2))
 		forwarder := startScanForwarder(t, server.address)
 		conn := connectForScan(t, forwarder.url())
-		gate := &scanGate{held: 2000, heldRuns: 1}
+		gate := &scanGate{held: 1, heldRuns: 1}
 		scan := newScanCase()
 		scan.open(t, conn, gate.watch)
 		deadline := scan.deadline(t)
