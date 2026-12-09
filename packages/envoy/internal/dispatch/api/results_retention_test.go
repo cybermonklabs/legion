@@ -164,7 +164,11 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 			answer(r.PathValue("owner")+"/"+r.PathValue("repo"), max(page, 1)).Serve(w)
 		}},
 		{"GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `[]`)
+			// A failed write fails the test through Errorf: the handler runs on the stand-in
+			// server's goroutine, where t.Fatal may not be called.
+			if _, err := fmt.Fprint(w, `[]`); err != nil {
+				g.t.Errorf("answer a pull request's commits: %v", err)
+			}
 		}},
 		{"GET /repos/{owner}/{repo}/git/ref/heads/{branch}", func(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()

@@ -1407,9 +1407,10 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	written := map[string][]model.Event{}
 	for eventType := range counts {
 		for _, p := range f.payloads[eventType] {
-			if eventType == "artifact.version" {
+			switch eventType {
+			case "artifact.version":
 				p = f.versionPayload(t, versionPartsOf(t, p), eventsBytesPreRuleWrites)
-			} else if eventType == "artifact.approved" || eventType == "artifact.changes_requested" {
+			case "artifact.approved", "artifact.changes_requested":
 				p = reviewPayload(t, eventType, p)
 			}
 			written[eventType] = append(written[eventType], f.event(t, eventType, p))

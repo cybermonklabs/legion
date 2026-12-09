@@ -3,6 +3,7 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -224,10 +225,19 @@ func toolsEnv(password string) []string {
 // standard output piped into pg_restore's standard input, and answers what failed, with each
 // tool's standard error. A restore that stops early ends the dump on a broken pipe, and a dump
 // that stops early ends the restore on a short archive, so both are reported, the restore first.
+// A failed close of this process's copy of an end of the pipe is reported after the tools'
+// outcomes, once every tool that started has been waited for.
 func dumpAndRestore(ctx context.Context, tools, env []string, from, into string) error {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("open the pipe from pg_dump to pg_restore: %w", err)
+	}
+	// closeEnd closes this process's copy of one end of the pipe and names that end in its failure.
+	closeEnd := func(end *os.File, name string) error {
+		if err := end.Close(); err != nil {
+			return fmt.Errorf("close this process's %s end of the pipe from pg_dump to pg_restore: %w", name, err)
+		}
+		return nil
 	}
 	var dumpErr, restoreErr bytes.Buffer
 	dump := toolCommand(ctx, tools, env, "pg_dump", "--format=custom", "--no-owner", "--no-privileges", from)
@@ -235,24 +245,25 @@ func dumpAndRestore(ctx context.Context, tools, env []string, from, into string)
 	restore := toolCommand(ctx, tools, env, "pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--no-comments", "--dbname="+into)
 	restore.Stdin, restore.Stderr = reader, &restoreErr
 	started := restore.Start()
-	// Each started child holds its own end of the pipe, so the restore reads the dump's end once
-	// pg_dump exits.
-	reader.Close()
+	// Each started child holds its own end of the pipe, so this process closes its copies and the
+	// restore reads the dump's end once pg_dump exits. A close that fails is kept and reported with
+	// the tools' outcomes rather than returned at once, so a started tool is still waited for.
+	readerClosed := closeEnd(reader, "read")
 	if started != nil {
-		writer.Close()
-		return fmt.Errorf("start pg_restore: %w", started)
+		return errors.Join(fmt.Errorf("start pg_restore: %w", started), readerClosed, closeEnd(writer, "write"))
 	}
 	dumped := dump.Start()
-	writer.Close()
+	writerClosed := closeEnd(writer, "write")
 	if dumped == nil {
 		dumped = dump.Wait()
 	}
 	restored := restore.Wait()
-	if restored == nil && dumped == nil {
-		return nil
+	var outcomes error
+	if restored != nil || dumped != nil {
+		outcomes = fmt.Errorf("pg_restore: %v (its standard error: %q); pg_dump: %v (its standard error: %q)",
+			restored, strings.TrimSpace(restoreErr.String()), dumped, strings.TrimSpace(dumpErr.String()))
 	}
-	return fmt.Errorf("pg_restore: %v (its standard error: %q); pg_dump: %v (its standard error: %q)",
-		restored, strings.TrimSpace(restoreErr.String()), dumped, strings.TrimSpace(dumpErr.String()))
+	return errors.Join(outcomes, readerClosed, writerClosed)
 }
 
 // rowCountsSQL counts the rows of every table of the database, by its schema-qualified name, in

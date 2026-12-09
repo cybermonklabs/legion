@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -591,12 +592,19 @@ func (s *server) readRetentionPairs(
 func (s *server) judgeRetention(
 	ctx context.Context, cursor *retentionIssue, judged []string, fresh []retentionIssue, read []retentionCandidate,
 	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
-) (*retentionRunEnd, error) {
+) (_ *retentionRunEnd, err error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	// The deferred rollback ends the transaction on every return before the commit, and a failure
+	// of it is returned joined to that return's error. Once the commit has run, whether or not it
+	// succeeded, pgx answers the rollback ErrTxClosed, which is no failure.
+	defer func() {
+		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			err = errors.Join(err, fmt.Errorf("roll back the check result retention's pass: %w", rollbackErr))
+		}
+	}()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", retentionStatementTimeout.Milliseconds())); err != nil {
 		return nil, fmt.Errorf("bound the check result retention's statements: %w", err)
 	}
