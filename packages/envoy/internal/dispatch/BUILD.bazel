@@ -8,7 +8,8 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list.
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
 # keep
 filegroup(
     name = "tree",
@@ -80,10 +81,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/modelpace:all_files",
+        "//packages/envoy/internal/dispatch/modeltest:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
@@ -96,11 +100,14 @@ filegroup(
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
+        "//packages/envoy/internal/dispatch/processes/processestest:all_files",
+        "//packages/envoy/internal/dispatch/prompttags:all_files",
         "//packages/envoy/internal/dispatch/rank:all_files",
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
+        "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
         "//packages/envoy/internal/dispatch/routes:all_files",
         "//packages/envoy/internal/dispatch/searchorigin:all_files",
@@ -125,6 +132,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
     ],
     visibility = ["//visibility:public"],
 )

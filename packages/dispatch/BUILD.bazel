@@ -39,9 +39,9 @@ _LANE_DATA = glob(
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
 # (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, web/src/__tests__/reference-lane.ts),
-# and the base script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies
-# into its merge-group row's repository.
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
+# script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
+# merge-group row's repository.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -55,7 +55,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Job dispatch-ui: the web lane
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the web lane
 # (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
 # workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
 # contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the
@@ -81,7 +81,7 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# Job dispatch-ui: the sign-out lane
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the sign-out lane
 # (`bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx`): the file alone, under the
 # guard the package's `"//"` note sizes, with the web lane's preloads, copy and generated texts.
 bun_test(
@@ -98,7 +98,7 @@ bun_test(
     script = "test:web",
 )
 
-# Job dispatch-ui (its dispatch-ui-harness job): the harness lane (`bun run test:harness
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the harness lane (`bun run test:harness
 # e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
 # its copy first (`bun run build:contracts`, the first command of the test script). Two files run
@@ -141,7 +141,7 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# Job dispatch-ui (its dispatch-ui-harness job): the dashboard's typecheck (`bun run
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
 # typecheck`: contracts' gen-api.ts, then `tsc -b` over tsconfig.json, the solution whose
 # references are the package's four programs: web/tsconfig.app.json, web/tsconfig.test.json,
 # web/tsconfig.scripts.json and e2e/tsconfig.json). The test and e2e programs take the test files
@@ -161,7 +161,7 @@ bun_script_test(
     ],
 )
 
-# Job dispatch-ui (its dispatch-ui-harness job): the census of the programs CI
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the census of the programs CI
 # typechecks (`bun run check:programs`, scripts/check-programs.ts): every tracked TypeScript file
 # of this package and of packages/proof-editor is a root file of exactly one of the four programs
 # or the proof editor's, no two tracked files differ only in their extension, and the programs
@@ -188,29 +188,42 @@ _BUILD_DATA = _LANE_DATA + glob([
     "web/**/*.test.tsx",
 ])
 
-# What the web app's build reads from the sources: the browser legs and the docs site's build run
-# the build in the checkout with the job's own bun and node_modules, so they name these files (and
-# //:bun_install_inputs) and not a bun_script_test target, whose data would fetch @bun and install
-# @bun_deps.
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, its
+# CSS class check and its asset-size check, in that order (scripts/build-checks.sh).
+bun_script_test(
+    name = "build",
+    command = [
+        "bash",
+        "scripts/build-checks.sh",
+    ],
+    data = _BUILD_DATA,
+)
+
+# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
+# install repository the runner adds: the browser legs, the docs site's build and
+# dispatch-two-builds-same's build of this tree (//.github/ci/jobs:dispatch-two-builds-same_steps)
+# run the build in the checkout with the job's own bun and node_modules, so they name these files
+# (and //:bun_install_inputs) and not the target, whose data would fetch @bun and install @bun_deps.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
     ],
 )
 
 # The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
-# directory of the checkout, outside the sandbox, and needing what the leg's job sets up before
-# that step: its container or runner, the Postgres image, the file store and the browsers. Their
-# data are what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and
-# the web sources), the web app's build inputs (:build_inputs), the Go sources of the server's
-# binaries (//packages/envoy:dispatch_e2e_binaries, a go_srcs target, which compiles nothing), the
+# directory of the checkout, outside the sandbox, in its job's container or on its runner with the
+# Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
+# what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and the web
+# sources), the web app's build inputs (:build_inputs), the Go sources of the server's binaries
+# (//packages/envoy:dispatch_e2e_binaries, a go_srcs target, which compiles nothing), the
 # install, and the files of other packages the suite opens; a leg's suite script beside it. Both
 # lanes' shard legs (full and pull-request, whose legs run the reference rows too) name this one
 # list, so a change reaches both lanes' legs together and no lane's legs read a file the other's
-# do not. A run of a leg passes what its step takes from the job (--test_env):
+# do not. The unit passes what the steps take from the job (--test_env):
 # DISPATCH_E2E_PG_CONNECTIONS, which the binaries job's `connections` output sets and the legs
 # take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP,
 # which the suite scripts read the placed binaries and write their reports under; the file store's
@@ -331,15 +344,16 @@ step_test(
     ],
 )
 
-# Job dispatch-two-builds: its two browser steps ("Browser-test each build's page against the other
-# build's server" and "Browser-test each build's page against the first-rollout build's server"),
-# which run cross-build.multiprocess against the earlier builds built by
-# //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Their data is
-# :e2e_data: the web app, contracts, envoy-client and the Dispatch server. Run at once in one
-# checkout, the two would share one output directory, which a Playwright run empties when it starts
-# (e2e/playwright.config.ts's outputDir, e2e/test-results), deleting the other run's trace files
-# mid-row: so each writes under a directory of its own beneath it (--output, which Playwright
-# resolves from this package, the target's working directory).
+# Job dispatch-two-builds (unit dispatch-two-builds/browser): its two browser targets, which run
+# cross-build.multiprocess against the earlier builds built by
+# //packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build. Declaring them
+# over :e2e_data puts the web app, contracts, envoy-client and Dispatch server into
+# dispatch-two-builds' Bazel graph so a dashboard or e2e change selects dispatch-two-builds. The
+# unit runs the two at once in one checkout, and a Playwright run empties its output directory when
+# it starts (e2e/playwright.config.ts's outputDir, e2e/test-results), which would delete the other
+# run's trace files mid-row: so each writes under a directory of its own beneath it (--output,
+# which Playwright resolves from this package, the target's working directory), and the job's
+# upload of e2e/test-results holds both.
 step_test(
     name = "e2e_cross_build_previous",
     timeout = "long",
@@ -392,6 +406,25 @@ step_test(
     data = [":e2e_data"],
     directory = "packages/dispatch",
     tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Prepared ask-card target; CI runs this suite as a separate complete native job.
+# It writes e2e/test-results in the checkout, so this target runs alone.
+step_test(
+    name = "e2e_ask_card",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "run",
+        "e2e:ask-card:run",
+    ],
+    data = [":e2e_data"],
+    directory = "packages/dispatch",
+    tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
@@ -480,6 +513,21 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,
+# the retention tool the multiprocess job's step "Find the retention pair the roll rows need" runs,
+# and the visual run .github/scripts/check-ci-images.sh reads an image reference out of.
+# keep
+exports_files(
+    [
+        "e2e/tools/leg-rows.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/visual-run.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test: pmdoc's web
