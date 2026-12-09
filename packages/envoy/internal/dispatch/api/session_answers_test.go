@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,13 +61,15 @@ func newAnswersFixture(t *testing.T) *answersFixture {
 }
 
 // newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is c,
-// for a test that reads a moment the server takes from its clock; a nil c is the real clock.
-func newAnswersFixtureOn(t *testing.T, c clock.Clock) *answersFixture {
+// for a test that reads a moment the server takes from its clock; a nil c is the real clock. Its
+// listener runs intercepts first on every request (newBroadcastListener), for a test that answers
+// some request itself.
+func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) *answersFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
-	]`)
+	]`, intercepts...)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: c})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -752,6 +755,269 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	}
 	if other := f.only(t, answersOther); other.ID != copies[answersOther] {
 		t.Fatalf("the other session's item = %+v, want its own copy %s", other, copies[answersOther])
+	}
+}
+
+// The list marks a message targeted (model.SessionAnswer.Targeted) where its target is the
+// session, read as a host reads it, through both answers routes with command_outcomes=true, over
+// what the API and the real outbox recorded: a person's direct Send, a message on the issue routed
+// to the session that names the session as its target, the session's broadcast copy, a targeted
+// message both sources hold, and the session's commands. Each command keeps the outcome main
+// lists: the one the session posted where it posted a final one (ran and refused by a reply,
+// not_sent by a failed receipt alone), and not_known for one still running whose only reply is the
+// notice that it runs, one accepted with no reply, and one the listener only stored (queued) and
+// the session never accepted. A message on the routed issue that names no target, one on an issue
+// the session claims, a person's reply to a message the session wrote on an issue with neither, and
+// a person's reply on an ask the session follows each reach the session through that route alone,
+// and none is marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and
+// comment events alone), so the follow is a comment's. Each list lists every item once. The cases
+// and each route's answer, whole, are kept as evidence (answersEvidence).
+func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
+	t.Parallel()
+	// storeOnly makes the stand-in listener answer a send as one it only stored for a session that
+	// is not running (envoy.SendStateStopped), which Dispatch records queued.
+	var storeOnly atomic.Bool
+	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if !storeOnly.Load() || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + answersSession + `","state":"stopped","last_seen":1700000000000}`))
+		return true
+	})
+	f.route(t, "session:"+answersSession)
+	// targetedCase is what the list must hold of one item: its mark, and its command outcome.
+	type targetedCase struct {
+		ID       string                            `json:"id"`
+		Targeted bool                              `json:"targeted"`
+		Outcome  model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	}
+	cases := map[string]targetedCase{}
+	newIssue := func(title string) string {
+		t.Helper()
+		response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "ANS", "title": title, "spec": "The issue's spec.",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[struct {
+			Key string `json:"key"`
+		}](t, response).Key
+	}
+	direct := func(body, delivery string) string {
+		t.Helper()
+		return f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
+			map[string]any{"body": body, "delivery": delivery}, "alice")
+	}
+	// command sends line to the session as a Send, which the session accepts as its turn, and then
+	// posts reply, its answer, as the session's reply to that attempt, answered status; a nil reply
+	// posts nothing, as for a command still running.
+	command := func(line string, reply map[string]any, status int) string {
+		t.Helper()
+		id := direct(line, "steer")
+		if response := acceptDelivery(t, f.handler, id, 1, answersSession); response.Code != http.StatusOK {
+			t.Fatalf("accept %q: status=%d body=%s", line, response.Code, response.Body.String())
+		}
+		if reply != nil {
+			reply["attempt"] = 1
+			reply["actor"] = answersActor(answersSession)
+			if response := bearerRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", reply); response.Code != status {
+				t.Fatalf("reply to %q: status=%d body=%s, want %d", line, response.Code, response.Body.String(), status)
+			}
+		}
+		return id
+	}
+
+	cases["a direct Send"] = targetedCase{ID: direct("Status, please.", "steer"), Targeted: true}
+	cases["a message on the routed issue sent to the session"] = targetedCase{ID: f.message(t, map[string]any{
+		"body": "Pick this up.", "target": "session:" + answersSession, "delivery": "btw",
+	}, "alice"), Targeted: true}
+	bothSources := f.message(t, map[string]any{
+		"body": "Read the queue's notes.", "target": "session:" + answersSession, "delivery": "btw",
+	}, "alice")
+	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources, Targeted: true}
+	broadcast := postBroadcast(t, f.handler, map[string]any{
+		"body": "Stand down and report status.", "delivery": "btw", "session_ids": []string{answersSession, answersOther},
+	}, "alice")
+	if broadcast.Code != http.StatusCreated {
+		t.Fatalf("broadcast: status=%d body=%s", broadcast.Code, broadcast.Body.String())
+	}
+	copies := map[string]string{}
+	for _, recipient := range awaitBroadcastDeliveries(t, f.handler, decodeBody[broadcastResponse](t, broadcast).ID).Recipients {
+		copies[recipient.SessionID] = recipient.Message.ID
+	}
+	cases["the session's broadcast copy"] = targetedCase{ID: copies[answersSession], Targeted: true}
+	cases["a command that ran"] = targetedCase{ID: command("/effort high", map[string]any{
+		"body": "Thinking set to high.", "command_outcome": "ran",
+	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandRan}
+	cases["a command the session refused"] = targetedCase{ID: command("/new", map[string]any{
+		"body": "/new runs only in the session's own terminal; nothing was sent.", "command_outcome": "refused",
+	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandRefused}
+	cases["a command the session did not send"] = targetedCase{ID: command("!echo hello", map[string]any{
+		"error": "Canceled before handoff.", "command_outcome": "not_sent",
+	}, http.StatusOK), Targeted: true, Outcome: model.SessionAnswerCommandNotSent}
+	cases["a command still running, its notice posted"] = targetedCase{ID: command("/cost", map[string]any{
+		"body": waitingForCost,
+	}, http.StatusCreated), Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
+	cases["a command accepted with no reply"] = targetedCase{ID: command("/compact", nil, 0), Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
+	storeOnly.Store(true)
+	stored := direct("/usage", "steer")
+	storeOnly.Store(false)
+	var storedState string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select state from message_deliveries where message_id = $1 and attempt = 1
+	`, stored).Scan(&storedState); err != nil || storedState != model.DeliveryStateQueued {
+		t.Fatalf("the command the listener only stored has attempt 1 in state %q (%v), want %s", storedState, err, model.DeliveryStateQueued)
+	}
+	cases["a command the listener only stored"] = targetedCase{ID: stored, Targeted: true, Outcome: model.SessionAnswerCommandNotKnown}
+
+	routed := f.message(t, map[string]any{"body": "Ship it today."}, "alice")
+	cases["a message on the routed issue with no target"] = targetedCase{ID: routed}
+	claimed := newIssue("Claimed by the session")
+	if response := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+claimed+"/claim", map[string]any{
+		"actor": claimActorBody(answersSession, "Answers"),
+	}); response.Code != http.StatusOK {
+		t.Fatalf("claim %s as %s: status=%d body=%s", claimed, answersSession, response.Code, response.Body.String())
+	}
+	onClaimed := f.write(t, http.MethodPost, "/api/v1/issues/"+claimed+"/messages", map[string]any{"body": "The claim is yours."}, "alice")
+	cases["a message on the issue the session claims"] = targetedCase{ID: onClaimed}
+	followed := newIssue("An ask the session follows")
+	askID := f.write(t, http.MethodPost, "/api/v1/issues/"+followed+"/asks", map[string]any{
+		"question": "Which queue drains first?", "options": []map[string]string{{"label": "Retry"}, {"label": "Dead letter"}},
+	}, answersOther)
+	f.follow(t, http.MethodPut, askID, answersSession)
+	onFollowed := f.write(t, http.MethodPost, "/api/v1/issues/"+followed+"/comments", map[string]any{
+		"body": "The retry queue drains first.", "ask_id": askID,
+	}, "alice")
+	cases["a reply on an ask the session follows"] = targetedCase{ID: onFollowed}
+	authored := newIssue("Where the session wrote")
+	root := f.write(t, http.MethodPost, "/api/v1/issues/"+authored+"/messages", map[string]any{"body": "The deploy is blocked on review."}, answersSession)
+	authorReply := f.write(t, http.MethodPost, "/api/v1/issues/"+authored+"/messages", map[string]any{
+		"body": "I will review it now.", "in_reply_to": root,
+	}, "alice")
+	cases["a reply to a message the session wrote"] = targetedCase{ID: authorReply}
+	f.publishOutbox(t)
+
+	topic := contracts.LegacyAgentSubject(answersSession)
+	for _, reached := range []struct{ eventType, id string }{
+		{"message.created", routed}, {"message.created", onClaimed}, {"comment.created", onFollowed}, {"message.answered", authorReply},
+	} {
+		if topics := f.destinations(t, reached.eventType, reached.id); !slices.Contains(topics, topic) {
+			t.Fatalf("the %s of %s reached %v, want the session's own topic", reached.eventType, reached.id, topics)
+		}
+	}
+	// The outbox gives a message sent to a session no route copy, so the session's topic is put
+	// among the event's destinations here: the list then reads the message by its delivery and by
+	// its event alike, and lists it once.
+	if topics := f.destinations(t, "message.created", bothSources); slices.Contains(topics, topic) {
+		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
+	}
+	if tag, err := f.database.Pool.Exec(context.Background(), `
+		update events set published_destinations = published_destinations || $2::text
+		where type = 'message.created' and payload->>'id' = $1
+	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
+	}
+
+	evidence := newAnswersEvidence(t)
+	kept, err := json.MarshalIndent(cases, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the cases: %v", err)
+	}
+	evidence.keep(t, "cases.json", kept)
+	for _, version := range []int{1, 2} {
+		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, answersSession)
+		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		evidence.keep(t, fmt.Sprintf("v%d-answers.json", version), response.Body.Bytes())
+		listed := decodeBody[struct {
+			Items []json.RawMessage `json:"items"`
+		}](t, response).Items
+		items := map[string]model.SessionAnswer{}
+		members := map[string]map[string]json.RawMessage{}
+		for _, raw := range listed {
+			var item model.SessionAnswer
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &item); err != nil {
+				t.Fatalf("GET %s: decode item %s: %v", path, raw, err)
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatalf("GET %s: decode item %s: %v", path, raw, err)
+			}
+			items[item.ID], members[item.ID] = item, wire
+		}
+		if len(listed) != len(cases) || len(items) != len(cases) {
+			t.Errorf("GET %s listed %d items, %d of them distinct, want each of the %d cases once: %s",
+				path, len(listed), len(items), len(cases), response.Body)
+		}
+		for name, want := range cases {
+			item, ok := items[want.ID]
+			if !ok {
+				t.Errorf("GET %s: %s (%s) is not listed", path, name, want.ID)
+				continue
+			}
+			if item.Targeted != want.Targeted || item.CommandOutcome != want.Outcome {
+				t.Errorf("GET %s: %s is targeted %t with outcome %q, want targeted %t with outcome %q",
+					path, name, item.Targeted, item.CommandOutcome, want.Targeted, want.Outcome)
+			}
+			// The mark is sent as true where it holds and left out of the item otherwise.
+			if value, sent := members[want.ID]["targeted"]; sent != want.Targeted || (sent && string(value) != "true") {
+				t.Errorf("GET %s: %s sends targeted %s (present %t), want it present only as true", path, name, value, sent)
+			}
+		}
+	}
+	// The other recipient's list marks its own copy alone, and holds no message sent to the session.
+	other := f.list(t, answersOther, "").Items
+	if !slices.ContainsFunc(other, func(item model.SessionAnswer) bool { return item.ID == copies[answersOther] && item.Targeted }) {
+		t.Errorf("%s's list %+v does not hold its broadcast copy %s marked targeted", answersOther, other, copies[answersOther])
+	}
+	for _, item := range other {
+		if item.ID != copies[answersOther] && item.Targeted {
+			t.Errorf("%s's list marks %s targeted, want only its broadcast copy %s marked", answersOther, item.ID, copies[answersOther])
+		}
+		for name, sent := range cases {
+			if sent.Targeted && sent.ID == item.ID {
+				t.Errorf("%s's list holds %s (%s), which was sent to %s", answersOther, name, item.ID, answersSession)
+			}
+		}
+	}
+}
+
+// answersEvidence is the directory a test keeps each answer it read whole in: a directory of the
+// test's own under EVIDENCE_DIR, as cmd/dispatch's named-build tests keep theirs, or none where
+// EVIDENCE_DIR is unset, when keep logs the answer instead.
+type answersEvidence string
+
+// newAnswersEvidence makes t's directory under EVIDENCE_DIR, named after the test and made anew by
+// each run, or answers none where EVIDENCE_DIR is unset.
+func newAnswersEvidence(t *testing.T) answersEvidence {
+	t.Helper()
+	root := os.Getenv("EVIDENCE_DIR")
+	if root == "" {
+		return ""
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("EVIDENCE_DIR=%s cannot be made: %v", root, err)
+	}
+	dir, err := os.MkdirTemp(root, strings.ReplaceAll(t.Name(), "/", "_")+"-")
+	if err != nil {
+		t.Fatalf("EVIDENCE_DIR=%s takes no directory of this test's own: %v", root, err)
+	}
+	t.Logf("the test keeps its evidence under %s", dir)
+	return answersEvidence(dir)
+}
+
+// keep writes data to name in the evidence directory, or logs it where there is none.
+func (e answersEvidence) keep(t *testing.T, name string, data []byte) {
+	t.Helper()
+	if e == "" {
+		t.Logf("evidence %s: %s", name, data)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(string(e), name), data, 0o644); err != nil {
+		t.Fatalf("keep evidence %s: %v", name, err)
 	}
 }
 

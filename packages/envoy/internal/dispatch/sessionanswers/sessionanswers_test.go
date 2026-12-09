@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -58,6 +59,96 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			}
 			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
 				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			}
+		})
+	}
+}
+
+// Targeted (model.SessionAnswer.Targeted) marks a message for the session its target names,
+// whatever delivered it: a person's direct message the listener sent, a message on an issue sent
+// to the session that the listener stored while the session did not run (queued), and the
+// session's broadcast copy, whose target is its recipient. A message on the issue routed to the
+// session that names no target, and a comment, reached it through the route alone and carry no
+// mark; nor does a message whose target is another session, which a delivery to this one lists
+// all the same. Each session's list marks its own: the other recipient's copy is marked in that
+// recipient's list and is in none of the reader's. The read at a cut marks each item as the read
+// of the present does.
+func TestTheListMarksAMessageTargetedForTheSessionItsTargetNames(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	toReader, toAsker := "session:"+answersReader, "session:"+answersAsker
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
+	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
+	// that state for a read at a cut (asof's messageDeliveriesShadow).
+	deliver := func(m *writtenMessage, session, state string) {
+		f.messageDelivery(m, session, "btw", state, m.CreatedAt)
+		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
+			MessageID: m.ID, Attempt: 1, Delivery: "btw", SessionID: session, State: state,
+		}, m.CreatedAt)
+	}
+	written := func(m fixtureMessage, topics ...string) *writtenMessage {
+		message := f.message(m)
+		f.messageCreated(message, topics...)
+		return message
+	}
+	direct := written(fixtureMessage{author: alice, body: "Are you free?", target: &toReader, at: at})
+	deliver(direct, answersReader, "sent")
+	onIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Please resize the pool.", target: &toReader, at: at.Add(time.Second)})
+	deliver(onIssue, answersReader, "queued")
+	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second)})
+	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second)})
+	f.exec(`
+		with sent as (
+			insert into broadcasts (author, body, delivery) values ($1, 'Stand down.', 'btw') returning id
+		)
+		update messages set broadcast_id = (select id from sent) where id in ($2::uuid, $3::uuid)
+	`, f.encode(alice), readerCopy.ID, askerCopy.ID)
+	deliver(readerCopy, answersReader, "sent")
+	deliver(askerCopy, answersAsker, "sent")
+	routed := written(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: at.Add(3 * time.Second)}, agentTopic(answersReader))
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The queue needs an index.", at: at.Add(4 * time.Second)})
+	f.commentCreated(comment, agentTopic(answersReader))
+	elsewhere := written(fixtureMessage{author: alice, body: "For the asker.", target: &toAsker, at: at.Add(5 * time.Second)})
+	deliver(elsewhere, answersReader, "sent")
+	f.send()
+
+	readerMarks := map[string]bool{
+		direct.ID: true, onIssue.ID: true, readerCopy.ID: true,
+		routed.ID: false, comment.ID: false, elsewhere.ID: false,
+	}
+	cut := asof.CutAt(at.Add(10 * time.Second))
+	for _, read := range []struct {
+		name    string
+		ctx     context.Context
+		session string
+		since   time.Time
+		want    map[string]bool
+	}{
+		{"the reader's list", t.Context(), answersReader, f.now.Add(-72 * time.Hour), readerMarks},
+		{"the reader's list at a cut", asof.WithCut(t.Context(), cut), answersReader, cut.Time().Add(-72 * time.Hour), readerMarks},
+		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			items, err := List(read.ctx, f.database.Pool, read.session, read.since, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string]bool, len(items))
+			for _, item := range items {
+				got[item.ID] = item.Targeted
+				wire, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The mark is sent as true where it holds, and left out where it does not.
+				if strings.Contains(string(wire), `"targeted"`) != item.Targeted {
+					t.Errorf("%s %s is sent as %s, want targeted present only as true", item.Kind, item.ID, wire)
+				}
+			}
+			if !maps.Equal(got, read.want) {
+				t.Errorf("the list marks %v targeted, want %v", got, read.want)
 			}
 		})
 	}

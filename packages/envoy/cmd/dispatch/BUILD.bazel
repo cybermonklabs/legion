@@ -271,6 +271,7 @@ go_test(
         "served_addresses_e2e_test.go",
         "served_origins_test.go",
         "service_token_log_test.go",
+        "session_answers_targeted_test.go",
         "settings_answerer_test.go",
         "settings_auth_test.go",
         "settings_embedder_test.go",

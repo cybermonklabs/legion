@@ -71,6 +71,10 @@
       },
       "type": "array"
     },
+    "targeted": {
+      "description": "True on a message whose target is this session: a direct message, a message on an issue sent to the session, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route or claim among them.",
+      "type": "boolean"
+    },
     "text": {
       "type": "string"
     }
