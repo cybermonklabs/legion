@@ -814,7 +814,9 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []mod
 // (comparison.unread) leaves every result at a commit no basis names unknown for that reason,
 // whether or not the check named a basis, since the pull request the discovery missed may head
 // that commit; a result a basis names stands at it. The unknown answer names the linked
-// repository a result is of, as every other unknown answer of a linked result does.
+// repository a result is of only where this read's discovery failed in that repository
+// (failedDiscoveries), since a reader takes the repository it names as the one whose read did
+// not answer: a linked result left unknown by a failed discovery of another repository names none.
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check model.CheckBlock, compared comparison, result model.CheckResult,
 ) model.ResultCommitStands {
@@ -826,7 +828,8 @@ func (c *comparisonReader) commitStands(
 	}
 	if compared.unread == "" {
 		// A check whose discovery failed is answered by the `before_merge` arm below, whether or
-		// not it named a basis, so its unknown answer names a linked result's repository.
+		// not it named a basis, so its unknown answer can name the linked repository whose
+		// discovery failed.
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
@@ -844,15 +847,23 @@ func (c *comparisonReader) commitStands(
 		// pull request; a discovery of a result commit's pull requests that failed this read,
 		// whose missed pull request may head this commit (compared.unread); and a read of
 		// Dispatch's own that did not answer. The repository is the one the commit is taken to be
-		// of: a linked one, whose own read gives the reason and which each answer names, and else
-		// the issue's own, whose reason nothingReason gives and tells from an issue that resolves
-		// to no repository, where the heads Dispatch holds are every head it will ever hold.
+		// of: a linked one, whose own read gives the reason and which an answer of that read
+		// names, and else the issue's own, whose reason nothingReason gives and tells from an
+		// issue that resolves to no repository, where the heads Dispatch holds are every head it
+		// will ever hold.
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
 		if owner.linked != "" && !owner.readable {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.linked}
 		}
 		if compared.unread != "" {
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: owner.linked}
+			// A reader takes the repository the answer names as the one whose read did not
+			// answer, so it names the linked one only where this read's discovery failed there,
+			// and none where the discovery that failed was of another repository.
+			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread}
+			if owner.linked != "" && c.failedDiscoveries[check.IssueKey][strings.ToLower(owner.linked)] {
+				stands.Repo = owner.linked
+			}
+			return stands
 		}
 		if owner.linked != "" {
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.linked}
