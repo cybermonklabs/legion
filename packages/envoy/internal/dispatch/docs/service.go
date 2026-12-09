@@ -416,6 +416,10 @@ type Service struct {
 	// version or records the excerpts. Nil outside tests; tests use it to start a concurrent
 	// version write and observe it waiting on the owner lock.
 	afterExcerptLock func(artifactID string)
+	// taskProgressTest drives the task progress reconciliation's batches in a test: bounds other
+	// than the server's, and the hooks that park a batch or watch its transactions
+	// (taskProgressTest). Nil outside tests.
+	taskProgressTest *taskProgressTest
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
 	// tests; tests use it to find the room ahead of the store's head in that window.

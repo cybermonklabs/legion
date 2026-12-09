@@ -227,7 +227,20 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
+//
+// The task counts' rule stamps (migration 20261209152803_issue_task_progress_rules), one row per
+// counted issue keyed by the issue's key, with no foreign key, so the closure below does not find
+// it: a stamp a scenario left would vouch for the count of the next scenario's issue that takes the
+// same key at the same version, which the server would then never count again. It is skipped where
+// the schema lacks it, as the four above are, for a harness run against a server of a commit before
+// the table.
+const tablesIfPresent = [
+  "writing_check_events",
+  "word_questions",
+  "ask_rewrites",
+  "definitions",
+  "issue_task_progress_rules",
+];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
  *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds

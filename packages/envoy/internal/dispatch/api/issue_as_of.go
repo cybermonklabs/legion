@@ -124,13 +124,16 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 	return nil
 }
 
-// tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose primary
-// document's newest version at the cut is not the version its stored task count names
-// (tasks_version, which the issues shadow gives as the row holds it now), with that version's
-// markdown: the newest version that holds markdown, or the empty text. It is the
-// reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
-// docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
-// reads the versions at the cut.
+// tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose stored task
+// count does not count its primary document's newest version at the cut, with that version's
+// markdown: the newest version that holds markdown, or the empty text. It is the reconciliation's
+// own reading of a drifted count (docs.RecordTaskProgressMarkdown, docs.TaskProgressDrift), read
+// through the shadows of artifacts and artifact_versions, so the version test reads the versions
+// at the cut against the version the count names (tasks_version, which the issues shadow gives as
+// the row holds it now). The predicate's stamp test reads issue_task_progress_rules as it is now
+// (asof.MachineryTables): it can only add an issue to the drift, so a count read by an earlier
+// rule is counted again at any cut, and a stamp of a later version than the cut's never makes the
+// read trust that version's count, which the version test has already counted again.
 const tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((

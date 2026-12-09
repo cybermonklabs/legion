@@ -180,18 +180,6 @@ func requireSeededTree(t *testing.T, database *store.Store, artifactID string, w
 	}
 }
 
-// primaryDocumentOf is the id of issue key's primary document.
-func primaryDocumentOf(t *testing.T, database *store.Store, key string) string {
-	t.Helper()
-	var artifactID string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select id::text from artifacts where issue_key = $1 and is_primary
-	`, key).Scan(&artifactID); err != nil {
-		t.Fatalf("read the primary document of %s: %v", key, err)
-	}
-	return artifactID
-}
-
 // storedVersionCount is how many versions artifactID holds.
 func storedVersionCount(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()

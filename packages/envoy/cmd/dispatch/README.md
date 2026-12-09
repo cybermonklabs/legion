@@ -2003,6 +2003,10 @@ a database holding `search_term_totals.snapshot` (migration `20261101182515_sear
 a database migrated from an older commit, which is what `--no-migrate` seeds for the "before" side of a two-commit measurement, is built by that release's four statements, which write `items` and `refreshed_at` alone.
 Either way the step fails the command when it built fewer projects than the seed wrote.
 
+The task counts are written the same way, by the statement the database's own schema carries, read once from the catalogue (`schemaCarriesTable`):
+a database holding `issue_task_progress_rules` (migration `20261209152803`) has each primary document's count recorded by the server's own writer (`docs.RecordTaskProgressMarkdown`), which stamps the count with the version it read and this build's rule, so the server's reconciliation counts no seeded issue again;
+a database migrated from an older commit has the count read by the same reader (`pmdoc.CountTasksMarkdown`) and written to `tasks_done`, `tasks_total` and `tasks_version` alone, at the document's latest version, as that release's writer wrote it (`recordTaskProgressBeforeRules` in `cmd/dispatch-seed`).
+
 The seed also delivers the words of a person to agent sessions, so the agents' answers read (`GET /api/v1/agents/{session_id}/answers`, `sessionanswers.List`) has items to list.
 A delivery is an event of one of the five types that this read lists: `ask.answered`, `comment.created`, `message.created`, `message.answered`, and `ask.resolved` for a decline.
 The seed's person writes each delivery, on the comment, message or ask that it carries, at the time of that item.
@@ -3056,12 +3060,8 @@ A process that finds it held tries again
   Only the process whose embedder has the active identity drops or re-admits anything;
   a process whose identity is not active sends no canary and looks again on the timer, since the identity it is configured with becomes active once no live process carries the one before it.
 
-- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts every issue whose stored task count is not its latest version's.
-  Every version write records its count in its own transaction, so nothing makes new drift while the process runs but a row another writer held during the pass:
-  those are retried up to six more passes, the first a second later and doubling to at most a minute, and drift left after them is logged at WARN and left to the next start.
-
 **Timers that stay**, because nothing announces what they would miss
-— a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes:
+— a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes, a task count an earlier build wrote with no event:
 
 - The delivery reconcile (`delivery.ReconcileInterval`) and the architecture import (`architecture.SyncInterval`) run every 5 minutes through `duty.RunJittered`, the first pass after a random delay within one interval.
   The webhook redelivery sweep (Webhook redelivery, above; `redeliver.Interval`) runs every 2 minutes, its first sweep at start.
@@ -3107,6 +3107,14 @@ A process that finds it held tries again
 - The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy owes (`deploys.fanned_out_at` null): every new deploy a route records (`delivery.RecordDeploy`), a config-only roll at a new generation included, and each deploy `delivery.RecordProductionDeploys` records whose commit is not its program's current deploy's, outside the repository's first such pass.
   It runs a pass at start, when `dispatch_deploy_fan_out` says a deploy write that owes events committed, and every minute (`delivery.DeployFanOutScan`), so a deploy whose notification reached no listening process still reaches its issues.
   It takes no lease: each transaction takes the oldest deploy that owes events `for no key update skip locked`, so two processes never announce one deploy, and announces it on the next 50 issues after its cursor (`delivery.DeployFanOutBatch`), which one statement reads and filters by repository, under those issues' owner locks, and moves the cursor in the same transaction.
+
+- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts again every issue whose stored task count is not this build's count of its spec's latest version (`docs.TaskProgressDrift`): one that names an older version, or none, and one that no row of `issue_task_progress_rules` (migration `20261209152803`) stamps with its `tasks_version` and the rule this build reads tasks by (`docs.TaskProgressRule`), whatever version it names.
+  Every version write of this build records its count and the stamp in one statement of its own transaction, so the counts it drifts on are those an earlier build wrote, which stamp nothing, and those read by an earlier rule.
+  It runs a round at start, on a wake of its own on `dispatch_events` (which every event commit notifies, whichever build made it, and the hub signals after each reconnect), and every minute (`docs.taskProgressMaintenance`), since the boot pass of an earlier build and the offline seed write counts no notification announces; a wake is only a hint, and the drift predicate is the work list.
+  A round is a pass and, while drift it could not lock or record remains, up to six more passes, the first a second later and doubling to at most a minute; drift left after them is logged at WARN and left to the next wake or tick.
+  It takes no lease, since a process of an earlier build could hold a shared lease without doing this work: each batch of at most 50 issues reads them in a short transaction of its own, counts them with no transaction open, and writes the counts and stamps of the issues whose owner lock it takes without waiting (`store.TryLockOwners`) and whose version has not moved, in a second short transaction.
+  Each of those transactions sets, in the one query that begins it, a `transaction_timeout` of 4 s, a `statement_timeout` of 1 s, a `lock_timeout` of 200 ms and an `idle_in_transaction_session_timeout` of 500 ms, under a client deadline of 4 s; a batch one of them ends writes nothing, and the next tries half as many issues, down to one.
+  No bound ends a commit whose flush the storage holds, which holds any write transaction of the server.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub for heads.
