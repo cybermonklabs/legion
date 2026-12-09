@@ -10,8 +10,8 @@
 # Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
 # repository under a temporary directory, the router fixture() writes, and runs the real
 # check-workflow-files.sh in it, so the script under test is the file CI runs; the check's own
-# rules 1 to 11 hold the fixture too, and it passes them. check-workflow-files.test.sh holds rules
-# 1 to 11.
+# rules 1 to 11 hold the fixture too, and it passes them. The boundary harnesses are described
+# in .github/ci-notes/README.md.
 #
 # It needs python3 with PyYAML, and jq, which rule 16 runs ci-ok-classes.jq with.
 #
@@ -20,7 +20,6 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-check_script="$script_dir/check-workflow-files.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
