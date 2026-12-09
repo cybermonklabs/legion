@@ -451,11 +451,12 @@ func (ix *composedIndexRig) selectionRace() {
 // to the child as its view, managed by the child's manager. Then two acquisitions of the task's
 // execution reservation by two workers, both at its revision 0, one through A and one through B,
 // meet at the barrier: exactly one commits, and the expected-revision comparison of the reservation
-// refuses the other 409 WORK_REVISION_CONFLICT before the live-reservation rule is read
-// (ApplyReservation checks the revision before applyReservation checks that none is live). So two
-// more acquisitions meet at the barrier, each at the revision it reads, the held one: the first
-// round's loser again, through the process it used, and a third worker through the other. Both
-// answer 409 WORK_RESERVATION_CONFLICT. Exactly one execution reservation is live throughout.
+// refuses the other 409 WORK_REVISION_CONFLICT before the live-reservation rule is read (the
+// reservation's commit checks the revision in checkReservation before applyReservation checks that
+// none is live). So two more acquisitions meet at the barrier, each at the revision it reads, the
+// held one: the first round's loser again, through the process it used, and a third worker
+// through the other. Both answer 409 WORK_RESERVATION_CONFLICT. Exactly one execution reservation
+// is live throughout.
 func (ix *composedIndexRig) reservationRace() {
 	t := ix.t
 	ctx := context.Background()

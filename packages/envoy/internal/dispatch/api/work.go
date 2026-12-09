@@ -217,8 +217,10 @@ func dispositionVisible(ctx context.Context, q queryer, viewer model.Viewer, dis
 }
 
 // visibleChecks is the filter of a JSON array of agreed checks to those viewer sees: a check that
-// names an issue by those who see that issue, and a check that names none by everyone.
+// names an issue by those who see that issue, and a check that names none by everyone. It reads
+// each issue's visibility once, however many arrays it filters.
 func visibleChecks(ctx context.Context, q queryer, viewer model.Viewer) jsonFilter {
+	visible := make(map[string]bool)
 	return func(checks json.RawMessage) (json.RawMessage, bool, error) {
 		return visibleElements(checks, func(check json.RawMessage) (bool, error) {
 			var named struct {
@@ -227,7 +229,15 @@ func visibleChecks(ctx context.Context, q queryer, viewer model.Viewer) jsonFilt
 			if json.Unmarshal(check, &named) != nil || named.Issue == "" {
 				return true, nil
 			}
-			return seen(canonicalIssueAccess(ctx, q, viewer, named.Issue))
+			if shown, read := visible[named.Issue]; read {
+				return shown, nil
+			}
+			shown, err := seen(canonicalIssueAccess(ctx, q, viewer, named.Issue))
+			if err != nil {
+				return false, err
+			}
+			visible[named.Issue] = shown
+			return shown, nil
 		})
 	}
 }
@@ -483,11 +493,15 @@ func (s *server) workOperationAccess(r *http.Request, q queryer, operation model
 
 // visibleWorkOperation is operation as viewer may read it: workOperationAccess checks none of the
 // issues an agreed check names, and none of the earlier selections whose checks a committed
-// selection's receipt carries. So the agreed checks of its intent's decision, and a committed
-// selection's receipt's checks and dispositions, hold only the entries viewer sees
-// (visibleChecks, dispositionVisible). Only a value that loses an entry is re-encoded; an operation
-// that loses none is answered as stored. Every answer of an operation passes through here.
+// selection's receipt carries. So the agreed checks of a selection's intent, the one decision
+// that names them, and a committed selection's receipt's checks and dispositions, hold only the
+// entries viewer sees (visibleChecks, dispositionVisible), one filter of checks serving the
+// intent and the receipt. Only a value that loses an entry is re-encoded; an operation that loses
+// none is answered as stored. Every answer of an operation passes through here.
 func visibleWorkOperation(ctx context.Context, q queryer, viewer model.Viewer, operation model.WorkOperationReceipt) (model.WorkOperationReceipt, error) {
+	if operation.OperationKind != workgraph.OperationSelection {
+		return operation, nil
+	}
 	checks := visibleChecks(ctx, q, viewer)
 	intent, _, err := filterMembers(operation.Intent, map[string]jsonFilter{"decision": func(decision json.RawMessage) (json.RawMessage, bool, error) {
 		return filterMembers(decision, map[string]jsonFilter{"agreed_verification": checks})
@@ -496,7 +510,7 @@ func visibleWorkOperation(ctx context.Context, q queryer, viewer model.Viewer, o
 		return model.WorkOperationReceipt{}, err
 	}
 	operation.Intent = intent
-	if operation.OperationKind != workgraph.OperationSelection || operation.Status != workgraph.StatusCommitted {
+	if operation.Status != workgraph.StatusCommitted {
 		return operation, nil
 	}
 	receipt, _, err := filterMembers(operation.Receipt, map[string]jsonFilter{"agreed_verification": checks,
@@ -522,13 +536,13 @@ type canonicalSourceRegistration struct {
 	Writer string
 }
 
-// registration is the source's original, with writer as its recorded progress writer.
-func (source canonicalSourceRegistration) registration(writer string) workgraph.WorkRegistration {
+// registration is the source's original, with its Writer as its recorded progress writer.
+func (source canonicalSourceRegistration) registration() workgraph.WorkRegistration {
 	return workgraph.WorkRegistration{WorkID: source.ID, Kind: source.Source.Kind,
 		OriginProject: legionProjectOf(source.Source.Issue), OriginIssue: source.Source.Issue,
 		OriginBlock: source.Source.Block, OriginGeneration: source.Source.Generation,
 		DefinitionDocument: source.Source.DefinitionDocument, DefinitionVersion: source.Source.DefinitionVersion,
-		SourceWriter: writer}
+		SourceWriter: source.Writer}
 }
 
 type canonicalBuild struct {
@@ -717,7 +731,7 @@ func (s *server) canonicalResolution(ctx context.Context, r *http.Request, q que
 	issues := slices.Clone(built.Issues)
 	registrations := make([]workgraph.WorkRegistration, 0, len(built.Sources))
 	for _, source := range built.Sources {
-		registrations = append(registrations, source.registration(source.Writer))
+		registrations = append(registrations, source.registration())
 	}
 	// writes is whether caller is writer, the recorded source writer of issue: it proves writer's
 	// session with a credential that holds legion-status and is issue's daemon (isIssueDaemon).
@@ -936,9 +950,6 @@ func (s *server) ensureCanonicalSources(ctx context.Context, tx pgx.Tx, resolved
 	}
 	for _, registration := range resolved.Built.Sources {
 		source := registration.Source
-		if err := workgraph.CheckOrigin(source.original()); err != nil {
-			return workgraph.ErrInvalidInput
-		}
 		plan, err := newestPlan(source.Issue)
 		if err != nil {
 			return err

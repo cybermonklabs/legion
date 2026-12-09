@@ -8,7 +8,7 @@ body: |-
     `GET /api/v2/issues/{key}/work` and every answer of an operation leave out the agreed-verification entries and dispositions of a selection that the reader cannot see, and the agreed-verification entries of an operation's intent that the reader cannot see.
     A transition changes only what its body names, each change from the value the body names as current: a handover changes the manager alone, `parent_change` reparents or detaches the work, and `allocation_change` replaces its assigned allocation.
     A body that leaves out the manager, `parent_change` or `allocation_change` keeps the stored value, so no omission releases a manager or detaches a work, and a change whose current value is not the stored one is refused 409 `WORK_REVISION_CONFLICT`.
-    A transition waits, 202, for the consent of each distinct manager whose workflow it changes: the work's manager, and the managers of the containing workflow the work leaves and of the one it joins; a manager who holds two of these consents gives one.
+    A transition waits, 202, for the consent of each distinct manager it changes or whose workflow it changes: the work's manager, the manager a handover hands over to, and the managers of the containing workflow the work leaves and of the one it joins; a manager who holds two of these consents gives one.
     A disposition is a transition of its own: one that also names a manager, `parent_change` or `allocation_change` is refused 400 `WORK_INPUT`.
 
     Roll back the image alone only while no canonical record exists; the migration's header gives the way back.

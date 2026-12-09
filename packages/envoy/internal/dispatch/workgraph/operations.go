@@ -28,14 +28,11 @@ func (in SelectionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpera
 	if in.SelectedVersions == nil {
 		return model.WorkOperationReceipt{}, invalid("selection vectors and archival references must be JSON arrays")
 	}
-	if err := checkArray(in.AgreedVerification, true); err != nil {
+	if err := checkArray(in.AgreedVerification); err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
 	if in.CompositionIssue == "" {
 		return model.WorkOperationReceipt{}, invalid("selection requires a composition issue")
-	}
-	if err := CheckID(in.CompositionWorkID); err != nil {
-		return model.WorkOperationReceipt{}, err
 	}
 	// A selection writes one disposition row per work: a second one would meet the first at the
 	// table's primary key.
@@ -268,9 +265,6 @@ func (in ReservationInput) commit(ctx context.Context, tx pgx.Tx, op preparedOpe
 }
 
 func validateReservation(in ReservationInput) error {
-	if err := CheckID(in.WorkID); err != nil {
-		return err
-	}
 	if !slices.Contains(ReservationKinds, in.Kind) {
 		return invalid("reservation kind must be management or execution")
 	}
@@ -384,7 +378,7 @@ func applyReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, bindi
 		if in.Action == ActionRelease {
 			next.ManagerSession, next.ManagerClaim, next.ManagerClaimIssue = "", "", ""
 		}
-		updated, err := writeBindingManager(ctx, tx, next)
+		updated, err := writeBindingControl(ctx, tx, next)
 		if err != nil {
 			return model.WorkReservationRecord{}, err
 		}
@@ -411,10 +405,10 @@ func insertReservation(ctx context.Context, tx pgx.Tx, in ReservationInput, revi
 	return written, err
 }
 
-// writeBindingManager writes next's manager, containing workflow and assigned allocation over its
-// work's active binding, one management revision on. A caller passes on each value it does not
-// change from the binding it read.
-func writeBindingManager(ctx context.Context, tx pgx.Tx, next model.WorkBindingRecord) (model.WorkBindingRecord, error) {
+// writeBindingControl writes next's binding control, its manager, containing workflow and assigned
+// allocation, over its work's active binding, one management revision on. A caller passes on each
+// value it does not change from the binding it read.
+func writeBindingControl(ctx context.Context, tx pgx.Tx, next model.WorkBindingRecord) (model.WorkBindingRecord, error) {
 	return readRecord[model.WorkBindingRecord](ctx, tx, `update canonical_work_bindings set manager_session = $2,
 		manager_claim = $3, manager_claim_issue = $4, containing_workflow_id = $5, assigned_allocation = $6,
 		management_revision = management_revision + 1, updated_at = now()
@@ -428,9 +422,6 @@ func writeBindingManager(ctx context.Context, tx pgx.Tx, next model.WorkBindingR
 // disposition is a transition of its own, prepared here and committed by a selection, so one
 // that also names another change is refused rather than left half applied.
 func checkTransition(in TransitionInput) error {
-	if err := CheckID(in.WorkID); err != nil {
-		return err
-	}
 	if (in.ManagerSession == "") != (in.ManagerClaim == "") || (in.ManagerSession == "") != (in.ManagerClaimIssue == "") {
 		return invalid("a handover requires the complete manager session and qualified opaque claim reference; a transition that hands over nothing names none of them")
 	}
@@ -484,27 +475,24 @@ func (in TransitionInput) next(binding model.WorkBindingRecord, works map[string
 
 // transitionConsent is the managers' consent a transition from binding to next needs: the work's
 // current manager's, the consent of the manager it hands over to, and where the work leaves or
-// joins a containing workflow, that workflow's manager's.
-func transitionConsent(ctx context.Context, q store.Queryer, in TransitionInput, binding, next model.WorkBindingRecord) ([]model.WorkConsent, error) {
+// joins a containing workflow, that workflow's manager's, read from bindings, the active binding
+// of each work the transition locked. A workflow without one there gives no consent.
+func transitionConsent(in TransitionInput, binding, next model.WorkBindingRecord, bindings map[string]*model.WorkBindingRecord) []model.WorkConsent {
 	participants := managerConsent(&binding)
 	if in.ManagerSession != "" {
 		participants = append(participants, model.WorkConsent{WorkID: in.WorkID, Kind: ConsentManager,
 			Session: in.ManagerSession, Claim: in.ManagerClaim, ClaimIssue: in.ManagerClaimIssue, Revision: binding.ManagementRevision})
 	}
 	if sameOptionalID(binding.ContainingWorkflowID, next.ContainingWorkflowID) {
-		return participants, nil
+		return participants
 	}
 	for _, parent := range []*string{binding.ContainingWorkflowID, next.ContainingWorkflowID} {
 		if parent == nil {
 			continue
 		}
-		parentBinding, err := activeBinding(ctx, q, *parent)
-		if err != nil {
-			return nil, err
-		}
-		participants = append(participants, managerConsent(parentBinding)...)
+		participants = append(participants, managerConsent(bindings[*parent])...)
 	}
-	return participants, nil
+	return participants
 }
 
 // commit changes the manager, containing workflow and allocation a transition names, keeping
@@ -553,6 +541,10 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
+	// bindings is the active binding of each locked work, the work's own among them, read once:
+	// transitionConsent asks each manager's consent at the revision checked here.
+	bindings := make(map[string]*model.WorkBindingRecord, len(works))
+	bindings[in.WorkID] = binding
 	for id := range works {
 		if id == in.WorkID {
 			continue
@@ -561,6 +553,7 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 		if err != nil {
 			return model.WorkOperationReceipt{}, err
 		}
+		bindings[id] = parentBinding
 		revision := int64(0)
 		if parentBinding != nil {
 			revision = parentBinding.ManagementRevision
@@ -570,10 +563,7 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 			return model.WorkOperationReceipt{}, ErrRevisionConflict
 		}
 	}
-	participants, err := transitionConsent(ctx, tx, in, *binding, next)
-	if err != nil {
-		return model.WorkOperationReceipt{}, err
-	}
+	participants := transitionConsent(in, *binding, next, bindings)
 	if in.Disposition != nil {
 		if in.Disposition.WorkID != in.WorkID {
 			return model.WorkOperationReceipt{}, invalid("prepared disposition must name the transition's work")
@@ -596,7 +586,7 @@ func (in TransitionInput) commit(ctx context.Context, tx pgx.Tx, op preparedOper
 	if in.Disposition != nil {
 		return finishOperation(ctx, tx, op, OperationTransition, StatusPending, 202, "", in.Disposition)
 	}
-	updated, err := writeBindingManager(ctx, tx, next)
+	updated, err := writeBindingControl(ctx, tx, next)
 	if err != nil {
 		return model.WorkOperationReceipt{}, err
 	}
@@ -658,7 +648,7 @@ func checkDisposition(ctx context.Context, tx pgx.Tx, disposition model.WorkDisp
 	if strings.TrimSpace(disposition.Reason) == "" {
 		return invalid("disposition requires its owner's reason")
 	}
-	if err := checkArray(disposition.ArchivalRefs, true); err != nil {
+	if err := checkArray(disposition.ArchivalRefs); err != nil {
 		return err
 	}
 	if disposition.Kind == DispositionTransfer {
@@ -714,7 +704,7 @@ func commitDisposition(ctx context.Context, tx pgx.Tx, disposition model.WorkDis
 			return model.WorkDispositionRecord{}, ErrNotFound
 		}
 		// A transfer hands the work to the destination's manager and allocation under it.
-		binding, err = writeBindingManager(ctx, tx, model.WorkBindingRecord{WorkID: disposition.WorkID,
+		binding, err = writeBindingControl(ctx, tx, model.WorkBindingRecord{WorkID: disposition.WorkID,
 			ManagerSession: destination.ManagerSession, ManagerClaim: destination.ManagerClaim, ManagerClaimIssue: destination.ManagerClaimIssue,
 			ContainingWorkflowID: disposition.DestinationWorkID, AssignedAllocation: destination.AssignedAllocation})
 		if err == nil {
@@ -779,8 +769,8 @@ func compositionRevision(ctx context.Context, q store.Queryer, issue string) (in
 	return revision, err
 }
 
-func checkArray(data json.RawMessage, optional bool) error {
-	if optional && len(data) == 0 {
+func checkArray(data json.RawMessage) error {
+	if len(data) == 0 {
 		return nil
 	}
 	if !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {

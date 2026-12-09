@@ -107,11 +107,11 @@ func (c *HTTPClient) WorkOperation(ctx context.Context, operation string) (WorkR
 // caller's HTTP Idempotency-Key (IdempotencyKeyHeader), and answers the receipt as workAnswer
 // reads it. The body names no actor: the credential proves the session that writes.
 //
-// The same requestKey replays the exact answer Dispatch stored for it, a 202 among them after
-// another key completed the operation; a fresh key over the same body makes Dispatch evaluate the
-// same pending operation again. Dispatch refuses a write with its {code, error} envelope, which
-// is the client's *Error: 409 CANONICAL_WORKFLOWS_DISABLED while entry is off, with nothing
-// changed. Its caller guards it with WorkGuard.
+// The same requestKey replays the answer Dispatch stored for it, less the entries the caller
+// cannot see, a 202 among them after another key completed the operation; a fresh key over the
+// same body makes Dispatch evaluate the same pending operation again. Dispatch refuses a write
+// with its {code, error} envelope, which is the client's *Error: 409 CANONICAL_WORKFLOWS_DISABLED
+// while entry is off, with nothing changed. Its caller guards it with WorkGuard.
 func (c *HTTPClient) PostWorkSelection(ctx context.Context, requestKey string, selection WorkSelection) (WorkReceipt, error) {
 	if selection.SelectedVersions == nil {
 		selection.SelectedVersions = []WorkSourceVersion{}
@@ -127,8 +127,9 @@ func (c *HTTPClient) PostWorkReservation(ctx context.Context, requestKey, workID
 }
 
 // PostWorkTransition writes transition, a change of the original workID's manager, containing
-// workflow or allocation, each one it names, through POST /api/v2/work/{id}/transitions under
-// requestKey, as PostWorkSelection writes.
+// workflow or allocation, each one it names, or a disposition it prepares for the selection
+// writer, through POST /api/v2/work/{id}/transitions under requestKey, as PostWorkSelection
+// writes.
 func (c *HTTPClient) PostWorkTransition(ctx context.Context, requestKey, workID string, transition WorkTransition) (WorkReceipt, error) {
 	return c.writeWork(ctx, "/api/v2/work/"+url.PathEscape(workID)+"/transitions", requestKey, transition)
 }

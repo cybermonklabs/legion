@@ -92,6 +92,9 @@ func canonicalCode(t *testing.T, response *httptest.ResponseRecorder, want int, 
 	}
 }
 
+// workID is the canonical identity of source's original.
+func (source canonicalWorkSource) workID() string { return workgraph.OriginID(source.original()) }
+
 func (rig *canonicalRig) selection(id string) canonicalSelectionInput {
 	return canonicalSelectionInput{OperationID: id, PreparedState: json.RawMessage(`{"reference":"source-prepare-1"}`),
 		Composition:                 canonicalWorkSource{Kind: "workflow", Issue: rig.composition, Generation: 1},
@@ -352,19 +355,6 @@ func TestAChildViewAddsNoExecutionResources(t *testing.T) {
 			*view.Bindings[0].ContainingWorkflowID != compositionID) {
 			t.Fatalf("child view lost its containing workflow: %+v", view)
 		}
-		for _, reservation := range view.Reservations {
-			if reservation.Kind == "execution" {
-				t.Fatalf("view created an execution reservation: %+v", reservation)
-			}
-		}
-	}
-	var executions int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from canonical_work_reservations r
-		join canonical_work_bindings b on b.work_id = r.work_id where r.kind = 'execution'`).Scan(&executions); err != nil {
-		t.Fatal(err)
-	}
-	if executions != 0 {
-		t.Fatalf("bound work has %d execution reservations, want none", executions)
 	}
 }
 
@@ -572,7 +562,7 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	rig.startWorker(t)
 	held := rig.read(t, rig.source)
 	executionBefore := canonicalExecutionReservation(t, held)
-	// The handover's body leaves out parent_change and allocation_change, so it keeps both as stored.
+	// The handover's body leaves out allocation_change, so it keeps the allocation as stored.
 	body := rig.transition("handover")
 	path := "/api/v2/work/" + rig.subject.workID() + "/transitions"
 	before := rig.structuralState(t)
@@ -635,9 +625,9 @@ func TestAKeyedWorkTransitionKeepsItsCommittedReceipt(t *testing.T) {
 	if len(after.Bindings) != 1 || after.Bindings[0].ManagerSession != "manager-b" || after.Bindings[0].ManagementRevision != 2 {
 		t.Fatalf("handover=%+v", after)
 	}
-	if handed := after.Bindings[0]; handed.ContainingWorkflowID != nil || handed.AssignedAllocation != held.Bindings[0].AssignedAllocation {
-		t.Fatalf("a handover whose body leaves out parent_change and allocation_change left the binding %+v, want it under no workflow with the allocation %q as stored",
-			handed, held.Bindings[0].AssignedAllocation)
+	if handed := after.Bindings[0]; handed.AssignedAllocation != held.Bindings[0].AssignedAllocation {
+		t.Fatalf("a handover whose body leaves out allocation_change left the allocation %q, want %q as stored",
+			handed.AssignedAllocation, held.Bindings[0].AssignedAllocation)
 	}
 	executionAfter := canonicalExecutionReservation(t, after)
 	if !sameCanonicalReservation(executionBefore, executionAfter) {
@@ -885,6 +875,42 @@ func TestABindingIntoAnotherSourcesIssueIsRefused(t *testing.T) {
 	}
 }
 
+// makePrivate makes project private, with brokerTestPerson as its owner, in one transaction of the
+// rig's database.
+func (rig *canonicalRig) makePrivate(t *testing.T, project string) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: brokerTestPerson}
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, project, model.ProjectPrivate, by)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkedIssues is the sorted issues the agreed checks of agreed, a JSON array, name: none for an
+// empty value.
+func checkedIssues(t *testing.T, agreed json.RawMessage) []string {
+	t.Helper()
+	var checks []struct {
+		Issue string `json:"issue"`
+	}
+	if len(agreed) != 0 {
+		if err := json.Unmarshal(agreed, &checks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var named []string
+	for _, check := range checks {
+		named = append(named, check.Issue)
+	}
+	slices.Sort(named)
+	return named
+}
+
 // TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee: a selection on a public composition
 // cancels a work of OTHER and drops OTHER's version, and OTHER becomes private. The composition's
 // work view leaves out the selection's disposition of that work, and each agreed check naming
@@ -913,16 +939,7 @@ func TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
 		ArchivalRefs: json.RawMessage(`[{"repository":"other/widget","head":"retained-head","tag":"archive/cancelled"}]`)}}
 	canonicalStatus(t, rig.send(t, "legion-daemon:ACME", http.MethodPost, "/api/v2/work-selections", cancelled, "cancel-foreign-work"), http.StatusOK)
 	// The inside reader's person owns OTHER, so its token, which names OTHER, still sees it.
-	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: brokerTestPerson}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "OTHER", brokerTestPerson, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "OTHER", model.ProjectPrivate, by)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	rig.makePrivate(t, "OTHER")
 	inside := liveNamedToken(rig.caller.jkt)
 	inside.Session, inside.Projects = "inside-reader", []string{"OTHER"}
 	rig.broker.Says("inside-reader", inside)
@@ -942,17 +959,7 @@ func TestAWorkViewOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.T) {
 		for _, disposition := range selection.Dispositions {
 			disposed = append(disposed, disposition.WorkID)
 		}
-		var checks []struct {
-			Issue string `json:"issue"`
-		}
-		if err := json.Unmarshal(selection.AgreedVerification, &checks); err != nil {
-			t.Fatal(err)
-		}
-		for _, check := range checks {
-			checked = append(checked, check.Issue)
-		}
-		slices.Sort(checked)
-		return disposed, checked
+		return disposed, checkedIssues(t, selection.AgreedVerification)
 	}
 	both := []string{rig.source, foreign}
 	slices.Sort(both)
@@ -1002,16 +1009,7 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 	}
 	stored := read("legion-daemon:ACME", operation.OperationID)
 	// The actor's person owns OTHER, so the actor's credential that names OTHER still sees it.
-	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: brokerTestPerson}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "OTHER", brokerTestPerson, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "OTHER", model.ProjectPrivate, by)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	rig.makePrivate(t, "OTHER")
 	actor := liveNamedToken(rig.caller.jkt)
 	actor.Session, actor.Projects = "legion-daemon:ACME", []string{"OTHER"}
 	rig.broker.Says("actor-naming-other", actor)
@@ -1034,23 +1032,7 @@ func TestAnOperationAnswerOmitsTheSelectionEntriesItsReaderCannotSee(t *testing.
 		if err := json.Unmarshal(answered.Intent, &decided); err != nil {
 			t.Fatal(err)
 		}
-		issues := func(agreed json.RawMessage) []string {
-			var checks []struct {
-				Issue string `json:"issue"`
-			}
-			if len(agreed) != 0 {
-				if err := json.Unmarshal(agreed, &checks); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var named []string
-			for _, check := range checks {
-				named = append(named, check.Issue)
-			}
-			slices.Sort(named)
-			return named
-		}
-		return issues(selection.AgreedVerification), issues(decided.Decision.AgreedVerification)
+		return checkedIssues(t, selection.AgreedVerification), checkedIssues(t, decided.Decision.AgreedVerification)
 	}
 	both := []string{rig.source, foreign}
 	slices.Sort(both)

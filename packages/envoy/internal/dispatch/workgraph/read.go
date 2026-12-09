@@ -18,16 +18,7 @@ func ReadWork(ctx context.Context, q store.Queryer, id string) (model.WorkRecord
 	if CheckID(id) != nil {
 		return model.WorkRecord{}, ErrNotFound
 	}
-	var encoded []byte
-	if err := q.QueryRow(ctx, `select to_jsonb(w) from canonical_works w where work_id = $1::uuid`, id).Scan(&encoded); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return model.WorkRecord{}, ErrNotFound
-		}
-		return model.WorkRecord{}, err
-	}
-	var work model.WorkRecord
-	err := json.Unmarshal(encoded, &work)
-	return work, err
+	return readRecord[model.WorkRecord](ctx, q, `select to_jsonb(w) from canonical_works w where work_id = $1::uuid`, id)
 }
 
 // ReadDependency reads an original, its active binding and its live reservations
@@ -36,23 +27,11 @@ func ReadDependency(ctx context.Context, q store.Queryer, id string) (Dependency
 	if CheckID(id) != nil {
 		return Dependency{}, ErrNotFound
 	}
-	var data []byte
-	err := q.QueryRow(ctx, `select jsonb_build_object('work', to_jsonb(w),
+	return readRecord[Dependency](ctx, q, `select jsonb_build_object('work', to_jsonb(w),
 		'binding', (select to_jsonb(b) from canonical_work_bindings b where b.work_id = w.work_id and b.active),
 		'reservations', coalesce((select jsonb_agg(to_jsonb(r) order by r.kind, r.revision) from canonical_work_reservations r
 			where r.work_id = w.work_id and r.state in ('active','consumed')), '[]'::jsonb))
-		from canonical_works w where w.work_id = $1::uuid`, id).Scan(&data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Dependency{}, ErrNotFound
-	}
-	if err != nil {
-		return Dependency{}, err
-	}
-	var dependency Dependency
-	if err := json.Unmarshal(data, &dependency); err != nil {
-		return Dependency{}, err
-	}
-	return dependency, nil
+		from canonical_works w where w.work_id = $1::uuid`, id)
 }
 
 // ResolveOrigin keeps an existing original's identity, including identities

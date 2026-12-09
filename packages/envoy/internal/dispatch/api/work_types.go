@@ -24,8 +24,6 @@ func (source canonicalWorkSource) original() workgraph.EnsureWorkInput {
 		DefinitionDocument: source.DefinitionDocument, DefinitionVersion: source.DefinitionVersion}
 }
 
-func (source canonicalWorkSource) workID() string { return workgraph.OriginID(source.original()) }
-
 type canonicalBindingInput struct {
 	Source               canonicalWorkSource `json:"source"`
 	ViewIssue            string              `json:"view_issue"`

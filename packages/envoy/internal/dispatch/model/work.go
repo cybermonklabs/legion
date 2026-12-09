@@ -111,8 +111,9 @@ type WorkConsent struct {
 	Revision   int64  `json:"revision"`
 }
 
-// WorkOperationReceipt is a durable decision, including its exact public result.
-// A pending transition has not activated its prepared disposition.
+// WorkOperationReceipt is a durable decision, including its public result. An answer of it leaves
+// out the entries its reader cannot see. A pending transition has not activated its prepared
+// disposition.
 type WorkOperationReceipt struct {
 	OperationID       string          `json:"operation_id"`
 	ActorLogin        string          `json:"actor_login"`
