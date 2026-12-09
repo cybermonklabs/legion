@@ -220,13 +220,15 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 
 	t.Run("finished work wins cancellation", func(t *testing.T) {
 		t.Parallel()
-		var work inflight
-		work.Add()
-		// Complete after wait reads the nonzero count, while it evaluates the cancellation
-		// channel. Both channels are then ready before its select, regardless of scheduling.
-		ctx := &handoverFinishesOnDone{Context: endedContext(), finish: work.Done}
-		if !work.wait(ctx) {
-			t.Fatal("a finished handover read as still running when cancellation was ready too")
+		for attempt := range 1000 {
+			var work inflight
+			work.Add()
+			// Complete after wait reads the nonzero count, while it evaluates the cancellation
+			// channel. Both channels are then ready before its select, regardless of scheduling.
+			ctx := &handoverFinishesOnDone{Context: endedContext(), finish: work.Done}
+			if !work.wait(ctx) {
+				t.Fatalf("attempt %d: a finished handover read as still running when cancellation was ready too", attempt)
+			}
 		}
 	})
 }
