@@ -881,6 +881,22 @@ Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-b
 [Why the caches are at /tmp/legion-bazel](#why-the-caches-are-at-tmplegion-bazel), at the end of this section, says why that path and not one under `runner.temp`.
 `.github/workflows/ci-caches.yaml` fills both on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in four jobs: `bazel-units`, `bazel-repository`, `bazel` and `bazel-superseded`.
 
+The action sources `.github/actions/setup-bazel/bootstrap.sh` and calls `setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir> <with bazel-diff>`.
+The paths are absolute and caller-owned; the last argument is `true` or `false`.
+The installer reads `.bazelversion`, `.github/scripts/ci-tools.sh` and its manifest from that checkout, verifies the selected Bazel row's version before installing, and fetches missing binaries through `ci_tools_fetch`.
+It verifies cached bazelisk, Bazel and requested bazel-diff bytes against their rows before reuse; a digest mismatch refuses installation without trying another source.
+It seeds bazelisk's digest and download metadata layout and exports `PATH`, `BAZELISK_HOME` and `BAZELISK_VERIFY_SHA256` in the calling shell.
+It publishes each complete metadata digest by renaming a unique staging file in the same directory, so concurrent readers keep a complete old or new entry; a failed write or rename removes only that invocation's staging file.
+These caches hold verified bootstrap artifacts, never check verdicts.
+Sourcing the helper alone installs nothing, and a local caller needs no `GITHUB_*` or `RUNNER_TEMP` variable.
+The caller checks the installer's return status before using the tools.
+
+CI keeps its existing `$RUNNER_TEMP/bazel-bin` and `$RUNNER_TEMP/bazelisk` paths.
+The action alone writes `GITHUB_PATH`, `GITHUB_ENV` (including optional Go environment values) and the two cache options in `~/.bazelrc`; it retains job-input validation and both Actions cache restores.
+The shared installer writes none of those CI or home files and changes no shell options.
+The runtime harness `.github/scripts/setup-bazel-bootstrap.test.sh` exercises the installer and the action body with the real CI tools helper and loopback HTTP fixtures, including both architecture mappings, verified warm reuse, optional bazel-diff and failure refusals.
+Those fixtures do not prove that a runner can bootstrap the real pinned Bazel binaries; that smoke runs separately against the public sources.
+
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`), while the disk cache is per job and architecture (`bazel-disk-<os>-<arch>-[<job>]-<sha>`, restored with prefix `bazel-disk-<os>-<arch>-[<job>]-`).
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
