@@ -5,6 +5,7 @@ body: |-
   BEP-named testlogs and untimed event files retain configuration, run, shard and retry distinctions instead of overwriting another execution's evidence.
   Live evidence uses the converter's capture-end clock and sequential BEP attempt bounds, including proto3 zero-duration results.
   Source metadata stays bound to its recorded commit, and packed plugin results keep their distinct output paths and private-name checks.
+  Diagnostic artifacts remain available when no terminal test events were produced.
 time: 2026-12-09T05:25:00Z
 custom:
   Issue: pr7215
