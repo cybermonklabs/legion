@@ -25,11 +25,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -202,12 +205,48 @@ type forwardRepairPublications struct {
 	Unpublished int64 `json:"unpublished"`
 }
 
-func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPublications {
+type forwardRepairEvidence struct {
+	SchemaVersion int                       `json:"schema_version"`
+	HarnessCommit string                    `json:"harness_commit"`
+	Served        forwardRepairBuild        `json:"served"`
+	Failed        forwardRepairBuild        `json:"failed"`
+	Repair        forwardRepairBuild        `json:"repair"`
+	Broker        forwardRepairBuild        `json:"broker"`
+	DataState     forwardRepairDataState    `json:"data_state"`
+	Callout       forwardRepairCalloutState `json:"callout"`
+}
+
+type forwardRepairDataState struct {
+	ServedMigrations          forwardRepairMigrations `json:"served_migrations"`
+	FailedMigrations          forwardRepairMigrations `json:"failed_migrations"`
+	RepairMigrations          forwardRepairMigrations `json:"repair_migrations"`
+	Issues                    []string                `json:"issues"`
+	FailedSignal              string                  `json:"failed_signal"`
+	ServedHealthyAfterFailure bool                    `json:"served_healthy_after_failure"`
+	RepairReadFailedData      bool                    `json:"repair_read_failed_data"`
+	ServedReadRepairData      bool                    `json:"served_read_repair_data"`
+}
+
+type forwardRepairCalloutState struct {
+	Admitted         []string                      `json:"admitted"`
+	UnlistedRefused  bool                          `json:"unlisted_refused"`
+	AnonymousRefused bool                          `json:"anonymous_refused"`
+	NATSViolations   int                           `json:"nats_violations"`
+	Publications     forwardRepairPublicationState `json:"publications"`
+}
+
+type forwardRepairPublicationState struct {
+	AfterServedWrites forwardRepairPublications `json:"after_served_writes"`
+	AfterFailedWrites forwardRepairPublications `json:"after_failed_writes"`
+	AfterRepairWrites forwardRepairPublications `json:"after_repair_writes"`
+}
+
+func readForwardRepairPublications(t *testing.T, conn eventPublicationQuerier) forwardRepairPublications {
 	t.Helper()
 	var state forwardRepairPublications
 	if err := conn.QueryRow(testwait.Context(t), `
 		select count(*) filter (where published_at is not null),
-		       count(*) filter (where published_at is null and (payload ->> 'pending') is distinct from 'true')
+		       count(*) filter (where `+unpublishedEventPredicate+`)
 		from events
 	`).Scan(&state.Published, &state.Unpublished); err != nil {
 		t.Fatalf("count published and unpublished events: %v", err)
@@ -262,6 +301,13 @@ func requireForwardRepairComment(t *testing.T, process *dispatchProcess, key, bo
 	t.Fatalf("%s has no comment %q: %+v", key, body, comments)
 }
 
+func requireForwardRepairDocument(t *testing.T, process *dispatchProcess, artifact, want string) {
+	t.Helper()
+	if got := process.documentText(t, artifact); !strings.Contains(got, want) {
+		t.Fatalf("document %s = %q, want %q", artifact, got, want)
+	}
+}
+
 func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, name, content string) string {
 	t.Helper()
 	answer := process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
@@ -284,14 +330,14 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 			t.Fatalf("prepare DISPATCH_FORWARD_REPAIR_EVIDENCE=%q: %v", evidencePath, err)
 		}
 	}
-	headCommit := defectsCheckoutCommit(t)
-	if expected, set := os.LookupEnv("DISPATCH_HARNESS_COMMIT"); set && expected != headCommit {
-		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this checkout's commit %s", expected, headCommit)
-	}
 	served, set := openForwardRepairBuild(t, "DISPATCH_SERVED_BUILD", "envoy-dispatch")
 	if !set {
 		previous := openPreviousBuild(t)
-		served = forwardRepairBuild{Commit: previous.commit, binary: previous.path("envoy-dispatch"), web: previous.path("web")}
+		served = forwardRepairBuild{binary: previous.path("envoy-dispatch"), web: previous.path("web")}
+	}
+	headCommit := defectsCheckoutCommit(t)
+	if expected, set := os.LookupEnv("DISPATCH_HARNESS_COMMIT"); set && expected != headCommit {
+		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this checkout's commit %s", expected, headCommit)
 	}
 	failed, failedSet := openForwardRepairBuild(t, "DISPATCH_FAILED_BUILD", "envoy-dispatch")
 	repair, repairSet := openForwardRepairBuild(t, "DISPATCH_REPAIR_BUILD", "envoy-dispatch")
@@ -308,18 +354,19 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 			}
 		}
 	}
+	// F's stamp leaves its checkout commit in server_processes.commit after the crash.
+	// N stays unstamped so its registry build is distinct (an empty commit), even on this source.
 	if !failedSet {
-		failed = forwardRepairBuild{Commit: headCommit, binary: cmdtest.BuildStamped(t, "envoy-dispatch", headCommit)}
+		failed = forwardRepairBuild{binary: cmdtest.BuildStamped(t, "envoy-dispatch", headCommit)}
 	}
 	if !repairSet {
-		repair = forwardRepairBuild{Commit: headCommit, binary: cmdtest.Build(t, "envoy-dispatch")}
+		repair = forwardRepairBuild{binary: cmdtest.Build(t, "envoy-dispatch")}
 	}
 	if !brokerSet {
 		broker.binary = forwardRepairBrokerBinary(t)
-		broker.Commit = headCommit
 	}
 	rig := startForwardRepairCallout(t, broker.binary, "dispatch/dispatch/*="+forwardRepairAccount)
-	rig.refuse(t, "unlisted service", nats.UserInfo("service", rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
+	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
@@ -379,6 +426,12 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Served document before failure.", "with": "Shared document updated by the failed build."}}}), http.StatusOK)
 	requireForwardRepairIssue(t, procR, issueF, "F-1")
 	requireForwardRepairComment(t, procR, issueR, failedComment)
+	for artifact, want := range map[string]string{
+		notesR: "Shared document updated by the failed build.",
+		notesF: "Document committed by the failed build.",
+	} {
+		requireForwardRepairDocument(t, procR, artifact, want)
+	}
 	failedMigrations := readForwardRepairMigrations(t, conn)
 	failedPublications := waitForForwardRepairPublications(t, conn, beforeFailedWrites, "the failed build's writes, before SIGKILL")
 	if err := procF.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
@@ -409,16 +462,15 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		specR: "The served build's specification.", specF: "The failed build's surviving specification.",
 		notesR: "Shared document updated by the failed build.", notesF: "Document committed by the failed build.",
 	} {
-		if got := procN.documentText(t, artifact); !strings.Contains(got, want) {
-			t.Fatalf("repair reads document %s as %q, want %q", artifact, got, want)
-		}
+		requireForwardRepairDocument(t, procN, artifact, want)
 	}
 	beforeRepairWrites := readForwardRepairPublications(t, conn).Published
 	const repairComment = "Comment committed by the repair build."
 	procN.mention(t, issueF, repairComment)
-	issueN, _ := procN.createIssueIn(t, "FR", "N-1", "The repair build's specification.")
+	issueN, specN := procN.createIssueIn(t, "FR", "N-1", "The repair build's specification.")
 	requireForwardRepairIssue(t, procR, issueN, "N-1")
 	requireForwardRepairComment(t, procR, issueF, repairComment)
+	requireForwardRepairDocument(t, procR, specN, "The repair build's specification.")
 	stop(t, procR)
 	if !procR.Cmd.ProcessState.Success() {
 		t.Fatalf("served build did not stop gracefully: %v\n%s", procR.Cmd.ProcessState, procR.Output.String())
@@ -435,18 +487,18 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		}
 	}
 	if emitEvidence {
-		writeForwardRepairEvidence(t, evidencePath, map[string]any{
-			"schema_version": 1, "harness_commit": headCommit,
-			"served": served, "failed": failed, "repair": repair, "broker": broker,
-			"data_state": map[string]any{
-				"served_migrations": servedMigrations, "failed_migrations": failedMigrations, "repair_migrations": repairMigrations,
-				"issues": []string{issueR, issueF, issueN}, "failed_signal": "SIGKILL",
-				"served_healthy_after_failure": true, "repair_read_failed_data": true, "served_read_repair_data": true,
+		writeForwardRepairEvidence(t, evidencePath, forwardRepairEvidence{
+			SchemaVersion: 1, HarnessCommit: headCommit,
+			Served: served, Failed: failed, Repair: repair, Broker: broker,
+			DataState: forwardRepairDataState{
+				ServedMigrations: servedMigrations, FailedMigrations: failedMigrations, RepairMigrations: repairMigrations,
+				Issues: []string{issueR, issueF, issueN}, FailedSignal: "SIGKILL",
+				ServedHealthyAfterFailure: true, RepairReadFailedData: true, ServedReadRepairData: true,
 			},
-			"callout": map[string]any{
-				"admitted": []string{"served", "failed", "repair"}, "unlisted_refused": true, "anonymous_refused": true, "nats_violations": 0,
-				"publications": map[string]forwardRepairPublications{
-					"after_served_writes": servedPublications, "after_failed_writes": failedPublications, "after_repair_writes": repairPublications,
+			Callout: forwardRepairCalloutState{
+				Admitted: []string{"served", "failed", "repair"}, UnlistedRefused: true, AnonymousRefused: true, NATSViolations: 0,
+				Publications: forwardRepairPublicationState{
+					AfterServedWrites: servedPublications, AfterFailedWrites: failedPublications, AfterRepairWrites: repairPublications,
 				},
 			},
 		})
@@ -537,7 +589,7 @@ func TestForwardRepairEvidencePreparation(t *testing.T) {
 	})
 }
 
-func writeForwardRepairEvidence(t *testing.T, path string, verdict any) {
+func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepairEvidence) {
 	t.Helper()
 	body, err := json.MarshalIndent(verdict, "", "  ")
 	if err != nil {
@@ -560,12 +612,50 @@ func writeForwardRepairEvidence(t *testing.T, path string, verdict any) {
 	}
 }
 
-func TestForwardRepairRefusesMissingDispatchGrant(t *testing.T) {
+func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	broker, set := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
 	binary := broker.binary
 	if !set {
 		binary = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, binary, "listener/example-hub/*=system:serviceaccount:example-ns:example-listener")
-	rig.refuse(t, "Dispatch without a dispatch grant", nats.UserInfo("service", rig.token(t, forwardRepairAccount)))
+	rig := startForwardRepairCallout(t, binary, "listener/example-hub/*="+forwardRepairAccount)
+	errs := make(chan error, 4)
+	conn, err := testnats.AwaitConnectSeed(t, rig.hub, "",
+		nats.UserInfo(natscred.ServiceUser, rig.token(t, forwardRepairAccount)),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err }),
+	)
+	if err != nil {
+		t.Fatalf("connect the listed service with its listener grant: %v\n%s", err, rig.broker.Output.String())
+	}
+	t.Cleanup(conn.Close)
+
+	// Listener admits the resume lane that Dispatch's grant denies.
+	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
+		t.Fatalf("publish on the listener's resume lane: %v", err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the listener publish: %v", err)
+	}
+	if err := conn.LastError(); err != nil {
+		t.Fatalf("the listed listener service could not publish on its resume lane: %v", err)
+	}
+
+	subject := contracts.DispatchIssueSubject("FR", "FR-1", "issue.created")
+	if err := conn.Publish(subject, nil); err != nil {
+		t.Fatalf("send the Dispatch publish under the listener grant: %v", err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the Dispatch publish: %v", err)
+	}
+	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {
+		t.Fatalf("Dispatch publish under the listener grant = %v, want a permissions violation", err)
+	}
+	refusal := testwait.Receive(t, "the listener grant to refuse the Dispatch publish", errs)
+	if !errors.Is(refusal, nats.ErrPermissionViolation) || !strings.Contains(refusal.Error(), `Publish to "`+subject+`"`) {
+		t.Fatalf("Dispatch publish refusal = %v, want a permissions violation for %s", refusal, subject)
+	}
+	testwait.Until(t, "the server to log the Dispatch publish violation", func() (string, bool) {
+		log := rig.server.Log()
+		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
+	})
 }

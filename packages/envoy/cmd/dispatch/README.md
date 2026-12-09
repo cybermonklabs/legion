@@ -2900,8 +2900,11 @@ The same CI job then runs the browser suite's `cross-build.multiprocess` beside 
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
-It checks that R and N read each other's writes and F's surviving issues, comments and documents.
-Broker B runs its real NATS auth callout: R/F/N connect with signed service tokens, while anonymous connections, an unlisted service and Dispatch without a dispatch grant are refused.
+Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.
+N reads the surviving issues, comments and documents; after N writes, R reads N's issue, comment and specification.
+Broker B runs its real NATS auth callout: R/F/N connect with signed service tokens, while anonymous connections and an unlisted service are refused.
+`TestForwardRepairDeniesDispatchPublishWithListenerGrant` lists Dispatch's service account as `listener/example-hub/*`, requires it to connect and accepts its publish on the listener's resume lane.
+Its Dispatch publish must receive an asynchronous permissions refusal, and the server must log that subject's `Publish Violation`.
 After each phase's writes, the row waits for the outbox's published count to advance from its pre-phase count and for no unpublished events to remain.
 After the repair phase's publication wait, it checks the NATS permission log for violations.
 
@@ -11265,6 +11268,8 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
+The source fallback stamps F with this checkout's actual commit and leaves N unstamped, so their `server_processes.commit` values differ even though both run this source.
+R's build is resolved first: with neither `DISPATCH_SERVED_BUILD` nor `DISPATCH_PREVIOUS_BUILD` set, the transition skips before reading Git metadata.
 Each Dispatch input with a `DIGEST` must report its `COMMIT` through `/healthz` once healthy.
 To extract an immutable image without running it, use crane (with jq) or Docker:
 

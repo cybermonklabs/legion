@@ -311,7 +311,7 @@ func defectsCheckoutCommit(t *testing.T) string {
 	out, err := cmd.Output()
 	commit := strings.TrimSpace(string(out))
 	if err != nil || commit == "" {
-		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in the test's directory: %v", err)
+		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in %q: %v", cmd.Dir, err)
 	}
 	return commit
 }
