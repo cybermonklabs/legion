@@ -1,14 +1,13 @@
 import type {
   Actor,
   Artifact,
-  Decision,
   DecisionEntry,
   DecisionLink,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
-import { KEY } from "../../decision-card/decision-fixture";
+import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import {
   askRef,
   issueDetails as decisionsIssueDetails,
@@ -72,10 +71,12 @@ export function shaped(ref: string): DecisionLink {
   };
 }
 
-/** One decision of the issue, as a spec `decision` block (or a person's answered ask). */
+/** One decision of the issue, as a spec `decision` block (or a person's answered ask), with the
+ *  decider its entry names where the case gives one (`decided_by`, null for none), else the
+ *  server's for the node (`decisions-fixtures.ts`'s `entryOf`). */
 export function decision(
-  partial: Partial<Decision> & { block_id: string; kind: "agent" | "person" }
-): Decision {
+  partial: Partial<MadeDecision> & { block_id: string; kind: "agent" | "person" }
+): MadeDecision {
   const askId = partial.kind === "person" ? partial.asks?.[0] : undefined;
   return {
     asks: [],
@@ -95,7 +96,7 @@ export function decision(
 }
 
 /** The decisions read over `made`. */
-export function decisionsRead(made: readonly Decision[]): IssueDecisions {
+export function decisionsRead(made: readonly MadeDecision[]): IssueDecisions {
   return {
     decisions: [],
     document: null,

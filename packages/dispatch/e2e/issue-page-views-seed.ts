@@ -828,8 +828,10 @@ async function seedAsks(key: string, specId: string): Promise<{ open: string }> 
   return { open: open[0] ?? "" };
 }
 
-/** The spec's decision blocks, their Keep, and the statement rewritten after its tie.
- *  The shared agent token proves no author, preserving A21's unknown-author lines. */
+/** The spec's decision blocks, their Keep, and the statement rewritten after its tie. The blocks
+ *  are written as the planner's session (`asPlanner`), which the decisions read names as each
+ *  agent decision's decider (`graphstore.AuthorOf` takes the session the write recorded), so A21
+ *  reads those lines as the planner's. */
 async function seedDecisions(key: string, specId: string): Promise<void> {
   await editArtifact(
     specId,

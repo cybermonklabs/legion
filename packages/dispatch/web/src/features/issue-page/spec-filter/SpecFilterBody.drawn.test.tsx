@@ -864,11 +864,19 @@ test("a decision with no author says Author unknown on its line, and a group's h
       }),
       decisionNode("d3", { author: planner }),
     ]),
+    // The read names no decider for d1 and d2 (`decided_by: null`): the fixture's entry otherwise
+    // names its agent's session, as the server does for a block an agent wrote.
     [
-      decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
+      decision({
+        block_id: "d1",
+        decided_by: null,
+        kind: "agent",
+        links: [shaped(statementRef("r1"))],
+      }),
       decision({
         block_id: "d2",
         changed_at: null,
+        decided_by: null,
         kind: "agent",
         links: [shaped(statementRef("r2"))],
       }),

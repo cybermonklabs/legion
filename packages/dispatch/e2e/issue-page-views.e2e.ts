@@ -200,6 +200,7 @@ import {
   type Route,
   test,
 } from "@playwright/test";
+import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { drawnLine, firstLineOf } from "../web/src/features/issue-page/first-line";
 import { issueAddress, presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
@@ -222,6 +223,7 @@ import {
   editArtifact,
   editAsk,
   getAsk,
+  getIssueDecisions,
   listComments,
   listMyReplies,
   patchIssue,
@@ -229,7 +231,7 @@ import {
   reviewArtifact,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { asPlanner } from "./issue-layout-seed-support";
+import { asPlanner, PLANNER, PLANNER_TITLE } from "./issue-layout-seed-support";
 import {
   checkBlockId,
   planTaskBlockId,
@@ -1604,8 +1606,42 @@ async function expectPartAtTheTop(
 }
 
 /**
+ * A9's return to the page's top before its next press, as a reader makes it: a turn of the wheel
+ * over the column first, which ends the hold the last press's landing keeps on its part
+ * (`spec-filter/hold-where-it-stands.ts`, ended by `READER_ACTS` and by no scroll a script makes),
+ * then the page put at 0 px. The turn goes up after a landing, which can leave no room below it,
+ * and down where the page already stands at its top.
+ */
+async function wheelBackToTheTop(page: Page, size: ViewSize, before: string): Promise<void> {
+  const scrolled = await settledValue(`the page's scroll before ${before}`, () =>
+    page.evaluate(() => window.scrollY)
+  );
+  expect(
+    await scrollRoom(page),
+    `Decisions has no room for the reader's wheel before ${before}`
+  ).toBeGreaterThan(1);
+  const columnX = await page.getByTestId("issue-column").evaluate((column) => {
+    const box = column.getBoundingClientRect();
+    return box.left + box.width / 2;
+  });
+  await page.mouse.move(columnX, size.height / 2);
+  await page.mouse.wheel(0, scrolled > 0 ? -1 : 1);
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY), {
+      message: `the reader's wheel did not scroll before ${before}`,
+    })
+    .not.toBe(scrolled);
+  await settledValue(`the page's scroll once the wheel before ${before} has stopped`, () =>
+    page.evaluate(() => window.scrollY)
+  );
+  await scrollDocumentTo(page, 0);
+}
+
+/**
  * A9's press on each part's link in Decisions' header (part 5.6): `expectPartAtTheTop`. Pressed
  * from the page's top, as a reader reads the header, by the screen's point, with a tap by touch.
+ * The page goes back to its top before each press but the first by the reader's wheel
+ * (`wheelBackToTheTop`).
  */
 async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string): Promise<void> {
   const parts = await settledValue("Decisions' header links", () =>
@@ -1618,8 +1654,9 @@ async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string
     )
   );
   expect(parts.length, `Decisions' header draws no link to a part at ${where}`).toBeGreaterThan(0);
-  for (const part of parts) {
-    await scrollDocumentTo(page, 0);
+  for (const [index, part] of parts.entries()) {
+    if (index > 0) await wheelBackToTheTop(page, size, `the header link of ${part} at ${where}`);
+    else await scrollDocumentTo(page, 0);
     const link = viewHeader(page).locator(`[data-decisions-header-part="${part}"]`);
     const at = await settledValue(`the header link of ${part} as the screen shows it`, () =>
       link.evaluate((element) => {
@@ -1645,7 +1682,7 @@ async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string
  * takes the press's focus as a view's opening focus, which places no row of its own: a row placed
  * whole under the heading line left the part under the view row and the line naming the part
  * before it. Pressed by the line's own point, with a tap by touch, from the page's top, the sheet
- * opened again for each.
+ * opened again for each, the page put back at its top by the reader's wheel (`wheelBackToTheTop`).
  */
 async function expectPartIndexLinesAtTheTop(
   page: Page,
@@ -1665,7 +1702,7 @@ async function expectPartIndexLinesAtTheTop(
   expect(parts.length, `Decisions' index draws no line for a part at ${where}`).toBeGreaterThan(0);
   for (const [at, part] of parts.entries()) {
     if (at > 0) {
-      await scrollDocumentTo(page, 0);
+      await wheelBackToTheTop(page, size, `the index line of ${part} at ${where}`);
       scope = (await outlineScope(page, size)).scope;
     }
     const line = indexEntry(scope, part);
@@ -3487,9 +3524,13 @@ function seededDecisionLines(seed: ViewsSeed): readonly DecisionLine[] {
   const statement = (index: number) => seed.statements[index - 1] ?? "";
   const day = shortDay(seed.writtenAt);
   const d = DECISIONS;
+  // The seed writes each agent decision as the planner (`seedDecisions`, `asPlanner`), and the
+  // decisions read names that session as its decider, so the line names it by its role's word, as
+  // a row names an agent (`agent-role.ts`). A decision with no decider says "Author unknown":
+  // `SpecFilterBody.drawn.test.tsx` holds that line, with `decided_by: null` written out.
   const agent = [
     SPEC_WORDS.said_agent,
-    CONTROL_LABELS.unknown_author,
+    agentRoleWord(PLANNER_TITLE),
     SPEC_WORDS.whole_decision,
     day,
   ];
@@ -3556,6 +3597,24 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
+    // The decisions read names the planner as the decider of each agent decision the seed wrote,
+    // which is what the lines below name.
+    const agentBlocks = [
+      seed.decisions.waiting,
+      seed.decisions.kept,
+      seed.decisions.changed,
+      seed.decisions.unsure,
+    ].map(blockOf);
+    const entries = (await getIssueDecisions(seed.key)).entries ?? [];
+    expect(
+      agentBlocks.map((block) => {
+        const by = entries.find((one) => one.document?.block_id === block)?.decided_by;
+        return by === null || by === undefined
+          ? null
+          : { id: by.id, kind: by.kind, title: by.title };
+      }),
+      "the decisions read does not name the planner as the decider of the seed's agent decisions"
+    ).toEqual(agentBlocks.map(() => ({ id: PLANNER, kind: "session", title: PLANNER_TITLE })));
     await openView(page, seed, "spec");
     for (const line of seededDecisionLines(seed)) {
       const drawn = rowOf(page, line.statement).locator(`[data-decision-line="${line.decision}"]`);
