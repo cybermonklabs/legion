@@ -43,11 +43,11 @@ var updateStoredFormats = flag.Bool("update-stored-formats", false,
 var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
 // storedFormatFixtures are the fixtures, one for each stored format, oldest first: f01 is markdown
-// stored as sent, before pmdoc, and f18 the format of the previous release, legion-envoy-v35.133.0.
+// stored as sent, before pmdoc, and f19 the format of the previous release, legion-envoy-v35.153.0.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
-	"f17", "f18",
+	"f17", "f18", "f19",
 }
 
 const (
@@ -496,7 +496,7 @@ func storedFormatDifference(recorded, answered []byte) string {
 }
 
 // TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes the document of each fixture f01
-// to f18 into a database of its own (writeStoredFormat), its three versions each the row a release
+// to f19 into a database of its own (writeStoredFormat), its three versions each the row a release
 // of that format captured. It reads them through the raw download, the version JSON without and
 // with its blocks and its tree, the text at a cut between two versions, the changes, the issue's
 // decisions read, the spec-form read and an upload that restores the approved text (answers).
@@ -506,7 +506,7 @@ func storedFormatDifference(recorded, answered []byte) string {
 // No captured row records a schema version, as no row before the record does, so each is
 // admitted by its parse, as at the base.
 //
-// Beside them, the previous release's document (f18, the format of legion-envoy-v35.133.0) with
+// Beside them, the previous release's document (f19, the format of legion-envoy-v35.153.0) with
 // its version 1 respelled in its lists, as a build of another renderer version could store it,
 // stamped with that renderer version, and declaring the schema version after this build's
 // (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
