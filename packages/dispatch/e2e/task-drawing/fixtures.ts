@@ -1,0 +1,183 @@
+/** The Markdown the task-comment drawing rows seed, each a file of the repository, never a string
+ *  in a spec (docs/testing/a-dispatch-browser-row.md):
+ *
+ *  - the four task forms, a checked and an unchecked task before a heading and before a quote, and
+ *    the predicate's negative shapes, from pmdoc's corpus (`testdata/corpus/`, read through
+ *    `fixture` of `web/src/__tests__/pmdoc-fixtures.ts`, with the Yjs update its generator
+ *    recorded) and its near set (`testdata/task-form-near/`, whose comment-only paragraph Go's
+ *    document parser refuses, read with the tree the generator recorded in
+ *    `testdata/task-form-near.json`);
+ *  - the search-origin sources of `api/testdata/search_task_origins/`, with the eligible ordinals
+ *    the producer owes each one (`task-comments.json`) and the raw snippet and tree pinned main
+ *    answered for it (`main.json`, captured by `TestCaptureSearchTaskOriginBaseline` on
+ *    f6e969538d9747d457ad3cf40e39593b7e7e07c6). */
+
+import { readFileSync } from "node:fs";
+
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
+import { fixture, taskFormNearFixtures } from "../../web/src/__tests__/pmdoc-fixtures";
+import { FORMS, formTree } from "../../web/src/features/refs/task-form-drawing-fixture";
+import { type HtmlOccurrence, htmlOccurrences } from "./trees";
+
+/** One Markdown file the rows seed, with the tree pmdoc's generator read it into. */
+export interface DrawingFixture {
+  readonly name: string;
+  /** The file's bytes. */
+  readonly markdown: string;
+  /** The tree pmdoc's generator read the file into, with its block ids. */
+  readonly tree: DocumentJSON;
+  /** The Yjs update the generator recorded for a corpus file; the near set records none. */
+  readonly yjs: string | undefined;
+  /** The file's `html` nodes, each with whether the predicate takes it. */
+  readonly occurrences: readonly HtmlOccurrence[];
+}
+
+/** The corpus file `name`. */
+function corpus(name: string): DrawingFixture {
+  const entry = fixture(name);
+  return {
+    markdown: entry.markdown,
+    name,
+    occurrences: htmlOccurrences(entry.pm_json),
+    tree: entry.pm_json,
+    yjs: entry.yjs_update_v1_b64,
+  };
+}
+
+/** The near-set entry `name`, with the Markdown and the tree `task-form-near.json` records. */
+function near(name: string): DrawingFixture {
+  const entry = taskFormNearFixtures().find((candidate) => candidate.name === name);
+  if (entry === undefined) throw new Error(`task-form-near.json names no entry ${name}`);
+  const tree = formTree(name) as DocumentJSON;
+  return {
+    markdown: entry.markdown,
+    name,
+    occurrences: htmlOccurrences(tree),
+    tree,
+    yjs: undefined,
+  };
+}
+
+/** The four task forms of "Drawing surfaces and input modes": checked and unchecked, before a
+ *  heading and before a quote, each holding exactly one comment the predicate takes. */
+export function formFixtures(): DrawingFixture[] {
+  return FORMS.map(({ name }) => corpus(name));
+}
+
+/** The shapes of "Drawing predicate cases" that keep pinned main's drawing: another value in the
+ *  form's place, words before or after the comment, the comment in a later paragraph, in an
+ *  ordinary item, and in a plain paragraph. No comment of any of them is the form's. */
+export function negativeFixtures(): DrawingFixture[] {
+  return [
+    ...["other", "before", "after"].flatMap((place) =>
+      ["checked", "unchecked"].map((state) => corpus(`inline-drawing-${place}-${state}`))
+    ),
+    near("inline-drawing-later-checked"),
+    near("inline-drawing-later-unchecked"),
+    near("inline-drawing-plain-item"),
+    near("inline-drawing-plain-paragraph"),
+  ];
+}
+
+/** The corpus file that holds a checked task form over a heading and then more than 500 nodes, so
+ *  a block body draws it in slices (`ATTACH_BATCH`, `paintsAcrossTasks`). */
+export function slicedFixture(): DrawingFixture {
+  return corpus("checked-task-form-then-three-hundred-paragraphs");
+}
+
+/** The corpus file whose task form is the second item of a list under a plain item, which the
+ *  move transition joins into that item. */
+export function secondItemFixture(): DrawingFixture {
+  return corpus("task-form-second-item");
+}
+
+const originDirectory = new URL(
+  "../../../envoy/internal/dispatch/api/testdata/search_task_origins/",
+  import.meta.url
+);
+
+/** One named source of the search-origin case table (`cases.json`). */
+export interface OriginCase {
+  readonly name: string;
+  readonly kind: "document" | "ask" | "comment" | "message";
+  readonly file: string;
+  readonly query: string;
+  readonly rows: readonly string[];
+  readonly partial?: boolean;
+  readonly cut_contains?: string;
+  readonly cut_lacks?: string;
+  readonly window_starts_with?: string;
+}
+
+/** An ask source: its question, options and answer, as the capture wrote them. */
+export interface AskSource {
+  readonly question: string;
+  readonly options?: readonly { readonly label: string; readonly description?: string }[];
+  readonly answer?: { readonly selected: readonly string[]; readonly text?: string };
+}
+
+/** What pinned main answered for a source: its raw snippet and snippet tree. */
+export interface OriginBaseline {
+  readonly name: string;
+  readonly snippet: string | null;
+  readonly snippet_tree: DocumentJSON | null;
+  readonly raw_source: string;
+}
+
+function originJSON<T>(file: string): T {
+  return JSON.parse(readFileSync(new URL(file, originDirectory), "utf8")) as T;
+}
+
+/** The case table, its oracle and pinned main's capture, read the first time a row asks for a
+ *  case, so a row that draws no search hit loads without them. */
+let origins:
+  | {
+      readonly cases: readonly OriginCase[];
+      readonly ordinals: Readonly<Record<string, number[]>>;
+      readonly baselines: ReadonlyMap<string, OriginBaseline>;
+    }
+  | undefined;
+
+/** The named search-origin case, with the ordinals its producer owes and pinned main's answer. */
+export function originCase(name: string): {
+  readonly source: OriginCase;
+  readonly eligible: readonly number[];
+  readonly baseline: OriginBaseline;
+} {
+  origins ??= {
+    baselines: new Map(
+      originJSON<{ records: OriginBaseline[] }>("main.json").records.map((record) => [
+        record.name,
+        record,
+      ])
+    ),
+    cases: originJSON<OriginCase[]>("cases.json"),
+    ordinals: originJSON<Record<string, number[]>>("task-comments.json"),
+  };
+  const source = origins.cases.find((candidate) => candidate.name === name);
+  const eligible = origins.ordinals[name];
+  const baseline = origins.baselines.get(name);
+  if (source === undefined || eligible === undefined || baseline === undefined) {
+    throw new Error(
+      `search_task_origins names no case ${name} in cases.json, task-comments.json and main.json`
+    );
+  }
+  return { baseline, eligible, source };
+}
+
+/** A document source's exact bytes: a JSON string where the file is JSON (`crlf-document.json`),
+ *  the file's bytes otherwise. */
+export function documentSource(source: OriginCase): string {
+  return source.file.endsWith(".json")
+    ? originJSON<string>(source.file)
+    : readFileSync(new URL(source.file, originDirectory), "utf8");
+}
+
+/** An ask source: the JSON file's question, options and answer, or a Markdown file's bytes as the
+ *  question alone, as the capture read it. */
+export function askSource(source: OriginCase): AskSource {
+  return source.file.endsWith(".json")
+    ? originJSON<AskSource>(source.file)
+    : { question: readFileSync(new URL(source.file, originDirectory), "utf8") };
+}

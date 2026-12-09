@@ -1,0 +1,310 @@
+/** What the task-comment drawing rows read of a page: an editor's own tree, selection and the
+ *  drawing of each of its `html` nodes, a drawn body's box and following block, the words a
+ *  surface shows a reader, and the JSON of the responses a page read. Every read is scoped to the
+ *  production mount the row names, never `body.textContent`: a page holds other drawings, and the
+ *  source panes and negative fixtures hold the comment's characters on purpose. */
+
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
+import { settledValue } from "../settled";
+import { expect, type Locator, type Page, type Response, type TestInfo } from "../test";
+import { keepDocumentView } from "../unread-caret";
+import type { DrawingFixture } from "./fixtures";
+import { type FormInput, formInputOf, type HtmlOccurrence } from "./trees";
+
+/** One `html` node of an editor's document, with whether the page draws it where a reader sees
+ *  it: a box of its own, with a display that is not `none`. */
+export interface DrawnHtml {
+  readonly position: number;
+  readonly value: string;
+  readonly shown: boolean;
+}
+
+/** An editor's state: its document, its selection as ProseMirror writes it, and each `html` node
+ *  of the document with how it is drawn. */
+export interface EditorState {
+  readonly doc: DocumentJSON;
+  readonly selection: { readonly type: string; readonly anchor?: number; readonly head?: number };
+  readonly html: readonly DrawnHtml[];
+}
+
+/** Which of a page's editors a read names: the live document's, kept by `keepDocumentView`
+ *  (`e2e/unread-caret.ts`), or a past version's read-only one (`VersionView`), which a page of a
+ *  version holds beside the hidden live one and which that helper cannot tell apart. */
+export type EditorOf = "document" | "version";
+
+/** Where the version's editor is kept on the page's window. */
+const VERSION_VIEW = "__taskDrawingVersionView";
+
+/** The version view's editor, the one `keepVersionView` keeps. */
+export const VERSION_EDITOR =
+  '[data-testid="version-view"] [role="textbox"][aria-label="Document editor"]';
+
+/** Keeps the version view's ProseMirror `EditorView` on the page's window, read as
+ *  `keepDocumentView` reads the live editor's: through Chromium's DevTools protocol, from the
+ *  `this` its `DOMObserver` binds its `selectionchange` listener to, choosing the listener whose
+ *  view's root is the version view's editor. */
+async function keepVersionView(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { result } = await cdp.send("Runtime.evaluate", {
+      expression: "document",
+      objectGroup: "task-drawing",
+    });
+    if (result.objectId === undefined) throw new Error("the page answered no document object");
+    const { listeners } = await cdp.send("DOMDebugger.getEventListeners", {
+      objectId: result.objectId,
+    });
+    for (const { originalHandler, type } of listeners) {
+      if (type !== "selectionchange" || originalHandler?.objectId === undefined) continue;
+      const { internalProperties } = await cdp.send("Runtime.getProperties", {
+        objectId: originalHandler.objectId,
+        ownProperties: true,
+      });
+      const bound = internalProperties?.find(({ name }) => name === "[[BoundThis]]")?.value;
+      if (bound?.objectId === undefined) continue;
+      const { result: kept } = await cdp.send("Runtime.callFunctionOn", {
+        arguments: [{ value: VERSION_EDITOR }, { value: VERSION_VIEW }],
+        functionDeclaration: `function (selector, key) {
+          const editor = document.querySelector(selector);
+          if (editor === null || this.view === undefined || this.view.dom !== editor) return false;
+          window[key] = this.view;
+          return true;
+        }`,
+        objectId: bound.objectId,
+        returnByValue: true,
+      });
+      if (kept.value === true) return;
+    }
+    throw new Error("no selectionchange listener of the page is the version view's editor");
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/** Keeps the editor `of` names on the page's window. */
+export async function keepEditor(page: Page, of: EditorOf): Promise<void> {
+  if (of === "document") await keepDocumentView(page);
+  else await keepVersionView(page);
+}
+
+/** The kept editor's state now (`EditorState`). */
+function editorState(page: Page, of: EditorOf): Promise<EditorState> {
+  return page.evaluate((key) => {
+    const view = (window as unknown as Record<string, unknown>)[key] as
+      | {
+          state: {
+            doc: {
+              toJSON(): unknown;
+              descendants(visit: (node: PmNode, position: number) => boolean | undefined): void;
+            };
+            selection: { toJSON(): unknown };
+          };
+          nodeDOM(position: number): Node | null;
+        }
+      | undefined;
+    type PmNode = { type: { name: string }; attrs: Record<string, unknown> };
+    if (view === undefined) throw new Error(`no editor view is kept on the page as ${key}`);
+    const html: { position: number; value: string; shown: boolean }[] = [];
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name !== "html") return true;
+      const dom = view.nodeDOM(position);
+      const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
+      const shown =
+        element !== null &&
+        element.getClientRects().length > 0 &&
+        getComputedStyle(element).display !== "none";
+      html.push({ position, shown, value: String(node.attrs.value ?? "") });
+      return false;
+    });
+    return {
+      doc: view.state.doc.toJSON(),
+      html,
+      selection: view.state.selection.toJSON(),
+    };
+  }, of === "document" ? "__unreadCaretView" : VERSION_VIEW) as Promise<EditorState>;
+}
+
+/** The editor's state once two reads a poll apart agree. */
+export function settledEditor(page: Page, of: EditorOf): Promise<EditorState> {
+  return settledValue(`the ${of} editor's state`, () => editorState(page, of));
+}
+
+/** Asserts that each `html` node the editor draws is drawn as the predicate says: hidden where
+ *  the tree's own occurrence at that place is the form's comment, shown otherwise. The tree's
+ *  occurrences are read off the editor's document itself, so the rule follows every transition. */
+export function expectHtmlFollowsPredicate(
+  state: EditorState,
+  occurrences: readonly HtmlOccurrence[],
+  what: string
+): void {
+  expect(
+    state.html.map((node) => ({ shown: node.shown, value: node.value })),
+    `${what}: each html node is drawn as the predicate reads the editor's own tree`
+  ).toEqual(
+    occurrences.map((occurrence) => ({ shown: !occurrence.qualifies, value: occurrence.value }))
+  );
+}
+
+/** The visible words of `root`, as the browser lays them out (`innerText`), read until two reads
+ *  a poll apart agree. A hidden node's text is no part of it. */
+export function shownText(root: Locator, what: string): Promise<string> {
+  return settledValue(`the words ${what} shows`, () => root.innerText());
+}
+
+/** Asserts `text`, the words a form's surface shows, hold no character of the form's comment and
+ *  hold the block after it, and answers the sentences of what failed rather than throwing, so a
+ *  row can hold pinned main to failing it. */
+export function markerAbsence(text: string, form: FormInput): string[] {
+  const failures: string[] = [];
+  if (text.includes("<!--") || text.includes("-->")) {
+    failures.push(`the surface shows the comment's characters: ${JSON.stringify(text)}`);
+  }
+  if (form.block !== null && !text.includes(form.block.text)) {
+    failures.push(`the surface shows no ${JSON.stringify(form.block.text)}`);
+  }
+  return failures;
+}
+
+/** Asserts a surface of a negative fixture shows every one of its comments as pinned main draws
+ *  it: the value of each `html` node, in document order. */
+export function expectCommentsShown(text: string, fixture: DrawingFixture, what: string): void {
+  let from = 0;
+  for (const occurrence of fixture.occurrences) {
+    const at = text.indexOf(occurrence.value, from);
+    expect(
+      at,
+      `${what}: ${fixture.name} shows ${occurrence.value} after offset ${from}`
+    ).toBeGreaterThanOrEqual(0);
+    from = at + occurrence.value.length;
+  }
+  expect(
+    fixture.occurrences.length,
+    `${what}: ${fixture.name} holds an html node`
+  ).toBeGreaterThan(0);
+}
+
+/** Asserts `root`, a full drawing of a task form, shows the form's box ticked as its task is and
+ *  the block after its comment: an editor's task item draws its box as an input
+ *  (`task-checkboxes` of the editor), a body's as `input[data-markdown-task-checkbox]`
+ *  (`drawTaskCheckboxes`). */
+export async function expectBoxAndBlock(root: Locator, form: FormInput): Promise<void> {
+  const item = root.locator('li[data-item-type="task"]').first();
+  await expect(item).toBeVisible();
+  await expect(item).toHaveAttribute("data-checked", String(form.checked));
+  const box = item.locator('input[type="checkbox"]').first();
+  await expect(box).toBeVisible();
+  if (form.checked) await expect(box).toBeChecked();
+  else await expect(box).not.toBeChecked();
+  if (form.block === null) return;
+  const block =
+    form.block.type === "heading"
+      ? item.locator("h1, h2, h3, h4, h5, h6")
+      : form.block.type === "blockquote"
+        ? item.locator("blockquote")
+        : item;
+  await expect(block.filter({ hasText: form.block.text }).first()).toBeVisible();
+}
+
+/** The form of `fixture`'s own tree: its comment, its box and its block. */
+export function formOf(fixture: DrawingFixture): FormInput {
+  return formInputOf(fixture.tree, fixture.name);
+}
+
+/** The JSON answers a page read, each with its path, in arrival order (`watchAnswers`). A body
+ *  is read after its response arrives, so a reader waits on `settled` first; `dispose` stops the
+ *  watch, as a row moves on to its next fixture. */
+export interface WatchedAnswers {
+  readonly answers: { readonly path: string; readonly body: unknown }[];
+  settled(): Promise<void>;
+  dispose(): void;
+}
+
+/** Every JSON answer `page` reads with a GET from a path `wanted` takes, from now on. */
+export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
+  const answers: { path: string; body: unknown }[] = [];
+  const reading = new Set<Promise<void>>();
+  const listener = (response: Response): void => {
+    const path = new URL(response.url()).pathname;
+    if (!wanted(path) || response.request().method() !== "GET") return;
+    const read = response
+      .json()
+      .then((body: unknown) => {
+        answers.push({ body, path });
+      })
+      .catch(() => undefined)
+      .finally(() => reading.delete(read));
+    reading.add(read);
+  };
+  page.on("response", listener);
+  return {
+    answers,
+    dispose: () => page.off("response", listener),
+    settled: async () => {
+      while (reading.size > 0) await Promise.all([...reading]);
+    },
+  };
+}
+
+/** Every value of a `<field>` member of an object whose `id` is `id`, anywhere in `body`. */
+export function treesOf(body: unknown, id: string, field: string): DocumentJSON[] {
+  const found: DocumentJSON[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    const tree = object[field];
+    if (object.id === id && tree !== null && typeof tree === "object") {
+      found.push(tree as DocumentJSON);
+    }
+    Object.values(object).forEach(walk);
+  };
+  walk(body);
+  return found;
+}
+
+/** The evidence of each row still running, so a row that fails attaches what it recorded
+ *  (`attachRowEvidence`). */
+const running = new Map<TestInfo, RowEvidence>();
+
+/** The evidence one row records, entry by entry, and attaches once, when it ends: each
+ *  fixture's mount, input mode, tree and policy, its completed render state, the words it
+ *  showed, its projected words and its source evidence. */
+export class RowEvidence {
+  private readonly entries: Record<string, unknown>[] = [];
+  private attached = false;
+
+  constructor(
+    private readonly testInfo: TestInfo,
+    private readonly row: string
+  ) {
+    running.set(testInfo, this);
+  }
+
+  add(entry: Record<string, unknown>): void {
+    this.entries.push(entry);
+  }
+
+  async attach(): Promise<void> {
+    if (this.attached) return;
+    this.attached = true;
+    running.delete(this.testInfo);
+    await this.testInfo.attach(`${this.row}.json`, {
+      body: JSON.stringify(
+        { entries: this.entries, row: this.row, status: this.testInfo.status },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+  }
+}
+
+/** Attaches the evidence of the row `testInfo` names where the row did not attach it itself, as
+ *  a row that failed part-way does: each spec file calls it from its `afterEach`. */
+export async function attachRowEvidence(testInfo: TestInfo): Promise<void> {
+  await running.get(testInfo)?.attach();
+}
