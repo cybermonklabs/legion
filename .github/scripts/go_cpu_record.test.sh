@@ -1773,7 +1773,7 @@ read_m() {
 m_run=48147543120
 m_skips_id=147768369281
 m_nats_id=147768369254
-natslive="envoy-go / envoy-go (natslive)"
+natslive="envoy-go / envoy-go (natslive share)"
 
 read_m "$m_captured" --runs "$m_run"
 check "M-era run 48147543120 exits 0, prints no error and cleans up downloads" \
