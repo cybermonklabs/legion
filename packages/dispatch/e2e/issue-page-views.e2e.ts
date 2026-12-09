@@ -6593,6 +6593,10 @@ async function goneFailures(
       expect(expected, `${where}: the view draws no row ${gone.lands} R`).not.toBeNull();
     }
     const entry = await pressAway(page, seed, size, (scope) => gone.line(scope));
+    expect(
+      sameDrawing(entry, expected),
+      `${where}: the other entry's row is the row Back must focus, so the case cannot tell them apart`
+    ).toBe(false);
     if (gone.lands === "before" && gone.range !== "end" && expected !== null) {
       // R is the view's last row, so the page ends under it: the row before it reaches R's top once
       // R is gone only where it is no shorter than R, as R stands at the entry.
@@ -6887,6 +6891,8 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
   // scroll lets the predecessor reach R's top at 1440 px (102 px wanted, 128 px of range, with R
   // of 300 words and of 2,400). A long decision tied to a statement, which the filter also leaves
   // and the view draws above the foot, keeps the page longer than that minimum once R is gone.
+  // The reader leaves by the review part's line, which lands on that long decision: the agents'
+  // line lands on the foot's first row, R's predecessor, the very row Back must focus.
   const endLast = ownRows(() => writeDecisions(copy, [`Decision ${endWord} last ${filler}`], null));
   const endBefore = ownRows(() => writeDecisions(copy, [`Decision ${endWord} preceding`], null));
   const endFiller = Array.from({ length: 2400 }, (_unused, at) => `word${at}`).join(" ");
@@ -6915,7 +6921,7 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
     },
     {
       lands: "before",
-      line: (scope) => indexEntry(scope, "agents"),
+      line: (scope) => indexEntry(scope, "review"),
       name: "R, a tall final decision the unfolded foot draws, deleted with no room for its short predecessor at R's top",
       prepare: async () => {
         await endLast.prepare();
