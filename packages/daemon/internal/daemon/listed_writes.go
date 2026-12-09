@@ -142,13 +142,18 @@ func (w *workflowRuntime) owesListedWrites() bool {
 // A pass is one read of Dispatch's project listing, applied as a recovery's listing is
 // (reconcileListing, boot false), scoped to the summaries of the issues still owed, whose write
 // each summary's preparation reads again (listedWrite). An issue owed no longer is passed over:
-// one the workflow no longer records, one that has left the workflow since the listing left it out
-// (record.InWorkflow), and one whose record has applied a fact at or past the sequence of the
-// summary left out, which then holds all that summary showed. An issue whose read fails on
-// Dispatch's side again is left out again, with the listing's line; one whose write the listing
-// prepared goes through admission as the boot's listing would apply it. A pass that commits leaves
-// owed only the issues it left out again (oweListedWrites). A listing that fails is logged here,
-// and every issue stays owed.
+// one the workflow no longer records, one whose record has applied a fact at or past the sequence
+// of the summary left out, which then holds all that summary showed, and one that has left the
+// workflow (record.InWorkflow) since the listing left it out, parked or handed over among them,
+// unless its record stands closed, at phase done with status done (record.DoneStatus). A close
+// moves no applied sequence, so one that commits after the listing left the issue out keeps the
+// issue owed while its record is behind that summary: the preparation reads its log as a closed
+// record's, a person's move only that log holds applies (workflow's statusMoved), and the daemon's
+// own echo keeps the close (workflow's echoUnderClose). An issue whose read fails on Dispatch's
+// side again is left out again, with the listing's line; one whose write the listing prepared goes
+// through admission as the boot's listing would apply it. A pass that commits leaves owed only the
+// issues it left out again (oweListedWrites). A listing that fails is logged here, and every issue
+// stays owed.
 func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.listedWritesMu.Lock()
 	owed := w.listedWritesOwed
@@ -165,7 +170,8 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
 			recorded := records[summary.Key]
-			return in && recorded != nil && recorded.Behind(left.seq) && (!left.inWorkflow || record.InWorkflow(*recorded))
+			return in && recorded != nil && recorded.Behind(left.seq) &&
+				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
 		}, false)
 	}
 	if err != nil {

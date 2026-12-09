@@ -51,6 +51,10 @@
 # boot and HTTP-503 retry listings held behind another event, and a person's history-only round
 # trip under that same hold. The first two keep the close and parent's work through release and
 # the done echo; the person's fresh move must apply and hold the parent.
+# Two more runs answer the boot's history read of a verifying child with HTTP 503, so the boot
+# leaves it out, and commit its real checks close before the first retry pass, with the consumer
+# caught up. Once the read answers again, that pass applies a person's history-only round trip,
+# which holds the parent, or keeps the close over the daemon's own testing and the parent's work.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -71,15 +75,16 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the fourteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the sixteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
 # testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
 # restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
-# restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/ and
-# held-listing-person/. It needs no kube context, no tmux, no agent and no GitHub, so it runs in a
-# Legion pod, in CI and on a devbox alike. Ten negative controls each change the daemon and run
-# the whole script; the separate retry and held-person controls are in docs/parent-waits.md.
+# restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/,
+# held-listing-person/, retry-after-close-person/ and retry-after-close-echo/. It needs no kube
+# context, no tmux, no agent and no GitHub, so it runs in a Legion pod, in CI and on a devbox
+# alike. Ten negative controls each change the daemon and run the whole script; the separate
+# retry, held-person and retry keep-rule controls are in docs/parent-waits.md.
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
 # message reaches the implementer's role topic after the release. With the ChildOpen branch whose
@@ -102,12 +107,17 @@
 # condition (packages/daemon/internal/admit/admit.go) must fail the equal-sequence-todo run at
 # the child-state assertion starting "equal-sequence todo listing re-admitted the committed
 # close of own-tree child", before that test checks the parent's work.
-# Restoring the old listedWrite read gate (packages/daemon/internal/daemon/listed_writes.go)
-# must fail held-boot-listing at its original-snapshot child assertion after the real close and
-# release, not while waiting for a history read that the old gate skips.
+# Making listedWrite (packages/daemon/internal/daemon/listed_writes.go) return no source for a
+# status-equal listing, and otherwise read only for a done/done record or an open marked-write
+# identity, must fail held-boot-listing at its original-snapshot child assertion after the real
+# close and release, not while waiting for a history read that the mutation skips.
 # The held retry also runs alone with the DaemonActor-copy control, keeping its real initial
 # HTTP 503 and retry preparation. Unconditional close preservation that ignores both DaemonActor
-# and StatusMoveSeq must fail held-listing-person at its fresh-person-move assertion.
+# and StatusMoveSeq must fail held-listing-person at its fresh-person-move assertion. Restoring
+# retryListedWritesOnce's keep rule to
+# `recorded.Behind(left.seq) && (!left.inWorkflow || record.InWorkflow(*recorded))`, which drops
+# an owed issue once it leaves the workflow, must fail retry-after-close-person, run alone, at
+# its person-move assertion after the 503, the real close and the first retry pass.
 # The record unit test TestARecordedChildMovedToBacklogOrTriageDoesNotHoldItsParentBeforeItsEvent,
 # not this script, holds the rule that a newer backlog or triage parks a recorded child.
 # The run around the driver is lib/live-daemon-proof.sh's.
@@ -254,6 +264,22 @@ begin held-listing-person
   live_daemon_proof 'parent waits held listing person move' parent-waits-held-person \
     TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive \
     "$parent_waits_evidence/held-listing-person" '' "$parent_waits_driver"
+)
+pass
+
+begin retry-after-close-person
+(
+  live_daemon_proof 'parent waits retry after close person move' parent-waits-retry-close-person \
+    TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive \
+    "$parent_waits_evidence/retry-after-close-person" '' "$parent_waits_driver"
+)
+pass
+
+begin retry-after-close-echo
+(
+  live_daemon_proof 'parent waits retry after close echo' parent-waits-retry-close-echo \
+    TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive \
+    "$parent_waits_evidence/retry-after-close-echo" '' "$parent_waits_driver"
 )
 pass
 run_end

@@ -2630,7 +2630,8 @@ Each failed attempt is logged.
 Once the reads succeed, the prepared listing goes through the same admission and status-source rules as the boot's listing, including a hold while the consumer catches up.
 A successful retry pass keeps an obligation only for an issue it leaves out again.
 It drops an obligation if the record disappears, the listing no longer returns the issue, or the record reaches or passes the omitted summary's sequence.
-It also drops the obligation if the issue was in the workflow when omitted and has since left it; an issue already closed when omitted can still need its history retried.
+It also drops the obligation if the issue was in the workflow when omitted and has since left it other than by a close, such as a park or a hand-over; an issue already out of the workflow when omitted can still need its history retried.
+A close moves no sequence, so an issue at phase `done` with status `done` stays owed while its record trails the omitted summary's sequence: the retry reads its history, applies a person's move that only the history holds, and keeps the close over the daemon's own status echo.
 A failure of the whole retry listing leaves every obligation owed for the next attempt.
 
 A temporary 5xx needs no issue edit: once Dispatch answers the read, the next successful attempt prepares the listing again.
