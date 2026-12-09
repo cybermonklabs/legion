@@ -11,7 +11,7 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { useCallback, useContext, useState } from "react";
 
 import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -184,6 +184,9 @@ export interface ReferenceTarget {
    *  its writer wrote, and the document editor draws it the same way (`document-references.tsx`),
    *  so the two surfaces give one answer. False for every other target, whose title says it. */
   readonly known: boolean;
+  /** Whether the title's existing reads and headline projection have answered, successfully or
+   *  not. A later refresh still updates the title; this adds no read or retry. */
+  readonly settled: boolean;
 }
 
 /** What a target shows of itself, which each kind reads its own way, without what the read
@@ -191,7 +194,7 @@ export interface ReferenceTarget {
  *  answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "settled" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -399,6 +402,14 @@ export function useQuestionMap(
   source: TextSource | undefined,
   enabled: boolean
 ): ReferenceQuestions | undefined {
+  return useQuestionMapRead(source, enabled).data;
+}
+
+/** The same question-map observers, with completion kept separate from an absent answer. */
+export function useQuestionMapRead(
+  source: TextSource | undefined,
+  enabled: boolean
+): { data: ReferenceQuestions | undefined; settled: boolean } {
   const sourceRead = useReferenceQuery(
     enabled && source !== undefined ? questionsQuery(source) : undefined
   );
@@ -408,7 +419,14 @@ export function useQuestionMap(
       ? undefined
       : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
   );
-  return documentRead?.data ?? sourceRead?.data;
+  return {
+    data: documentRead?.data ?? sourceRead?.data,
+    settled:
+      sourceRead?.isPending !== true &&
+      sourceRead?.isFetching !== true &&
+      documentRead?.isPending !== true &&
+      documentRead?.isFetching !== true,
+  };
 }
 
 /** The question map of a read's answer: each question block id its document declares to the
@@ -523,6 +541,7 @@ export interface ReferenceData {
    *  author wrote, never as a citation (`useReferenceLabel`); a 5xx and a dropped connection are
    *  no refusal. */
   readonly refused: boolean;
+  readonly settled: boolean;
 }
 
 export interface ReferenceReadOptions {
@@ -889,6 +908,24 @@ export function useReferenceData(
     sessionKnown: listed !== undefined || recorded?.data?.known === true,
     personKnown,
     roleKnown,
+    settled:
+      (whole.prefix === undefined ||
+        (!whole.resolution.isPending && !whole.resolution.isFetching)) &&
+      [
+        block,
+        issue,
+        messageQueryResult,
+        projectDocument,
+        sessionArtifact,
+        text,
+        ask,
+        comment,
+        architecture,
+        registry,
+        recorded,
+        collaborators,
+        people,
+      ].every((read) => read?.isPending !== true && read?.isFetching !== true),
     missing:
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
@@ -1010,6 +1047,7 @@ export function useReferenceTarget(
     roleKnown,
     sessionKnown,
     sessionTitle,
+    settled,
   } = useReferenceData(route, options);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   let authored: string | undefined;
@@ -1039,7 +1077,30 @@ export function useReferenceTarget(
   // only where `tree` is undefined, so a stored text that came with its tree is still parsed
   // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
-  const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
+  const [headlined, setHeadlined] = useState<
+    { markdown: string | undefined; tree: DisplayTree | undefined; settled: boolean } | undefined
+  >(undefined);
+  const onHeadlineSettled = useCallback(
+    (done: boolean) => {
+      if (authored === undefined && authoredTree === undefined) return;
+      setHeadlined((current) =>
+        current?.markdown === authored &&
+        current?.tree === authoredTree &&
+        current?.settled === done
+          ? current
+          : { markdown: authored, tree: authoredTree, settled: done }
+      );
+    },
+    [authored, authoredTree]
+  );
+  const headline = useMarkdownHeadline(
+    authoredTree,
+    linkTitleMax(route),
+    authored,
+    TITLE_NAMING,
+    false,
+    onHeadlineSettled
+  );
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted = kind === "block" ? blockDeletion : postDeletion(post);
@@ -1126,6 +1187,12 @@ export function useReferenceTarget(
     edited,
     missing,
     refused,
+    settled:
+      settled &&
+      ((authored === undefined && authoredTree === undefined) ||
+        (headlined?.markdown === authored &&
+          headlined?.tree === authoredTree &&
+          headlined?.settled === true)),
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
   };
@@ -1143,7 +1210,7 @@ export function useReferenceTarget(
 function useCitedPost(
   route: DispatchReferenceRoute | undefined,
   cited: Pick<CitedPost, "author"> | undefined
-): CitedPost {
+): CitedPost & { settled: boolean } {
   const item = route === undefined ? undefined : itemOfBlock(route);
   const part =
     route !== undefined && "block" in route && route.block !== undefined && item?.kind === "ask"
@@ -1158,6 +1225,11 @@ function useCitedPost(
   const author = part !== undefined && askPart === undefined ? undefined : cited?.author;
   const documentName = summary?.data?.name;
   return {
+    settled:
+      ask?.isPending !== true &&
+      ask?.isFetching !== true &&
+      summary?.isPending !== true &&
+      summary?.isFetching !== true,
     ...(author === undefined ? {} : { author }),
     ...(askPart === undefined ? {} : { askPart }),
     ...(documentName === undefined ? {} : { documentName }),
@@ -1189,6 +1261,7 @@ export interface ReferenceLabel {
   /** Whether `text` ends on the deleted line, which a link drawn as markup writes, its citation
    *  with it, in the deleted line's italic (`DeletedBody`). */
   readonly deleted: boolean;
+  readonly settled: boolean;
 }
 
 /**
@@ -1238,10 +1311,11 @@ export function useReferenceLabel(
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
-      return { deleted: false, text: undefined };
+      return { deleted: false, settled: cited.settled, text: undefined };
     }
     return {
       deleted: target.deleted !== null,
+      settled: cited.settled,
       text: citedPostName(route, cited, agentText, {
         deleted: target.deleted,
         edited: target.edited !== null,
@@ -1250,12 +1324,13 @@ export function useReferenceLabel(
   }
   if (target.deleted !== null) {
     return kind === "comment" || kind === "message"
-      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
-      : { deleted: false, text: undefined };
+      ? { deleted: true, settled: true, text: deletedLineText(target.deleted, agentText) }
+      : { deleted: false, settled: true, text: undefined };
   }
   const title = target.title === "" ? undefined : target.title;
   return {
     deleted: false,
+    settled: true,
     text: title === undefined ? undefined : editedName(title, target.edited !== null),
   };
 }

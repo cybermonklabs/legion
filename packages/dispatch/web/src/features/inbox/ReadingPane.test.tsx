@@ -29,6 +29,7 @@ import type {
   DisplayTree,
   InboxRow,
   IssueDetails,
+  IssueReferenceSummary,
   Message,
   MessageRead,
   MyReplyRow,
@@ -47,6 +48,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { APPROVAL_REQUEST_WORDS } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
@@ -1927,6 +1929,66 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
     summary: null,
   };
 }
+
+test("an approval keeps its loading place and answer clocks until the initial reference titles are applied", async () => {
+  jest.useFakeTimers();
+  const resizing = installResizeObserver();
+  const title = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = spyOn(api, "getIssueSummary").mockReturnValue(title.promise);
+  const { runtime, view } = renderPane({
+    ask: approvalAsk(),
+    createEditor: (inner) => async (root, options) => {
+      const handle = await inner(root, options);
+      const apply = handle.setReferences;
+      handle.setReferences = (references) => {
+        apply(references);
+        references?.onKeys([{ key: "dispatch://CORE-2", mention: false }]);
+      };
+      return handle;
+    },
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
+        { 4: "Read dispatch://CORE-2 here." }
+      );
+    },
+  });
+  try {
+    await tick(DOCUMENT_SETTLE_MS);
+    await waitFor(() => expect(summary).toHaveBeenCalledTimes(1));
+    await tick(COLUMN_LIMIT_MS + COLUMN_QUIET_MS);
+    expect(runtime.editors[0]?.revealed).toBe(false);
+    expect(screen.getByLabelText("Opening spec.md")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await act(async () => {
+      title.resolve({
+        documents: [],
+        key: "CORE-2",
+        project: "CORE",
+        status: "in_progress",
+        title: "The cited issue",
+      });
+    });
+    await waitFor(() => expect(runtime.editors[0]?.revealed).toBe(true));
+    expect(runtime.editors[0]?.references?.targets.get("dispatch://CORE-2")?.title).toBe("CORE-2");
+    const panel = view.container.querySelector<HTMLElement>("[data-approval-panel]");
+    if (panel === null) throw new Error("the approval panel is missing");
+    await waitFor(() => expect(resizing.observed()).toContain(panel));
+    resizing.resize(panel);
+    await tick(COLUMN_QUIET_MS);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.queryByLabelText("Opening spec.md")).toBeNull();
+  } finally {
+    view.unmount();
+    realClock();
+    resizing.restore();
+    summary.mockRestore();
+  }
+});
 
 /** The same answer from a pod of the build before this one: the version's markdown, and no
  *  reading of it at all. The server leaves `markdown_tree` out for a caller it does not read

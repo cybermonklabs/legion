@@ -8396,19 +8396,21 @@ async function expectReferenceTitlesPlaced(page: Page, named: string): Promise<v
 // after an earlier approval" the document above the controls grew by 218 px at 1440, 53 to
 // 58 px at 1022 and 552 px at 390, between 0.7 and 1.3 s after the first drawing, with the
 // reader's scroll at nothing (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8,
-// fault 3). The row holds both reads back until the controls have been drawn and then releases
-// them, so the late drawing is the row's own and not the machine's: a picture takes the height
-// the page gives it before its bytes land (`documentPictureClassName`), and a reference keeps
-// the box of the words the document holds for it while its title is drawn over them
-// (`proof-editor`'s `lib.css` and `fitTitles`), so the document is as tall at the first frame
-// as it is once every picture and every title is in, and none of the three controls moves.
+// fault 3). The row holds title reads until the editor has scanned its references, then reads
+// the document from its first visible frame. Its titles must already be in the text flow at
+// that frame; pictures still take the height reserved before their bytes land. The same watch
+// keeps the controls' first boxes, so neither the document nor the controls get a fresh start
+// after late content arrives.
 // SLOW(>=2s): a document of 120 sections, three pictures and three references, loaded twice at
 // each width.
 test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ page }) => {
   test.slow();
   test.setTimeout(600_000);
   const seed = await seedLongRealDocument();
-  await watchForMoves(page, APPROVAL_CONTROL_WATCH);
+  await watchForMoves(page, {
+    ...APPROVAL_CONTROL_WATCH,
+    "the document": { selector: "[data-approval-panel] .milkdown" },
+  });
   const slugs = seed.pictures.map((reference) => reference.split("/").pop() ?? "");
   const bytes = await gate(
     page,
@@ -8434,21 +8436,38 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       const named = `the long document at ${width} px, ${load}`;
       bytes.set("hold");
       titles.set("hold");
+      const titleAsked = page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === `/api/v1/issues/${seed.cited.issueKey}/summary`
+      );
       if (load === "loaded") await page.goto(`/?item=${seed.askId}&assignee=everyone`);
       else await page.reload();
       const pane = inboxPane(page);
+      // A title request proves the current editor's scan has reached its references. A broken
+      // early reveal has visible frames here, which the document's height track must retain.
+      await titleAsked;
+      // Change widgets can also alter the first layout. Wait for their application while title
+      // reads are held; the early-reveal control must then have a visible untitled frame.
+      await expect(
+        pane.locator("[data-approval-panel] .dispatch-change-block").first(),
+        `${named}: the version's change decorations have been applied`
+      ).toBeAttached({ timeout: INBOX_READ_WAIT });
+      await nextFrames(page);
+      titles.set("pass");
+      const document = pane.locator("[data-approval-panel] .milkdown").first();
+      await expect(document, `${named}: the document is visible with its titles in`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
       for (const name of APPROVAL_CONTROLS) {
         await expect(
           pane
             .locator("[data-ask-box-controls]")
             .first()
             .getByRole("button", { exact: true, name }),
-          `${named}: ${name} is drawn with the pictures and the titles still out`
+          `${named}: ${name} is drawn with the pictures still out`
         ).toBeVisible({ timeout: INBOX_READ_WAIT });
       }
-      // The watcher has the place each of the three was first drawn in before anything late
-      // lands: a control the watch has not read yet would be first read after them, and the
-      // row would be reading a page that had already settled.
+      // Keep the first boxes, including any frame a faulty early reveal drew before its titles.
       await expect
         .poll(
           () =>
@@ -8464,14 +8483,14 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         )
         .toBe(Object.keys(APPROVAL_CONTROL_WATCH).length);
       await nextFrames(page);
-      // What the document stands at before anything late lands: the panel holds the pictures
-      // and the references, so its height is the reading that says whether each took its size
-      // before its read landed (c-fixes row 26).
-      const document = pane.locator("[data-approval-panel]").first();
-      const documentWas = Math.round((await boxOf(document, `${named}: the document`)).height);
-      // Both land now, as they do on a reader's machine a moment after the document.
+      // The first visible frame, not a fresh reading after the titles landed. An early reveal
+      // changes this height when the titles rewrap the document, even if controls waited.
+      const first = (await tracksOf(page)).tracks["the document"];
+      if (first === undefined) throw new Error(`${named}: the document was never drawn`);
+      const documentWas = Math.round(first.first.height);
+      const panel = pane.locator("[data-approval-panel]").first();
+      const panelWas = Math.round((await boxOf(panel, `${named}: the document panel`)).height);
       bytes.set("pass");
-      titles.set("pass");
       await expect
         .poll(() => firstPictureLoaded(page), {
           message: `${named}: the picture of the document's first section has loaded`,
@@ -8509,8 +8528,13 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       const documentIs = Math.round((await boxOf(document, `${named}: the document`)).height);
       expect(
         documentIs,
-        `${named}: the document stood ${documentWas} px tall before its pictures and its titles landed and stands ${documentIs} px tall with them in`
+        `${named}: the document stood ${documentWas} px tall at its first visible frame and stands ${documentIs} px tall with its pictures and titles in`
       ).toBe(documentWas);
+      const panelIs = Math.round((await boxOf(panel, `${named}: the document panel`)).height);
+      expect(
+        panelIs,
+        `${named}: the document panel stood ${panelWas} px tall before its pictures landed and stands ${panelIs} px tall with them in`
+      ).toBe(panelWas);
       const { landed, tracks } = await tracksOf(page);
       expectControlsHeld(
         named,
@@ -8518,9 +8542,8 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
         (control, track) =>
           `${named}: ${control} was first drawn at ${placeOf(track.first)} and stands at ${placeOf(track.last)}, with the document's pictures landing between the two readings${whatMovedIt(track, landed)}`
       );
-      // Each title stands over its own stored text, inside the pane, with nothing of the
-      // document reaching past the pane's edge. Read at the phone layout's widest window as
-      // well as at the split width, since that is the window a title stood past the edge in.
+      // Each title stands in the document's flow, inside the pane, with nothing reaching past
+      // its edge. Read at the phone layout's widest window as well as at the split width.
       for (const read of width === SPLIT_WIDTH ? [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH] : [width]) {
         if (read !== width) {
           await at(page, read);

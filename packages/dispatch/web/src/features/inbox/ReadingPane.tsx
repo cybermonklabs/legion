@@ -448,6 +448,10 @@ function ApprovalDocument({
   // against has landed with it: the view takes the baseline as it mounts, so a version drawn
   // before it stands unmarked under a marking line that counts nothing.
   const [drawn, setDrawn] = useState<DrawnVersion | undefined>(undefined);
+  const [readyVersion, setReadyVersion] = useState<DrawnVersion>();
+  const onVersionReady = useCallback(() => {
+    setReadyVersion(drawn);
+  }, [drawn]);
   const read = isText(versionQuery.data) ? versionQuery.data : undefined;
   const drawnId = drawn?.artifact.id;
   const drawnVersion = drawn?.version;
@@ -551,8 +555,13 @@ function ApprovalDocument({
   const opening =
     !failed &&
     (drawn === undefined
-      ? !settled || user === undefined || version === undefined || !baselineSettled
-      : drawn.artifact.id !== artifactId || drawn.version !== version);
+      ? !settled ||
+        user === undefined ||
+        version === undefined ||
+        !baselineSettled ||
+        versionQuery.isPending ||
+        read !== undefined
+      : drawn.artifact.id !== artifactId || drawn.version !== version || readyVersion !== drawn);
   // Told once the panel holds what it was asked for - or has failed to read it - and the box
   // it draws has held its height for `COLUMN_QUIET_MS`: what answers the request is drawn only
   // then, so Approve and Request changes take the place they will keep at the first frame that
@@ -635,6 +644,8 @@ function ApprovalDocument({
           definePlace={documentPlace(drawn.artifact)}
           issueKey={drawn.artifact.issue_key}
           keyScope="inbox"
+          key={`${drawn.artifact.id}:${drawn.version}`}
+          onReady={onVersionReady}
           owner={
             drawn.artifact.issue_key === null
               ? { project: drawn.artifact.project, slug: drawn.artifact.slug }
