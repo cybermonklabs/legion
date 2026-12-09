@@ -39,6 +39,11 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
+import {
+  controlSet,
+  type ListGrouping,
+  type ListSort,
+} from "../web/src/features/issues-list/list-declaration";
 import { signIn } from "./users";
 
 /** The controls of c-fast v12 (verification.md, its `negative_control`), each a run of its own,
@@ -211,14 +216,13 @@ export async function readerContext(browser: Browser, width: Width): Promise<Bro
   return context;
 }
 
-/** The four sorts the list sends, in the plan's words (`rank`, `priority`, `-updated`,
- *  `-created`), and the four groupings. */
-const SORTS = ["rank", "priority", "-updated", "-created"] as const;
-const GROUPS = ["none", "project", "status", "priority"] as const;
+/** The sorts and groupings the list's controls offer, in their declared order. */
+const SORTS = controlSet.sort.options.map(({ value }) => value);
+const GROUPS = controlSet.group.options.map(({ value }) => value);
 
 export interface ListKey {
-  readonly sort: (typeof SORTS)[number];
-  readonly group: (typeof GROUPS)[number];
+  readonly sort: ListSort;
+  readonly group: ListGrouping;
 }
 
 /** The list's own page limit. */
@@ -313,6 +317,7 @@ export function appDuration(header: string | null | undefined): number | undefin
 export interface PageRead {
   readonly status: number;
   readonly rows?: number;
+  readonly keys?: readonly string[];
   readonly total?: number;
   readonly offset?: number;
   readonly limit?: number;
@@ -391,7 +396,7 @@ export function readListPage(page: Page, path: string, validator?: string): Prom
       if (response.status !== 200) return answer;
       try {
         const body = JSON.parse(text) as {
-          items?: unknown[];
+          items?: { key?: unknown }[];
           limit?: number;
           offset?: number;
           total?: number;
@@ -399,6 +404,11 @@ export function readListPage(page: Page, path: string, validator?: string): Prom
         };
         return {
           ...answer,
+          keys:
+            Array.isArray(body.items) &&
+            body.items.every((item) => typeof item?.key === "string" && item.key !== "")
+              ? body.items.map((item) => item.key as string)
+              : undefined,
           limit: body.limit,
           offset: body.offset,
           rows: Array.isArray(body.items) ? body.items.length : undefined,
@@ -413,6 +423,99 @@ export function readListPage(page: Page, path: string, validator?: string): Prom
     },
     { path, validator }
   );
+}
+
+/** A delivery-rank read for one page, with its returned keys and inherited marks. */
+export interface DeliveryRankRead
+  extends Pick<
+    PageRead,
+    "status" | "serverTiming" | "entryServerMs" | "browserMs" | "bytes" | "problem"
+  > {
+  readonly keys?: readonly string[];
+  readonly inheritedKeys?: readonly string[];
+}
+
+/** Reads only this page's keys, with no stored validator. Its Resource Timing entry belongs
+ *  to this POST alone; list and rank reads are sequential so neither clears the other's entry. */
+export function readDeliveryRankPage(
+  page: Page,
+  keys: readonly string[]
+): Promise<DeliveryRankRead> {
+  return page.evaluate(async (keys) => {
+    performance.clearResourceTimings();
+    const url = new URL("/api/v2/delivery-rank", location.href).href;
+    const found = Promise.withResolvers<PerformanceResourceTiming | undefined>();
+    const observer = new PerformanceObserver((list) => {
+      const own = list.getEntries().find((candidate) => candidate.name === url);
+      if (own !== undefined) found.resolve(own as PerformanceResourceTiming);
+    });
+    observer.observe({ type: "resource" });
+    const timer = setTimeout(() => found.resolve(undefined), 30_000);
+    const stop = (): void => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+    const entry = found.promise.finally(stop);
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(url, {
+        body: JSON.stringify({ issues: keys }),
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+        signal: AbortSignal.timeout(60_000),
+      });
+      text = await response.text();
+    } catch (error) {
+      stop();
+      return { bytes: { body: 0 }, problem: `the rank fetch failed: ${String(error)}`, status: 0 };
+    }
+    const timing = await entry;
+    const answer = {
+      browserMs:
+        timing !== undefined && timing.requestStart > 0
+          ? timing.responseEnd - timing.requestStart
+          : undefined,
+      bytes: {
+        body: new TextEncoder().encode(text).byteLength,
+        decoded: timing?.decodedBodySize,
+        encoded: timing?.encodedBodySize,
+        transfer: timing?.transferSize,
+      },
+      entryServerMs: timing?.serverTiming.find((metric) => metric.name === "app")?.duration,
+      serverTiming: response.headers.get("server-timing") ?? undefined,
+      status: response.status,
+    };
+    if (response.status !== 200) return answer;
+    try {
+      const body = JSON.parse(text) as {
+        read_at?: unknown;
+        unread?: unknown;
+        order?: { issue?: unknown; inherits?: unknown }[];
+      };
+      if (
+        typeof body.read_at !== "string" ||
+        body.unread !== undefined ||
+        !Array.isArray(body.order) ||
+        !body.order.every(
+          (item) => typeof item?.issue === "string" && typeof item.inherits === "boolean"
+        )
+      ) {
+        return { ...answer, problem: "the rank answer is unread or has no complete order" };
+      }
+      return {
+        ...answer,
+        inheritedKeys: body.order
+          .filter((item) => item.inherits === true)
+          .map((item) => item.issue as string),
+        keys: body.order.map((item) => item.issue as string),
+      };
+    } catch (error) {
+      return { ...answer, problem: `the rank body is no JSON: ${String(error)}` };
+    }
+  }, keys);
 }
 
 /** The `q` quantile of `values` by nearest rank: the value at rank ceil(q * n) of the sorted

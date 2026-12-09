@@ -1,6 +1,6 @@
 /**
- * Check c-fast of the Issues list contract, built to verification.md v12: the Issues list at
- * /issues at ten times today's issues (R5, "Fast at ten times today's issues").
+ * Check c-fast of the Issues list contract: the Issues list at
+ * /issues at ten times today's issues.
  *
  * Every row skips unless the run names the shape it seeded (`DISPATCH_E2E_SPEED_SHAPE`), so the
  * browser lane in CI lists the rows and runs none: the readings take a seed of 221,230 issues in
@@ -15,8 +15,8 @@
  *
  * - "pages at depth": the page reads of c-fast, with no writer and no list mounted, at each width:
  *   the 16 lists of the view all with no filter, each list's first page, deepest full page and
- *   terminal page 50 times each. It needs no page of the list, so it is the measurement the plan
- *   runs before the web list's paging (`t-measure-gate`), and again at the head (`t-speed`).
+ *   terminal page 50 times each. These measurements send direct requests without mounting
+ *   the list, so list rendering cannot affect them.
  * - "loads and presses": 20 first-visit and 20 later-visit loads of bare /issues at each width,
  *   with the live events of `e2e/issues-list-writer.ts`, and the four presses after each load.
  * - "work at today's size and at ten times": the same loads with the scroll of the view all and no
@@ -95,7 +95,7 @@ const test = dispatchTest.extend({
   },
 });
 
-/** c-fast's bounds, each as verification.md v12 states it. */
+/** The timing and work bounds each measured run must meet. */
 const BOUNDS = {
   /** The p75 of a press's time to its result frame, at each width and visit. */
   pressMs: 200,
