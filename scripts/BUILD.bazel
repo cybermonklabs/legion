@@ -35,12 +35,15 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# Job test (unit test/test): the daemon contract order script's test (`bash
-# scripts/daemon-contract-order.test.sh`). Every case reads a scratch git repository of its own.
+# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
+# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
 harness_test(
     name = "daemon_contract_order_test",
     src = "daemon-contract-order.test.sh",
-    data = ["daemon-contract-order.sh"],
+    data = [
+        "daemon-contract-order.sh",
+        "//bazel/go:contract-order-status.sh",
+    ],
 )
 
 # Job test (unit test/test): the red-at-base tool's test (`bash
@@ -100,6 +103,7 @@ bun_test(
     data = [
         "e2e/README.md",
         "semantic-line-breaks.ts",
+        ":e2e_files",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",

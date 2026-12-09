@@ -827,7 +827,7 @@ func (r *ciSettlementRig) runIntake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.ci.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil)
+	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -2498,7 +2498,7 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 			mu.Unlock()
 		}
 		return client, err
-	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil)
+	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with no GitHub App key: %v", err)

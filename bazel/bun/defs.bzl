@@ -33,11 +33,13 @@ _INSTALL = [
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules and runs
-# no gen-api.ts of its own (the typechecks of the script directories and the test lanes of
-# packages/dispatch among them): the root manifest's postinstall, which the install of
-# bazel/bun/repositories.bzl does not run (--ignore-scripts), in the target's own copy. The
-# target holds //packages/contracts:api_documents.
+# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
+# the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
+# committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
+# the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
+# among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
+# does not run (--ignore-scripts), in the target's own copy. The target holds
+# //packages/contracts:api_documents.
 GEN_API = "bun packages/contracts/scripts/gen-api.ts"
 
 def same_test_script(package, want):

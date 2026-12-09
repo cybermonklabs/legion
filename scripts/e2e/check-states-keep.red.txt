@@ -25,7 +25,7 @@ go packages/daemon/internal/admit ^TestEveryWayOutOfAStepEndsItsRun$ packages/da
 go packages/daemon/internal/blockers ^TestOnlyAReadingOfDispatchWritesTheCopy$ packages/daemon/internal/blockers/mirror_test.go
 bun packages/contracts ^every\sevent\spayload\sis\sz\.output\sof\sits\sown\sschema\sCheckStateChangedEventPayload$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
 bun packages/contracts ^every\sevent\spayload\sis\sz\.output\sof\sits\sown\sschema\sthe\spayload\sset\sis\sthe\sone\sthe\sDispatchEvent\sunion\scarries$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
-bun packages/contracts ^every\sevent\spayload\sis\sz\.output\sof\sits\sown\sschema\sthe\scontract\sderives\s77\stypes\sfrom\sa\sschema$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
+
 bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sevent\sGo\snames\sis\sthe\sunion's\smember\sthat\scarries\sthis\spayload$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
 bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\sreads\sthe\scheck_form\sas\sGo\swrote\sit$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json
 bun packages/contracts ^check\.state_changed\sas\sGo\swrites\sit\sthe\sschema\sreads\sthe\sset_form\sas\sGo\swrote\sit$ packages/contracts/src/dispatch-api-payloads.test.ts packages/contracts/fixtures/dispatch-events/check-state-changed.json

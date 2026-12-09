@@ -115,7 +115,8 @@ go packages/daemon/internal/api ^TestAStepThatWaitsIsNoRunningStepOfItsAgentsCal
 # reads, so the script runs on a cmd line. It runs without --control and --base-commit: each runs
 # part one alone, as the script's own negative control against a base of its own.
 # This row includes both parts, but a failure in part one exits before part two starts. Such a RED
-# proves only part one; part two needs its own measured disposition (scripts/e2e/README.md).
+# proves only part one; part two needs its own measured disposition
+# (scripts/e2e/docs/approved-version-news.md).
 # A RED counts only where the run reaches a part-one step or a part-two run and fails its assertion;
 # an exit for want of the script's own setup proves nothing.
 cmd . approved-version-news scripts/e2e/approved-version-news.sh packages/daemon/internal/daemon/approved_version_news_live_test.go packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go packages/daemon/internal/daemon/approved_version_news_seed_live_test.go packages/daemon/internal/daemon/basis_stays_scratch_dispatch_test.go packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go packages/daemon/internal/daemon/approved_version_news_sessions_setup_live_test.go packages/daemon/internal/daemon/approved_version_news_steps_live_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/envoy/testcheckout/testcheckout.go packages/contracts/fixtures/dispatch-events/check-state-changed.json -- bash scripts/e2e/approved-version-news.sh --part both
@@ -179,7 +180,8 @@ e2e scripts/e2e/role-holders-real-sessions.sh 1d-a-role-the-daemon-starts-is-lis
 # .claude-code-pin (.github/actions/install-omp and .github/actions/install-claude-code).
 # They are not LEGION_OMP_PATH. Also supply LEGION_TEST_PG_DSN, bun after a frozen root install,
 # jj and git, and the test broker (Docker, or both LEGION_TEST_NATS_URL and
-# LEGION_TEST_NATS_MONITOR_URL). scripts/e2e/README.md gives the full named command and pass guard.
+# LEGION_TEST_NATS_MONITOR_URL). scripts/e2e/docs/step-models-check.md gives the full named command
+# and pass guard.
 # Outside GitHub Actions either binary variable being unset skips the test, exits 0 and reads
 # GREEN here. That is not proof: require the named test's PASS and its fresh passed.txt at HEAD,
 # and read the BASE log to establish that it built and ran or failed for the change's reason.
