@@ -2076,6 +2076,7 @@ test("read ownership: a keyboard focus on another block of the card's document s
   const mapReads = () =>
     held.sent.filter(({ path }) => path.startsWith("/api/v1/references/questions?"));
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the block" }), {
       pointerType: "mouse",
     });
@@ -2146,6 +2147,7 @@ test("read ownership: a reference the card's earlier body drew promotes nothing 
   );
   const summary = () => held.client.getQueryState(["issue-summary", "CORE-2"]);
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
       pointerType: "mouse",
     });
