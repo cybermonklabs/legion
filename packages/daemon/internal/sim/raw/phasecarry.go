@@ -91,16 +91,17 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 		}
 		iss.initialPhase = &phases[index]
 		iss.observePhase(phase)
-		if foldPhase(phase.From) == foldPhase(phase.To) {
+		from, to := foldPhase(phase.From), foldPhase(phase.To)
+		if from == to {
 			iss.ready = append(iss.ready, b.t.start)
 		}
 		if v := iss.openVisit(); v != nil {
 			if v.enter.Equal(b.t.start) {
-				*v = visit{phase: foldPhase(phase.To), enter: b.t.start, before: true}
+				*v = visit{phase: to, enter: b.t.start, before: true}
 				continue
 			}
 			v.exit = b.t.start
 		}
-		iss.visits = append(iss.visits, visit{phase: foldPhase(phase.To), enter: b.t.start, before: true})
+		iss.visits = append(iss.visits, visit{phase: to, enter: b.t.start, before: true})
 	}
 }

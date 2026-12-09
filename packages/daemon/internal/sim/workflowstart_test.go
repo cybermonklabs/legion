@@ -155,6 +155,41 @@ func TestPreWorkflowActivityKeepsATurnOfALaterLaunchOfItsClaim(t *testing.T) {
 	}
 }
 
+// A turn belongs to the run that holds its start, the stretch from an entry that opens a
+// generation to the next such entry, and is that run's observed activity alone, clipped to its
+// pre-workflow or unknown history: a turn that crosses a reopen is kept once, up to the reopen, in
+// the run it started in, and a turn that starts at the reopen is the reopened run's alone.
+func TestObservedActivityKeepsATurnOnlyInTheRunItsStartFallsIn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                       string
+		start, end, keptAt, keptTo string
+	}{
+		{name: "a turn that crosses the reopen", start: "09:55", end: "10:05", keptAt: "09:55", keptTo: "10:00"},
+		{name: "a turn that starts at the reopen", start: "10:00", end: "10:05", keptAt: "10:00", keptTo: "10:05"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := fixtureIssue(t, "ACME-1", "09:00")
+			root.Timeline.Entries = []window.Entry{
+				{At: at(t, "09:00"), Tree: root.Key, Generation: 1},
+				{At: at(t, "10:00"), Tree: root.Key, Generation: 2, Reopen: true},
+			}
+			root.Timeline.Workflow = []window.WorkflowSpan{
+				{From: at(t, "09:00"), To: at(t, "10:00"), Generation: 1, State: window.WorkflowUnknown, Field: "workflow-run start"},
+				{From: at(t, "10:00"), To: at(t, "11:00"), Generation: 2, State: window.WorkflowPreStart, Phase: string(phase.Admitted)},
+			}
+			root.Timeline.Turns = []window.Turn{{Role: "architect", Generation: 1, Start: at(t, row.start), End: at(t, row.end)}}
+			activity := Score(fixtureWindow(t, 1, root)).ObservedActivity
+			if len(activity) != 1 || len(activity[0].Turns) != 1 ||
+				!activity[0].Turns[0].Start.Equal(at(t, row.keptAt)) || !activity[0].Turns[0].End.Equal(at(t, row.keptTo)) {
+				t.Errorf("observed activity = %+v; want the turn %s-%s kept once, as %s-%s",
+					activity, row.start, row.end, row.keptAt, row.keptTo)
+			}
+		})
+	}
+}
+
 func TestUnknownStartednessCannotSupplyASlowdownBaseline(t *testing.T) {
 	t.Parallel()
 	root := fixtureIssue(t, "ACME-1", "09:00")

@@ -1107,7 +1107,9 @@ func workflowBlocked(w window.Window, in *window.Issue, at time.Time) bool {
 }
 
 // observedActivity preserves actual source lengths outside executable workflow
-// history. No rule retimes these spans, and no forecast calls this reader.
+// history. Turns are clipped only to history belonging to their start-containing
+// run; pods retain their overlap-based clipping. No rule retimes these spans,
+// and no forecast calls this reader.
 func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
 	var observed []ObservedActivity
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
@@ -1121,7 +1123,21 @@ func observedActivity(w window.Window, from, to time.Time) []ObservedActivity {
 			if !end.After(start) {
 				continue
 			}
+			var runStart, runEnd time.Time
+			for index, entry := range in.Timeline.Entries {
+				if index > 0 && !opensGeneration(in.Timeline.Entries, index) {
+					continue
+				}
+				if !entry.At.After(history.From) {
+					runStart = maxTime(runStart, entry.At)
+				} else if runEnd.IsZero() || entry.At.Before(runEnd) {
+					runEnd = entry.At
+				}
+			}
 			for _, turn := range in.Timeline.Turns {
+				if turn.Start.Before(runStart) || !runEnd.IsZero() && !turn.Start.Before(runEnd) {
+					continue
+				}
 				left, right := maxTime(turn.Start, start), minTime(orEnd(turn.End, to), end)
 				if right.After(left) {
 					turn.Start, turn.End = left, right

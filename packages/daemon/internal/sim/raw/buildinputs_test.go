@@ -362,9 +362,7 @@ func TestAnIssueInAStepKeepsItsSlot(t *testing.T) {
 			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"step","trigger":"implementation_ready","status":"in_progress"}`,
 			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"step","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
 		),
-		RawEventsDir + "/ACME-1.jsonl": jsonLines(
-			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
-		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(createdLine),
 	})
 	w, err := Build(dir, BuildOptions{})
 	if err != nil {

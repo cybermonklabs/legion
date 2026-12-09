@@ -1567,6 +1567,9 @@ func (b *traceBuilder) spans() {
 	}
 }
 
+// inferSlots reconstructs slot holdings at the reach when no slot lines exist.
+// Ready marks can end these spans only from the window's start, where the part's
+// rule is known to be in force.
 func (b *traceBuilder) inferSlots() {
 	for _, key := range slices.Sorted(maps.Keys(b.t.issues)) {
 		iss := b.t.issues[key]
@@ -1581,9 +1584,11 @@ func (b *traceBuilder) inferSlots() {
 		if !shown || standing.phase == PhaseAdmitted || !b.t.ruleAt(standing.enter).phaseKeepsSlot(standing.phase) {
 			continue
 		}
-		iss.slots = append(iss.slots, window.SlotSpan{
-			Start: b.t.start, Before: true, Inferred: true, End: b.slotKeptUntil(iss, first),
-		})
+		span := window.SlotSpan{Start: b.t.start, Before: true, Inferred: true, End: b.slotKeptUntil(iss, first)}
+		if mark, ready := b.readyMarkAfter(iss, b.t.from, span.End); ready {
+			span.End = mark
+		}
+		iss.slots = append(iss.slots, span)
 	}
 }
 
@@ -1615,15 +1620,14 @@ func (b *traceBuilder) slotKeptUntil(iss *issueTrace, from int) time.Time {
 // back and before the start, which is the record's sight of the slot, since the daemon starts the
 // worker of a phase that keeps a slot only once its issue holds one. An architect's turn starts on
 // no slot, so it gives none. The slot runs from the later of the run's entry and the end of the
-// issue's last slot until the rule gives it back (slotKeptUntil, as inferSlots reads it), or until
-// the first merger's ready mark at or after the start in a visit to merging of that run, where the
-// rule in force at the mark gives the slot back there (readyMarkAfter), if the mark comes first.
-// slotKeptUntil reads no ready mark: inferSlots ends a slot in the reach by it too, and there the
-// part's rule is not known to be in force, while from the start it is. A slot line after the start
-// that gives the issue a slot before the slot's end shows it held none, and leaves it without. An
-// issue whose flight the slot changes has its link waits read again, since they are read in flight
-// alone, and one of them that stands at the start, which would have given the slot back, takes it
-// away again.
+// issue's last slot until the rule gives it back (slotKeptUntil), or until the first merger's
+// ready mark at or after the start in a visit to merging of that run, where the rule in force at
+// the mark gives the slot back there (readyMarkAfter), if the mark comes first. Both inference
+// paths apply readyMarkAfter only from the start, where the part's rule is known to be in force;
+// slotKeptUntil reads no ready mark. A slot line after the start that gives the issue a slot before
+// the slot's end shows it held none, and leaves it without. An issue whose flight the slot changes
+// has its link waits read again, since they are read in flight alone, and one of them that stands
+// at the start, which would have given the slot back, takes it away again.
 func (b *traceBuilder) inferStartSlots() {
 	from := b.t.from
 	rule := b.t.ruleAt(from)
@@ -1708,11 +1712,12 @@ func readyMarkAt(iss *issueTrace, at time.Time) (time.Time, bool) {
 // readyMarkAfter is the first merger's ready mark (issueTrace.ready) at or after from, and before
 // end where end is set, that falls in a visit of iss to merging where the rule in force at the mark
 // gives the slot back there (ruleSpec.readsReadyMark), and whether there is one. With end the one
-// slotKeptUntil gives from the visit that stands at from, the visits it walks cover every moment
-// from from until end, so such a mark falls in a visit of that run.
+// slotKeptUntil gives from the visit that stands at from, or at the reach before it (inferSlots),
+// the visits it walks cover every moment from from until end, so such a mark falls in a visit of
+// that run.
 func (b *traceBuilder) readyMarkAfter(iss *issueTrace, from, end time.Time) (time.Time, bool) {
 	for _, mark := range iss.ready {
-		if mark.Before(from) || (!end.IsZero() && !mark.Before(end)) {
+		if !standsAt(from, end, mark) {
 			continue
 		}
 		if v := iss.visitAt(mark); v != nil && v.phase == PhaseMerging && b.t.ruleAt(mark).readsReadyMark {
@@ -2164,12 +2169,13 @@ func (b *traceBuilder) workflowHistory(iss *issueTrace) {
 				queued = false
 			}
 		}
+		early := func(at time.Time) bool { return inside(at) && (first.IsZero() || at.Before(first)) }
 		activity := slices.ContainsFunc(iss.turns, func(turn window.Turn) bool {
-			return inside(turn.Start) && (first.IsZero() || turn.Start.Before(first))
+			return early(turn.Start)
 		}) || slices.ContainsFunc(iss.pods, func(pod window.PodSpan) bool {
-			return inside(pod.Start) && (first.IsZero() || pod.Start.Before(first))
+			return early(pod.Start)
 		}) || slices.ContainsFunc(iss.gates, func(gate window.GateEvent) bool {
-			return daemonGate(gate) && inside(gate.At) && (first.IsZero() || gate.At.Before(first))
+			return daemonGate(gate) && early(gate.At)
 		})
 		// Established initial work supplies the fixed reach anchor; no earlier design
 		// activity can turn it into an unknown within-reach start.

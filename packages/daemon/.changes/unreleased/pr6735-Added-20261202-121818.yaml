@@ -233,6 +233,9 @@ body: |-
     Later physical work cannot replace an unestablished first-run anchor in filing or
     fresh-admission projections. Unknown flight denominators also withhold fitted load rates
     and dependent forecast signal readings, rather than fitting or comparing a fabricated zero.
+    A reach-inferred slot ends at a later merger-ready mark when the rule returns it there.
+    Observed turns belong only to the run containing their original start, even across a reopen.
+    Reading git wants still validates each gathered daemon source and its manifest digest.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735

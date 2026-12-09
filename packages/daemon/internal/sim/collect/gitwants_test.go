@@ -3,6 +3,7 @@ package collect
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -413,6 +414,62 @@ func TestGitWantsWritesNothingOfItsOwn(t *testing.T) {
 			names = append(names, entry.Name())
 		}
 		t.Errorf("git-wants wrote %v in the directory it ran in", names)
+	}
+}
+
+// Reusing log.jsonl and the carried files does not waive validation of daemon
+// sources. GitWants must still reject missing sources and manifest digest mismatches.
+func TestGitWantsRefusesADaemonSourceThatIsMissingOrChanged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(t *testing.T, source string)
+		says   string
+	}{
+		{name: "missing", change: func(t *testing.T, source string) {
+			if err := os.Remove(source); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "no such file or directory"},
+		{name: "changed", change: func(t *testing.T, source string) {
+			// The source without its slot grant, as a copy cut short holds it.
+			if err := os.WriteFile(source, []byte(strings.Join(gateHistory(), "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "did not arrive whole"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			out := filepath.Join(t.TempDir(), "raw")
+			fixture := newFixture(t, out)
+			grant := `{"time":"2001-03-05T08:40:00Z","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`
+			content := strings.Join(append(gateHistory(), grant), "\n") + "\n"
+			inputs := t.TempDir()
+			source := writeInput(t, inputs, "gates.jsonl", content)
+			fixture.cfg.Logs = append(fixture.cfg.Logs, source)
+			fixture.cfg.Manifests = []string{writeInput(t, inputs, "manifest.sha256",
+				fmt.Sprintf("%x  gates.jsonl\n", sha256.Sum256([]byte(content))))}
+			if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+				t.Fatalf("the collection: %v", err)
+			}
+			held := rawFiles(t, out)
+			for _, name := range []string{raw.RawLogFile, raw.RawCarriedGatesFile, raw.RawCarriedSlotsFile} {
+				if len(held[name]) == 0 {
+					t.Fatalf("the collection wrote no %s; this test means nothing without it", name)
+				}
+			}
+			wants := fixture.cfg
+			wants.Out, wants.Raw = "", out
+			if _, err := GitWants(context.Background(), wants); err != nil {
+				t.Fatalf("GitWants of the raw directory with the sources the collection read: %v", err)
+			}
+			row.change(t, source)
+			if _, err := GitWants(context.Background(), wants); err == nil ||
+				!strings.Contains(err.Error(), source) || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("GitWants with the daemon source %s %s gave %v; want a refusal naming it that says %q",
+					source, row.name, err, row.says)
+			}
+		})
 	}
 }
 

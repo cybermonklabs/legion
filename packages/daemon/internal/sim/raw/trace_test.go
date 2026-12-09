@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,9 @@ func shortWindow(t *testing.T) RawManifest {
 
 // bootLine is the `legion daemon started` line every window's first part snaps to.
 const bootLine = `{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`
+
+// createdLine is the Dispatch event that creates ACME-1 at 09:05, in todo and labelled legion.
+const createdLine = `{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`
 
 // segmentOf is the work segment of iss's visit to phase, or nil where it has none.
 func segmentOf(iss *window.Issue, phase string) *window.WorkSegment {
@@ -166,9 +170,7 @@ func TestAnIssueHoldingASlotAtTheStartByNoLineGetsItsSlotSpan(t *testing.T) {
 			`{"time":"2001-03-05T10:45:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
 			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
 		),
-		RawEventsDir + "/ACME-1.jsonl": jsonLines(
-			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
-		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(createdLine),
 	})
 
 	w, err := Build(dir, BuildOptions{})
@@ -202,9 +204,7 @@ func TestAWorkerTurnOfALaterLaunchOfItsClaimShowsTheSlotAtTheStart(t *testing.T)
 			`{"time":"2001-03-05T10:45:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
 			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
 		),
-		RawEventsDir + "/ACME-1.jsonl": jsonLines(
-			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
-		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(createdLine),
 	})
 
 	w, err := Build(dir, BuildOptions{})
@@ -259,7 +259,7 @@ func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 			t.Parallel()
 			manifest := shortWindow(t)
 			manifest.Parts[0].Release, manifest.Parts[0].Rule = "legion-v19.57.3", "legion-v19.57.3"
-			log := append([]string{}, lines...)
+			log := slices.Clone(lines)
 			if row.restart {
 				manifest.Parts = append(manifest.Parts, RawPart{
 					Start: mustAt(t, "2001-03-05T10:20:00Z"), Release: "legion-v20.42.5",
@@ -271,10 +271,8 @@ func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 				)
 			}
 			dir := writeRawDir(t, manifest, map[string]string{
-				RawLogFile: jsonLines(append(log, ready)...),
-				RawEventsDir + "/ACME-1.jsonl": jsonLines(
-					`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
-				),
+				RawLogFile:                     jsonLines(append(log, ready)...),
+				RawEventsDir + "/ACME-1.jsonl": jsonLines(createdLine),
 			})
 
 			w, err := Build(dir, BuildOptions{})
@@ -296,6 +294,43 @@ func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) 
 				t.Errorf("Slots =\n  %+v\nwant\n  %+v", in.Slots, want)
 			}
 		})
+	}
+}
+
+// Under a rule that gives the slot back at the merger's ready mark (legion-v19.57.3), an issue
+// whose carried phase keeps a slot at the reach and that no slot line names holds the slot the
+// reader infers from the reach. From the window's start that rule is known to be in force, so the
+// merger's ready mark after the start, in the visit to merging its run of phases reached before
+// the start, ends that slot.
+func TestASlotInferredInTheReachEndsAtALaterReadyMarkItsRuleReads(t *testing.T) {
+	t.Parallel()
+	manifest := shortWindow(t)
+	manifest.Parts[0].Release, manifest.Parts[0].Rule = "legion-v19.57.3", "legion-v19.57.3"
+	dir := writeRawDir(t, manifest, map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T09:10:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}`,
+			`{"time":"2001-03-05T09:40:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"retro","to":"merging","trigger":"retro_completed","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"merging","to":"awaiting_merge","trigger":"ready","status":"in_progress"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": stateEvent("ACME-1", 1, "07:00:00", "todo", "", nil),
+		phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`)),
+	})
+
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	in := w.Issues["ACME-1"].Timeline
+	mark := mustAt(t, "2001-03-05T10:30:00Z")
+	if !reflect.DeepEqual(in.Ready, []time.Time{mark}) {
+		t.Fatalf("the fixture lost its one ready mark at %s: ready marks %v", mark, in.Ready)
+	}
+	want := []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), End: mark, Before: true, Inferred: true}}
+	if !reflect.DeepEqual(in.Slots, want) {
+		t.Errorf("Slots =\n  %+v\nwant\n  %+v", in.Slots, want)
 	}
 }
 

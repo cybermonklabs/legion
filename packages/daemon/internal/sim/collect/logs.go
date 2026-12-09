@@ -102,12 +102,6 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		// A command that writes no directory (GitWants) replaces no carry, and raw.ReadWork reads
-		// the saved phase carry from disk: with the gate and slot carries held, the pass would
-		// gather nothing it uses.
-		if c.out == "" && c.takes(raw.RawCarriedGatesFile) && c.takes(raw.RawCarriedSlotsFile) {
-			return nil
-		}
 		return c.eachDaemonLine(digests, nil, nil)
 	}
 	type kept struct {
