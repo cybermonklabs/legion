@@ -9,6 +9,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -24,9 +26,11 @@ import (
 type dependencyFault uint8
 
 const (
-	faultParentTreeShared   dependencyFault = 1
-	faultNoAdvancesTreeLock dependencyFault = 2
-	faultMarkBesideEarlier  dependencyFault = 3
+	faultParentTreeShared     dependencyFault = 1
+	faultNoAdvancesTreeLock   dependencyFault = 2
+	faultMarkBesideEarlier    dependencyFault = 3
+	faultNoRepoTreeLock       dependencyFault = 4
+	faultNoComponentsTreeLock dependencyFault = 5
 )
 
 type treeLockMode uint8
@@ -105,7 +109,7 @@ func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, ca
 		return dependencyVerdicts{}, err
 	}
 	noteDependencyLockMode(earlier)
-	if earlier && change.kinds&^dependencyAdvances != 0 {
+	if earlier && change.kinds&^(dependencyAdvances|dependencyRepo|dependencyComponents) != 0 {
 		if err := lockEarlierProtocolDependencies(ctx, tx, project, foreign); err != nil {
 			return dependencyVerdicts{}, err
 		}
@@ -191,8 +195,16 @@ func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change depende
 		return dependencyVerdicts{}, nil
 	}
 	needs := make(map[string]treeLockMode, len(change.blockers)+2)
-	subjectKinds := change.kinds & (dependencyBlockedBy | dependencyReparentKind | dependencyPriority | dependencyAcceptance | dependencyAdvances)
-	if subjectKinds != 0 && (s.dependencyFault != faultNoAdvancesTreeLock || change.kinds != dependencyAdvances) {
+	subjectKinds := change.kinds & (dependencyBlockedBy | dependencyReparentKind | dependencyPriority | dependencyAcceptance | dependencyAdvances | dependencyRepo | dependencyComponents)
+	switch s.dependencyFault {
+	case faultNoAdvancesTreeLock:
+		subjectKinds &^= dependencyAdvances
+	case faultNoRepoTreeLock:
+		subjectKinds &^= dependencyRepo
+	case faultNoComponentsTreeLock:
+		subjectKinds &^= dependencyComponents
+	}
+	if subjectKinds != 0 {
 		needs[change.issue] = treeExclusive
 	}
 	if change.kinds&(dependencyBlockedBy|dependencyCreateUnderParentWithBlocker) != 0 {
@@ -244,6 +256,22 @@ func (s *server) dependencyRounds(ctx context.Context, tx pgx.Tx, change depende
 		code: apicode.DependencyContended, retryAfter: 1,
 		message: "the dependency graph changed while this write was locking it; nothing was applied",
 	}
+}
+
+const priorityMembersRowLockMessage = "priority_members_recompute: a target issue's row is held by a write in flight"
+
+// priorityMembersWriteConflict maps only the recompute's refusal of an in-flight target row.
+// Keep the original error as its cause so a write-attempt runner can still read SQLSTATE 40001.
+func priorityMembersWriteConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == priorityMembersRowLockMessage {
+		return &apiError{
+			code: apicode.WriteConflict, retryAfter: 1,
+			message: "a target issue is being updated by another write; nothing was applied",
+			cause:   err,
+		}
+	}
+	return nil
 }
 
 type dependencyRoot struct {

@@ -346,9 +346,10 @@ type testServerOptions struct {
 	afterIssueLoad func(ctx context.Context, key string)
 	// dependencyFault plants the fault a rig asks for. Zero plants none, as in
 	// production. faultParentTreeShared lets a reparent take the new parent's tree
-	// lock shared where production takes it exclusively; faultNoAdvancesTreeLock lets
-	// an advances-only write take no tree lock; faultMarkBesideEarlier records the
-	// priority members marker beside an earlier build, where production records none.
+	// lock shared where production takes it exclusively; faultNoAdvancesTreeLock,
+	// faultNoRepoTreeLock and faultNoComponentsTreeLock omit that kind's issue-tree lock;
+	// faultMarkBesideEarlier records the projection marker beside an earlier build, where
+	// production records none.
 	dependencyFault dependencyFault
 	// recordDependencyStatement observes the round's root reads, waits, tries
 	// and rollbacks. Nil records nothing, as on a production server.

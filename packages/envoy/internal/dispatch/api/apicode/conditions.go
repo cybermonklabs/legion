@@ -722,6 +722,8 @@ var (
 	DependencyLoop = Condition{"dependency loop"}
 	// DependencyLockContended is a dependency write whose tree locks did not stabilize.
 	DependencyLockContended = Condition{"dependency tree locks contended"}
+	// ProjectionWriteConflict is a recompute whose target row is held by a write in flight.
+	ProjectionWriteConflict = Condition{"projection target row held by a write in flight"}
 	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
 	// another project is open (refuseOpenForeignChildren, #4884).
 	OpenForeignChild = Condition{"open foreign child"}

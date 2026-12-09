@@ -2,7 +2,7 @@ package api
 
 // dependencyKind is a set of the dependency writes a request makes. A PATCH may set several
 // bits; a create can set at most one. Each bit matches one row of the dependency lock table.
-type dependencyKind uint8
+type dependencyKind uint16
 
 const (
 	dependencyBlockedBy dependencyKind = 1 << iota
@@ -13,6 +13,8 @@ const (
 	dependencyCreateUnderParent
 	dependencyCreateWithBlockerOnly
 	dependencyAdvances
+	dependencyRepo
+	dependencyComponents
 	dependencyKindCount = iota
 )
 
@@ -43,12 +45,16 @@ func (kind dependencyKind) String() string {
 		return "create_with_blocker_only"
 	case dependencyAdvances:
 		return "advances"
+	case dependencyRepo:
+		return "repo"
+	case dependencyComponents:
+		return "issue_components"
 	default:
 		return "unknown dependency write kind"
 	}
 }
 
-func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvided bool) dependencyKind {
+func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvided, repoProvided, componentsProvided bool) dependencyKind {
 	var kinds dependencyKind
 	if input.BlockedBy != nil {
 		kinds |= dependencyBlockedBy
@@ -64,6 +70,12 @@ func patchDependencyKinds(input updateIssueInput, parentProvided, priorityProvid
 	}
 	if input.Advances != nil {
 		kinds |= dependencyAdvances
+	}
+	if repoProvided {
+		kinds |= dependencyRepo
+	}
+	if componentsProvided {
+		kinds |= dependencyComponents
 	}
 	return kinds
 }

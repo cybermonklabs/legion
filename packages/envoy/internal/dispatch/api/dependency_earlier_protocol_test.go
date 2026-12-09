@@ -35,14 +35,16 @@ func TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
 		prepareEarlierDependencyFleet(t, rig, fleet)
 		write := row.write(tree)
 		if fleet == "live_earlier_process" && !earlier {
-			checkAdvancesBesideEarlierDependencyWrite(t, rig, write, tree)
+			checkProjectionBesideEarlierDependencyWrite(t, rig, write, tree)
 			return
 		}
 		checkEarlierDependencyWrite(t, rig, write, earlier, tree.project)
 	}
 	for _, row := range earlierDependencyRows() {
 		t.Run(row.name+"/live_earlier_process", func(t *testing.T) {
-			check(t, row, "live_earlier_process", !strings.HasPrefix(row.name, "advances_"))
+			earlierLocks := !strings.HasPrefix(row.name, "advances_") &&
+				!strings.HasPrefix(row.name, "repo_") && !strings.HasPrefix(row.name, "issue_components_")
+			check(t, row, "live_earlier_process", earlierLocks)
 		})
 		t.Run(row.name+"/empty_fleet", func(t *testing.T) { check(t, row, "empty_fleet", false) })
 		if row.name != "blocked_by_v1" && row.name != "create_under_parent_v1" {
@@ -64,9 +66,20 @@ func TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
 			return dependencyPatch("v1", tree.grandchild, map[string]any{"advances": []string{tree.priority}, "parent": tree.root})
 		}}, "live_earlier_process", true)
 	})
+	for _, field := range []string{"repo", "components"} {
+		t.Run(field+"_and_parent/live_earlier_process", func(t *testing.T) {
+			check(t, unrelatedDependencyKind{field + "_and_parent", func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				var value any = "example/widget"
+				if field == "components" {
+					value = map[string]any{"mode": "none", "reason": "Process work"}
+				}
+				return dependencyPatch("v1", tree.grandchild, map[string]any{field: value, "parent": tree.root})
+			}}, "live_earlier_process", true)
+		})
+	}
 }
 
-func checkAdvancesBesideEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dependencyWriteRequest, tree unrelatedDependencyTree) {
+func checkProjectionBesideEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dependencyWriteRequest, tree unrelatedDependencyTree) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
@@ -92,8 +105,8 @@ func checkAdvancesBesideEarlierDependencyWrite(t *testing.T, rig *dependencyRace
 		t.Fatalf("%s holds %v; want %v", write.route, held, want)
 	}
 	barrier.release(t, ctx)
-	testwait.Receive(t, "the advances write to commit while the earlier locks are held", call.done)
-	requireTaken(t, "the advances write", call.answer, http.StatusOK)
+	testwait.Receive(t, "the projection write to commit while the earlier locks are held", call.done)
+	requireTaken(t, "the projection write", call.answer, http.StatusOK)
 }
 
 func TestAnEarlierBuildsArrivalWhileADependencyWriteIsInFlightOrdersEveryLaterWrite(t *testing.T) {

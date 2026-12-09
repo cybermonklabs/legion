@@ -358,10 +358,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	} else if len(advances) > 0 {
-		// The recompute reads and writes only this new root, which no other transaction can see,
-		// so it needs no tree lock; it marks the transaction on the same terms as a dependency
-		// write, after the same fleet read and shared try of the dependency gate.
+	} else {
+		// Every create queues an issue_resolved recompute, even without advances. It reads and
+		// writes only this new root, which no other transaction can see, so it needs no tree lock.
+		// Mark it on the same terms as a dependency write, after the fleet read and gate try.
 		earlier, err := store.EarlierDependencyLockFleet(r.Context(), tx)
 		if err == nil {
 			noteDependencyLockMode(earlier)

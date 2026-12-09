@@ -417,10 +417,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
-	// Acceptance locks the tree it checks against creates and moves into it. A priority
-	// or advances write locks the tree whose inherited values it can change. Each unlink
-	// of a status change is a reparent. All use the same rounds before rank or owner locks.
-	kinds := patchDependencyKinds(input, parentProvided, priorityProvided)
+	// Acceptance locks the tree it checks against creates and moves into it. A priority,
+	// advances, repo or components write locks the tree whose inherited values it can change.
+	// Each unlink of a status change is a reparent. All use the same rounds before rank or owner locks.
+	kinds := patchDependencyKinds(input, parentProvided, priorityProvided, repoProvided, componentsProvided)
 	var verdicts dependencyVerdicts
 	if kinds != 0 || input.Rank != nil {
 		var project string
@@ -1188,6 +1188,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
+		if conflict := priorityMembersWriteConflict(err); conflict != nil {
+			return issueWriteResult{}, conflict
+		}
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

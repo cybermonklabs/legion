@@ -47,26 +47,22 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 				t.Fatalf("apply %s: %v", name, err)
 			}
 		}
-		// The priority_members lock is a function of a migration whose triggers need the whole
-		// schema, so only the function, in the migration's own text, is installed here.
-		const name = "20261203101732_priority_members"
+		// The projection lock functions need no tables. Install their migration's own bodies
+		// without the recompute, whose source tables this key-only fixture does not create.
+		const name = "20261209070044_priority_members_tree_lock_mode"
 		p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 		must(t, err)
-		function := regexp.MustCompile(`(?s)create or replace function priority_members_lock\(\).*?end \$\$;`).Find(p)
-		if function == nil {
-			t.Fatalf("%s defines no priority_members_lock", name)
+		functions := regexp.MustCompile(`(?s)create or replace function priority_members_(?:lock|lock_shared|trigger_lock)\([^$]*\$\$.*?end \$\$;`).FindAll(p, -1)
+		if len(functions) != 3 {
+			t.Fatalf("%s defines %d projection lock functions, want 3", name, len(functions))
 		}
-		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
-			t.Fatalf("install %s's priority_members_lock: %v", name, err)
-		}
-		const shared = "20261204022000_priority_members_lock_shared"
-		p, err = os.ReadFile("../migrations/" + shared + ".up.sql")
-		must(t, err)
 		tx, err := pool.Begin(t.Context())
 		must(t, err)
 		defer tx.Rollback(context.Background())
-		if _, err := tx.Exec(t.Context(), string(p)); err != nil {
-			t.Fatalf("apply %s: %v", shared, err)
+		for _, function := range functions {
+			if _, err := tx.Exec(t.Context(), string(function)); err != nil {
+				t.Fatalf("install %s's projection lock function: %v", name, err)
+			}
 		}
 		must(t, tx.Commit(t.Context()))
 	}

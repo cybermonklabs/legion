@@ -2,14 +2,18 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,6 +53,10 @@ func dependencyHeldTreeRows() []dependencyHeldTreeRow {
 			return map[string]any{"status": "retro", "refuse_open_foreign_children": true}
 		}), []string{"old"}, nil},
 		{dependencyAdvances.String(), patch(func(k dependencyRoles) map[string]any { return map[string]any{"advances": []string{k["priority"]}} }), []string{"old"}, nil},
+		{dependencyRepo.String(), patch(func(dependencyRoles) map[string]any { return map[string]any{"repo": "example/widget"} }), []string{"old"}, nil},
+		{dependencyComponents.String(), patch(func(dependencyRoles) map[string]any {
+			return map[string]any{"components": map[string]any{"mode": "none", "reason": "Process work"}}
+		}), []string{"old"}, nil},
 		{dependencyCreateUnderParentWithBlocker.String(), create(true, true), []string{"old"}, []string{"blocker", "distant"}},
 		{dependencyCreateUnderParent.String(), create(true, false), nil, []string{"old"}},
 		{dependencyCreateWithBlockerOnly.String(), create(false, true), nil, nil},
@@ -636,5 +644,94 @@ func TestTheWalksAfterTheRowWriteTakeNoLock(t *testing.T) {
 				t.Fatal("no tree statements recorded for a write that takes tree locks")
 			}
 		})
+	}
+}
+
+func TestAProjectionWriteConflictKeepsItsPostgresCause(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: "40001", Message: priorityMembersRowLockMessage}
+	for _, row := range []struct {
+		name string
+		err  error
+	}{
+		{"direct", pgErr},
+		{"wrapped", fmt.Errorf("commit issue write: %w", pgErr)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conflict := priorityMembersWriteConflict(row.err)
+			var refusal *apiError
+			if !errors.As(conflict, &refusal) || refusal.code != apicode.WriteConflict || refusal.retryAfter != 1 {
+				t.Fatalf("mapped %v to %v; want WRITE_CONFLICT with Retry-After 1", row.err, conflict)
+			}
+			if errors.Unwrap(refusal) != row.err || !errors.Is(conflict, row.err) {
+				t.Fatalf("mapped error did not keep the original error %v as its cause", row.err)
+			}
+			var found *pgconn.PgError
+			if !errors.As(conflict, &found) || found != pgErr {
+				t.Fatalf("mapped error exposes PostgreSQL error %p, want original %p", found, pgErr)
+			}
+			for _, version := range []apiVersion{apiV1, apiV2} {
+				response := httptest.NewRecorder()
+				handler := withAPIVersion(version, func(w http.ResponseWriter, r *http.Request) {
+					(&server{}).writeHandlerError(w, r, conflict)
+				})
+				handler(response, httptest.NewRequest(http.MethodPatch, "/api/scratch", nil))
+				if got := dependencyAnswerOf(t, response); got != (dependencyAnswer{http.StatusServiceUnavailable, "WRITE_CONFLICT"}) ||
+					response.Header().Get("Retry-After") != "1" {
+					t.Fatalf("version %d: answered %d Retry-After %q %s", version, response.Code, response.Header().Get("Retry-After"), response.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyTheProjectionTargetRowRefusalIsAWriteConflict(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+	}{
+		{"no error", nil},
+		{"another serialization failure", &pgconn.PgError{Code: "40001", Message: "could not serialize access due to concurrent update"}},
+		{"another SQLSTATE", &pgconn.PgError{Code: "55P03", Message: priorityMembersRowLockMessage}},
+		{"matching text without a PostgreSQL error", errors.New(priorityMembersRowLockMessage)},
+		{"an ordinary error", errors.New("commit failed")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if conflict := priorityMembersWriteConflict(row.err); conflict != nil {
+				t.Fatalf("mapped unrelated error %v to %v", row.err, conflict)
+			}
+		})
+	}
+}
+
+func TestAProjectionWriteConflictLogsItsRouteAndCause(t *testing.T) {
+	// Not parallel: captureLogs swaps the default logger.
+	logs := captureLogs(t)
+	pgErr := &pgconn.PgError{Code: "40001", Message: priorityMembersRowLockMessage}
+	conflict := priorityMembersWriteConflict(fmt.Errorf("commit issue write: %w", pgErr))
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /api/v2/issues/{key}", withAPIVersion(apiV2, func(w http.ResponseWriter, r *http.Request) {
+		// A caller's wrapper is not part of the logged cause.
+		(&server{}).writeHandlerError(w, r, fmt.Errorf("outer-caller-context: %w", conflict))
+	}))
+	request := httptest.NewRequest(http.MethodPatch, "/api/v2/issues/ALPHA-1", nil)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	line := logs.String()
+	for _, want := range []string{
+		"level=WARN", "dispatch: projection write conflicted with a write in flight",
+		"method=PATCH", `route="PATCH /api/v2/issues/{key}"`, "code=WRITE_CONFLICT",
+		"commit issue write:", priorityMembersRowLockMessage, "40001",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log lacks %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "outer-caller-context") || strings.Contains(line, "level=ERROR") {
+		t.Errorf("conflict logged outer caller context or a server fault: %s", line)
+	}
+	if got := dependencyAnswerOf(t, response); got != (dependencyAnswer{http.StatusServiceUnavailable, "WRITE_CONFLICT"}) {
+		t.Fatalf("answered %d %s, want 503 WRITE_CONFLICT", response.Code, response.Body)
 	}
 }

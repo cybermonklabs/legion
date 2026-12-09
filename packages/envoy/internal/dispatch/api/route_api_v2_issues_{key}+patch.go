@@ -46,6 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A write whose dependency locks do not stabilize returns 503 DEPENDENCY_CONTENDED with Retry-After: 1 and applies nothing. "+
+			"A write whose projection recompute finds a target issue being updated returns 503 WRITE_CONFLICT with Retry-After: 1 and applies nothing. "+
 			"If it is a status-change step, retry under the same Idempotency-Key to continue from that step. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Closing with include_children "+

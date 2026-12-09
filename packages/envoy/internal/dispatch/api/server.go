@@ -631,9 +631,9 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
 	lifetime context.Context
-	// dependencyFault plants a fault in the dependency locks or the priority members marker for
-	// the rigs that prove them. Zero plants none, as every production server does; only the test
-	// server built with testServerOptions sets a fault.
+	// dependencyFault plants a fault in the dependency locks or the projection marker for the
+	// rigs that prove them: a shared parent-tree lock, a missing advances, repo or components
+	// tree lock, or a marker beside an earlier build. Only testServerOptions sets it; zero plants none.
 	dependencyFault dependencyFault
 	// recordDependencyStatement records root reads, lock waits and tries, and
 	// savepoint rollbacks for the round tests. Nil records nothing, as in production.
@@ -1440,11 +1440,12 @@ func (s *server) signInStillResolves(r *http.Request) error {
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
-// and the status each version answers it with, and its message. writeHandlerError writes it for
-// the version of the request it answers.
+// and status each version answers it with, its message, and an optional cause preserved by Unwrap.
+// writeHandlerError writes it for the version of the request it answers.
 type apiError struct {
 	code           apicode.Code
 	message        string
+	cause          error
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
 	// that carries none. Only a refusal that knows when the caller may come back sets it.
@@ -1458,6 +1459,8 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string { return e.message }
+
+func (e *apiError) Unwrap() error { return e.cause }
 
 // statusFor is the status e answers r with, in the version r's route serves.
 func (e *apiError) statusFor(r *http.Request) int {

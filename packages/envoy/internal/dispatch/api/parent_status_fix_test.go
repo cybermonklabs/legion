@@ -322,18 +322,21 @@ func TestTheBootsParentStatusFixRunsAContendedStepAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name       string
+		code       apicode.Code
 		refusals   int32
 		retries    int
 		wantFinish bool
 	}{
-		{"finishes after three refusals", 3, 3, true},
-		{"stops after eleven refusals", 11, 10, false},
+		{"dependency contention finishes after three refusals", apicode.DependencyContended, 3, 3, true},
+		{"dependency contention stops after eleven refusals", apicode.DependencyContended, 11, 10, false},
+		{"projection conflict finishes after three refusals", apicode.WriteConflict, 3, 3, true},
+		{"projection conflict stops after eleven refusals", apicode.WriteConflict, 11, 10, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			start := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 			fake := clocktest.New(start)
 			// Use a different delay from the round's normal one to show that the fix reads it.
-			refusal := &apiError{code: apicode.DependencyContended, retryAfter: 2, message: "the dependency graph did not stabilize"}
+			refusal := &apiError{code: row.code, retryAfter: 2, message: "the write was refused without applying anything"}
 			first, contended := fixUnlinks[0], fixUnlinks[1]
 			var firstAttempts, contendedAttempts atomic.Int32
 			rig := newFixRigOn(t, testServerOptions{

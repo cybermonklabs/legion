@@ -170,8 +170,8 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	return nil
 }
 
-// runParentStatusFixStep retries only a dependency contention refusal, which applied nothing.
-// Each attempt opens a new write transaction; neither the previous step nor the plan runs again.
+// runParentStatusFixStep retries a dependency contention or projection write conflict, each of
+// which applied nothing. Each attempt opens a new transaction; no earlier step or plan runs again.
 func (s *server) runParentStatusFixStep(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	for retries := 0; ; retries++ {
 		written, err := s.writeStatusStep(ctx, call)
@@ -179,7 +179,7 @@ func (s *server) runParentStatusFixStep(ctx context.Context, call issueWriteCall
 			return written, err
 		}
 		var refusal *apiError
-		if !errors.As(err, &refusal) || refusal.code != apicode.DependencyContended {
+		if !errors.As(err, &refusal) || (refusal.code != apicode.DependencyContended && refusal.code != apicode.WriteConflict) {
 			return written, err
 		}
 		if err := s.clock().Sleep(ctx, time.Duration(refusal.retryAfter)*time.Second); err != nil {

@@ -45,6 +45,18 @@ func unrelatedDependencyKinds() []unrelatedDependencyKind {
 			{"advances_retract_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
 				return dependencyPatch(version, tree.sibling, map[string]any{"advances": []string{}})
 			}},
+			{"repo_set_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.grandchild, map[string]any{"repo": "example/widget"})
+			}},
+			{"repo_clear_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.sibling, map[string]any{"repo": nil})
+			}},
+			{"issue_components_set_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.grandchild, map[string]any{"components": map[string]any{"mode": "none", "reason": "Process work"}})
+			}},
+			{"issue_components_clear_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
+				return dependencyPatch(version, tree.sibling, map[string]any{"components": nil})
+			}},
 			{"acceptance_" + version, func(tree unrelatedDependencyTree) dependencyWriteRequest {
 				return dependencyPatch(version, tree.root, map[string]any{"status": "retro", "refuse_open_foreign_children": true})
 			}},
@@ -92,7 +104,11 @@ func seedUnrelatedDependencyTree(t *testing.T, rig *dependencyRaceRig, project, 
 	root := seedDependencyIssue(t, rig, project, "root", "", new(3))
 	child := seedDependencyIssue(t, rig, project, "child", root, nil)
 	grandchild := seedDependencyIssue(t, rig, project, "grandchild", child, nil)
-	sibling := seedPriorityIssue(t, rig.handler, project, "sibling", "", root, []string{priority})
+	sibling := createAdvancingIssue(t, rig.handler, map[string]any{
+		"project": project, "title": "sibling", "parent": root, "force": true,
+		"advances": []string{priority}, "repo": "example/widget",
+		"components": map[string]any{"mode": "none", "reason": "Process work"},
+	}, "alice").Key
 	return unrelatedDependencyTree{project, root, child, grandchild, sibling, nextDependencyIssueKey(t, rig, project), priority}
 }
 

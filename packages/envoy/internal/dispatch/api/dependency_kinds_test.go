@@ -59,6 +59,8 @@ func unrelatedRaceRows(kind dependencyKind) []string {
 		return []string{name + "_set_v1", name + "_set_v2", name + "_clear_v1", name + "_clear_v2"}
 	case dependencyAdvances:
 		return []string{name + "_set_v1", name + "_set_v2", name + "_retract_v1", name + "_retract_v2"}
+	case dependencyRepo, dependencyComponents:
+		return []string{name + "_set_v1", name + "_set_v2", name + "_clear_v1", name + "_clear_v2"}
 	case dependencyCreateUnderParentWithBlocker, dependencyCreateUnderParent, dependencyCreateWithBlockerOnly:
 		return []string{name + "_v1", name + "_v2", name + "_github_import"}
 	default:

@@ -17,10 +17,11 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The stored membership's migrations, including the lock function replacement.
+// The stored membership's original migrations and the later projection-lock replacement.
 const (
-	priorityMembersTableVersion      = 20261203101732
-	priorityMembersSharedLockVersion = 20261204022000
+	priorityMembersTableVersion    = 20261203101732
+	priorityMembersFillVersion     = 20261203101734
+	priorityMembersTreeLockVersion = 20261209070044
 )
 
 // migrationLockSpec is one migration of a projection's set, as
@@ -36,15 +37,14 @@ type migrationLockSpec struct {
 }
 
 // priorityMembersMigrationFiles lists the membership's migrations in application order: each
-// trigger migration takes SHARE ROW EXCLUSIVE on one table; the progress row and function
-// replacement lock no existing table.
+// trigger migration takes SHARE ROW EXCLUSIVE on one table; the progress row locks no existing
+// table. The later lock replacement is checked separately, after its stored-field prerequisites.
 var priorityMembersMigrationFiles = []migrationLockSpec{
 	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
 		"set and create table and create index and create function and create trigger", []string{"issues", "priority_members"}},
 	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
 		"set and create function and create trigger", []string{"priority_tuples"}},
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fill"}},
-	{"20261204022000_priority_members_lock_shared.up.sql", map[string][]string{}, "set and create function", nil},
 }
 
 // TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that the
@@ -68,7 +68,86 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersSharedLockVersion, priorityMembersMigrationFiles, nil)
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersFillVersion, priorityMembersMigrationFiles, nil)
+}
+
+func TestThePriorityMembersTreeLockMigrationTakesNoTableLock(t *testing.T) {
+	t.Parallel()
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTreeLockVersion, priorityMembersTreeLockVersion,
+		[]migrationLockSpec{
+			{"20261209070044_priority_members_tree_lock_mode.up.sql", map[string][]string{}, "set and create function", nil},
+		}, []string{"issues", "priority_members", "issue_resolved", "priority_tuples", "issue_components"})
+}
+
+func TestTheProjectionLockEntryPointsUseTheTreeMarkerBeforeExclusiveMode(t *testing.T) {
+	t.Parallel()
+	db := openMigratedTestStore(t, latestVersion)
+	for _, marker := range []string{"unset", "", "tree"} {
+		for _, exclusive := range []bool{false, true} {
+			for _, entry := range []struct {
+				name, sql string
+				exclusive bool
+			}{
+				{"recompute", `select public.priority_members_lock()`, true},
+				{"shared", `select public.priority_members_lock_shared()`, exclusive},
+				{"trigger exclusive", `select public.priority_members_trigger_lock('mode test', true)`, true},
+				{"trigger shared", `select public.priority_members_trigger_lock('mode test', false)`, exclusive},
+			} {
+				t.Run(fmt.Sprintf("%s/exclusive=%t/%s", marker, exclusive, entry.name), func(t *testing.T) {
+					ctx := t.Context()
+					conn, err := db.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Release()
+					tx, err := conn.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(context.Background())
+					if marker != "unset" {
+						if _, err := tx.Exec(ctx, `select set_config('dispatch.dependency_locks', $1, true)`, marker); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if exclusive {
+						if _, err := tx.Exec(ctx, `select set_config('dispatch.priority_members_exclusive', 'on', true)`); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if marker == "tree" {
+						// Take it shared first, so any later exclusive grant exposes an upgrade.
+						if _, err := tx.Exec(ctx, `select public.priority_members_lock_shared()`); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := tx.Exec(ctx, entry.sql); err != nil {
+						t.Fatalf("take the projection key through %s: %v", entry.name, err)
+					}
+					rows, err := tx.Query(ctx, `
+						select mode from pg_locks
+						where locktype = 'advisory' and pid = pg_backend_pid() and granted
+						  and database = (select oid from pg_database where datname = current_database())
+						  and classid = hashtext('dispatch-priority-members')::oid and objid = 0 and objsubid = 2
+						order by mode`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					modes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := "ShareLock"
+					if marker != "tree" && entry.exclusive {
+						want = "ExclusiveLock"
+					}
+					if !slices.Equal(modes, []string{want}) {
+						t.Fatalf("held modes %v, want only %s", modes, want)
+					}
+				})
+			}
+		}
+	}
 }
 
 // requireMigrationsTakeNoAccessExclusiveLock holds specs, the migrations first to last of one
@@ -313,7 +392,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	requireMigrationsApplyBesideWritesInBothLockOrders(t, migrationLockOrder{
 		projection: "priority_members",
 		first:      priorityMembersTableVersion,
-		last:       priorityMembersSharedLockVersion,
+		last:       priorityMembersFillVersion,
 		count:      len(priorityMembersMigrationFiles),
 		tables:     [2]string{"issues", "priority_tuples"},
 		setup: []lockOrderStatement{

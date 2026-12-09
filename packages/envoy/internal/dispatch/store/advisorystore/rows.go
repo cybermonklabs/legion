@@ -186,8 +186,8 @@ const (
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
-	// priorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261204022000), as every writer of priority_members takes it.
+	// priorityMembersSQL calls the projection lock entry point whose mode is defined by
+	// migration 20261209070044, shared for a tree-marked transaction and exclusive otherwise.
 	priorityMembersSQL = `select public.priority_members_lock()`
 )
 
@@ -450,9 +450,9 @@ var (
 	}
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit) and each batch of the boot fill (store.FillPriorityMembers) takes it before it reads a source row.",
-		Why:           "Orders the stored priority_members projection against writers that hold no tree lock. A write of this build that holds its tree locks, where its fleet read found no earlier build live or arriving, takes the key shared so unrelated trees do not wait on each other here. An earlier build's write, a write of this build beside an earlier build, the boot fill, cmd/dispatch-seed and outside SQL take it exclusively.",
-		ReachedBy:     "Deferred triggers on issues and priority_tuples call priority_members_recompute, which calls priority_members_lock() in shared mode when dispatch.dependency_locks is 'tree' and in exclusive mode otherwise.",
+		Guards:        "The priority_members membership and its stored issue fields, issue_resolved, and the session-title rows reached by their writers. Recomputes and fill batches take the key before reading their sources; stored-field and title triggers take it before writing their rows.",
+		Why:           "Orders the stored projections against writers that hold no tree lock. Every caller in a transaction marked dispatch.dependency_locks = 'tree' takes the key shared, even when a twin marks it exclusive, so unrelated trees do not wait here and no marked write upgrades its hold. Otherwise recomputes and fills take it exclusive; stored-field and session-title writers take it shared unless dispatch.priority_members_exclusive is 'on'. Earlier builds, seeds and outside SQL keep that unmarked rule.",
+		ReachedBy:     "priority_members_lock, priority_members_lock_shared and priority_members_trigger_lock (migration 20261209070044) apply the marker-first rule. Deferred triggers on issues, priority_tuples and issue_components reach the recomputes; issues' field, pair and delete triggers and events_session_title reach the shared entry points. FillPriorityMembers, FillPriorityMembersFields and FillIssueResolved take the key for each batch.",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 	}
@@ -480,6 +480,7 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":          {&PriorityMembers},
 	"priority_members_lock_shared":   {&PriorityMembers},
+	"priority_members_trigger_lock":  {&PriorityMembers},
 
 	"dependency_lock_earlier_arrival":      {&DependencyLockGate},
 	"dependency_lock_earlier_registration": {&DependencyLockGate},

@@ -426,6 +426,19 @@ func checkPriorityMembersWriteModes(t *testing.T, earlier bool, mode, marker str
 	check("create without parent stating advances", func(t *testing.T) priorityMembersWrite {
 		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{"advances": []string{priority}})
 	})
+	check("create without parent or advances", func(t *testing.T) priorityMembersWrite {
+		// A plain root queues only issue_resolved's recompute. Stop it after that insert,
+		// once it has taken the same projection key, rather than waiting for a members insert.
+		execDependencySQL(t, rig, `create trigger dependency_test_park_resolved
+			after insert on issue_resolved for each statement execute function dependency_test_park_members()`)
+		return priorityMembersCreate(t, rig, "ALPHA", map[string]any{})
+	})
+	check("repo PATCH", func(*testing.T) priorityMembersWrite {
+		return priorityMembersPatch(root, map[string]any{"repo": "example/widget"})
+	})
+	check("components PATCH", func(*testing.T) priorityMembersWrite {
+		return priorityMembersPatch(root, map[string]any{"components": map[string]any{"mode": "none", "reason": "Process work"}})
+	})
 	requirePriorityMembersCensus(t, rig)
 }
 

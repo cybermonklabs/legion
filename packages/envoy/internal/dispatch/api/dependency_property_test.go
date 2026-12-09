@@ -111,6 +111,17 @@ var dependencyPropertyOperations = []dependencyPropertyOperation{
 		}
 		return g.patch(map[string]any{"advances": advances})
 	}},
+	{"repo", dependencyRepo, func(g dependencyPropertyGenerator) dependencyWriteRequest {
+		repo := []any{nil, "example/widget", "example/gadget"}[g.random.IntN(3)]
+		return g.patch(map[string]any{"repo": repo})
+	}},
+	{"issue_components", dependencyComponents, func(g dependencyPropertyGenerator) dependencyWriteRequest {
+		var components any
+		if g.random.IntN(2) == 0 {
+			components = map[string]any{"mode": "none", "reason": "Process work"}
+		}
+		return g.patch(map[string]any{"components": components})
+	}},
 	{"create_under_parent_with_blocker", dependencyCreateUnderParentWithBlocker, func(g dependencyPropertyGenerator) dependencyWriteRequest {
 		return g.create(map[string]any{"parent": g.subject, "blocked_by": []string{g.target}})
 	}},
@@ -246,7 +257,8 @@ func runDependencyProperty(t *testing.T, seed uint64, fault dependencyFault) []d
 }
 
 func validDependencyPropertyAnswer(answer dependencyAnswer) bool {
-	if answer.success() || answer == (dependencyAnswer{http.StatusServiceUnavailable, "DEPENDENCY_CONTENDED"}) {
+	if answer.success() || answer == (dependencyAnswer{http.StatusServiceUnavailable, "DEPENDENCY_CONTENDED"}) ||
+		answer == (dependencyAnswer{http.StatusServiceUnavailable, "WRITE_CONFLICT"}) {
 		return true
 	}
 	if answer.status != http.StatusConflict {
