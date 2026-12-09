@@ -10,7 +10,12 @@ body: |-
   search no longer runs a second, broadened statement; clients built before still read it. The
   `dispatch_search` tool's description says how search ranks now: a query of plain words matches any
   of them, BM25 weighs a rare word above a common one, and a query with a phrase, a `-word` or `OR`
-  matches what Postgres's `websearch_to_tsquery` matches.
+  matches what Postgres's `websearch_to_tsquery` matches. `SEARCH_DEGRADED_MEANING_BUSY`
+  (`meaning_busy`, generated into Go as `contracts.SearchDegradedMeaningBusy`) is new: the
+  `degraded` value of a search that found every meaning-search slot held and answered by its keyword
+  half alone, where it answered `503 SEARCH_BUSY` before. The OpenAPI documents of the search routes
+  name it in place of `503 SEARCH_BUSY`, and say a `503 SEARCH_TIMEOUT` is a search whose result is
+  unknown, not an empty result.
 time: 2026-12-08T07:38:38Z
 custom:
     Issue: INFRA-8556

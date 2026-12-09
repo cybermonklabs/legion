@@ -82,7 +82,10 @@ const (
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
-// the answer name it alike.
+// the answer name it alike. An interactive search that found every meaning slot held answers by
+// keywords too (runKeywordOnlyBusy), and its record holds no reason: search_records checks this
+// column against these five, and the record names that fallback by its shape alone
+// (searchShapeKeywordBusy).
 const (
 	searchFallbackNoEmbedder     = "no_embedder"
 	searchFallbackEmbedTimeout   = "embed_timeout"

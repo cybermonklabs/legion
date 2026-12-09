@@ -6800,7 +6800,7 @@ So an issue edited since the record step last ran costs its refresh time, not a 
 The record step writes `embedding_issue_sources` alone, never a row of `embeddings`, and records an issue only where its row holds the hash of its current text, so an issue whose row is stale is hashed by its refresh until a boot pass repairs the row and, after the repair, records it.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
-past it the statement counts nothing and the route answers `503 SEARCH_COVERAGE_TIMEOUT`, to be asked again later.
+past it the statement does not finish, so its counts are unknown, and the route answers `503 SEARCH_COVERAGE_TIMEOUT` in words that say so rather than a count of zero, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
 The boot pass reads the same report, under the same bound, for its closing log line;
@@ -6875,6 +6875,7 @@ It holds the ranked results as each result's kind and id in rank order, with no 
 or `embed_failed`, an embedder's error or a wrong number of vectors.
 The fifth, `meaning_timeout`, is a meaning statement that reached its 15 s bound followed by the one keyword read of at most 1 s after it (`runMeaningSearchWithFallback`), whatever that read found:
 the search that answers the read's hits with `degraded: "meaning_timeout"` and the one that answers `503 SEARCH_TIMEOUT` because it found none both hold it, and a search with under 1 ms left for the read runs none and holds no reason.
+A search that found every meaning-search slot held and answered by its keyword half alone, with `degraded: "meaning_busy"`, holds no reason: the table checks `fallback_reason` against the five above, and the record names that fallback by its `shape`, `keyword-busy`, alone.
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none:
 a keyword-only one, one that fell back, and one that ran no statement.
 `steps` lists each step that ran, in order, as `{name, us, outcome}`:
@@ -6895,7 +6896,7 @@ A signed-in caller reads the records it may see through `GET /api/v1/search-reco
 It lists the records whose `searched_at` is in `[from, to)`, oldest first, a page of `limit` (1 to 500, 100 by default) at a time from a position, `after` or `before` an item's `searched_at,id`, with the exact `total` the window and the filters keep.
 `from` and `to` are required and at most 24 hours apart (`searchRecordsWindowMax`): a request without both, or with a wider window, is `400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS`, so no read counts or scans more than one day of records.
 `searched_at` is when a search began, and its record is stored once it has answered, up to 30 s after that answer (`searchRecordStoreTimeout`), so a read that pages to the end of a window ends that window at least the search's own time plus 30 s before now to miss no record still being stored.
-`caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the searches that did not fall back) and `status` each keep the records they name, and `real_callers=true` keeps the searches of real callers alone.
+`caller_kind`, `client_prefix` (the client's start, compared as written), `source`, `keywords_only`, `fallback_reason` (`none` for the searches that did not fall back, which also keeps those of shape `keyword-busy`) and `status` each keep the records they name, and
 Each item carries every column of its record, `less_embed_us` (`total_us` less `embed_us`), `real_caller`, its results by rank, and the hits a person opened from it, oldest first.
 A real caller is the answerer, a person (`caller_kind` `user`) or an agent session, told by its client: one that starts with `dispatch/`, `pi-envoy/`, `claude-envoy/`, `codex-envoy/` or `Bun/` (`realCallerClientPrefixes`), and not `dispatch-client/`, the search quality probe's `dispatch-search-quality/` or the Go and Python defaults test clients send.
 One statement holds the rule (`realCallerSQL`), which the filter and each item's `real_caller` both read, so it is decided when a record is read and not when it is stored: a client the list gains reads as an agent session's in the records already stored too.
@@ -7472,11 +7473,10 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
-  `none` for a query of stop words alone, which runs no statement;
-  `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
-  A line an older build wrote can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words.
-  A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
+  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `keyword-busy` (keywords because the process's four meaning slots were all held, marked `degraded: "meaning_busy"`, which calls no embedder), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done);
+  `none` for a query of stop words alone, which runs no statement.
+  A line an older build wrote can name a shape followed by `+broadened`, for a query that matched nothing and ran a second time over its rarest words, or `busy`, for a meaning search it answered `503 SEARCH_BUSY` because every meaning slot was held, which ran no statement.
+  A search at a past time (`as_of`) names `keyword`, `keyword-degraded` or `keyword-busy` for the keyword statement at its cut, and for the meaning statement it runs at its cut `meaning-as-of-scoped` (of one project, once the embeddings' project fill is done, whatever filter it names) or `meaning-as-of` (of every project, or of one project before that fill is done).
 
 - `search_fallback`
 
@@ -8859,9 +8859,9 @@ Each item below names a path with its method and identity, then its purpose.
   Each statement has a 15 s limit (9 s for meaning at a cut) and checks for disconnects each second.
   If the meaning statement times out, Dispatch logs it and tries keywords once within the request deadline, for at most 1 s (6 s at a cut), or beside it where `DISPATCH_SEARCH_HEDGE_AFTER` hedges.
   It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
-  Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
+  Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically, and whose message says the result is unknown, not empty.
   The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
-  A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
+  A fifth concurrent meaning search answers at once by its keyword half alone, `degraded: "meaning_busy"`, where an older build answered `503 SEARCH_BUSY`.
   Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
@@ -8892,7 +8892,7 @@ Each item below names a path with its method and identity, then its purpose.
   Such a kind is named rather than left out, because a reader of a report carrying the covered kinds alone cannot tell a kind that is covered with nothing left to embed from one nothing indexes.
   It carries no `current`, `lacking` or `failed`, none of which is defined for a kind that has no vector to be behind on, and it is in no total.
   The statement sums the base counts and the delta rows the writes inserted since the last fold, and reads each covered kind's oldest lacking age as the first entry of an index, so what it reads does not grow with the corpus.
-  It runs under a 10 s `statement_timeout`, and a statement past it counts nothing and answers `503 SEARCH_COVERAGE_TIMEOUT`, to be asked again later.
+  It runs under a 10 s `statement_timeout`, and a statement past it does not finish, so its counts are unknown: it answers `503 SEARCH_COVERAGE_TIMEOUT`, whose message says it is not a count of zero, to be asked again later.
   Until the counts loop's first fill ends after the server listens, it answers `503 SEARCH_COVERAGE_NOT_FILLED` (`the search coverage counts are not filled yet; try again later`).
   With more than 100,000 delta rows not yet folded into the counts it reads no further and answers `503 SEARCH_COVERAGE_FOLD_BEHIND` (`more than 100,000 rows of writes are not folded into the search coverage counts yet; try again later`).
 

@@ -476,9 +476,9 @@ const routeIndexDocs = "skills/dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchStatementBound) +
-		"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
-		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT. Try later or narrow the query. " +
-		fmt.Sprintf("A meaning search refused before it takes a slot returns 503 SEARCH_BUSY with Retry-After: %d. ", searchBusyRetryAfterSeconds) +
+		fmt.Sprintf("After a meaning statement times out, a single bounded keyword read can return hits with degraded=%s. ", contracts.SearchDegradedMeaningTimeout) +
+		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result. Try later or narrow the query. " +
+		fmt.Sprintf("A meaning search that finds every meaning-search slot held answers at once by its keyword half alone, with degraded=%s. ", contracts.SearchDegradedMeaningBusy) +
 		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED. " +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }

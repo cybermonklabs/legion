@@ -916,7 +916,8 @@ const coverageRollbackTimeout = 2 * time.Second
 
 // ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
 // ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: nothing was counted, and a later call may answer.
+// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration

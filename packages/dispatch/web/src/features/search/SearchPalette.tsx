@@ -1,4 +1,7 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
+import {
+  SEARCH_DEGRADED_MEANING_BUSY,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
+} from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1160,9 +1163,8 @@ function PaletteDialog({
               data-testid="search-degraded"
               role="status"
             >
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
+              Searching words only: meaning search {meaningSearchState(degraded)}, so a hit that
+              uses other words may be missing.
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit
@@ -1191,4 +1193,13 @@ function PaletteDialog({
       </div>
     </>
   );
+}
+
+/** What the degraded line says meaning search did, by the answer's `degraded`: it timed out, it
+ *  was busy (every meaning-search slot of the server was in use, so the search ran on words at
+ *  once), or, for any other value, it is not running. */
+function meaningSearchState(degraded: string): string {
+  if (degraded === SEARCH_DEGRADED_MEANING_TIMEOUT) return "timed out";
+  if (degraded === SEARCH_DEGRADED_MEANING_BUSY) return "was busy";
+  return "is not running";
 }

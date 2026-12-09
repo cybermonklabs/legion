@@ -3,6 +3,7 @@ import {
   type AskResolution,
   actorActText,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_KIND_DEPTH,
   type SearchAsk,
@@ -146,6 +147,10 @@ const searchDegradationNotice = new Map<string, string>([
   [
     SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
     "Searched by keyword only: meaning search was unavailable for this request.",
+  ],
+  [
+    SEARCH_DEGRADED_MEANING_BUSY,
+    "Searched by keyword only: meaning search was busy. A later search may also find hits that use other words.",
   ],
 ]);
 

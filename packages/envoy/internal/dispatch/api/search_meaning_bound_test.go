@@ -460,7 +460,8 @@ func searchBeforeTheBinaryDeadline(t *testing.T, handler http.Handler, request *
 
 // requireSearchTimedOut fails the test unless answer is the refusal of a search whose statement
 // the server ended at bound, the statement_timeout of the statement that ran out: 503
-// SEARCH_TIMEOUT, a message naming bound, and no result naming found.
+// SEARCH_TIMEOUT, a message naming bound that says the result is unknown and is not an empty
+// one, and no result naming found.
 func requireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, bound time.Duration, found string) {
 	t.Helper()
 	if answer.Code != http.StatusServiceUnavailable {
@@ -468,9 +469,9 @@ func requireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, boun
 			answer.Code, answer.Body.String())
 	}
 	refusal := decodeBody[apiErrorBody](t, answer)
-	if want := "ran past its " + bound.String() + " bound"; refusal.Code != "SEARCH_TIMEOUT" || !strings.Contains(refusal.Error, want) {
+	if want := "the search did not finish within its " + bound.String() + " bound, so its result is unknown: this is not an empty result"; refusal.Code != "SEARCH_TIMEOUT" || !strings.Contains(refusal.Error, want) {
 		t.Fatalf("search under a statement the server ends answered %s, want the code SEARCH_TIMEOUT and an error "+
-			"naming the %s bound in force (%q)", answer.Body.String(), bound, want)
+			"naming the %s bound in force and saying its result is unknown (%q)", answer.Body.String(), bound, want)
 	}
 	if strings.Contains(answer.Body.String(), found) {
 		t.Fatalf("search under a statement the server ends answered results: %s", answer.Body.String())

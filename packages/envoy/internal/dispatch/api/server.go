@@ -889,12 +889,12 @@ func (b *backgroundWork) wait() {
 }
 
 const meaningSearchLimit = 4
-const searchBusyRetryAfterSeconds = 1
 
-// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
-// searches take a shared slot or receive a refusal. The question answerer waits for a
-// shared slot within its deadline. Related checks also need one of the relatedWork places,
-// so those checks cannot occupy the final shared slot.
+// meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
+// takes a shared slot at once or, finding every slot held, answers by its keyword half alone
+// (runKeywordOnlyBusy). The question answerer waits for a shared slot within its deadline.
+// Related checks also need one of the relatedWork places, so those checks cannot occupy the
+// final shared slot.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
@@ -912,14 +912,10 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
-func (s meaningSlots) admitInteractive() *apiError {
-	if s.shared.TryAcquire(1) {
-		return nil
-	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
-	refusal.retryAfter = searchBusyRetryAfterSeconds
-	return refusal
+// admitInteractive takes a shared slot for an interactive search if one is free at once, and
+// answers whether it took one; it never waits.
+func (s meaningSlots) admitInteractive() bool {
+	return s.shared.TryAcquire(1)
 }
 
 // waitForAnswerer gives the question answerer a shared slot within its own deadline.

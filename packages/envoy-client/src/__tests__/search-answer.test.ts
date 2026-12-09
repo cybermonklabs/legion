@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_BUSY,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
@@ -59,6 +60,19 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels keyword results of a search that found every meaning slot held", () => {
+    const search = {
+      ...fakeSearchResponse([hit], { took_ms: 9 }),
+      degraded: SEARCH_DEGRADED_MEANING_BUSY,
+    };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search was busy. A later search may also find hits that use other words.",
+    ]);
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_BUSY);
   });
 
   test("labels keyword results at a cut after the meaning statement times out", () => {

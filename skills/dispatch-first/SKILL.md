@@ -17,6 +17,7 @@ dispatch search --query '"merge window" stuck -done'
 ```
 
 - No useful hits: try two or three other wordings before deciding nothing exists.
+- A failed or timed-out search is not "no useful hits": its result is unknown.
 - Open each hit that can be yours with `dispatch read --issue KEY`, then its parent (`child_of` under `Links:`, or a document's `Issue:`), with its status and recent events.
 
 ## What to do with what you find
