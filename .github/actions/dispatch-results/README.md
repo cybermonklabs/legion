@@ -77,7 +77,9 @@ A missing or empty field of `config` fails the step with an error that names the
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
   The action expands each pattern with bash's `nullglob`, in sorted order, and passes each regular file that a pattern matches to `ci-report` as its own `--report`.
-  A Go test job passes `${{ runner.temp }}/go-test-events/*.jsonl`; the subdirectories `cpu/` and `pg/` there hold no test events, and the pattern does not reach them.
+  A Go test job passes two patterns, `${{ runner.temp }}/go-test-events/*.jsonl` and `${{ runner.temp }}/go-test-reused/*.jsonl`, one a line.
+  The subdirectories `cpu/`, `pg/` and `bazel/` of `go-test-events/` hold no test events, and the patterns do not reach them.
+  A pattern that matches no file adds no report, and the action warns only when no pattern matches any file.
 
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
   Success gives pass, failure gives fail, and any other outcome gives `could_not_run`.
@@ -87,8 +89,12 @@ The action takes `report` or `outcomes`, exactly one.
 ## How a job calls it
 
 The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
-`.github/actions/bazel-test` converts each Go test target's `test.log` to `go test -json` events in `$RUNNER_TEMP/go-test-events/` on every leg that runs tests, whether or not the job keeps a CPU record.
-Where the job uploads those files, the results step runs after the upload:
+`.github/actions/bazel-test` converts each Go test result's `test.log` to `go test -json` events on every leg that runs tests, whether or not the job keeps a CPU record.
+A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
+A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
+Each result goes to only one directory, so no run is in both streams.
+The results step reads both.
+Where the job uploads the execution stream, the results step runs after the upload:
 
 ```yaml
       - name: Report the results of this job's spec checks
@@ -97,7 +103,9 @@ Where the job uploads those files, the results step runs after the upload:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          report: ${{ runner.temp }}/go-test-events/*.jsonl
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
 ```
 
 - `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.

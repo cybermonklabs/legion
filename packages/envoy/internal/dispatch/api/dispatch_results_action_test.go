@@ -14,6 +14,7 @@
 package api
 
 //ci:reads .github/actions/dispatch-results/action.yml resultsActionPath joins ../../../../../.github/actions/dispatch-results/action.yml, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob reads and whose run: steps it runs
+//ci:reads .github/actions/bazel-test/action.yml resultsActionBazelTestPath joins ../../../../../.github/actions/bazel-test/action.yml, whose step Keep each Go test target's test2json events TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
@@ -51,6 +52,9 @@ import (
 
 // resultsActionPath is the action, from this package's directory.
 var resultsActionPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "dispatch-results", "action.yml")
+
+// resultsActionBazelTestPath is the Bazel action, from this package's directory.
+var resultsActionBazelTestPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "bazel-test", "action.yml")
 
 // resultsActionWorkflows is the repository's .github/workflows, from this package's directory.
 var resultsActionWorkflows = filepath.Join("..", "..", "..", "..", "..", ".github", "workflows")
@@ -189,6 +193,7 @@ const resultsActionDefaultBranch = "main"
 // resultsActionStep is one step of a composite action, as this test reads it.
 type resultsActionStep struct {
 	ID              string            `yaml:"id"`
+	Name            string            `yaml:"name"`
 	If              string            `yaml:"if"`
 	Uses            string            `yaml:"uses"`
 	ContinueOnError bool              `yaml:"continue-on-error"`
@@ -468,9 +473,11 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // string value of config first, reads its check run's name for its token's check_run_id, maps it
 // with spec-check through checkrunjob.JobOf, and writes through Dispatch's real results route one
 // result for each check whose job is envoy-go / envoy-go, with the verdict R4 gives, from a go
-// test -json report, from the files a pattern matches and from outcomes; from envoy-go (alone) it
-// writes that job's check and none of envoy-go / envoy-go; on a pull_request_review run of
-// large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go (leg 3), it writes each check of
+// test -json report, from the files a pattern matches and from outcomes; a Go test target Bazel
+// reused gives its verdict through the events bazel-test keeps outside the execution stream;
+// from envoy-go (alone) it writes that job's check and none of envoy-go / envoy-go; on a
+// pull_request_review run of large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go
+// (leg 3), it writes each check of
 // envoy-go / envoy-go, through checkrunjob.JobOfCalled; a check of another job gets no result;
 // with no check of the job, with no file the report names, or on a run R5 does not admit, a pull
 // request review's into another base among them, it never reaches Bun's install or the join and
@@ -1170,6 +1177,169 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": filepath.Join(events, "*.jsonl")}), true)
 		wrote(t, rig, run, "merge_group", repo.queue, legs("leg 3"))
+	})
+
+	// A result Bazel reused from cache counts as a run of its test at the commit, and no work of
+	// this invocation: the results step reads it, but the execution stream does not hold it. The
+	// executed timeout is the control; a reused result whose log is not on disk only warns.
+	t.Run("a Go test target Bazel reused reports its verdict outside the execution stream", func(t *testing.T) {
+		text, err := os.ReadFile(resultsActionBazelTestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bazelAction resultsAction
+		if err := yaml.Unmarshal(text, &bazelAction); err != nil {
+			t.Fatal(err)
+		}
+		const keepName = "Keep each Go test target's test2json events"
+		var keep resultsActionStep
+		for _, step := range bazelAction.Runs.Steps {
+			if step.Name == keepName {
+				keep = step
+			}
+		}
+		if keep.Run == "" {
+			t.Fatalf("%s holds no run: of the step %q", resultsActionBazelTestPath, keepName)
+		}
+
+		whole, err := os.ReadFile(resultsActionReport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var slow strings.Builder
+		for event := range strings.Lines(string(whole)) {
+			var e struct{ Package, Output string }
+			if err := json.Unmarshal([]byte(event), &e); err != nil {
+				t.Fatalf("the probe's report holds a line that is no event: %q (%v)", event, err)
+			}
+			if e.Package == "example.com/acme/probe/slow" {
+				slow.WriteString(e.Output)
+			}
+		}
+		runnerTemp, workspace := t.TempDir(), t.TempDir()
+		const job, unit, leg = "envoy-go", "legs", "3"
+		out := filepath.Join(runnerTemp, "bazel-test", job+"-"+unit+"-"+leg)
+		events, reused := filepath.Join(runnerTemp, "go-test-events"), filepath.Join(runnerTemp, "go-test-reused")
+		evidence := filepath.Join(events, "bazel", filepath.Base(out))
+		slowLog, claimsLog, remoteLog := filepath.Join(t.TempDir(), "test.log"), filepath.Join(t.TempDir(), "test.log"), filepath.Join(t.TempDir(), "test.log")
+		for path, content := range map[string]string{
+			filepath.Join(workspace, "probe", "go.mod"): "module example.com/acme/probe\n",
+			slowLog:   slow.String(),
+			claimsLog: "=== RUN   TestTheClaimStaysAfterARestart\n--- PASS: TestTheClaimStaysAfterARestart (0.00s)\nPASS\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, dir := range []string{out, evidence} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var bep strings.Builder
+		encode := json.NewEncoder(&bep)
+		for _, result := range []struct {
+			label, log, status, millis string
+			reuse                      map[string]any
+		}{
+			{"//probe/slow:slow_test", slowLog, "TIMEOUT", "5029", nil},
+			{"//probe/claims:claims_test", claimsLog, "PASSED", "35", map[string]any{"cachedLocally": true}},
+			{"//probe/remote:remote_test", remoteLog, "PASSED", "12", map[string]any{"executionInfo": map[string]any{"cachedRemotely": true}}},
+		} {
+			if err := encode.Encode(map[string]any{
+				"id":         map[string]any{"targetConfigured": map[string]any{"label": result.label}},
+				"configured": map[string]any{"targetKind": "go_test rule"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			res := map[string]any{"status": result.status, "testAttemptDurationMillis": result.millis,
+				"testActionOutput": []map[string]string{{"name": "test.log", "uri": "file://" + result.log}}}
+			maps.Copy(res, result.reuse)
+			if err := encode.Encode(map[string]any{
+				"id":         map[string]any{"testResult": map[string]any{"label": result.label, "run": 1, "attempt": 1}},
+				"testResult": res,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(out, "bep.json"), []byte(bep.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		values := map[string]string{"runner.temp": runnerTemp, "inputs.job": job, "inputs.unit": unit, "inputs.leg": leg}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", keep.Run)
+		cmd.Dir = workspace
+		// Use the real go on PATH, not runAction's stand-in, and keep the job's Go cache settings.
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+runnerTemp, "GITHUB_WORKSPACE="+workspace)
+		for _, name := range slices.Sorted(maps.Keys(keep.Env)) {
+			value := resultsActionExpression.ReplaceAllStringFunc(keep.Env[name], func(match string) string {
+				expression := resultsActionExpression.FindStringSubmatch(match)[1]
+				value, ok := values[expression]
+				if !ok {
+					t.Fatalf("the step %q holds %s, which this test does not resolve", keepName, match)
+				}
+				return value
+			})
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("step %q: %v\n%s", keepName, err, output)
+		}
+		wantWarning := "::warning::bazel-test: reused result //probe/remote:remote_test (1/0/1) has no test.log at " + remoteLog + ", so the results step gets no run of it\n"
+		if string(output) != wantWarning {
+			t.Errorf("the step printed\n%s\nwant exactly the one warning\n%s", output, wantWarning)
+		}
+		files := func(dir string) []string {
+			t.Helper()
+			matches, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, len(matches))
+			for i, path := range matches {
+				names[i] = filepath.Base(path)
+			}
+			return names
+		}
+		const slowFile = "bazel-legs-3-probe-slow-slow_test-1-0-1.jsonl"
+		const claimsFile = "bazel-legs-3-probe-claims-claims_test-1-0-1.jsonl"
+		executedFiles, reusedFiles := files(events), files(reused)
+		if !slices.Equal(executedFiles, []string{slowFile}) {
+			t.Errorf("go-test-events holds the files %q, want only %q", executedFiles, slowFile)
+		}
+		executed, err := os.ReadFile(filepath.Join(evidence, "executed.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(string(executed), "\n"); lines != 1 {
+			t.Errorf("executed.jsonl holds %d lines, want one:\n%s", lines, executed)
+		}
+		var line struct{ Events string }
+		if err := json.Unmarshal(executed, &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Events != slowFile {
+			t.Errorf("executed.jsonl names the file %q, want %q", line.Events, slowFile)
+		}
+		if !slices.Equal(reusedFiles, []string{claimsFile}) {
+			t.Errorf("go-test-reused holds the files %q, want only %q", reusedFiles, claimsFile)
+		}
+		for _, name := range reusedFiles {
+			if slices.Contains(executedFiles, name) {
+				t.Errorf("the file %q is in both the execution and reused streams", name)
+			}
+		}
+		rig, served := newRig(t)
+		patterns := filepath.Join(events, "*.jsonl") + "\n" + filepath.Join(reused, "*.jsonl")
+		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": patterns}), true)
+		// legFailCheck's test is in neither report, so it is absent and gets no result.
+		wrote(t, rig, run, "merge_group", repo.queue, map[string]string{
+			legPassCheck:  "pass " + legsJob + " leg 3",
+			legNoEndCheck: "could_not_run " + legsJob + " leg 3",
+		})
 	})
 
 	// A job that wrote no report has no result to write: the step warns, naming the pattern, and

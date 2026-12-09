@@ -243,7 +243,9 @@ jobs:
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          report: ${{ runner.temp }}/go-test-events/*.jsonl
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

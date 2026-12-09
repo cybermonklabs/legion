@@ -916,9 +916,15 @@ GitHub Pages.
 Each Go test job with a results step runs .github/actions/dispatch-results as the step just before
 its ci-ok report, which rule 16 of check-workflow-files.sh holds last.
 The step writes to Dispatch the result of each check of .dispatch/spec whose test part names the job its check run maps to, from the job's go test -json files, with the job's own GitHub Actions token.
-A job reports what it ran itself, and Dispatch takes such a result only for the job the token's check run maps to and the commit that check run names, its head_sha.
-On every leg that runs Go test targets, .github/actions/bazel-test converts each target's test.log into `$RUNNER_TEMP/go-test-events/`, one `*.jsonl` per target, with the host go the job sets up.
-Native Go test steps keep their events there too.
+A job reports its own executed or reused runs.
+Dispatch takes such a result only for the job the token's check run maps to and the commit that check run names, its head_sha.
+On every leg that runs Go test targets, .github/actions/bazel-test converts each Go test result's test.log with the host go the job sets up.
+An executed result goes into `$RUNNER_TEMP/go-test-events/`, one `*.jsonl` per result.
+A result Bazel reused from its cache goes into `$RUNNER_TEMP/go-test-reused/`, under the same name.
+The results step reads both directories, one `report` pattern a line, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
+Only `go-test-events/` is the execution stream, which the job's upload and its CPU record read.
+Each result goes to only one directory, so no run is in both streams.
+Native Go test steps keep their events in `go-test-events/` too.
 Where a job uploads the events, its results step runs after the upload.
 Its `if:` is `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
 formal-models-legs (ci-job-formal-models.yaml) has no results step, though its `models run --report` file holds Go test events that the reporter can read for checks whose runner is `models`.
@@ -3064,7 +3070,8 @@ The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
 The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
-It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
+It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none there for a result it reused.
+Reused results' events go to `$RUNNER_TEMP/go-test-reused/` for the results step alone.
 Each test's `Elapsed` comes from its own result line.
 The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
 The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).
