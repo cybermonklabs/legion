@@ -211,3 +211,50 @@ func TestRankOfAnUnreadLinkIsUnjudged(t *testing.T) {
 		t.Errorf("noSuccessOnUnread checked %d times, want once", r.Checked["R8 noSuccessOnUnread"])
 	}
 }
+
+func TestRankOfAPossibleStackLayerIsBoundedByTheOpenPullRequests(t *testing.T) {
+	t.Parallel()
+	// #2's base branch is not read, so no pull request is known to land alone (aloneOf): any of them
+	// may be a layer of a stack, which inherits the rank of its ready upper layers (R7). Every upper
+	// layer is an open pull request of the snapshot, so where no rank an open pull request counts at
+	// by its issue is above n's own rank, q does not rank above n; otherwise it stays open, never yes.
+	read := RecordFacts{BlockedByRead: true}
+	cross := map[string]bridge.IssueFacts{"X-1": {Project: "X", Rank: "z", Priority: new(0)}}
+	tied := map[string]bridge.IssueFacts{"ACME-9": {Project: "ACME", Rank: "a", Priority: new(1)}}
+	for _, row := range []struct {
+		name   string
+		issues map[string]bridge.IssueFacts
+		record RecordFacts
+		of     []string // the issue of #1, #2 and so on
+		r      ranker
+		q, n   int
+		want   tri
+		gap    string
+	}{
+		{"no open pull request ranks above #1", nil, read, []string{"ACME-1", "ACME-2", "ACME-3"}, oneRank, 2, 1, no, ""},
+		{"#1 and #2 are of one issue, and none ranks above it", nil, read, []string{"ACME-1", "ACME-1", "ACME-3"}, oneRank, 2, 1, no, ""},
+		{"#1 ranks above #2, and #3 may inherit its rank", nil, read, []string{"ACME-1", "ACME-2", "ACME-3"}, oneRank, 3, 2, maybe, gapBaseBranch},
+		{"#1 ranks above #2, which may inherit a rank above #1's", nil, read, []string{"ACME-1", "ACME-2"}, oneRank, 1, 2, maybe, gapBaseBranch},
+		{"#3's issue and #1's stand at one board place", tied, read, []string{"ACME-1", "ACME-2", "ACME-9"}, oneRank, 2, 1, maybe, gapCreation},
+		{"the record's blocked_by links are not read", nil, RecordFacts{}, []string{"ACME-1", "ACME-2", "ACME-3"}, oneRank, 2, 1, maybe, gapBlockedBy},
+		{"an issue #3's issue blocks is not in the snapshot", nil, RecordFacts{BlockedByRead: true, BlockedBy: map[string][]string{"ACME-9": {"ACME-3"}}},
+			[]string{"ACME-1", "ACME-2", "ACME-3"}, oneRank, 2, 1, maybe, gapBlockedIssue},
+		{"the old rank reads no blocked_by link", nil, RecordFacts{BlockedBy: map[string][]string{"ACME-9": {"ACME-3"}}},
+			[]string{"ACME-1", "ACME-2", "ACME-3"}, ranker{}, 2, 1, no, ""},
+		{"#3, of P0, ranks above #1 under the old rank, priority first", cross, read, []string{"ACME-1", "ACME-2", "X-1"}, ranker{}, 2, 1, maybe, gapBaseBranch},
+		{"#3, at board rank z, ranks below #1 under the spec's rank", cross, read, []string{"ACME-1", "ACME-2", "X-1"}, oneRank, 2, 1, no, ""},
+	} {
+		var pulls []bridge.SnapshotPullRequest
+		for k, issue := range row.of {
+			pulls = append(pulls, readyPull(k+1, issue))
+		}
+		pulls[1].BaseRef = ""
+		in := ruleRepo(pulls...)
+		maps.Copy(in.Issues, row.issues)
+		input := ruleInput(in, bridge.Evaluation{}, nil)
+		input.Record = row.record
+		if got, gap := newScene(input).rankedAbove(row.r, row.q, row.n); got != row.want || gap != row.gap {
+			t.Errorf("%s: #%d above #%d = %v %q, want %v %q", row.name, row.q, row.n, got, gap, row.want, row.gap)
+		}
+	}
+}

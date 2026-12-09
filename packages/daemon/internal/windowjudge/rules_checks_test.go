@@ -43,6 +43,60 @@ func TestHoldersHigherCatchesAHoldByALowerRank(t *testing.T) {
 	wantBreaks(t, r, "R3 holdersHigher #1 #2", "R6 highestNeverHeld #1 #2")
 }
 
+func TestHoldersHigherJudgesAHeadOfOnePullRequestAtItsOwnRank(t *testing.T) {
+	t.Parallel()
+	// In review mode a carried pull request is approved at its head, but its first approval was at an
+	// earlier head, so whether it is ready needs R2's carry, which this judge does not read: whether it
+	// keeps its own verdict and whether anyone at its head is ready are both open. Each such pull
+	// request is alone at its head, so each way R6 can judge it, its own verdict, none ready, or its
+	// head's one top ready pull request, is at its own rank, and the hold is judged there. These holds
+	// were unjudged (gapCarry) while the judge read the readiness of a head of one pull request.
+	carried := func(n int, issue string) bridge.SnapshotPullRequest {
+		return changed(reviewed(n), func(p *bridge.SnapshotPullRequest) { p.IssueKey, p.FirstApproved = issue, "head0" })
+	}
+	approved := func(n int, issue string) bridge.SnapshotPullRequest {
+		return changed(reviewed(n), func(p *bridge.SnapshotPullRequest) { p.IssueKey = issue })
+	}
+	reviewMode := func(pulls ...bridge.SnapshotPullRequest) bridge.SnapshotInput {
+		in := ruleRepo(pulls...)
+		in.RequiredChecks, in.ApprovalCheck = []string{"ci"}, bridge.ApprovalCheck{}
+		return in
+	}
+	// #2 of ACME-2, below #1 of ACME-1, holds the carried #1.
+	in := reviewMode(carried(1, "ACME-1"), approved(2, "ACME-2"))
+	wantBreaks(t, CheckRules(ruleInput(in, verdictsOf(verdict(1, bridge.Held, 2), verdict(2, bridge.Free)), nil)), "R3 holdersHigher #1 #2")
+	// #1 of ACME-1 holds the carried #2 of ACME-2, below it: R3's own hold.
+	in = reviewMode(approved(1, "ACME-1"), carried(2, "ACME-2"))
+	r := CheckRules(ruleInput(in, verdictsOf(verdict(1, bridge.Free), verdict(2, bridge.Held, 1)), nil))
+	wantBreaks(t, r)
+	if r.Checked["R3 holdersHigher"] != 1 {
+		t.Errorf("holdersHigher checked %d times, want once: #1 ranks above #2, alone at head2", r.Checked["R3 holdersHigher"])
+	}
+}
+
+func TestHoldersHigherLeavesAHoldByAPossibleQueueEntryOpen(t *testing.T) {
+	t.Parallel()
+	// #1 of ACME-4 was found queued at head0, an older head, so whether it is in the merge queue now is
+	// not read. As a queue entry it holds #2 of ACME-2 whatever its rank (R25); outside the queue it
+	// ranks below #2 and holds nothing (R3). #3 of ACME-1 is ready and ranks above both, so #2 is no top
+	// ready pull request.
+	stale := queuedPull(1, "ACME-4")
+	stale.QueueHead = "head0"
+	in := ruleRepo(stale, readyPull(2, "ACME-2"), readyPull(3, "ACME-1"))
+	answers := pairAnswers(in.BaseSHA, bridge.VerdictConflict, [2]string{"head2", "head1"})
+	e := verdictsOf(verdict(1, bridge.Queued), verdict(2, bridge.Held, 1), verdict(3, bridge.Free))
+	r := CheckRules(ruleInput(in, e, answers))
+	wantBreaks(t, r)
+	wantGap(t, r, "R3", "holdersHigher", gapQueuePlace)
+	// Its queue place read at its head, #1 is an entry and holds #2 whatever its rank.
+	in.PullRequests[0].QueueHead = "head1"
+	r = CheckRules(ruleInput(in, e, answers))
+	wantBreaks(t, r)
+	if r.Checked["R3 holdersHigher"] != 1 {
+		t.Errorf("holdersHigher checked %d times, want once: the hold by the queued #1", r.Checked["R3 holdersHigher"])
+	}
+}
+
 func TestLowerWaitsForAReadyConflictOfHigherRank(t *testing.T) {
 	t.Parallel()
 	in, e, answers := rivals(t)

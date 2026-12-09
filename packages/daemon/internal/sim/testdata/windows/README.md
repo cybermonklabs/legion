@@ -533,6 +533,18 @@ From the first instant past 10:45 the window has read nothing of the queue and a
 The read at 11:00 ends the gap, and the window judges every head again.
 No other measure has a fact, so each stands at 0.
 
+## rule-judge-rank
+
+This window, like `rule-judge`, names no rule of its own and is read by `recorded-window` in `internal/windowjudge`.
+ACME-1 to ACME-4, all of the project ACME at P1, stand at `in_progress` from 10:00 and never at `todo`, so none reaches Legion's line and no work of theirs runs: the record shows none, and `neverStarted` is 4.
+Their board ranks are `a1`, `a2`, `a3` and `a0`, so ACME-4 ranks first, then ACME-1, ACME-2 and ACME-3.
+The pull requests 10 and 11 of ACME-1 and 20 of ACME-2 stand open at their own heads throughout, and 40 of ACME-4 stands open at its own head from 10:00 and closes unmerged at 10:30.
+The pull request 30 of ACME-3 enters the queue at 11:00 and merges at 11:10, a stay of ten minutes, so the queue's median and 90th percentile to a merge are 10 minutes; its stay is the queue step that has the rule judge judge 10:00 and 10:30 first.
+The record holds no draft, branch or stack course, so no pull request is known to land alone, and any of them may inherit the rank of an upper layer of its stack (R7); the rule judge bounds that rank by the ranks of the open pull requests.
+From 10:30 no open pull request ranks above 10, so a hold of 10 by 11, of its own issue, or by 20, below it on the board of one project and one priority, breaks R3, as the tests of `internal/windowjudge` plant them; at 10:00, while 40 is open, either hold stays unjudged.
+The record holds no complete read of the repository, so the rule judge names R8's give-way unjudged.
+No other measure has a fact, so each stands at 0.
+
 ## every-recorded-rule
 
 ACME-1 runs four quarter hours from 10:00 — implementing, merging, a conflict back to implementing at 10:30, and merging again — and is done at 11:00.

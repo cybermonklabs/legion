@@ -869,12 +869,13 @@ It judges these rules:
 - R1, R2 and R19: the effective delivery rank and the readiness that a hold or the cap's order reads, from the recorded issue binding, board rank, blocked_by links and the facts of each pull request at its head.
 
 - R3, R6 and R7: a conflict holder is ready, ranks above the pull request it holds, receives a conflict from it and is no layer of its stack; the top ready pull request is held by no one but a queue entry; and a shared head is judged once.
+  A head that one pull request alone holds is judged at that pull request's own rank, whether or not its readiness was read.
 
 - R4 and R25: a queued entry keeps its stay, and a pull request whose change conflicts with a queued entry is not freed past it.
 
 - R8: no new success where a pull request's issue link, issue or state was not read; a give-way exactly past 15 minutes with no complete read; and, reading two moments, each head that gave way judged again once the reads come back (`judgedAgainOnRecovery`).
 
-- R26: no entry freed into a full queue, and the cap's places taken by readiness and effective rank.
+- R26: no entry freed into a full queue, the cap's places taken by readiness and effective rank, and the cap's one removal of the queue's tail at a repository's first judged moment (`initialTailTrim`).
 
 - R5 and R9: the record holds no event deliveries, reconcile passes, labels, titles or branch names, so their predicates are named unjudged at every moment.
 
@@ -890,6 +891,9 @@ An issue's unfinished start prerequisites are the blocked_by links standing then
 An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record holds none of them.
 A blocker with a standing link and no status recorded by then leaves the links unread, so the blocked_by raise is unjudged.
 The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
+The record holds no draft, base-branch or stack course, so whether a pull request is a layer of a stack is not read, and a layer inherits the rank of its ready upper layers (R7).
+Every upper layer is an open pull request, so where no open pull request's rank, its issue's own or one a blocked_by link raises it to, is above a pull request's own rank under the rank being judged, no pull request ranks above it; where one is or may be above, or where an open pull request's rank is not read, the comparison is unjudged, and it is never taken as above.
+A hold by a pull request whose queue place was not read at its head, which may be a queue entry, is unjudged where its rank does not justify it.
 
 The judgement keeps four accounts apart:
 
@@ -911,7 +915,9 @@ The bridge's snapshot carries no blocked_by, so the probe never finds the blocke
 
 The window's configured queue caps (R26) are settings of the replay from its first moment, never recorded history: 6 for `cybermonklabs/legion`, 10 for `theorem-labs/agent-infra`, and no cap for any other repository.
 `caps=<owner/name:n,...>` sets them in their place and `caps=none` sets none; an entry that is no `owner/name:n` with a whole number of at least 1, a repository named twice and a repository the window does not record are refused.
-The cap's one removal of the queue's tail when a cap first applies is not replayed: the observer changes no entry of the run's queue.
+At each repository's first judged moment the judge judges the cap's one removal of the queue's tail, once (`R26 initialTailTrim`).
+The observer changes no entry of the run's queue and only a step of the run admits one, so the run's queue holds no entry at that moment and the removal has nothing to take: the judge counts it checked.
+A run's queue that held entries at that moment would count it unjudged, `the run's queue already holds entries at its first moment and an observer applies no tail trim`.
 
 JSON output adds `ruleJudgement` for the first seed: `base`, the probe's `crossProject`, `boardFirst`, `tieBreak` and `blockedBy`; `oneRank` and `fullConformance`; `caps`, each observed repository's `repo` and `cap`, 0 for none; `moments`, `between` and `judgements`; `checked`, each `rule`, `predicate` and `count`; `unjudged`, each `rule`, `predicate`, `reason` and `count`; `known`, each `cause` the evaluator lacks with its `count`; `breaks`, each `rule`, `predicate`, `repo`, `at`, `head`, `pullRequest`, `holder` and `line`; and `breakBound`.
 The text report prints, before the measures, `rule judge (first seed): <moments> moments judged, <between> of them between two steps of the queue, <judgements> judgements`, the probe's answer, whether the run proves full conformance, `queue caps, settings of this run and not recorded history:` with each repository's cap, one `checked`, `unjudged` or `known failures` line for each count, `rule breaks: <n>, bound 10000`, and each rule break whole.

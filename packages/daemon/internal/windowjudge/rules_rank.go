@@ -140,23 +140,15 @@ func (s *scene) ownRankOf(p bridge.SnapshotPullRequest) (ownRank, string) {
 	return ownRank{hasIssue: true, issue: p.IssueKey, project: facts.Project, priority: facts.Priority, board: facts.Rank}, ""
 }
 
-// effective is pull request n's effective rank under r (the model's effectiveRanksWith): its issue's
-// own rank and, under a rule with BlockedBy, the own rank of every issue its issue is an unfinished
-// start prerequisite of (Record.BlockedBy), and so on transitively, since such a prerequisite ranks at
-// least as high as each issue it blocks. A finished prerequisite is in no blocked_by link the record
-// lists, so it takes and passes on nothing. A pull request with no issue has its own rank alone. It
-// answers the gap instead where a fact it needs was not read: n's issue link or issue (R8), the
-// record's blocked_by links, an issue n's issue blocks that the snapshot does not hold, or whether n
-// lands alone: a layer of a stack inherits the rank of its ready upper layers (R7), which this judge
-// does not derive.
-func (s *scene) effective(r ranker, n int) ([]ownRank, string) {
-	p, held := s.pulls[n]
-	if !held {
-		return nil, gapNotInSnapshot
-	}
-	if alone, gap := s.aloneOf(n); alone != yes {
-		return nil, gap
-	}
+// issueRanks is the ranks pull request p counts at by its issue under r (the model's
+// effectiveRanksWith, but for a stack's inheritance): its issue's own rank and, under a rule with
+// BlockedBy, the own rank of every issue its issue is an unfinished start prerequisite of
+// (Record.BlockedBy), and so on transitively, since such a prerequisite ranks at least as high as
+// each issue it blocks. A finished prerequisite is in no blocked_by link the record lists, so it
+// takes and passes on nothing. A pull request with no issue has its own rank alone. It answers the
+// gap instead where a fact it needs was not read: p's issue link or issue (R8), the record's
+// blocked_by links, or an issue p's issue blocks that the snapshot does not hold.
+func (s *scene) issueRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, string) {
 	own, gap := s.ownRankOf(p)
 	if gap != "" {
 		return nil, gap
@@ -188,6 +180,24 @@ func (s *scene) effective(r ranker, n int) ([]ownRank, string) {
 	return ranks, ""
 }
 
+// ranksOf is the ranks the pull requests ns count at by their issues under r (issueRanks), and the
+// gap of the first that is not in the snapshot or whose ranks were not read.
+func (s *scene) ranksOf(r ranker, ns []int) ([]ownRank, string) {
+	var ranks []ownRank
+	for _, n := range ns {
+		p, held := s.pulls[n]
+		if !held {
+			return nil, gapNotInSnapshot
+		}
+		got, gap := s.issueRanks(r, p)
+		if gap != "" {
+			return nil, gap
+		}
+		ranks = append(ranks, got...)
+	}
+	return ranks, ""
+}
+
 // rankedAbove is whether pull request q ranks strictly above pull request n by effective rank under
 // r (the model's rankedAbove): one rank q counts at is above every rank n counts at.
 func (s *scene) rankedAbove(r ranker, q, n int) (tri, string) {
@@ -195,24 +205,72 @@ func (s *scene) rankedAbove(r ranker, q, n int) (tri, string) {
 }
 
 // setAbove is whether one rank that a pull request of upper counts at is strictly above every rank
-// each pull request of lower counts at, under r.
+// each pull request of lower counts at, by effective rank under r. A rank fact that was not read
+// leaves it open with that fact's gap: a pull request not in the snapshot, or a rank its issue gives
+// (ranksOf). Where every pull request of upper and lower lands alone (aloneOf), its effective ranks
+// are the ranks of its issue, and setAbove compares them (aboveAll). A layer of a stack also inherits
+// the rank of its ready upper layers (R7), which this judge does not derive; where one of them may be
+// a layer, setAbove answers inheritBound, which is no or open, never yes.
 func (s *scene) setAbove(r ranker, upper, lower []int) (tri, string) {
-	var ups, downs []ownRank
-	for _, n := range upper {
-		ranks, gap := s.effective(r, n)
+	ups, gap := s.ranksOf(r, upper)
+	if gap != "" {
+		return maybe, gap
+	}
+	downs, gap := s.ranksOf(r, lower)
+	if gap != "" {
+		return maybe, gap
+	}
+	stack := ""
+	for _, ns := range [][]int{upper, lower} {
+		for _, n := range ns {
+			if alone, gap := s.aloneOf(n); alone != yes && stack == "" {
+				stack = gap
+			}
+		}
+	}
+	if stack == "" {
+		return aboveAll(r, ups, downs)
+	}
+	return s.inheritBound(r, lower, stack)
+}
+
+// inheritBound is setAbove where only whether a pull request lands alone leaves it open, stack its
+// gap. Each upper layer a layer may inherit a rank from is an open pull request of the snapshot (the
+// snapshot's pull requests are every open pull request the window reads), and it passes on only the
+// ranks it counts at itself, so every rank a pull request may count at is a rank that some pull
+// request of the snapshot counts at by its issue (issueRanks). A pull request of lower counts at its
+// own rank whatever it inherits. So where, for one pull request of lower, no rank a pull request of
+// the snapshot counts at by its issue is strictly above its own rank under r, no pull request ranks
+// strictly above every rank it counts at: no. It is computed under the r the caller judges by, never
+// under the spec's rank alone. Otherwise it stays open: with the gap of a pull request of the
+// snapshot whose ranks were not read; with gapCreation where only a creation time would say whether
+// such a rank is above; and with stack where one is above, which only the stack would settle. It never
+// answers yes, since a pull request of lower may inherit a rank above every rank of upper.
+func (s *scene) inheritBound(r ranker, lower []int, stack string) (tri, string) {
+	var reach []ownRank
+	for _, o := range s.numbers {
+		ranks, gap := s.issueRanks(r, s.pulls[o])
 		if gap != "" {
 			return maybe, gap
 		}
-		ups = append(ups, ranks...)
+		reach = append(reach, ranks...)
 	}
+	gap := stack
 	for _, n := range lower {
-		ranks, gap := s.effective(r, n)
-		if gap != "" {
-			return maybe, gap
+		// ranksOf read n's own rank before inheritBound is asked.
+		own, _ := s.ownRankOf(s.pulls[n])
+		above := no
+		for _, u := range reach {
+			above = above.or(r.above(u, own))
 		}
-		downs = append(downs, ranks...)
+		switch above {
+		case no:
+			return no, ""
+		case maybe:
+			gap = gapCreation
+		}
 	}
-	return aboveAll(r, ups, downs)
+	return maybe, gap
 }
 
 // aloneFact is aloneOf's answer for one pull request, kept once per scene.

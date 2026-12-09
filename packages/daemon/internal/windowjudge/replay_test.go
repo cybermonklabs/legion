@@ -233,15 +233,31 @@ func TestTheRuleJudgeJudgesTheGiveWayAndTheRecoveryOfRecordedReads(t *testing.T)
 	}
 }
 
+// plantedHold is a fault that holds #n, at each evaluation that gives it a verdict, for #n's own
+// change by #q, its verdict naming #n's state, which a recorded window never reads.
+func plantedHold(n, q int) plantFunc {
+	return func(_ bridge.SnapshotInput, _ time.Time, e bridge.Evaluation) bridge.Evaluation {
+		if _, held := kindOf(e, n); !held {
+			return e
+		}
+		return rewritten(e, n, func(v *bridge.PullRequestVerdict) {
+			v.Kind, v.Holders, v.Unread = bridge.Held, []bridge.Holder{{Number: q, Layer: n}}, []string{fmt.Sprintf("the state of #%d", n)}
+		})
+	}
+}
+
 // Each fault a test plants in the evaluations, as a faulty evaluator would return them, is a rule
-// break of its rule and predicate, printed whole, and fails the run (RuleJudgement.Failure).
+// break of its rule and predicate, printed whole, and fails the run (RuleJudgement.Failure). Where a
+// row names at, the break stands at that moment; where it names open, the fault stays unjudged at
+// that moment, for the reason gap.
 func TestPlantedFaultsAreRuleBreaksThatFailTheRun(t *testing.T) {
 	t.Parallel()
 	recovered := moment(t, "11:00:00")
 	for _, row := range []struct {
-		name, window string
-		plant        plantFunc
-		want         string
+		name, window  string
+		plant         plantFunc
+		want          string
+		at, open, gap string
 	}{
 		{
 			name: "a queued success withdrawn", window: "rule-judge",
@@ -271,6 +287,27 @@ func TestPlantedFaultsAreRuleBreaksThatFailTheRun(t *testing.T) {
 				})
 			},
 			want: "R7 stackNeverHoldsItself #11",
+		},
+		{
+			// #10 and #11 are of ACME-1, so they rank equal, and #11 is outside the merge queue. No
+			// pull request's base branch or stack is recorded, so #11 may be a layer that inherits the
+			// rank of an upper layer (R7). At 10:00 #40 of ACME-4, which ranks above ACME-1, is open,
+			// and #11 may inherit its rank: the hold stays unjudged. #40 closes at 10:30; from then no
+			// open pull request ranks above #10, so nothing lifts #11 above it, and the hold breaks R3
+			// at 10:30, 11:00 and every later moment the replay judges.
+			name: "an equal-rank conflict holder outside the merge queue", window: "rule-judge-rank",
+			plant: plantedHold(10, 11),
+			want:  "R3 holdersHigher #10", at: "10:30:00", open: "10:00:00", gap: gapBaseBranch,
+		},
+		{
+			// #20 is of ACME-2, of ACME-1's project and priority at board rank a2, below ACME-1's a1, so
+			// its hold of #10 reverses the board order (code-board-order-reversed), which the old rank,
+			// priority first, orders the same way and no known cause explains. On this old-rank base
+			// the priority-first plant cannot bite, and this one stands in for it. As in the row above,
+			// #40 leaves the hold unjudged at 10:00, and it breaks R3 from 10:30.
+			name: "a board-order reversal of two issues of one project and one priority", window: "rule-judge-rank",
+			plant: plantedHold(10, 20),
+			want:  "R3 holdersHigher #10", at: "10:30:00", open: "10:00:00", gap: gapBaseBranch,
 		},
 		{
 			name: "a failure more than 15 minutes after the last complete read", window: "give-way",
@@ -318,41 +355,62 @@ func TestPlantedFaultsAreRuleBreaksThatFailTheRun(t *testing.T) {
 					t.Errorf("a break is not whole: %+v", b)
 				}
 			}
+			if row.at == "" {
+				return
+			}
+			brokeAt := func(clock string) bool {
+				at := moment(t, clock).Format(time.RFC3339Nano)
+				return slices.ContainsFunc(j.Breaks, func(b sim.RuleBreak) bool {
+					return fmt.Sprintf("%s %s #%d", b.Rule, b.Predicate, b.PullRequest) == row.want && b.At == at
+				})
+			}
+			if !brokeAt(row.at) || brokeAt(row.open) {
+				t.Errorf("breaks %+v; want %q at %s and none at %s", j.Breaks, row.want, row.at, row.open)
+			}
+			key := strings.Fields(row.want)
+			if gapCount(j, key[0], key[1], row.gap) == 0 {
+				t.Errorf("no gap of %s %s for %q at %s among %+v", key[0], key[1], row.gap, row.open, j.Unjudged)
+			}
 		})
 	}
 }
 
-// A hold by a pull request outside the queue, which R3 judges by effective rank, cannot be judged
-// on a recorded window: the record holds no draft, branch or stack course, so no pull request's
-// state is read at its head, and the rank and readiness of the holder are gaps. The planted hold
-// is unjudged, never checked as a pass, and breaks no rule the facts settle.
-func TestAHoldTheRecordedFormatCannotRankIsUnjudgedNeverAPass(t *testing.T) {
+// Two different issues at one board place are ordered by their creation times, which the record
+// does not hold (gapCreation). In rule-judge-rank with ACME-2 moved to ACME-1's board place a1, a
+// hold of #10 of ACME-1 by #20 of ACME-2 is one the record cannot rank: at 10:00 #40 of ACME-4,
+// above both, is open and may lift #20 by R7's inheritance (gapBaseBranch), and from 10:30 only the
+// two issues' creation times would say (gapCreation). The planted hold stays unjudged at every
+// moment: never checked as a pass, never a known failure the old rank's board-place tie excuses, and
+// never a break. The window unplanted breaks no rule.
+func TestAHoldAtOneBoardPlaceIsUnjudgedNeverAPassNorABreak(t *testing.T) {
 	t.Parallel()
-	j := judgedRun(t, fixture(t, "rule-judge"), "recorded-window", func(_ bridge.SnapshotInput, _ time.Time, e bridge.Evaluation) bridge.Evaluation {
-		if kind, _ := kindOf(e, 30); kind != bridge.NotJudged {
-			return e
-		}
-		return rewritten(e, 30, func(v *bridge.PullRequestVerdict) {
-			v.Kind, v.Holders, v.Unread = bridge.Held, []bridge.Holder{{Number: 20, Layer: 30}}, []string{"the state of #30"}
-		})
-	}).RuleJudgement
+	if j := judgedRun(t, fixture(t, "rule-judge-rank"), "recorded-window", nil).RuleJudgement; len(j.Breaks) != 0 {
+		t.Fatalf("the canonical verdicts of rule-judge-rank break %q", judgedBreaks(j))
+	}
+	w := fixture(t, "rule-judge-rank")
+	w.Issues["ACME-2"].Rank = []window.RankAt{{At: w.From, Rank: "a1"}}
+	j := judgedRun(t, w, "recorded-window", plantedHold(10, 20)).RuleJudgement
 	if len(j.Breaks) != 0 {
-		t.Errorf("breaks %q of a hold the facts do not settle", judgedBreaks(j))
+		t.Errorf("breaks %q of a hold the record cannot rank", judgedBreaks(j))
 	}
-	for _, predicate := range []string{"holdersReady", "holdersHigher", "holdersConflict"} {
-		if checkedCount(j, "R3", predicate) != 0 {
-			t.Errorf("R3 %s was checked on a recorded window", predicate)
+	if n := checkedCount(j, "R3", "holdersHigher"); n != 0 {
+		t.Errorf("R3 holdersHigher counted %d times as checked, a pass or a known failure, of a hold only creation times rank", n)
+	}
+	if gapCount(j, "R3", "holdersHigher", gapCreation) == 0 || gapCount(j, "R3", "holdersHigher", gapBaseBranch) == 0 {
+		t.Errorf("the hold is not named unjudged for the creation times and the stack it needs: %+v", j.Unjudged)
+	}
+	for _, known := range j.Known {
+		if known.Count != 0 {
+			t.Errorf("known failures %+v of a hold the record cannot rank", known)
 		}
-	}
-	if gapCount(j, "R3", "holdersHigher", gapBaseBranch) == 0 || gapCount(j, "R3", "holdersReady", gapState) == 0 {
-		t.Errorf("the hold's rank and readiness are not named unjudged: %+v", j.Unjudged)
 	}
 }
 
 // The replay prepares each snapshot with its repository's cap, a setting the rule's name gives or
 // the window's configured caps where it gives none, and names each in the judgement and on each
-// row; caps=none names none. A cap that is no owner/name:n entry is refused, and so is a
-// repository the window does not record.
+// row; caps=none names none. Under a cap the replay judges the cap's one tail trim once, at the
+// repository's first moment, where the run's queue holds no entry yet, so it checks it there. A
+// cap that is no owner/name:n entry is refused, and so is a repository the window does not record.
 func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -384,6 +442,14 @@ func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 				t.Errorf("%s over %s: row %+v; want queue cap %d", row.merge, row.repo, v, row.cap)
 			}
 		}
+		trims, want := checkedCount(j, "R26", "initialTailTrim"), 0
+		if row.cap > 0 {
+			want = 1
+		}
+		if trims != want || gapCount(j, "R26", "initialTailTrim", gapTailTrim) != 0 {
+			t.Errorf("%s over %s: the initial tail trim checked %d times, unjudged %d; want %d checks, of the empty queue at the first moment",
+				row.merge, row.repo, trims, gapCount(j, "R26", "initialTailTrim", gapTailTrim), want)
+		}
 	}
 	for _, row := range []struct{ caps, says string }{
 		{repository, "no owner/name:n entry"},
@@ -399,6 +465,29 @@ func TestTheReplayAppliesTheConfiguredCapsAsSettings(t *testing.T) {
 	_, err := sim.Run(fixture(t, "rule-judge"), sim.Options{Admission: "main", Merge: "recorded-window+caps=acme/missing:2", Priority: "priority-first"})
 	if err == nil || !strings.Contains(err.Error(), "recorded-window caps: acme/missing is no repository the window records") {
 		t.Errorf("a cap of a repository the window does not record: %v", err)
+	}
+}
+
+// The cap's one tail trim applies at a repository's first moment (R26). A run's queue that holds no
+// entry then has nothing to remove, which checks it; a queue that holds entries then was trimmed by
+// no observer, which leaves it unjudged, never a pass; a repository with no cap has no trim.
+func TestInitialTailTrimIsCheckedOnAnEmptyQueueAndUnjudgedOnAQueueWithEntries(t *testing.T) {
+	t.Parallel()
+	const key = "R26 initialTailTrim"
+	gap := Unjudged{Rule: "R26", Predicate: "initialTailTrim", Reason: gapTailTrim}
+	empty := ruleInput(ruleRepo(readyPull(1, "ACME-1")), verdictsOf(verdict(1, bridge.Free)), nil)
+	empty.QueueCap = 1
+	if r := initialTailTrim(empty); r.Checked[key] != 1 || len(r.Unjudged) != 0 {
+		t.Errorf("an empty queue under a cap of 1: checked %v, unjudged %v; want one check", r.Checked, r.Unjudged)
+	}
+	held := ruleInput(ruleRepo(queuedPull(1, "ACME-1"), queuedPull(2, "ACME-2")), verdictsOf(verdict(1, bridge.Queued), verdict(2, bridge.Queued)), nil)
+	held.QueueCap = 1
+	if r := initialTailTrim(held); len(r.Checked) != 0 || r.Unjudged[gap] != 1 || len(r.Unjudged) != 1 {
+		t.Errorf("a queue of two entries under a cap of 1: checked %v, unjudged %v; want the gap %q alone", r.Checked, r.Unjudged, gapTailTrim)
+	}
+	held.QueueCap = 0
+	if r := initialTailTrim(held); len(r.Checked) != 0 || len(r.Unjudged) != 0 {
+		t.Errorf("no cap: checked %v, unjudged %v; want no trim judged", r.Checked, r.Unjudged)
 	}
 }
 

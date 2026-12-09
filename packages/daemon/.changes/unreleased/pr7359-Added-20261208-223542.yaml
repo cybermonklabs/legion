@@ -33,8 +33,11 @@ body: |-
   refused. A rule judge checks every evaluation against independent assertions of the merge
   window's rules (R1 to R4, R6 to R8, R19, R25 and R26; R5's and R9's facts are not recorded and
   stay unjudged) over the facts of the same moment, judging also the recorded merge boundaries,
-  complete reads and give-way starts between two queue steps, and R8's recovery across two
-  moments. JSON `ruleJudgement` and a text block report the run-time rank
+  complete reads and give-way starts between two queue steps, R8's recovery across two
+  moments, and the cap's one tail trim at each repository's first judged moment. A head one pull
+  request alone holds is judged at its own rank, and where no base branch or stack is recorded a
+  rank a stack layer may inherit is bounded by the ranks of the open pull requests, never taken as
+  above. JSON `ruleJudgement` and a text block report the run-time rank
   probe's answer and whether the run proves full conformance, the caps as settings, the moments
   judged, checked and unjudged predicates apart (unjudged with their reasons, never as passes),
   violations the evaluator's old rank explains counted by cause, and every rule break whole, at

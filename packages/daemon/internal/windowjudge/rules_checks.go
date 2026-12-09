@@ -50,7 +50,9 @@ func (s *scene) holdersReady() {
 // holdersHigher (R3, R1, R19, R6; the model's holdersHigher): a holder that is no entry of the merge
 // queue ranks strictly above, by effective rank, every rank the held verdict was judged at. R3:
 // "Compare effective delivery ranks. A pull request of equal or lower effective rank holds nothing
-// for conflict." An entry already in the merge queue holds "whatever that entry's rank" (R25).
+// for conflict." An entry already in the merge queue holds "whatever that entry's rank" (R25), so a
+// holder whose queue place was not read at its head, which may be such an entry, leaves a hold that
+// its rank does not justify open (gapQueuePlace).
 func (s *scene) holdersHigher() {
 	const rule, predicate = "R3", "holdersHigher"
 	if s.pastReadGap(rule, predicate) {
@@ -72,7 +74,11 @@ func (s *scene) holdersHigher() {
 				n, by := v.Number, holder.Number
 				line := fmt.Sprintf("#%d at %s is held by #%d, which does not rank above it by effective delivery rank", n, short(h.Head), by)
 				s.judgeRanked(s.site(rule, predicate, h.Head, n, by, line), func(r ranker) (tri, string) {
-					return s.judgedBelow(r, members, n, by)
+					below, gap := s.judgedBelow(r, members, n, by)
+					if below == no && queuePlaceUnread(q.PullRequest) {
+						return maybe, gapQueuePlace
+					}
+					return below, gap
 				})
 			}
 		}
@@ -84,9 +90,14 @@ func (s *scene) holdersHigher() {
 // itself where it keeps its own verdict or no pull request at the head is ready (R6: "When none at
 // the head is ready, each keeps its own verdict"), and else one of the head's top ready pull
 // requests (R6: "judged once, at the rank of the highest-ranked ready pull request at that head").
-// Where the facts leave open which applies, both must agree.
+// A head n alone holds is judged at n's own rank whichever applies, since n is then the head's only
+// top ready pull request where it is ready, so its readiness is not read. At a head several pull
+// requests share, where the facts leave open which applies, both must agree.
 func (s *scene) judgedBelow(r ranker, members []int, n, q int) (tri, string) {
 	own := func() (tri, string) { return s.rankedAbove(r, q, n) }
+	if len(members) == 1 && members[0] == n {
+		return own()
+	}
 	keeps, keepsGap := s.keepsOwn(n)
 	if keeps == yes {
 		return own()

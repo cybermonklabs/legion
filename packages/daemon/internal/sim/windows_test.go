@@ -202,6 +202,11 @@ var k1Rows = []k1Row{
 		fact:  "a repository's complete reads with a gap of more than 15 minutes, in which the window gives way, and the read that ends it (windowjudge)",
 		rules: nil,
 	},
+	{
+		file:  "rule-judge-rank",
+		fact:  "two pull requests of one issue, a third lower on the board of one project and one priority, and a pull request above all three that closes, whose planted holds the rule judge ranks (windowjudge)",
+		rules: nil,
+	},
 }
 
 // simRules is every rule the simulator's own packages register, by kind: the names a window

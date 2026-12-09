@@ -16,8 +16,9 @@ import (
 
 // This file wires the rule judge (CheckRules) into the recorded-history replay: the caps the
 // replay prepares each snapshot with, the moments it judges, the facts only the record holds at
-// each of them (recordFacts), the one rule that reads two moments (judgedAgainOnRecovery), and
-// the account of what the judge found (RuleJudgement).
+// each of them (recordFacts), the one rule that reads two moments (judgedAgainOnRecovery), the
+// cap's one tail trim at a repository's first judged moment (initialTailTrim), and the account of
+// what the judge found (RuleJudgement).
 
 // defaultCaps is the window's configured queue cap of each repository (R26, the deployment's
 // DISPATCH_MERGE_WINDOW_QUEUE_CAPS): the replay applies today's window over past facts (R24), so
@@ -192,10 +193,12 @@ func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time) (bridge.Evaluatio
 // judgeRules judges e, the evaluation of in at at, against the merge window's rules (CheckRules)
 // and against the give-way of the repository's last judged moment (judgedAgainOnRecovery), with
 // the facts only the record holds at at (recordFacts), the repository's cap and the evaluator's
-// rank as the probe found it. fresh says at is an instant of the repository not judged before,
+// rank as the probe found it; at the repository's first judged moment it judges the cap's tail
+// trim too (initialTailTrim). fresh says at is an instant of the repository not judged before,
 // and between that it fell between two steps.
 func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh, between bool) {
 	j := r.judged
+	_, judgedBefore := j.last[in.Repo]
 	j.judgements++
 	if fresh {
 		j.moments++
@@ -213,11 +216,33 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 	input := RuleInput{
 		Snapshot: judged, Evaluation: e, Answers: answers, Now: at, QueueCap: r.caps[in.Repo], Record: record, Base: r.base,
 	}
+	if !judgedBefore {
+		r.count(initialTailTrim(input))
+	}
 	r.count(CheckRules(input))
 	if r.err == nil {
 		r.count(judgedAgainOnRecovery(j.gave[in.Repo], input))
 	}
 	j.gave[in.Repo] = GaveWay(input)
+}
+
+// initialTailTrim (R26): the cap's one removal of the queue's tail, which the replay applies once,
+// at its first moment, where a cap first applies to a queue that holds more entries than it. in is
+// a repository's first judged moment. A repository with no cap has no trim. An observer changes no
+// entry of the run's queue, and only a step of the run admits one, so at that moment the run's
+// queue holds no entry and the trim has nothing to remove: checked. A queue that holds entries then
+// was trimmed by nobody, so whether its tail is the one the cap leaves is not shown (gapTailTrim).
+func initialTailTrim(in RuleInput) RuleReport {
+	const rule, predicate = "R26", "initialTailTrim"
+	report := RuleReport{Checked: map[string]int{}, Unjudged: map[Unjudged]int{}}
+	switch {
+	case in.QueueCap == 0:
+	case len(in.Snapshot.Queue) == 0:
+		report.Checked[rule+" "+predicate]++
+	default:
+		report.Unjudged[Unjudged{Rule: rule, Predicate: predicate, Reason: gapTailTrim}]++
+	}
+	return report
 }
 
 // count adds one moment's report to the account. Each break is kept whole; one past breakBound
