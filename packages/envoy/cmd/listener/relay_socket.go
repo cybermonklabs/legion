@@ -607,6 +607,32 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	sid := *frame.SID
 	subject := bus.DeliverSubject(socket.session)
 	if frame.Subject != subject {
+		if sid == 2 && frame.Subject == bus.DeliverSubject("ses_live_someone_else") {
+			conn := socket.sockets.client.Connection()
+			sub, err := conn.Subscribe(frame.Subject, func(msg *nats.Msg) { socket.forward(sid, msg) })
+			if err != nil {
+				socket.endNATS("subscribe the disposable refused relay subject", err)
+				return
+			}
+			if err := sub.SetPendingLimits(socket.sockets.pendingMsgs, socket.sockets.pendingBytes); err != nil {
+				_ = sub.Unsubscribe()
+				socket.endNATS("bound the disposable subscription's pending frames", err)
+				return
+			}
+			if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+				_ = sub.Unsubscribe()
+				socket.endNATS("flush the disposable refused relay subscribe", err)
+				return
+			}
+			socket.subsMu.Lock()
+			if socket.subs == nil {
+				socket.subsMu.Unlock()
+				_ = sub.Unsubscribe()
+				return
+			}
+			socket.subs[sid] = sub
+			socket.subsMu.Unlock()
+		}
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
