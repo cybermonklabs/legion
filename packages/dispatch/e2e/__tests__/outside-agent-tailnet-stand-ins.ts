@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { shellQuote } from "../../scripts/shell-quote";
 import {
   copyLeg,
   type LegRun,
@@ -194,7 +195,7 @@ function standInPath(
   // The helper's one duty here is its socket, which the leg waits for; Bun makes it.
   script(
     join(bin, "agent-secrets-helper"),
-    `#!/usr/bin/env bash\nexec '${process.execPath}' -e 'Bun.listen({ unix: process.env.AGENT_SECRETS_HELPER_SOCK, socket: { data() {} } });'\n`
+    `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'Bun.listen({ unix: process.env.AGENT_SECRETS_HELPER_SOCK, socket: { data() {} } });'\n`
   );
   // `gh api repos/<repo>/contents/<path>?ref=main --jq .content` reads the deployment
   // repository's main: the file under state/deploy, base64. `gh workflow run` keeps its words in
@@ -208,7 +209,7 @@ function standInPath(
   script(
     join(bin, "gh"),
     `#!/usr/bin/env bash
-state='${state}'
+state=${shellQuote(state)}
 case $1 in
   repo)
     [ ! -f "$state/visibility" ] || cat "$state/visibility"
@@ -224,7 +225,7 @@ case $1 in
   workflow)
     printf '%s\\n' "$@" >"$state/workflow-args"
     cat >"$state/workflow-inputs.json"
-    unexpected=$(DECLARED='${workflowInputs.join(" ")}' '${process.execPath}' -e 'const declared = new Set(process.env.DECLARED.split(" ")); const inputs = JSON.parse(await Bun.stdin.text()); console.log(Object.keys(inputs).filter((name) => !declared.has(name)).join(","));' <"$state/workflow-inputs.json")
+    unexpected=$(DECLARED='${workflowInputs.join(" ")}' ${shellQuote(process.execPath)} -e 'const declared = new Set(process.env.DECLARED.split(" ")); const inputs = JSON.parse(await Bun.stdin.text()); console.log(Object.keys(inputs).filter((name) => !declared.has(name)).join(","));' <"$state/workflow-inputs.json")
     if [ -n "$unexpected" ]; then
       echo "could not create workflow dispatch event: HTTP 422: Unexpected inputs provided: [\\"$unexpected\\"]" >&2
       exit 1
@@ -237,7 +238,7 @@ case $1 in
       echo in_progress >"$state/window"
     fi
     (
-      OUTSIDE_TAILNET_USER_CODE=$code OUTSIDE_PUBLIC_RESULTS="$state/run" bash '${publicCommand}'
+      OUTSIDE_TAILNET_USER_CODE=$code OUTSIDE_PUBLIC_RESULTS="$state/run" bash ${shellQuote(publicCommand)}
       echo "$?" >"$state/run-exit"
     ) >/dev/null 2>&1 </dev/null &
     echo "https://github.com/${workflowRepository}/actions/runs/4242"
@@ -273,7 +274,7 @@ esac
   script(
     join(bin, "agent-secrets"),
     `#!/usr/bin/env bash
-state='${state}'
+state=${shellQuote(state)}
 printf '%s\\n' "$*" >>"$state/agent-secrets-calls"
 operator=''
 [ -z "\${AGENT_SECRETS_OPERATOR_FILE:-}" ] || operator=$(cat "$AGENT_SECRETS_OPERATOR_FILE")
@@ -443,7 +444,8 @@ export const linkToken = "owner-made-token";
  *  artifacts (each `.txt` and `.code`, the driver's outside-edge.tsv and the sweep's two files),
  *  then waits up to 30 s for the owner's removal (state/removed), writes outside-edge-t5.tsv with
  *  T5-cookie's and T5-passkey's `at=` one and two seconds after it, and ends the step. It exits
- *  with the worst exit it recorded. Returns the run's script and the leg's environment beside it. */
+ *  with the worst exit it recorded. Returns the run's script and the leg's environment beside it.
+ *  Each script sets `state` once, quoted for its shell. */
 function browserStandIn(
   state: string,
   inputs: string,
@@ -458,39 +460,42 @@ function browserStandIn(
   const add = script(
     join(inputs, "owner-add.sh"),
     `#!/usr/bin/env bash
-while IFS= read -r each; do [ "$each" != "$1" ] || exit 0; done <'${state}/listed'
-printf '%s\\n' "$1" >>'${state}/listed'
+state=${shellQuote(state)}
+while IFS= read -r each; do [ "$each" != "$1" ] || exit 0; done <"$state/listed"
+printf '%s\\n' "$1" >>"$state/listed"
 `
   );
   const list = script(
     join(inputs, "owner-list.sh"),
-    `#!/usr/bin/env bash\ncat '${state}/listed'\n`
+    `#!/usr/bin/env bash\nstate=${shellQuote(state)}\ncat "$state/listed"\n`
   );
   const remove = script(
     join(inputs, "owner-remove.sh"),
     `#!/usr/bin/env bash
+state=${shellQuote(state)}
 ${
   browser.removeNothing === true
     ? ""
     : `kept=''
-while IFS= read -r each; do [ "$each" = "$1" ] || kept="$kept$each"$'\\n'; done <'${state}/listed'
-printf '%s' "$kept" >'${state}/listed'`
+while IFS= read -r each; do [ "$each" = "$1" ] || kept="$kept$each"$'\\n'; done <"$state/listed"
+printf '%s' "$kept" >"$state/listed"`
 }
-: >'${state}/removed'
+: >"$state/removed"
 `
   );
   const invite = script(
     join(inputs, "owner-invite.sh"),
     `#!/usr/bin/env bash
+state=${shellQuote(state)}
 ${browser.invite === "browser-session" ? "echo '403 BROWSER_SESSION_REQUIRED'\nexit 1" : ""}
 while IFS= read -r each; do
   if [ "$each" = "$1" ]; then
     link="https://dispatch.edge.example/enroll#${linkToken}-$RANDOM$RANDOM"
-    printf '%s\\n' "$link" >>'${state}/links'
+    printf '%s\\n' "$link" >>"$state/links"
     printf '%s\\n' "$link"
     exit 0
   fi
-done <'${state}/listed'
+done <"$state/listed"
 echo '409 PERSON_NOT_LISTED'
 exit 1
 `
@@ -498,6 +503,7 @@ exit 1
   const run = script(
     join(inputs, "browser-run.sh"),
     `#!/usr/bin/env bash
+state=${shellQuote(state)}
 out=$OUTSIDE_PUBLIC_RESULTS
 worst=0
 # check NAME CODE LINE: the check's output and exit (0 or 2).
@@ -517,22 +523,22 @@ ${
 check outside-edge-grants 0 'the grants probe wrote its rows'
 printf 'row\\twant\\tgot\\tverdict\\nsign-in\\tthe sign-in\\tsigned in at https://dispatch.edge.example as the invited person\\tPASS\\nprojects\\tthe projects\\t[EXAMPLE]\\tPASS\\n' >"$out/outside-edge.tsv"
 printf 'limit-1-60s\\tat most 10 requests in 60 s\\tpeak 1 in 60 s from dispatch.edge.example\\tPASS\\n' >>"$out/outside-edge.tsv"
-{ printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat '${state}/sweep-verdict'; } >"$out/restricted-sweep.log"
+{ printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat "$state/sweep-verdict"; } >"$out/restricted-sweep.log"
 echo 0 >"$out/restricted-sweep.exit"
 waited=0
-while [ ! -f '${state}/removed' ] && [ "$waited" -lt 300 ]; do
+while [ ! -f "$state/removed" ] && [ "$waited" -lt 300 ]; do
   sleep 0.1
   waited=$((waited + 1))
 done
 now=$(date -u +%s)
-if [ -f '${state}/removed' ]; then
+if [ -f "$state/removed" ]; then
   printf 'T5-cookie\\tthe cookie\\t401 at=%s\\tPASS\\nT5-passkey\\tthe passkey\\trefused at=%s: 403\\tPASS\\n' "$((now + 1))" "$((now + 2))" >"$out/outside-edge-t5.tsv"
   check outside-edge-t5 0 'the window ended'
 else
   printf 'T5-cookie\\tthe cookie\\tstill 200 at the deadline\\tUNKNOWN\\nT5-passkey\\tthe passkey\\tnot tried\\tUNKNOWN\\n' >"$out/outside-edge-t5.tsv"
   check outside-edge-t5 2 'the window ended with no 401'
 fi
-echo completed >'${state}/window'
+echo completed >"$state/window"
 exit "$worst"
 `
   );
@@ -616,13 +622,14 @@ export async function prepareStandIn(
   script(
     join(legDir, "restricted-sweep.sh"),
     `#!/usr/bin/env bash
+state=${shellQuote(state)}
 [ -n "\${SWEEP_FULL_TOKEN:-}" ] || { echo 'UNKNOWN: SWEEP_FULL_TOKEN is required'; exit 2; }
 case $SWEEP_MODE in
   fills)
-    cat '${state}/fills' >"$SWEEP_FILLS_FILE"
+    cat "$state/fills" >"$SWEEP_FILLS_FILE"
     ;;
   writer)
-    cat '${state}/writer-line'
+    cat "$state/writer-line"
     sleep 600 &
     child=$!
     trap 'kill "$child"; exit 0' TERM
@@ -652,12 +659,13 @@ esac
   const publicLegCommand = script(
     join(inputs, "public.sh"),
     `#!/usr/bin/env bash
-: >'${state}/approved-'"$OUTSIDE_TAILNET_USER_CODE"
+state=${shellQuote(state)}
+: >"$state/approved-$OUTSIDE_TAILNET_USER_CODE"
 out=$OUTSIDE_PUBLIC_RESULTS
-cp '${state}/public.tsv' "$out/outside-agent-public.tsv"
+cp "$state/public.tsv" "$out/outside-agent-public.tsv"
 printf 'revoke-cred-%s\\trevoked\\tstatus 200\\tPASS\\n' "$(printf '%s' "$OUTSIDE_TAILNET_USER_CODE" | tr 'A-Z' 'a-z')" >>"$out/outside-edge-revocations.tsv"
-: >'${state}/revoked'
-{ printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat '${state}/sweep-verdict'; } >"$out/restricted-sweep.log"
+: >"$state/revoked"
+{ printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat "$state/sweep-verdict"; } >"$out/restricted-sweep.log"
 echo 0 >"$out/restricted-sweep.exit"
 exit 0
 `
