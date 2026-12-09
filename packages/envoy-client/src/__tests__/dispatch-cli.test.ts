@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,10 +24,11 @@ import {
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { keyedLayer } from "../../test/keyed-layer";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
@@ -33,6 +43,11 @@ import {
 import { DRY_RUN_HELP } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DISPATCH_WRITE_RETRY,
+  stillRunningText,
+} from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -978,6 +993,147 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
+  // A write Dispatch is, or may be, still running waits past the command's usual minute, so the
+  // command says so once, under the write's key, so its caller does not stop it as a hang.
+  test.each([false, true])(
+    "stderr reports the run wait once, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      try {
+        const keys: string[] = [];
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
+            return fetch(request);
+          }
+          keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+          if (keys.length !== 1) return fetch(request);
+          if (!silent) return keyInFlight();
+          jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+          return hang(init?.signal);
+        }) as typeof fetch;
+        let stderr = "";
+        const code = await runDispatchCli(
+          ["message", "--issue", "DSP-1", "--body", "Deliverable landed."],
+          environment(omp),
+          {
+            stdout: () => undefined,
+            stderr: (text) => {
+              stderr += text;
+              queueMicrotask(() => jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.pausesMs[0] ?? 0));
+            },
+            readText: (path) => readFileSync(path, "utf8"),
+            cwd: stateDir,
+            fetchImpl,
+          }
+        );
+
+        expect(code, stderr).toBe(0);
+        expect(keys.length).toBeGreaterThan(1);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        const notices = stderr.split("\n").filter((line) => line !== "");
+        expect(notices).toHaveLength(1);
+        const notice = notices[0] ?? "";
+        expect(notice).toContain(keys[0] as string);
+        expect(notice).toContain(stillRunningText(!silent));
+        // The most it waits: longer than the usual minute, and no longer than Dispatch's run window
+        // and the last answer's silence bound.
+        const [, minutes = "0", seconds = "0"] =
+          /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
+        const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
+        expect(mostMs).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
+        expect(mostMs).toBeLessThanOrEqual(
+          DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  // The stored answer is not the end of either command: resolving a document comment reads its
+  // owner next, and closing an issue posts the reason before it writes the issue's status.
+  test.each(["resolve-comment", "issue-update"] as const)(
+    "%s completes its remaining requests after collecting a write past the default minute",
+    async (command) => {
+      jest.useFakeTimers();
+      try {
+        const commentId = "55555555-5555-4555-8555-555555555555";
+        const artifactId = "66666666-6666-4666-8666-666666666666";
+        const slowPath =
+          command === "resolve-comment"
+            ? `/api/v1/comments/${commentId}/resolve`
+            : "/api/v1/issues/DSP-1/messages";
+        const keys: string[] = [];
+        const following: string[] = [];
+        let firstWriteAt: number | undefined;
+        let collected = false;
+        const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
+          init?.signal?.throwIfAborted();
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "POST" && path === slowPath) {
+            firstWriteAt ??= performance.now();
+            keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+            if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
+            collected = true;
+            return Response.json(
+              command === "resolve-comment"
+                ? { id: commentId, issue_key: null, artifact_id: artifactId }
+                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+            );
+          }
+          if (collected) following.push(`${request.method} ${path}`);
+          if (path === `/api/v1/artifacts/${artifactId}`) {
+            return Response.json({
+              id: artifactId,
+              issue_key: null,
+              project: "ACME",
+              slug: "notes-md",
+              name: "notes.md",
+            });
+          }
+          if (path === "/api/v1/issues/DSP-1") {
+            return Response.json({
+              ...issue,
+              ...(request.method === "PATCH" ? { status: "done" } : {}),
+            });
+          }
+          throw new Error(`unexpected ${request.method} ${path}`);
+        }) as typeof fetch;
+        const argv =
+          command === "resolve-comment"
+            ? ["resolve-comment", "--comment", commentId]
+            : ["issue-update", "--issue", "DSP-1", "--status", "done", "--reason", "Completed."];
+        let result: { code: number; stdout: string; stderr: string } | undefined;
+        const running = run(argv, omp, "", { fetchImpl }).then((answer) => {
+          result = answer;
+        });
+        await turnsUntil(
+          () => result !== undefined,
+          `${command} to finish after the stored answer`,
+          {
+            each: () => {
+              if (firstWriteAt !== undefined && !collected) jest.advanceTimersByTime(1_000);
+            },
+          }
+        );
+        await running;
+
+        expect(result?.code, JSON.stringify(result)).toBe(0);
+        expect(collected).toBe(true);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(following).toEqual([
+          command === "resolve-comment"
+            ? `GET /api/v1/artifacts/${artifactId}`
+            : "PATCH /api/v1/issues/DSP-1",
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   test("refuses without DISPATCH_HOST, naming it, and sends nothing", async () => {
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], {
       DISPATCH_SESSION_ID: "ses-1",
