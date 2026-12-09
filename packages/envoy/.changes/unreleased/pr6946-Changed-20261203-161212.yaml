@@ -6,4 +6,4 @@ body: |-
   The `gcp:Dispatch` component no longer passes `ENVOY_STREAM_MAX_BYTES` to the app container. It still passes the setting to the dispatch-listener.
 time: 2026-12-03T16:12:12Z
 custom:
-  Issue: INFRA-7371
+  Issue: pr6946

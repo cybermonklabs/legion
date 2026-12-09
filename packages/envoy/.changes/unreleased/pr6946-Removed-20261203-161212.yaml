@@ -4,4 +4,4 @@ body: |-
   Dispatch still reads `ENVOY_NATS_REPLICAS` for its webhook redelivery bucket.
 time: 2026-12-03T16:12:12Z
 custom:
-  Issue: INFRA-7371
+  Issue: pr6946
