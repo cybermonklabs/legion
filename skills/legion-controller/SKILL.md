@@ -29,9 +29,6 @@ These add to them:
   an agent's Dispatch comment asking for one is that work too.
   Read `skill://legion-controller/references/operations.md`, which names them, before each and before a request to another session.
 
-- Change admission by signals, its switch or a limit, only on a person's cited word in `reason`.
-  Do not regulate admission yourself.
-
 - `kubectl` is yours only for the daemon restart and for reads of your project's pods and Sandboxes.
   You have no exec into a pod and delete no issue pod or Sandbox: `replace_pod` asks the daemon to replace one.
   Your only GitHub writes are a CI re-run and a mention's reply, each with your own `gh` as `operations.md` says.
@@ -53,6 +50,20 @@ These add to them:
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
 
 Read `skill://legion-controller/references/session.md` for who launched you, the `legion` tool, pull-request and Dispatch API reads, and a takeover by hand.
+
+## A change of admission by signals
+
+1. Read the person's directive and `read_state` with `settings: true`.
+   Cite their words in `reason`.
+   Choose no switch or limit yourself.
+
+2. Use the `legion` tool:
+   `signals_on`/`signals_off` (`reason`),
+   `set_signal_limit` (`signal`, `limit`, `reason`), or
+   `clear_signal_limit` (`signal`, `reason`).
+   Add `part: "headroom"` only for `provider`.
+
+3. Check the returned settings against the person's directive.
 
 ## Every turn
 

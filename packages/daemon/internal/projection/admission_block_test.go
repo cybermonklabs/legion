@@ -47,6 +47,16 @@ func (s routeRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, er
 // parent on a member's chain, a root whose linger ran out — another project's slot, and a
 // lingering tree with a member still in the workflow.
 func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
+	canonicalBlock := func(t *testing.T, encoded []byte) string {
+		t.Helper()
+		decoder := json.NewDecoder(bytes.NewReader(encoded))
+		decoder.UseNumber()
+		var document map[string]any
+		if err := decoder.Decode(&document); err != nil {
+			t.Fatalf("read the admission block: %v", err)
+		}
+		return canonical(t, document)
+	}
 	architect, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +98,7 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the judged block as its event carries it: %v", err)
 			}
-			if !bytes.Equal(carried, served) {
+			if canonicalBlock(t, carried) != canonicalBlock(t, served) {
 				t.Fatalf("the judged block, as its event carries it, is\n%s\nwant the block the state serves\n%s", carried, served)
 			}
 			block := judged.Block

@@ -795,9 +795,9 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 // A slot holder's turn that starts while the claim's writes wait (the window after a refused claim
 // write and its reread) must not be told to admission until the repair lands the claim write in
 // Postgres: telling it before the write lands makes admission read the holder still idle, leave
-// the idle hold standing, and never hear the edge again when the repair lands, leaving a root below
-// P0 waiting indefinitely. Once the repair lands, the edge is told, the idle hold clears, and the
-// waiting root below P0 starts.
+// the idle hold standing, and never hear the edge again when the repair lands, leaving an ordinary
+// new run waiting indefinitely. Once the repair lands, the edge is told, the idle hold clears, and
+// the waiting new run starts.
 func TestATurnStartInWritesWaitClearsTheIdleHoldOnlyAtTheRepair(t *testing.T) {
 	t.Parallel()
 	const (
@@ -811,7 +811,7 @@ func TestATurnStartInWritesWaitClearsTheIdleHoldOnlyAtTheRepair(t *testing.T) {
 	r.boot(now.Add(-7*time.Hour), now)
 
 	// Seed a slot holder that has been idle for 2 hours (above the 1-hour idle threshold, so the
-	// idle share is 1.0 >= 0.5 and holds admission) and a queued root below P0 waiting for a slot.
+	// idle share is 1.0 >= 0.5 and holds admission) and a queued new run waiting for a slot.
 	r.holder(holderIssue, now.Add(-3*time.Hour))
 	holderClaim := r.claimed(holderIssue, supervise.StateIdle, now.Add(-3*time.Hour), now.Add(-2*time.Hour))
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -828,8 +828,9 @@ func TestATurnStartInWritesWaitClearsTheIdleHoldOnlyAtTheRepair(t *testing.T) {
 			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string(nil)),
 		})
 	}); err != nil {
-		t.Fatalf("seed the waiting root below P0: %v", err)
+		t.Fatalf("seed the waiting new run: %v", err)
 	}
+	seedFixtureRank(t, r.pool, killsProject, nil, []string{queuedIssue}, []string{queuedIssue})
 
 	// Run an admission pass so the idle hold is recorded and keeps the P2 root from starting.
 	r.apply("pause", "resume", intake.ProjectResumed{})

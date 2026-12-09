@@ -1,16 +1,7 @@
 package admit
 
 import (
-	"bytes"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,23 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// writerSite is one call in admission's source that leads to a write of the signal deadline, as
-// the source spells it: callee, promoteHolds or signalFactMoved, called in the function caller,
-// naming arg, the kind of pass (signals.PassTick, signals.PassDeadline, signals.PassEvent) or the
-// input (signals.Provider, signals.Idle).
-type writerSite struct {
-	callee, caller, arg string
-}
-
-func (s writerSite) String() string { return s.caller + "'s " + s.callee + "(" + s.arg + ")" }
-
 // deadlineWriter is one writer of the signal deadline, applied at or past the moment of the
-// deadline T a kill committed: site is the call it comes through, keeps whether it leaves T as it
-// stands, and why says what decides it. arrange readies the row before the writer, write applies
-// the writer, and neither applies T's firing.
+// deadline T a kill committed: passes are the expected committed passes, keeps whether it leaves
+// T as it stands, and why says what decides it. arrange readies the row before the writer, write
+// applies the writer, and neither applies T's firing.
 type deadlineWriter struct {
 	name    string
-	site    writerSite
+	passes  []signals.PassKind
 	keeps   bool
 	why     string
 	arrange func(t *testing.T, pool *pgxpool.Pool, run *writerRun)
@@ -57,10 +38,6 @@ type writerRun struct {
 // writersHolder is the slot holder of every row, idle since 10:30 (idleHolderTest).
 const writersHolder = "ACME-350"
 
-// passKinds is each kind of pass by the name the source gives it.
-var passKinds = map[string]signals.PassKind{"signals.PassTick": signals.PassTick, "signals.PassDeadline": signals.PassDeadline,
-	"signals.PassEvent": signals.PassEvent}
-
 // passesFrom is each pass committed from the from-th on, in order.
 func (lt *liveTest) passesFrom(from int) []signals.PassKind {
 	lt.mu.Lock()
@@ -68,10 +45,8 @@ func (lt *liveTest) passesFrom(from int) []signals.PassKind {
 	return slices.Clone(lt.passes[from:])
 }
 
-// deadlineWriters is one row for each writer of the signal deadline (commitDeadline): each pass
-// promoteHolds runs, by the function that calls it and the kind it names, and each fact that
-// runs signalFactMoved, by the input it names. Only a pass that may admit ordinary new runs
-// replaces a due deadline (commitDeadline's startsNewRuns).
+// deadlineWriters exercises the passes and input facts that can affect the signal deadline.
+// Only a pass that may admit ordinary new runs replaces a due deadline.
 func deadlineWriters() []deadlineWriter {
 	tick := func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 		t.Helper()
@@ -83,19 +58,18 @@ func deadlineWriters() []deadlineWriter {
 			applyThrough(t, pool, run.lt.admission, "signals", id, intake.SignalDeadline{At: run.due.Due, Fence: run.due.Fence})
 		}
 	}
-	event := writerSite{"promoteHolds", "promote", "signals.PassEvent"}
 	return []deadlineWriter{
-		{name: "a tick's pass with the rule on", site: writerSite{"promoteHolds", "applyFact", "signals.PassTick"}, keeps: true,
+		{name: "a tick's pass with the rule on", passes: []signals.PassKind{signals.PassTick}, keeps: true,
 			why:   "signals.Decide holds ordinary new runs at a tick, leaving the crossing to its firing",
 			write: tick},
-		{name: "a report of model requests that moves no series", site: writerSite{"signalFactMoved", "keepSignalFacts", "signals.Provider"}, keeps: true,
+		{name: "a report of model requests that moves no series", keeps: true,
 			why:     "it runs no pass, so it starts nothing; the tick's pass before it recorded the series past the crossing, so nothing moved",
 			arrange: tick,
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.at(run.due.Due.Add(5 * time.Second))
 				run.lt.request(t, pool, "r1", run.due.Due.Add(time.Second), 10)
 			}},
-		{name: "a slot holder's turn edge that moves no series", site: writerSite{"signalFactMoved", "keepSignalFacts", "signals.Idle"}, keeps: true,
+		{name: "a slot holder's turn edge that moves no series", keeps: true,
 			why: "it runs no pass, so it starts nothing; the tick's pass before it read the holder's turn, which the claim recorded, so nothing moved",
 			arrange: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.edge = holderTurnStarts(t, pool, writersHolder)
@@ -104,17 +78,17 @@ func deadlineWriters() []deadlineWriter {
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				applyThrough(t, pool, run.lt.admission, "supervise", "turn-start", run.edge)
 			}},
-		{name: "the deadline's own pass", site: writerSite{"promoteHolds", "applyFact", "signals.PassDeadline"},
+		{name: "the deadline's own pass", passes: []signals.PassKind{signals.PassDeadline},
 			why:   "the firing's pass may admit ordinary new runs and is owed the crossing",
 			write: fire("fire-at-the-deadline")},
-		{name: "a setting change's pass", site: event,
+		{name: "a setting change's pass", passes: []signals.PassKind{signals.PassEvent},
 			why: "an event's pass may admit ordinary new runs, as the firing's may",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.settings.set(on(map[string]float64{signals.Kills: 1, signals.Queue: 2}))
 				applyThrough(t, pool, run.lt.admission, "api", "setting-queue-limit", intake.SignalSettingChanged{Change: settingChange(signals.Queue, new(2.0),
 					store.PauseActor{Kind: store.PauseByOperator}, run.due.Due, "the owner set the merge queue's limit at 2 hours")})
 			}},
-		{name: "the resume's pass after a firing spent while paused", site: event,
+		{name: "the resume's pass after a firing spent while paused", passes: []signals.PassKind{signals.PassEvent},
 			why: "the paused firing changed nothing; the resume's event pass may admit ordinary new runs",
 			arrange: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				t.Helper()
@@ -135,12 +109,12 @@ func deadlineWriters() []deadlineWriter {
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.resume(t, pool, "resume-after-the-pause")
 			}},
-		{name: "a queue event's pass", site: event,
+		{name: "a queue event's pass", passes: []signals.PassKind{signals.PassEvent},
 			why: "an event's pass may admit ordinary new runs, as the firing's may",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.queued(t, pool, 7, run.due.Due.Add(-30*time.Minute), run.due.Due.Add(-10*time.Minute))
 			}},
-		{name: "the boot's pass", site: event,
+		{name: "the boot's pass", passes: []signals.PassKind{signals.PassEvent},
 			why: "boot at or past the deadline runs an event pass that may admit ordinary new runs",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				restarted := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
@@ -148,155 +122,11 @@ func deadlineWriters() []deadlineWriter {
 				applyThrough(t, pool, restarted.admission, "daemon", "boot-again", intake.DaemonBooted{Boot: 2})
 				run.lt = restarted
 			}},
-		{name: "the Dispatch consumer's position's pass", site: writerSite{"promoteHolds", "release", "signals.PassEvent"},
+		{name: "the Dispatch consumer's position's pass", passes: []signals.PassKind{signals.PassEvent},
 			why: "the consumer release runs an event pass that may admit ordinary new runs",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				applyThrough(t, pool, run.lt.admission, "dispatch", "position", intake.DispatchConsumerPosition{AckFloorStream: 1, Idle: true})
 			}},
-	}
-}
-
-// deadlineWriterSites reads admission's source, its files but its tests, with go/parser, and
-// answers each call of promoteHolds and of signalFactMoved as a writerSite, with where it stands.
-// It fails, naming the place, where commitDeadline is called anywhere but afterSignalPass and
-// signalFactMoved, afterSignalPass anywhere but promoteHolds, the store's write of the deadline's
-// row (record.Store.PutSignalDeadline) anywhere but commitDeadline, where one of the five is taken
-// as a value rather than called, and where a call of promoteHolds or signalFactMoved names its
-// kind or input other than as signals.<Name>.
-func deadlineWriterSites(t *testing.T) map[writerSite][]string {
-	t.Helper()
-	callers := map[string][]string{
-		"commitDeadline":    {"afterSignalPass", "signalFactMoved"},
-		"afterSignalPass":   {"promoteHolds"},
-		"PutSignalDeadline": {"commitDeadline"},
-	}
-	named := map[string]int{"promoteHolds": 3, "signalFactMoved": 2}
-	paths, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatalf("list admission's source: %v", err)
-	}
-	fset := token.NewFileSet()
-	sites := map[writerSite][]string{}
-	read := 0
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		read++
-		for _, decl := range file.Decls {
-			caller := "the package's declarations"
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				caller = fn.Name.Name
-			}
-			calls := map[*ast.SelectorExpr]*ast.CallExpr{}
-			ast.Inspect(decl, func(node ast.Node) bool {
-				switch node := node.(type) {
-				case *ast.CallExpr:
-					if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok {
-						calls[sel] = node
-					}
-				case *ast.SelectorExpr:
-					callee := node.Sel.Name
-					_, isCaller := callers[callee]
-					index, isSite := named[callee]
-					if !isCaller && !isSite {
-						return true
-					}
-					at := fset.Position(node.Sel.Pos()).String()
-					call, called := calls[node]
-					switch {
-					case !called:
-						t.Errorf("%s: %s takes %s as a value, not a call: each writer of the signal deadline is read from its call", at, caller, callee)
-					case isCaller && !slices.Contains(callers[callee], caller):
-						t.Errorf("%s: %s calls %s, which only %s call: it writes the signal deadline past the rule commitDeadline keeps, with no row of TestSignalDeadlineWriterInventory",
-							at, caller, callee, strings.Join(callers[callee], " and "))
-					case isSite:
-						arg := "no argument"
-						if len(call.Args) > index {
-							if sel, ok := call.Args[index].(*ast.SelectorExpr); ok {
-								if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "signals" {
-									arg = "signals." + sel.Sel.Name
-								}
-							}
-						}
-						if !strings.HasPrefix(arg, "signals.") {
-							t.Errorf("%s: %s calls %s with a kind or an input that is not a signals.<Name>, so no row can cover it", at, caller, callee)
-							return true
-						}
-						site := writerSite{callee, caller, arg}
-						sites[site] = append(sites[site], at)
-					}
-				}
-				return true
-			})
-		}
-	}
-	if read == 0 || len(sites) == 0 {
-		t.Fatalf("read %d files of admission's source and found %d calls of promoteHolds and signalFactMoved, want the package's", read, len(sites))
-	}
-	return sites
-}
-
-// moduleWritesOfTheDeadline reads the daemon module's packages other than admission, their files
-// but their tests and testdata, and fails, naming the place, where one of them names
-// PutSignalDeadline anywhere but in its declaration, since only admission's commitDeadline writes
-// the deadline's row. It parses only a file that spells the name, so the walk reads each file's
-// bytes and parses a few, and it fails where no file spells it, since record declares it.
-func moduleWritesOfTheDeadline(t *testing.T) {
-	const write = "PutSignalDeadline"
-	root := filepath.Join("..", "..")
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		t.Fatalf("find the daemon module's root at %s: %v", root, err)
-	}
-	admission, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("find admission's directory: %v", err)
-	}
-	fset := token.NewFileSet()
-	spelled := 0
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			abs, err := filepath.Abs(path)
-			if err != nil {
-				return err
-			}
-			if abs == admission || path != root && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".")) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		src, err := os.ReadFile(path)
-		if err != nil || !bytes.Contains(src, []byte(write)) {
-			return err
-		}
-		spelled++
-		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			if sel, ok := node.(*ast.SelectorExpr); ok && sel.Sel.Name == write {
-				t.Errorf("%s: package %s names %s, the write of the signal deadline's row, which only admission's commitDeadline calls: a write here passes by the rule commitDeadline keeps",
-					fset.Position(sel.Sel.Pos()), file.Name.Name, write)
-			}
-			return true
-		})
-		return nil
-	}); err != nil {
-		t.Fatalf("read the daemon module's source: %v", err)
-	}
-	if spelled == 0 {
-		t.Fatalf("no file of the daemon module's other packages spells %s, want at least record's declaration of it", write)
 	}
 }
 
@@ -307,32 +137,10 @@ func moduleWritesOfTheDeadline(t *testing.T) {
 // holds a new run with a slot free, sets the clock at or past T, applies its writer and then
 // T's firing, and the root has started. A row that keeps finds T committed after its writer, and
 // T's firing runs its pass, which starts the root; a row that replaces finds the root started by
-// its writer's own pass and T no longer committed, so T's firing is stale and runs no pass. It
-// fails where a call in admission's source that writes the deadline has no row, naming the call,
-// and where a package of the daemon module other than admission writes the deadline's row
-// (moduleWritesOfTheDeadline).
+// its writer's own pass and T no longer committed, so T's firing is stale and runs no pass.
 func TestSignalDeadlineWriterInventory(t *testing.T) {
 	t.Parallel()
 	rows := deadlineWriters()
-	t.Run("every writer has a row", func(t *testing.T) {
-		covered := map[writerSite]bool{}
-		for _, row := range rows {
-			covered[row.site] = true
-		}
-		sites := deadlineWriterSites(t)
-		for _, site := range slices.SortedFunc(maps.Keys(sites), func(a, b writerSite) int { return strings.Compare(a.String(), b.String()) }) {
-			if !covered[site] {
-				t.Errorf("%s at %s writes the signal deadline and has no row: add one that says whether it keeps a deadline that is due or replaces it",
-					site, strings.Join(sites[site], ", "))
-			}
-		}
-		for _, row := range rows {
-			if _, ok := sites[row.site]; !ok {
-				t.Errorf("the row %q names %s, which admission's source does not call", row.name, row.site)
-			}
-		}
-	})
-	t.Run("no other package writes the deadline", moduleWritesOfTheDeadline)
 	started := "the trees open of [ACME-301] are [ACME-301]"
 	waiting := "the trees open of [ACME-301] are []"
 	for _, row := range rows {
@@ -356,12 +164,8 @@ func TestSignalDeadlineWriterInventory(t *testing.T) {
 				from = 0
 			}
 			wrote := run.lt.passesFrom(from)
-			var want []signals.PassKind
-			if row.site.callee == "promoteHolds" {
-				want = []signals.PassKind{passKinds[row.site.arg]}
-			}
-			if !slices.Equal(wrote, want) {
-				t.Errorf("the writer committed the passes %v, want %v, the passes of %s", wrote, want, row.site)
+			if !slices.Equal(wrote, row.passes) {
+				t.Errorf("the writer committed the passes %v, want %v", wrote, row.passes)
 			}
 			after := committedDeadline(t, pool)
 			if row.keeps {

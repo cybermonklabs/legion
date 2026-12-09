@@ -2787,6 +2787,11 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-out-and-rol
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md`](rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md#rolling-back-below-the-release-that-trims-an-issue-pods-volume).
 
+#### Rolling back the release that admits by signals
+
+This section is a file of its own: [`docs/rollbacks/20261203151000_outbox_kind_queue_timeline_read.md`](rollbacks/20261203151000_outbox_kind_queue_timeline_read.md#rolling-back-the-release-that-admits-by-signals).
+
+
 ### Pinning a release that drops what a running pod still uses
 
 A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
@@ -3355,12 +3360,6 @@ Running `Migrate` again then applied that one migration a second time, reporting
 
 See [roll back controller publication](rollbacks/20261201022639_project_controller_publish.md#roll-back-controller-publication).
 See [recover a controller publication revision](rollbacks/20261201022640_controller_publication_revision.md#recover-a-controller-publication-revision) after a reset or restore.
-
-#### Rolling back the release that admits by signals
-
-Follow [the signal release rollback procedure](rollbacks/20261203151000_outbox_kind_queue_timeline_read.md#rolling-back-the-release-that-admits-by-signals).
-It orders the seven migration-header transactions and explains why every daemon sharing the database moves together.
-
 
 **Each issue's experiment assignments in the state (daemon API contract 141).**
 A release at contract 141 carries, on every issue of `GET /legion/v1/state`, `assignments`:

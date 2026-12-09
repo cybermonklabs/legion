@@ -2,7 +2,7 @@
 Its way back deletes queued rows, the kind row and its own version row, idempotently.
 Run it before the outbox-kinds rollback drops that table.
 
-## Rolling back the release that admits by signals
+# Rolling back the release that admits by signals
 
 The seven migrations add signal inputs, runtime settings, change records and one outbox kind.
 An earlier daemon reads none of the new tables or columns and runs over the migrated database, but leaves gaps in their input history.

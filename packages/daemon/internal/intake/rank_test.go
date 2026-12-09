@@ -1,11 +1,14 @@
 package intake
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -107,6 +110,9 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	js, stream := testJetStream(t)
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
+	// The window is the test's hang guard, so excluded-message delivery counts cannot include a
+	// redelivery before the test ends.
+	spec.AckWait = testwait.Remaining(t)
 	name := dispatchConsumerName(spec.Project)
 	old, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: name, FilterSubject: "notifications.dispatch.issue.>",
@@ -133,30 +139,71 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade the issue-only consumer: %v", err)
 	}
-	check := func(filters ...string) {
+	check := func() {
 		t.Helper()
 		info := consumerInfo(t, stream, name)
-		if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, filters) {
-			t.Fatalf("filters = %q %v, want %v", info.Config.FilterSubject, info.Config.FilterSubjects, filters)
-		}
 		if info.Delivered.Stream != first.Sequence || info.AckFloor.Stream != first.Sequence || info.NumPending != 1 {
 			t.Fatalf("cursor = %v, floor = %v, pending = %d; want delivered and acknowledged through %d, with stream sequence %d pending",
 				info.Delivered, info.AckFloor, info.NumPending, first.Sequence, last.Sequence)
 		}
 	}
-	const issueFilter = "notifications.dispatch.issue.>"
-	const ownFilter = "notifications.dispatch.project.CAPTURE.project.updated"
-	check(issueFilter, ownFilter)
+	check()
 	if err := consumers.SetRankProjects(ctx, []string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", ownFilter, "notifications.dispatch.project.OTHER.project.updated")
+	check()
+
+	var mu sync.Mutex
+	var facts []string
+	var updates []ProjectUpdated
+	stop := runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		facts = append(facts, fmt.Sprintf("%T", fact))
+		if update, ok := fact.(ProjectUpdated); ok {
+			updates = append(updates, update)
+		}
+		return Result{}, nil
+	}))
+	defer stop()
+	projectUpdate := func(id int, project string) *jetstream.PubAck {
+		data := envelopeJSON(t, fmt.Sprintf("dispatch-%d", id), "dispatch", fmt.Sprintf(
+			`{"id":%d,"project":%q,"seq":%d,"type":"project.updated","payload":{"key":%q}}`, id, project, id, project))
+		return publish(t, js, "notifications.dispatch.project."+project+".project.updated", data)
+	}
+	defaultAssignee := envelopeJSON(t, "dispatch-80", "dispatch",
+		`{"id":80,"project":"CAPTURE","seq":8,"type":"settings.project_default_assignee.updated","created_at":"2026-10-16T18:00:00Z","payload":{"project":"CAPTURE","assignee":"smoke"}}`)
+	publish(t, js, defaultAssigneeSubject(spec.Project), defaultAssignee)
+	projectUpdate(81, "ALPHA")
+	projectUpdate(82, "OTHER")
+	projectUpdate(83, "UNWATCHED")
+	last = projectUpdate(84, spec.Project)
+	assertAcknowledgedThrough(t, stream, name, last)
+
+	before := consumerInfo(t, stream, name)
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, ownFilter)
-
-	stop := runConsumers(t, consumers)
-	defer stop()
+	after := consumerInfo(t, stream, name)
+	if after.Delivered.Stream != before.Delivered.Stream || after.Delivered.Consumer != before.Delivered.Consumer ||
+		after.AckFloor.Stream != before.AckFloor.Stream || after.AckFloor.Consumer != before.AckFloor.Consumer || after.NumPending != 0 {
+		t.Fatalf("removing rank projects changed the cursor: before %+v, after %+v", before, after)
+	}
+	projectUpdate(85, "ALPHA")
+	projectUpdate(86, "OTHER")
+	last = projectUpdate(87, spec.Project)
 	assertAcknowledgedThrough(t, stream, name, last)
+	if info := consumerInfo(t, stream, name); info.Delivered.Consumer != 7 {
+		t.Fatalf("the consumer delivered %d messages, want the original acknowledged issue, its backlog, the default assignee, two watched projects and two own-project updates", info.Delivered.Consumer)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	wantFacts := []string{"intake.DispatchIssue", "intake.DispatchDefaultAssignee", "intake.ProjectUpdated", "intake.ProjectUpdated", "intake.ProjectUpdated", "intake.ProjectUpdated"}
+	if !reflect.DeepEqual(facts, wantFacts) {
+		t.Fatalf("applied facts = %v, want the backlog, own default assignee and watched project updates %v", facts, wantFacts)
+	}
+	wantUpdates := []ProjectUpdated{{Project: "ALPHA", Seq: 81}, {Project: "OTHER", Seq: 82}, {Project: spec.Project, Seq: 84}, {Project: spec.Project, Seq: 87}}
+	if !reflect.DeepEqual(updates, wantUpdates) {
+		t.Fatalf("project updates = %+v, want %+v, with removed and unwatched projects excluded", updates, wantUpdates)
+	}
 }
