@@ -2,9 +2,17 @@
  *  its own rows read, one after another. Independent witnesses establish entry-to-settlement
  *  coverage; hook membership is never a second billable timer. */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ciKeys, readModuleTimingRecords } from "../tools/module-timing-records";
 import { rowLimit } from "./bounded-subprocess";
@@ -28,6 +36,9 @@ import { framedLines, readWire, type WireItem, writeBlock } from "./module-timin
 
 const root = temporaryDirectory("module-timing-collector");
 const runs = fixtureRuns({ group: "collector", root, from: import.meta.url });
+/** The host's own git, which the stand-in `git` of the slow-git run hands every call but the
+ *  git-commit-info plugin's. */
+const hostGit = hostTool("git");
 
 describe("a run with global hooks, a reporter and awaited module work", () => {
   let standard: FixtureRun;
@@ -549,6 +560,61 @@ describe("disabled, listing and JSON-reporter runs", () => {
         expect(kinds).toContain(kind);
       expect(readModuleTimingRecords(jsonStdout.stderr)).toHaveLength(1);
       expect(testSpans(jsonStdout).some((item) => item.role === "worker")).toBe(true);
+    },
+    rowLimit()
+  );
+});
+
+describe("a fixture run under GitHub Actions whose git is slow", () => {
+  const slowGit = join(root, "slow-git");
+  const calls = join(slowGit, "plugin-calls.log");
+  let slow: FixtureRun | undefined;
+  let slowError: unknown;
+  beforeAll(async () => {
+    if (hostGit === null) throw new Error("module-timing-collector.test.ts needs git on PATH");
+    mkdirSync(slowGit);
+    const stand = join(slowGit, "git");
+    // The git-commit-info plugin's own calls (`git -c credential.interactive=false ...`) sleep
+    // past its 3000 ms limit, since only a call that exceeds it prints to stdout; at the limit
+    // the plugin kills the call, which `exec` makes the sleep itself. Every other call runs the
+    // host's git.
+    writeFileSync(
+      stand,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = -c ] && [ "$2" = credential.interactive=false ]; then',
+        `  printf '%s\\n' "$*" >>"$MODULE_TIMING_GIT_CALLS"`,
+        "  exec sleep 10",
+        "fi",
+        `exec '${hostGit.replaceAll("'", `'\\''`)}' "$@"`,
+        "",
+      ].join("\n")
+    );
+    chmodSync(stand, 0o755);
+    // The row reads the run or the error it threw, so a stdout that is no JSON report fails the
+    // row by name and not this hook.
+    try {
+      slow = await runs.run("git-slow", {
+        env: {
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_PATH: undefined,
+          PATH: `${slowGit}${delimiter}${process.env.PATH}`,
+          MODULE_TIMING_GIT_CALLS: calls,
+        },
+        args: ["--reporter=json"],
+      });
+    } catch (error) {
+      slowError = error;
+    }
+  }, rowLimit("short"));
+
+  test(
+    "a fixture run under GitHub Actions runs no git and keeps its JSON report on stdout",
+    () => {
+      expect(String(slowError ?? "")).toBe("");
+      expect(existsSync(calls)).toBe(false);
+      expect(slow?.code).toBe(0);
+      expect((JSON.parse(slow?.stdout ?? "") as ReportSuite).suites).toHaveLength(2);
     },
     rowLimit()
   );
