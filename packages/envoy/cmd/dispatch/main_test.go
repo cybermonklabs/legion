@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,7 +16,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -56,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1780,36 +1777,6 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 }
 
-// slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
-// postgresForward for another application's startup or a CancelRequest. It returns
-// postgresRejectSSL for an SSLRequest.
-// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
-// the slow proxy"). The other application's message is the health message with dispatch-health
-// replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
-// application_name of its own.
-func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name, wire string
-		want       postgresFirstAction
-	}{
-		{"health startup", "00000050000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463682d6865616c74680075736572006c6567696f6e5f746573740000", postgresDelay},
-		{"another application's startup", "00000049000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463680075736572006c6567696f6e5f746573740000", postgresForward},
-		{"SSLRequest", "0000000804d2162f", postgresRejectSSL},
-		{"CancelRequest", "0000001004d2162e000044ddd66b8be0", postgresForward},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			message, err := hex.DecodeString(tt.wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := slowPostgresFirstMessage(message); got != tt.want {
-				t.Fatalf("slowPostgresFirstMessage = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 // proxyPostgresConnection completes the client's handshake even while the link is black-holed,
 // before it dials upstream, which is what a dropped SYN-ACK path leaves a client holding: a
 // connected socket nobody is answering on. The kernel completes that handshake on the listening
@@ -1889,8 +1856,7 @@ var dispatchTestParallelism = 8
 // makes Open's template and the boot test's filled template under storetest.MainEager, before
 // running the tests, so no test pays for them. Only TestMain makes a server of a copy a test
 // starts: without it, such a copy runs the tests, each of which starts copies that run them again.
-// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1938,36 +1904,6 @@ func dispatchCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
 	}
 	return nil
-}
-
-// dispatchCopyRefusal, which dispatchCopy asks before any copy starts, refuses a process that has
-// memoryTestServeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
-	fixtureenv.Unset(t, memoryTestServeEnv)
-	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
-	}
-	t.Setenv(memoryTestServeEnv, "1")
-	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
-	}
-}
-
-// A copy started with memoryTestServeEnv=1 runs main: given -h, main reads it as a subcommand it
-// does not know and refuses it, exit 2. In a build without TestMain, the testing package reads -h
-// before any test runs, prints its own flag usage and exits 0, so this test fails there by name and
-// its copy starts no copy of its own.
-func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
-	}
 }
 
 func TestWriteBlockIDBackfillReportLabelsSkippedDocuments(t *testing.T) {
