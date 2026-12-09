@@ -4908,11 +4908,7 @@ test("Add reads no control on a change inside Details' history, and reads one on
   const { getIssue, restore } = stubIssueApi();
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   // Open, Details reads what waits on the issue.
-  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
   getIssue.mockResolvedValue(advancesOnly);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
   let visibility: Mock<Element["checkVisibility"]> | undefined;
@@ -4920,7 +4916,10 @@ test("Add reads no control on a change inside Details' history, and reads one on
     await screen.findByRole("link", { name: "CORE-3" });
     const history = await screen.findByTestId("issue-history");
     await waitFor(() =>
-      expect(history, "the history is still reading").not.toHaveAttribute("aria-busy")
+      expect(
+        within(history).queryByText(ANSWER_LINES.loading_history),
+        "the history is still reading"
+      ).toBeNull()
     );
     const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
     await waitFor(() =>
