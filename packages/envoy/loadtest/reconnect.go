@@ -13,7 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // staleBacklog is how far below the event log's max(id) a stale socket (-live-stale) resumes: an

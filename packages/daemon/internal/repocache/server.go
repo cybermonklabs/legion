@@ -26,7 +26,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"

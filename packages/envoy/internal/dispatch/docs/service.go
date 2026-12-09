@@ -36,7 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-import "github.com/sjawhar/envoy/internal/clock"
+import "github.com/sjawhar/envoy/clock"
 
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.

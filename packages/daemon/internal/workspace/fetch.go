@@ -1235,7 +1235,7 @@ func (c *fetchCredential) scrub(text string) string {
 }
 
 // Clock is the time Fetch's retries read and wait on: clock.Real(), or a test's own. It is a
-// narrowing of the module's clock.Clock to the two calls Fetch makes, so a test's fake needs only
+// narrowing of Envoy's public clock.Clock to the two calls Fetch makes, so a test's fake needs only
 // those.
 type Clock interface {
 	Now() time.Time

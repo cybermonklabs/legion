@@ -326,8 +326,8 @@ packages/envoy:
       - testnatsinprocess
       - testnatscallout
       - internal/alonetest
-      - internal/clock
-      - internal/clock/clocktest
+      - clock
+      - clock/clocktest
       - internal/shapetest
       - testparallel
       - testpool

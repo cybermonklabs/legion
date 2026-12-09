@@ -79,8 +79,8 @@ var ownTransactionFunctions = []string{
 // a move reaches its moment, or as it is armed for a moment already reached).
 var afterFuncPackages = []string{
 	"time",
-	"github.com/sjawhar/envoy/internal/clock",
-	"github.com/sjawhar/envoy/internal/clock/clocktest",
+	"github.com/sjawhar/envoy/clock",
+	"github.com/sjawhar/envoy/clock/clocktest",
 }
 
 // TestCopyLockComesBeforeEveryPendingRowAndEvent enforces the order the copy lock's deadlock

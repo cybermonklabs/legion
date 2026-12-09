@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // outageRig is a broker that stops serving for a while, on the renewer's own clock: renewLoop

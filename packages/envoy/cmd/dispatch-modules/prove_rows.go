@@ -154,7 +154,7 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		from(1, kindLibPlatform, "lib", "zznamed", httpImport, order("lib")),
 		from(1, kindLibPlatform, "lib", "zznamed", "./internal/pglisten", []string{libEnvoyRule}),
 		from(1, kindLibPlatform, "lib", "zznamed", "./internal/weborigin", nil),
-		from(1, kindLibPlatform, "lib", "zznamed", "./internal/clock", nil),
+		from(1, kindLibPlatform, "lib", "zznamed", "./clock", nil),
 		from(1, kindLibPlatform, "lib", "zznamed", rowImport(contractsDir), nil),
 
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire", nil),
