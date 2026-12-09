@@ -696,7 +696,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	requireClaimRefreshedNothing(t, database, "claimRenewal's renewal", claimed, before)
 
 	requirePoolWriteKept(t, database, "commitEmbeddings' embed of the claimed rows", func() int64 {
-		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)))
+		succeeded, permanent, err := commitEmbeddings(ctx, deps, claimed, fakeVectors(len(claimed)), nil)
 		if err != nil || len(permanent) != 0 || succeeded != len(claimed) {
 			t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, len(claimed))
 		}

@@ -2954,6 +2954,14 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   After each scan it reads when the earliest pending row falls due (a failed row's retry, or another process's claim lapsing after its two minutes) and arms one timer for it, never sooner than 5 s away.
   A throttled batch waits 5 s plus its backoff before the next.
   It takes no lease: its claim keeps two processes' scans off each other's rows, and only a process whose embedder has the one active identity claims or embeds anything (Search, below).
+  Model calls keep the embedder's batch size (up to 96 texts), byte budget and token pacing.
+  The queue splits only database writes: each commit statement makes at most four HNSW inserts, counting two for an issue, ask window or message window and one for any other vector.
+  At the worst measured commit cost, 0.48 s per row, charging that cost to each insert budgets 1.9 s for the four inserts and leaves 1.6 s for the statement's other work within its 3.5 s work deadline.
+  Each statement is an implicit transaction with that wall-clock deadline, leaving 0.5 s for rollback before the coming four-second server transaction timeout.
+  A committed chunk leaves the claim-renewal set before the next renewal can run; rows whose text raced the commit are skipped as before.
+  The two-minute claim is renewed between chunks when due, since the run inventory observed a vector commit open for 65.2 s, longer than the 15 s claim slack a model call may leave.
+  Claiming, renewing and scheduling retries also change indexed queue-state columns and can re-insert a stale vector into HNSW, so those statements use the same four-insert limit and deadline.
+  A claim still gathers a full model batch across its short statements; rows with no vector and rows settled with no vector consume no HNSW insert budget.
 
 - The reference excerpt reconciliation (`docs.Service.RunReferenceExcerptReconciliation`, lease `reference-excerpts`) is woken by a row trigger on `refs` (`0153`) that notifies `dispatch_excerpts_owed` for each document mention left owed an excerpt, whichever build or command wrote it (`rebuild-refs` included).
   Batches of 20 documents start at least 2 s apart, the next as soon as that allows while a full batch leaves documents it can still record.

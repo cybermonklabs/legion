@@ -460,7 +460,7 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'STAL-1'`, "Changed title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
-	succeeded, permanent, err := commitEmbeddings(ctx, deps, []pendingRow{stale}, [][]float32{oneVector()})
+	succeeded, permanent, err := commitEmbeddings(ctx, deps, []pendingRow{stale}, [][]float32{oneVector()}, nil)
 	if err != nil {
 		t.Fatalf("commitEmbeddings: %v", err)
 	}
@@ -1707,7 +1707,8 @@ func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 // spare capacity through the rest of a larger backing array; appending onto it in place would
 // write into backing[1], which belongs to neither left's nor right's result (right's own slice is
 // backing[2:3]) - detectable only by reading the shared backing array again afterward, exactly
-// what claimRenewal.rows does for as long as a bisection runs.
+// what the top-level batch's later slices (bisectSplit's rows[mid:]) do for as long as a
+// bisection runs.
 func TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray(t *testing.T) {
 	t.Parallel()
 	backing := make([]pendingRow, 4, 8)

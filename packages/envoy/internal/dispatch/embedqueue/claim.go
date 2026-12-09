@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -18,35 +19,46 @@ import (
 const callBound = 60 * time.Second
 
 // callSlack is how much of its claim a call that runs to callBound must still have when it ends,
-// for what runs before the next renewal: the call's unwinding once its context ends, the commit,
-// the next group's token reservation (reserveTokens' UPDATE), and a late timer on a loaded host.
+// for what runs before the next renewal: the call's unwinding once its context ends, the renewal
+// the commit makes before its first statement (commitEmbeddings renews before each statement once
+// the claim is due), the next group's token reservation (reserveTokens' UPDATE), and a late timer
+// on a loaded host.
 const callSlack = 15 * time.Second
+
+// statementBound leaves 0.5 s for rollback before the server pool's coming 4 s
+// transaction_timeout. Each queue write is one implicit transaction and gets this wall-clock
+// work deadline, even when Deps.Clock is a fake. statementInserts keeps the HNSW work below this
+// bound; the deadline also ends a statement waiting on a lock. A commit renews its claim with
+// this need before each statement.
+const statementBound = 3500 * time.Millisecond
 
 // renewClaimInterval is the longest a claimRenewal goes without re-extending its claim on every
 // row it still protects (claimRenewal.renew) - during a wait longer than this, a reservation's on
-// the token budget (reserveTokens) or the pace's before an Embed call (embedDocuments) -
-// comfortably inside claimWindow so a renewal always lands before the claim it is refreshing could
-// lapse. A call that could outlive the claim renews it sooner (claimRenewal.renew's need). A
-// claim's age is read on the queue's clock (Deps.Clock), so a test that wants a renewal moves that
-// clock past the interval rather than waiting it out.
+// the token budget (reserveTokens) or the pace's before an Embed call (embedDocuments), and during
+// a commit, between its statements (commitEmbeddings) - comfortably inside claimWindow so a
+// renewal always lands before the claim it is refreshing could lapse. A call that could outlive
+// the claim renews it sooner (claimRenewal.renew's need). A claim's age is read on the queue's
+// clock (Deps.Clock), so a test that wants a renewal moves that clock past the interval rather
+// than waiting it out.
 const renewClaimInterval = claimWindow / 2
 
 // claimRenewal re-extends scanPending's claim on every row of the original top-level batch a
 // ProcessBatch call is working through - not just whatever subtree bisection is currently in,
 // since every row not yet committed or confirmed permanent is still this call's responsibility
 // until it returns - each time it falls due (renew), so work slower than claimWindow (a long
-// bisection, a single wait on the token budget or the pace, or a call that runs to callBound; see
-// renewClaimInterval, reserveTokens' and embedDocuments' own doc comments) never loses its claim
-// to a concurrent scanner partway through. Best-effort: a failed renewal is logged and never
-// aborts anything, since a row a concurrent scanner reclaims is merely processed twice, not
-// corrupted - commitEmbeddings' own content_hash-matched update already makes a doubly-claimed
-// row safe, just not free. A nil *claimRenewal (a caller with no claim to protect, such as a test
-// exercising reserveTokens alone) is a safe no-op. last is when the claim was last made or
-// renewed, read before the statement that made it, so the claim never reads younger than it is;
-// clock is the one last and the claim's age are read on, the queue's (Deps.Clock). extend makes
-// each renewal: extendClaim on the store of the Deps newClaimRenewal was given, or, in a test on a
-// synctest fake clock, where no Postgres statement may run (duty.ExclusiveFunc says why), a record
-// of the renewal.
+// bisection, a single wait on the token budget or the pace, a call that runs to callBound, or a
+// commit of many rows; see renewClaimInterval, reserveTokens', embedDocuments' and
+// commitEmbeddings' own doc comments) never loses its claim to a concurrent scanner partway
+// through. Best-effort: a failed renewal is logged and never aborts anything, since a row a
+// concurrent scanner reclaims is merely processed twice, not corrupted - commitEmbeddings' own
+// content_hash-matched update already makes a doubly-claimed row safe, just not free. A nil
+// *claimRenewal (a caller with no claim to protect, such as a test exercising reserveTokens alone)
+// is a safe no-op. rows is the renewal's own copy of the rows it still protects, which resolve
+// shortens in place. last is when the claim was last made or renewed, read before the statement
+// that made it, so the claim never reads younger than it is; clock is the one last and the claim's
+// age are read on, the queue's (Deps.Clock). extend makes each renewal: extendClaim on the store of
+// the Deps newClaimRenewal was given, or, in a test on a synctest fake clock, where no Postgres
+// statement may run (duty.ExclusiveFunc says why), a record of the renewal.
 type claimRenewal struct {
 	rows   []pendingRow
 	clock  clock.Clock
@@ -57,17 +69,21 @@ type claimRenewal struct {
 // newClaimRenewal renews deps' claim on rows, made at claimed: read before the statement that
 // made the claim (ProcessBatch's scanPending), so the claim never reads younger than it is.
 // claimed is a moment on deps' clock (Deps.Clock), on which the renewal reads the claim's age.
+// The renewal keeps a copy of rows, never rows itself: resolve deletes from its copy in place, and
+// rows is the top-level batch, whose backing array bisectSplit's recursion slices (rows[:mid],
+// rows[mid:]) and reads for as long as the renewal lives.
 func newClaimRenewal(deps Deps, rows []pendingRow, claimed time.Time) *claimRenewal {
-	return &claimRenewal{rows: rows, clock: deps.clock(), last: claimed, extend: func(ctx context.Context, rows []pendingRow) error {
+	return &claimRenewal{rows: slices.Clone(rows), clock: deps.clock(), last: claimed, extend: func(ctx context.Context, rows []pendingRow) error {
 		return extendClaim(ctx, deps, rows)
 	}}
 }
 
 // renew renews c's claim once it falls due (due). need is the most the step about to start may
 // take: an Embed call's callBound plus callSlack (embedDocuments), so however late after the last
-// renewal a call starts, it ends with its claim no older than claimWindow less callSlack; 0 at a
-// slice of a wait (waitOutDebt), which ends when the claim next falls due. The renewal's moment
-// is read on c's clock.
+// renewal a call starts, it ends with its claim no older than claimWindow less callSlack;
+// statementBound before a commit's statement (commitEmbeddings); 0 at a slice of a wait
+// (waitOutDebt), which ends when the claim next falls due. The renewal's moment is read on c's
+// clock.
 func (c *claimRenewal) renew(ctx context.Context, need time.Duration) {
 	if c == nil || ctx.Err() != nil || c.due(need) > 0 {
 		return
@@ -91,7 +107,11 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 }
 
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
-// claim on them.
+// claim on them, in statements of at most statementInserts HNSW inserts each (statementEnd), each
+// its own implicit transaction: next_attempt_at is a key of embeddings_pending, so the update is
+// never HOT, and a pending row that still holds the vector of an earlier text (embeddings_enqueue
+// leaves it in place) is inserted into its HNSW indexes again. A statement that fails ends the
+// renewal, and the rows after it keep the claim they had.
 func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	kinds := make([]string, len(rows))
 	ids := make([]string, len(rows))
@@ -103,46 +123,35 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 	// concurrent write already changed is no longer this claim's to protect, and touching it
 	// anyway would delay that write's own, fresher embeddings_enqueue up to claimWindow for no
 	// reason - the row's new content_hash makes it eligible again immediately otherwise.
-	_, err := deps.Store.Pool.Exec(ctx, `
-		update embeddings e set next_attempt_at = now() + $4
-		from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-	`, kinds, ids, hashes, claimWindow)
-	return err
+	for start, end := 0, 0; start < len(rows); start = end {
+		end = statementEnd(rows, start)
+		work, cancel := context.WithTimeout(ctx, statementBound)
+		_, err := deps.Store.Pool.Exec(work, `
+			update embeddings e set next_attempt_at = now() + $4
+			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
+			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		`, kinds[start:end], ids[start:end], hashes[start:end], claimWindow)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// resolve removes committed rows from the set a claimRenewal still protects: once a row commits
-// (embedded_hash = content_hash), scanPending's own predicate no longer selects it, so renewing
-// its claim further touches nothing a concurrent scanner could ever reclaim.
+// resolve removes committed rows from the set a claimRenewal still protects, matched by (kind,
+// id): once a row commits (embedded_hash = content_hash), scanPending's own predicate no longer
+// selects it, so renewing its claim further touches nothing a concurrent scanner could ever
+// reclaim, and would insert the row's new vector into its HNSW indexes again. commitEmbeddings
+// resolves each statement's rows, at most statementInserts of them, as the statement commits, so
+// the search over committed stays short.
 func (c *claimRenewal) resolve(committed []pendingRow) {
 	if c == nil || len(committed) == 0 {
 		return
 	}
-	c.rows = excludingRows(c.rows, committed)
-}
-
-// excludingRows returns rows with every row also present in exclude removed, matched by (kind,
-// id) - embedRows' own way of turning commitEmbeddings' rows/permanent pair into the set that
-// actually committed, for claimRenewal.resolve. A fresh slice, never c.rows[:0] or rows itself
-// filtered in place: c.rows is the original top-level batch, which bisectSplit's own recursion is
-// still actively slicing into (rows[:mid], rows[mid:]) elsewhere in the same call tree -
-// overwriting its backing array in place would corrupt whatever sibling subtree is reading from
-// it concurrently with this call.
-func excludingRows(rows, exclude []pendingRow) []pendingRow {
-	if len(exclude) == 0 {
-		return rows
-	}
-	skip := make(map[string]struct{}, len(exclude))
-	for _, row := range exclude {
-		skip[row.kind+"\x00"+row.id] = struct{}{}
-	}
-	kept := make([]pendingRow, 0, len(rows))
-	for _, row := range rows {
-		if _, ok := skip[row.kind+"\x00"+row.id]; !ok {
-			kept = append(kept, row)
-		}
-	}
-	return kept
+	c.rows = slices.DeleteFunc(c.rows, func(row pendingRow) bool {
+		return slices.ContainsFunc(committed, func(done pendingRow) bool { return done.kind == row.kind && done.id == row.id })
+	})
 }
 
 // reserveBackgroundTokens estimates texts' tokens (embed.EstimateTokens) and reserves them

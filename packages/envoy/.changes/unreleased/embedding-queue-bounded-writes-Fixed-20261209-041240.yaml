@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The embedding queue keeps model batches and token pacing unchanged, but splits database
+  commits into implicit transactions of at most four HNSW inserts. Issue, ask-window and
+  message-window rows count twice because each has two vector indexes. Each committed chunk
+  leaves the claim-renewal set before any renewal can touch its new vector. The queue renews
+  between chunks when due, and a later chunk's failure keeps the earlier chunks committed.
+  Claims, renewals and retries use the same insert limit for stale vectors they retain.
+  Each statement has a 3.5-second wall-clock work deadline, leaving rollback margin before
+  the server's coming four-second transaction timeout.
+time: 2026-12-09T04:12:40Z
+custom:
+    Issue: LINUX-2878
