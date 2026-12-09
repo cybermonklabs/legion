@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1089,8 +1090,8 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 //
-// A pair the index inserts takes the version's created_at, and the source_seq of the event that
-// recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
+// A previously unlisted mention takes the publication event this transaction appends. Its
+// provenance stays at the version, and its tuple's cause stays at the version's own event.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements and the commit. Its re-read of the
@@ -1191,25 +1192,34 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	// The event that recorded this version is read before the index pass: it is the cause every
-	// node and tuple of the pass carries, and on this path it already exists, while on the
-	// request path it does not and the pass's facts travel to the caller instead
-	// (graphstore.Uncaused). A version no event recorded leaves the sentinel, and the rows the
-	// pass writes keep no source_seq either.
+	// The version's event remains the cause of the index's facts. Publication is independent:
+	// every late pass appends its own event before any statement names store.LatestEventID.
 	eventID, err := versionEventID(queued, tx, owner, document.id, version)
 	if err != nil {
 		return false, false, err
 	}
-	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil)
+	publicationSeq := graphstore.LatestEvent
+	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
+		publicationSeq = eventID
+	}
+	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, nil, nil, &publicationSeq)
 	if err != nil {
 		return false, false, err
 	}
-	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
-	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
-	// LegacyFromCause), so the row learns it beside the store write that states it.
+	payload := model.ReferencesPublishedEventPayload{ArtifactID: document.id, Version: version}
+	if eventID != graphstore.NoEvent {
+		payload.VersionEventID = &eventID
+	}
+	var published model.Event
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
+		if err := s.events.QueueAppend(b, model.Event{
+			Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+			Payload: payload,
+		}, func(event model.Event) { published = event }); err != nil {
+			return err
+		}
+		stampReferencesPublished(b, document.id, publicationSeq)
 		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, eventID)
 		return nil
 	}); err != nil {
 		return false, false, err
@@ -1225,6 +1235,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	s.events.Publish(published)
 	return true, false, nil
 }
 
@@ -1233,10 +1244,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // seeded. graphstore.NoEvent, the sentinel, where no event recorded it - a version a build
 // without the block index wrote and nothing else named.
 //
-// It is read before the index pass rather than after it, because what that pass states in the
-// node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
-// the pass writes.
+// It is read before the index pass because its facts keep this event as their cause. The
+// pass's own publication event supplies source_seq independently, after the index is queued.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
@@ -1258,24 +1267,23 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
-// source_seq of eventID, the event that recorded that version (versionEventID). A version write
-// stamps its own edges once it appends its event (refs.QueueStamp); this is that stamp for a
-// version a build without the block index wrote. It stamps only what the re-index inserted - the
-// block pairs it created at this version, and the document's references it dated versionAt - so
-// an edge rebuild-refs inserted keeps no source_seq. With no such event the edges keep none and
-// nothing is queued. The event is read where it is called, and b is the step that appends the
-// pass's facts under it (indexOwedDocument).
-func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
-	if eventID == graphstore.NoEvent {
+// stampReferencesPublished publishes every still-unlisted row of this document, of any
+// version. Known positions were kept or copied while the index was queued. Only source_seq
+// changes here; creation and excerpt provenance are independent of publication.
+func stampReferencesPublished(b *store.WriteBatch, artifactID string, publicationSeq int64) {
+	if publicationSeq == graphstore.NoEvent {
 		return
 	}
-	b.Queue(fmt.Sprintf("stamp the block mentions of version %d of %s", version, artifactID), `
-		update block_refs set source_seq = $3
-		where artifact_id = $1 and created_version = $2 and source_seq is null
-	`, artifactID, version, eventID)
-	b.Queue(fmt.Sprintf("stamp the references of version %d of %s", version, artifactID), `
-		update refs set source_seq = $3
-		where from_kind = 'artifact' and from_id = $1 and source_seq is null and created_at = $2
-	`, artifactID, versionAt, eventID)
+	position := store.LatestEventID
+	if publicationSeq != graphstore.LatestEvent {
+		position = strconv.FormatInt(publicationSeq, 10)
+	}
+	b.Queue("publish the block mentions of "+artifactID, `
+		update block_refs set source_seq = `+position+`
+		where artifact_id = $1 and source_seq is null
+	`, artifactID)
+	b.Queue("publish the references of "+artifactID, `
+		update refs set source_seq = `+position+`
+		where from_kind = 'artifact' and from_id = $1 and source_seq is null
+	`, artifactID)
 }

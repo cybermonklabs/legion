@@ -40,10 +40,9 @@ type blockRefRow struct {
 // against the gone node would answer from neither arm, since the old arm skips a marked row and
 // the tuple arm skips a gone node.
 //
-// The row's own source_seq is the event that stamped it, which is both the cause of its tuple
-// and that tuple's legacy_source_seq; a row with none takes the store's sentinel as its cause
-// and keeps no legacy sequence, exactly as the graph_edges arm over block_refs answers null
-// for it.
+// The row's source_seq is its publication position and becomes legacy_source_seq. Usually it
+// also names the tuple's cause. When it names references.published, that event's payload names
+// the indexed version's event instead, or null for the sentinel where no event recorded it.
 //
 // A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
 // written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
@@ -136,7 +135,12 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 // (TestTheBackfillsWalksReadOnlyTheirBatch).
 var BlockRefRowsStatement = `
 		select r.artifact_id::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id,
-		       r.created_at, r.source_seq, coalesce(r.source_seq, $6),
+		       r.created_at, r.source_seq, coalesce((
+		           select case when e.type = 'references.published'
+		                       then coalesce((e.payload->>'version_event_id')::bigint, $6)
+		                       else e.id end
+		           from events e where e.id = r.source_seq
+		       ), r.source_seq, $6),
 		       ` + blockNodeStands(`r`) + `
 		from block_refs r
 		where r.node_kind is null and octet_length(r.from_node) <= ` + addressBound + `

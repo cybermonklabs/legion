@@ -291,6 +291,9 @@ type VersionBlocks struct {
 	Origins    text.Origins
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
+	// PublicationSeq is set only by a late index: its own publication event, rather than the
+	// indexed version's cause, supplies the position of a previously unlisted mention.
+	PublicationSeq *int64
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -300,12 +303,13 @@ type VersionBlocks struct {
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID    string
-	refKey        string
-	version       int
-	versionAt     time.Time
-	firstIndexing bool
-	won           bool
+	artifactID     string
+	refKey         string
+	version        int
+	versionAt      time.Time
+	firstIndexing  bool
+	publicationSeq *int64
+	won            bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -361,8 +365,9 @@ type BlockIndexing struct {
 // It does the indexing's whole work - each block's text sum, its excerpt, the links its mentions
 // and its pointers write, and what the node and tuple store is told of them - and reads, through
 // q, only what the store itself holds of the document where the plan compares the render against
-// it: each block's parent, the document's own references on its first indexing, the store's
-// statement of the document where that is stale, and the pointer tuples at each block it states
+// it: each block's parent, the document's own references on a first or late indexing, a late
+// pass's found named rows' tuple publications, the store's statement where that is stale,
+// and the pointer tuples at each block it states
 // gone (retractGonePointers). A version writer plans the indexing in its read phase and queues it
 // in its write phase (docs.indexDocument). now is the transaction's now(), which a row the
 // indexing inserts takes from its column's default.
@@ -490,7 +495,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index, publicationSeq: version.PublicationSeq}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {

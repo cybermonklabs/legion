@@ -647,9 +647,9 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 //     read before that version's event lists the block edge holding the bare key in place of the
 //     document's artifact mention.
 //  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
-//     target issue is created, the forms drain (ReconcileRefsForms) inserts and stamps the mention
-//     with the version's event in its own transaction, so the next rendered version leaving its
-//     excerpt unchanged changes no column of that row.
+//     target issue is created, the forms drain (ReconcileRefsForms) inserts the mention and
+//     publishes it at its own event, so the next rendered version leaving its excerpt unchanged
+//     changes no column of that row.
 //  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
@@ -825,8 +825,8 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after %s created and before drain, refs = %+v, want none", targetKey, rows)
 			}
 
-			// Run the selected drain: it re-indexes the document at v1, inserts the mention,
-			// records its excerpt and stamps its source_seq with v1's event (stampVersionEvent).
+			// The drain indexes v1, records its excerpt and publishes the previously absent
+			// mention at the event the drain's own transaction appends.
 			if drain.formsPass {
 				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
@@ -850,8 +850,19 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if !ok {
 				t.Fatalf("after drain, %s mention missing from %+v", targetKey, afterDrain)
 			}
-			if row.Seq == nil || *row.Seq != v1EventID {
-				t.Fatalf("after drain, source_seq = %v, want v1 event %d", row.Seq, v1EventID)
+			var publicationID int64
+			var payload model.ReferencesPublishedEventPayload
+			if err := database.Pool.QueryRow(ctx, `
+				select id, payload from events
+				where type = 'references.published' and payload->>'artifact_id' = $1
+				order by id desc limit 1
+			`, doc.ID).Scan(&publicationID, &payload); err != nil {
+				t.Fatalf("read drain publication: %v", err)
+			}
+			if row.Seq == nil || *row.Seq != publicationID || publicationID <= v1EventID ||
+				payload.ArtifactID != doc.ID || payload.Version != 1 ||
+				payload.VersionEventID == nil || *payload.VersionEventID != v1EventID {
+				t.Fatalf("after drain source_seq = %v, publication %d payload %+v; want document v1 and event %d", row.Seq, publicationID, payload, v1EventID)
 			}
 			if row.Version == nil || *row.Version != 1 || row.Text == nil || *row.Text != citedLine {
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)

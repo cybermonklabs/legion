@@ -196,6 +196,13 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))
 	}
+	var publication *int64
+	if err := database.Pool.QueryRow(ctx, `
+		select min(id) from events
+		where type = 'references.published' and payload->>'artifact_id' = $1
+	`, artifactID).Scan(&publication); err != nil {
+		t.Fatalf("read the first late publication of %s: %v", artifactID, err)
+	}
 	for target := range want {
 		if _, ok := got[target]; !ok {
 			t.Fatalf("document %s has no refs row for %v, which MentionExcerpts cuts an excerpt for", artifactID, target)
@@ -208,8 +215,9 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 		if requireStamp > 0 && *row.ExcerptVersion != requireStamp {
 			t.Fatalf("document %s target %v excerpt_version = %d, want %d", artifactID, target, *row.ExcerptVersion, requireStamp)
 		}
-		if row.SourceSeq != nil {
-			t.Fatalf("document %s target %v source_seq = %d, want nil (uploadDocumentVersion appends no event)", artifactID, target, *row.SourceSeq)
+		if (row.SourceSeq == nil) != (publication == nil) ||
+			row.SourceSeq != nil && *row.SourceSeq != *publication {
+			t.Fatalf("document %s target %v source_seq = %v, want its first late publication %v (nil before a drain)", artifactID, target, row.SourceSeq, publication)
 		}
 		expected, ok := want[target]
 		if !ok {
@@ -401,6 +409,30 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 
 		drainUpdates, nextSeq := refsUpdatesSince(t, database, seq)
 		seq = nextSeq
+		// These fixtures append no version event. The drain publishes all three surviving
+		// mentions, changing source_seq alone, separately from each changed excerpt's update.
+		var excerptUpdates []refsUpdate
+		published := map[string]bool{}
+		for _, update := range drainUpdates {
+			if slices.Equal(update.ChangedColumns, []string{"source_seq"}) {
+				if update.FromKind != "artifact" || update.FromID != doc ||
+					update.ToKind != "issue" || published[update.ToID] {
+					t.Fatalf("%s: unexpected publication update %+v", order.name, update)
+				}
+				published[update.ToID] = true
+			} else {
+				excerptUpdates = append(excerptUpdates, update)
+			}
+		}
+		for _, target := range []string{"CORE-101", "CORE-102", "CORE-104"} {
+			if !published[target] {
+				t.Fatalf("%s: drain did not publish %s: %v", order.name, target, published)
+			}
+		}
+		if len(published) != 3 {
+			t.Fatalf("%s: published targets = %v, want exactly three", order.name, published)
+		}
+		drainUpdates = excerptUpdates
 		byTarget := map[string][]refsUpdate{}
 		for _, upd := range drainUpdates {
 			if upd.FromKind != "artifact" || upd.FromID != doc || upd.ToKind != "issue" {
@@ -454,8 +486,8 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
 	}
 
-	// 3. Unrendered upload (identical markdown replacement): it owes the document in one row and
-	// writes no mention row, and neither do its drains, which find each row holding its cut.
+	// 3. An unrendered upload with identical markdown owes the document in one row and writes
+	// no mention row. Its drains keep every cut and publish each still-unlisted source_seq.
 	unrenderedV1 := "Alpha cites dispatch://CORE-201.\n\nBeta cites dispatch://CORE-202.\n\nGamma cites dispatch://CORE-203.\n"
 	unrenderedDoc := writeIndexedDocument(t, database, service, "unrendered", unrenderedV1)
 	settle(t, database, unrenderedDoc)
@@ -493,8 +525,21 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 		t.Fatalf("block-index pass for unrendered doc indexed %d documents, want 1", tick.Documents)
 	}
-	if recordUpdates, _ := refsUpdatesSince(t, database, seq); len(recordUpdates) != 0 {
-		t.Fatalf("the unrendered upload's drains updated %d rows, want none: each row holds its cut: %+v", len(recordUpdates), recordUpdates)
+	recordUpdates, _ := refsUpdatesSince(t, database, seq)
+	if len(recordUpdates) != 3 {
+		t.Fatalf("the unrendered upload's drains updated %d rows, want three publications: %+v", len(recordUpdates), recordUpdates)
+	}
+	publishedTargets := make([]string, 0, len(recordUpdates))
+	for _, update := range recordUpdates {
+		if update.FromKind != "artifact" || update.FromID != unrenderedDoc || update.ToKind != "issue" ||
+			!slices.Equal(update.ChangedColumns, []string{"source_seq"}) {
+			t.Fatalf("unrendered drain changed more than a mention's publication position: %+v", update)
+		}
+		publishedTargets = append(publishedTargets, update.ToID)
+	}
+	slices.Sort(publishedTargets)
+	if !slices.Equal(publishedTargets, []string{"CORE-201", "CORE-202", "CORE-203"}) {
+		t.Fatalf("unrendered drain published targets %v, want CORE-201, CORE-202 and CORE-203", publishedTargets)
 	}
 	assertStoredExcerptsEqualCut(t, database, service, unrenderedDoc, 2, 1)
 	if freshness := excerptFreshnessOf(t, database, unrenderedDoc); freshness == nil || *freshness != 2 {

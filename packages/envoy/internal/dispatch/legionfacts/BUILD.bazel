@@ -54,6 +54,7 @@ go_test(
         "pruned_cursor_test.go",
         "pull_request_move_test.go",
         "read_open_bench_test.go",
+        "references_published_test.go",
         "reported_tree_move_test.go",
         "reported_tree_scope_test.go",
         "reset_race_test.go",

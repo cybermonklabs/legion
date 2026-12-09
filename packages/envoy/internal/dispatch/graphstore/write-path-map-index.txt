@@ -106,8 +106,8 @@ call	docs/ask_blocks.go	createAskBlock	graphstore.QueueNodes#1	W5	`createAskBloc
 sql	docs/ask_blocks.go	createAskBlock	insert into asks#1	W5	`createAskBlock` (`docs/ask_blocks.go:1541-1548`)
 call	docs/ask_blocks.go	settlementReconciliation.claimCopies	graphstore.WriteArms#1	W130	`settlementReconciliation.claimCopies` (`docs/ask_blocks.go:257-343`)
 call	docs/ask_blocks.go	settlementReconciliation.planRemovalRetractions	graphstore.QueueWrite#1	W63	planRemovalRetractions retracts removed_by on asks whose blocks are readable again (`docs/ask_blocks.go:353-391`)
-call	docs/block_index.go	Service.indexOwedDocument	graphstore.QueueCaused#1	W39	also reached by `indexOwedDocument` (`docs/block_index.go:1126`)
-sql	docs/block_index.go	oweDocumentIndexStatement	insert into document_block_versions#1	W39	`oweDocumentIndexStatement` (`docs/block_index.go:1003-1009`)
+call	docs/block_index.go	Service.indexOwedDocument	graphstore.QueueCaused#1	W39	the forms and block-index drains reach `indexOwedDocument` (`docs/block_index.go`)
+sql	docs/block_index.go	oweDocumentIndexStatement	insert into document_block_versions#1	W39	Unrendered and deferred writes mark the document owed with this build's rule.
 sql	docs/block_index_roll.go	Service.readEventsAfterCursor	insert into block_index_event_cursors#1	W73	`readEventsAfterCursor` (`docs/block_index_roll.go:220`, called `docs/block_index.go:306`)
 sql	docs/block_index_roll.go	Service.startAgainFromTheFirstEvent	update block_index_event_cursors#1	W73	`startAgainFromTheFirstEvent`, `docs/block_index_roll.go:461-473`
 sql	docs/block_index_roll.go	markVersionedDocuments	update document_block_versions#1	W73	`block_index_event_cursors` (`docs/block_index_roll.go:301-310`); store marks on `document_block_versions` of every document the events name (`markVersionedDocuments :115`, queued `:319`)

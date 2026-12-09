@@ -455,6 +455,7 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"references.published",
 	"result.recorded",
 	"result.retracted",
 	"role.undelivered",

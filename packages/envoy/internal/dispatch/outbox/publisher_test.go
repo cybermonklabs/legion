@@ -2073,6 +2073,27 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 	}
 }
 
+func TestRunSettlesAReferencesPublishedEventWithoutASend(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := appendEvent(t, database, broker, model.Event{
+		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+		Payload: model.ReferencesPublishedEventPayload{
+			ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 1, VersionEventID: new(int64(1)),
+		},
+	})
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "ownerless reference publication settlement", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	if items := publisher.all(); len(items) != 0 {
+		t.Fatalf("references.published sent %d NATS envelopes, want none: %#v", len(items), items)
+	}
+}
+
 // run runs an outbox on database, publishing through publisher, until the returned func stops it.
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()

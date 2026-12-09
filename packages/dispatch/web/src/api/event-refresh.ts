@@ -1220,6 +1220,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
   "role.undelivered": "none",
@@ -1546,6 +1547,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // The event names one thread, or none at all - a Mark all read names its project and no
     // thread - and either way every one of the viewer's thread reads is refreshed.
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
+  }
+  if (event.type === "references.published") {
+    // This positions cursor readers; it changes no page's content.
+    return [];
   }
   if (event.type === "priority.updated") {
     // A create, a rename, a move, a description or a delete of a priority, by anybody.

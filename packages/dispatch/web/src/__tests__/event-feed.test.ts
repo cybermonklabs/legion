@@ -1,15 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
+import { subscribeReload } from "../api/event-compatibility";
 import {
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
   prependEventToLog,
+  useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
+import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import { issueMapQuery } from "../api/issue-map";
 import {
   advancesIssuesQuery,
@@ -2173,6 +2176,37 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
+test("references.published refreshes nothing and requests no reload", () => {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  const reloads: string[] = [];
+  const unsubscribe = subscribeReload((reason) => reloads.push(reason));
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    const incoming = eventsByType["references.published"];
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    act(() => onEvent(String(incoming.id), incoming));
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(refreshedReads(incoming)).toEqual([]);
+    expect(reloads).toEqual([]);
+  } finally {
+    hook.unmount();
+    unsubscribe();
+    subscription.mockRestore();
+    client.clear();
+  }
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2285,6 +2319,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
+  "references.published": event(
+    "references.published",
+    { artifact_id: "artifact-3", version: 1, version_event_id: 7 },
+    { issue_key: null, project: undefined }
+  ),
   "result.recorded": event("result.recorded", {
     check_block_id: "k1",
     check_issue: "CORE-1",
