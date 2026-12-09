@@ -23,9 +23,7 @@ func TestQualityCLISessionHelper(t *testing.T) {
 
 // qualityBinary is the built quality CLI the hangup case runs. Under Bazel it is the :quality
 // runfile: quality_test's data holds :quality, and its env names the runfile's rlocationpath
-// (QUALITY_TEST_BINARY_RUNFILE), which is under $TEST_SRCDIR. Under go test, QUALITY_TEST_BINARY
-// names a built CLI by its absolute path, and it wins under Bazel too. With neither the case
-// skips and says how to run it.
+// (QUALITY_TEST_BINARY_RUNFILE), which is under $TEST_SRCDIR.
 func qualityBinary(t *testing.T) string {
 	t.Helper()
 	if binary := os.Getenv("QUALITY_TEST_BINARY"); binary != "" {

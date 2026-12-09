@@ -1833,8 +1833,7 @@ Non-Unix platforms retain direct-child cancellation without session or process-g
 Adapters keep regular-file stdout and stderr capture.
 Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
 The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
-ShellCheck and sqruff containers run under a random name of their own and record their full Docker ID once Docker has created them.
-After cancellation, the adapter also removes only that container and its anonymous volumes with `docker rm -f -v`, by its recorded ID, or by its own name where Docker had not yet written the ID; killing the Docker client alone cannot stop a daemon-owned container.
+Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
 The removal request has a one-second deadline, followed by the same command cleanup bounds.
 Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
 Removal failures are logged separately from the row's cancellation cause.

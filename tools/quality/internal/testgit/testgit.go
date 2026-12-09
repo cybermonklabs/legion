@@ -16,25 +16,23 @@ import (
 	"time"
 )
 
-// Env gives a Git child an owned home and no inherited repository, configuration or credentials.
+// Env gives a Git child an owned home, a fixed identity and the fences, and no inherited
+// repository, configuration or credentials.
 func Env(home string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return guarded(key) || key == "HOME" || key == "XDG_CONFIG_HOME" || key == "XDG_STATE_HOME"
 	})
-	return append(env,
+	env = append(env,
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".local", "state"),
-		"GIT_ALLOW_PROTOCOL=file",
-		"GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=quality test",
 		"GIT_AUTHOR_EMAIL=quality@example.invalid",
 		"GIT_COMMITTER_NAME=quality test",
 		"GIT_COMMITTER_EMAIL=quality@example.invalid",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
 	)
+	return append(env, fences...)
 }
 
 func guarded(key string) bool {
@@ -50,11 +48,11 @@ func guarded(key string) bool {
 	return false
 }
 
-// fences are the Git settings Guard puts on the test process: no transport but local files, no
-// prompt, no system or global configuration file, and, through the GIT_CONFIG_COUNT pairs git
-// reads as it reads `-c`, no default attributes or excludes file. Git reads those two
-// ($XDG_CONFIG_HOME/git/attributes and git/ignore, else under $HOME/.config) whatever
-// GIT_CONFIG_GLOBAL names, and Guard leaves the home where it is.
+// fences are the Git settings Guard puts on the test process and Env on each of testgit's own Git
+// children: no transport but local files, no prompt, no system or global configuration file, and,
+// through the GIT_CONFIG_COUNT pairs git reads as it reads `-c`, no default attributes or excludes
+// file. Git reads those two ($XDG_CONFIG_HOME/git/attributes and git/ignore, else under
+// $HOME/.config) whatever GIT_CONFIG_GLOBAL names, and Guard leaves the home where it is.
 var fences = []string{
 	"GIT_ALLOW_PROTOCOL=file",
 	"GIT_TERMINAL_PROMPT=0",

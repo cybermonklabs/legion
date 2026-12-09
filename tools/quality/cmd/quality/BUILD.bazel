@@ -45,11 +45,10 @@ go_test(
         "signals_unix_test.go",
         "testmain_test.go",
     ],
-    # TestQualityCLIHangupStopsItsSession runs the built CLI, which it finds under $TEST_SRCDIR at
-    # the rlocationpath QUALITY_TEST_BINARY_RUNFILE names. It needs no tag: it sends SIGHUP to a
-    # process it started, as this target's signals_unix_test cases deliver one in a helper copy, and
-    # its sessions, loopback listener and /proc reads are processtest's, as in gitx_test, all of
-    # which run in the sandbox; it reaches no network and runs no Docker.
+    # TestQualityCLIHangupStopsItsSession needs no tag: it sends SIGHUP to a process it started, as
+    # this target's signals_unix_test cases deliver one in a helper copy, and its sessions, loopback
+    # listener and /proc reads are processtest's, as in gitx_test, all of which run in the sandbox;
+    # it reaches no network and runs no Docker.
     data = [
         ":quality",  # keep
     ],
