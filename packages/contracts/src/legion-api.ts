@@ -3097,7 +3097,12 @@ export const LegionControllerGrantRequest = z.strictObject({
   secret: nonEmptyString,
 });
 
-export { LEGION_MAX_MODEL_REQUESTS, LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
+export {
+  LEGION_MAX_MODEL_REQUESTS,
+  LEGION_PLAN_RATING_LEAST,
+  LEGION_PLAN_RATING_MOST,
+  LEGION_PLAN_REASON_MAX,
+};
 
 /** A plan rating's scale on `rating`, a number schema of the reader's: a whole number from
  * `LEGION_PLAN_RATING_LEAST` to `LEGION_PLAN_RATING_MOST`, each check refused with `refusal` where
