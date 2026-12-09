@@ -27,6 +27,7 @@ func (s *outcomeWriteFailure) RecordOutcomes(ctx context.Context, outcomes []mer
 }
 
 func TestDepartureAuthorityIsFrozenBeforePersistenceAndNewRuns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reason                  string
 		initialRun, cancelled, active bool
@@ -108,6 +109,7 @@ func TestDepartureAuthorityIsFrozenBeforePersistenceAndNewRuns(t *testing.T) {
 }
 
 func TestFailedChecksRemovalRequiresFailureBeforeTheGitHubEvent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		offset     time.Duration

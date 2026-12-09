@@ -30,6 +30,7 @@ func (r causeReads) Changes(ctx context.Context, repo string, number int, head s
 }
 
 func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, path, verdict                       string
 		shared, cancelled, truncated, unexplained bool

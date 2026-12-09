@@ -51,6 +51,7 @@ func (r artifactReadFailure) FailedTargets(context.Context, string, mergebot.Gro
 }
 
 func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
+	t.Parallel()
 	for _, artifact := range []bool{false, true} {
 		name := "member changes"
 		if artifact {
