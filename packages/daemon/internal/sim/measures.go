@@ -66,7 +66,30 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	card := Scorecard{Source: m.tl.Source, From: from, To: to}
 	for _, gap := range m.tl.Incomplete {
 		if gap.From.Before(to) && gap.To.After(from) {
+			if slices.Contains(gap.Measures, "inFlight") {
+				var extra []string
+				// WorkLeft reads flight just before this card's endpoint, not the
+				// whole window's. Test the unresolved interval before clipping it.
+				if !gap.To.Before(to) && !slices.Contains(gap.Measures, "workLeft") {
+					extra = append(extra, "workLeft")
+				}
+				// DoneWithoutWork checks whether an issue that reached done in this
+				// card's span stood in flight during that same span.
+				if course := m.tl.Issues[gap.Input.Subject]; course != nil && course.InLine &&
+					!course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) &&
+					!course.inFlightOver(from, to) && !slices.Contains(gap.Measures, "doneWithoutWork") {
+					extra = append(extra, "doneWithoutWork")
+				}
+				if len(extra) > 0 {
+					gap.Measures = append(slices.Clone(gap.Measures), extra...)
+				}
+			}
 			gap.From, gap.To = maxTime(gap.From, from), minTime(gap.To, to)
+			card.Incomplete = append(card.Incomplete, gap)
+		} else if slices.Contains(gap.Measures, "neverStarted") {
+			// Every card copies the whole-window count, so uncertainty outside
+			// this span still applies to it. Keep that source interval intact.
+			gap.Measures = []string{"neverStarted"}
 			card.Incomplete = append(card.Incomplete, gap)
 		}
 	}

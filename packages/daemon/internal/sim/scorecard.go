@@ -225,7 +225,7 @@ func (card Scorecard) lacks(name string) bool {
 	}
 	for _, gap := range card.Incomplete {
 		for _, affected := range gap.Measures {
-			if name == affected || strings.HasPrefix(name, affected+".") {
+			if name == affected || strings.HasPrefix(name, affected+".") || strings.HasPrefix(name, affected+"[") {
 				return true
 			}
 		}

@@ -403,3 +403,451 @@ func TestRecordedTurnsOutsideFlightDoNotCountAsSlotHoursInTurn(t *testing.T) {
 		t.Errorf("a turn outside flight changed held-slot accounting: %+v", card)
 	}
 }
+
+func TestUnknownWorkflowWaitsAreUnavailableAcrossNumericConsumers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		children bool
+	}{
+		{name: "link wait"},
+		{name: "children wait", children: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := fixtureIssue(t, "ACME-1", "09:00")
+			root.Timeline.Entries = entered(t, root.Key, "09:00")
+			root.Timeline.Workflow = []window.WorkflowSpan{{
+				From: at(t, "10:00"), To: at(t, "12:00"), Generation: 1,
+				State: window.WorkflowUnknown, Field: "lifecycle.OpenUnderWorkflow", Phase: string(phase.Admitted),
+			}}
+			// A closed gate settles capacity-only waiting while waits remain unestablished.
+			root.Gates = []window.GateEvent{{At: at(t, "09:00"), Kind: "registered", Step: "spec", Artifact: "design", Version: 1}}
+			peer := waitFactIssue(t, "ACME-3", "11:00")
+			if row.children {
+				peer.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "10:00")}}
+				root.Children = []window.ChildFiling{{Child: peer.Key, At: at(t, "10:00")}}
+				root.Timeline.Waits = []window.Wait{{
+					Kind: WaitChildren, Start: at(t, "10:00"), End: at(t, "11:00"),
+					EndedBy: EndedByChildrenClosed, On: []string{peer.Key},
+				}}
+			} else {
+				root.BlockedBy = []window.BlockLink{{Blocker: peer.Key, From: at(t, "10:00")}}
+				root.Timeline.Waits = []window.Wait{{
+					Kind: WaitLink, Start: at(t, "10:00"), End: at(t, "11:00"),
+					EndedBy: EndedByBlockerDone, On: []string{peer.Key},
+				}}
+			}
+			valid := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "10:30"))
+			valid.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "10:30")}}
+			w := fixtureWindow(t, 2, root, valid, peer)
+			w.To = at(t, "12:00")
+
+			report, err := RunSeeds(w, Options{
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seeds: []uint64{1, 2},
+			})
+			if err != nil {
+				t.Fatalf("RunSeeds: %v", err)
+			}
+			for _, card := range []Scorecard{Score(w), report.Scorecard} {
+				if len(card.Incomplete) == 0 {
+					t.Fatalf("%s produced a complete scorecard for unknown waits", card.Source)
+				}
+				encoded, err := json.Marshal(card)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if string(fields["waits"]) != "null" || string(fields["done"]) != "1" {
+					t.Errorf("%s JSON waits=%s done=%s; want waits=null done=1", card.Source, fields["waits"], fields["done"])
+				}
+				measured := map[string]float64{}
+				for _, value := range MeasuresOf(card) {
+					if strings.HasPrefix(value.Name, "waits[") {
+						t.Errorf("%s emitted numeric wait measure %s=%g", card.Source, value.Name, value.Value)
+					}
+					measured[value.Name] = value.Value
+				}
+				for _, want := range []Measured{
+					{Name: "done", Value: 1},
+					{Name: "slotHours.noTurn", Value: 0.5},
+					{Name: "waitOnlyForSlot.hours", Value: 0},
+				} {
+					if got, ok := measured[want.Name]; !ok || got != want.Value {
+						t.Errorf("%s lost independently established %s: ok=%v got=%g want=%g", card.Source, want.Name, ok, got, want.Value)
+					}
+				}
+			}
+
+			complete := Scorecard{
+				From: w.From, To: w.To, Done: 1, SlotHoursNoTurn: 0.5,
+				Waits: map[string]WaitHours{EndedByBlockerDone: {Count: 1, Hours: 1}},
+			}
+			for _, summaries := range []struct {
+				label string
+				list  []Summary
+			}{
+				{label: "run report", list: report.Measures},
+				{label: "mixed seeds", list: summarise([]Scorecard{complete, report.Scorecard})},
+			} {
+				byName := map[string]Summary{}
+				for _, summary := range summaries.list {
+					if strings.HasPrefix(summary.Measure, "waits[") {
+						t.Errorf("%s emitted unavailable wait summary %+v", summaries.label, summary)
+					}
+					byName[summary.Measure] = summary
+				}
+				if got, ok := byName["done"]; !ok || got.Mean != 1 {
+					t.Errorf("%s lost settled done summary: ok=%v got=%+v", summaries.label, ok, got)
+				}
+				if got, ok := byName["slotHours.noTurn"]; !ok || got.Mean != 0.5 {
+					t.Errorf("%s lost settled slotHours.noTurn summary: ok=%v got=%+v", summaries.label, ok, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFirstDayWorkLeftUsesItsOwnEndpointAvailability(t *testing.T) {
+	t.Parallel()
+	from := at(t, "08:00")
+	cut := from.Add(24 * time.Hour)
+	end := from.Add(48 * time.Hour)
+
+	for _, row := range []struct {
+		name         string
+		from, to     time.Time
+		wantFull     bool
+		wantFirstDay bool
+	}{
+		{
+			name:         "spans first-day endpoint only",
+			from:         from.Add(20 * time.Hour),
+			to:           from.Add(30 * time.Hour),
+			wantFull:     true,
+			wantFirstDay: false,
+		},
+		{
+			name:         "ends at first-day endpoint",
+			from:         from.Add(20 * time.Hour),
+			to:           cut,
+			wantFull:     true,
+			wantFirstDay: false,
+		},
+		{
+			name:         "starts at first-day endpoint",
+			from:         cut,
+			to:           from.Add(30 * time.Hour),
+			wantFull:     true,
+			wantFirstDay: true,
+		},
+		{
+			name:         "ends strictly before first-day endpoint",
+			from:         from.Add(20 * time.Hour),
+			to:           from.Add(23 * time.Hour),
+			wantFull:     true,
+			wantFirstDay: true,
+		},
+		{
+			name:         "reaches whole-window end only",
+			from:         from.Add(30 * time.Hour),
+			to:           end,
+			wantFull:     false,
+			wantFirstDay: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := fixtureIssue(t, "ACME-1", "09:00")
+			root.Timeline.Entries = entered(t, root.Key, "09:00")
+			root.Gates = []window.GateEvent{{At: from.Add(time.Hour), Kind: "registered", Step: "spec", Artifact: "design", Version: 1}}
+			root.Timeline.Workflow = []window.WorkflowSpan{{
+				From: row.from, To: row.to, Generation: 1,
+				State: window.WorkflowUnknown, Field: "lifecycle.OpenUnderWorkflow", Phase: string(phase.Admitted),
+			}}
+			valid := &window.Issue{
+				Key:     "ACME-2",
+				Project: "ACME",
+				Status:  []window.StatusAt{{At: from.Add(2 * time.Hour), Status: "todo"}},
+				Labels:  []window.LabelsAt{{At: from.Add(2 * time.Hour), Labels: []string{"legion"}}},
+				Timeline: window.IssueTimeline{
+					Segments: []window.WorkSegment{{
+						Phase: string(phase.Planning), Start: from.Add(2 * time.Hour), End: from.Add(50 * time.Hour), EndedBy: "open",
+					}},
+					Slots: []window.SlotSpan{{Start: from.Add(2 * time.Hour), End: from.Add(50 * time.Hour)}},
+				},
+			}
+			w := fixtureWindow(t, 2, root, valid)
+			w.From, w.To = from, end
+
+			report, err := RunSeeds(w, Options{
+				Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seeds: []uint64{1, 2},
+			})
+			if err != nil {
+				t.Fatalf("RunSeeds: %v", err)
+			}
+			wantJSON := func(known bool) string {
+				if known {
+					return "1"
+				}
+				return "null"
+			}
+			for _, card := range []Scorecard{Score(w), report.Scorecard} {
+				if card.FirstDay == nil {
+					t.Fatalf("%s has no first-day scorecard", card.Source)
+				}
+				parentMeasured := map[string]float64{}
+				for _, value := range MeasuresOf(card) {
+					parentMeasured[value.Name] = value.Value
+				}
+				if got, ok := parentMeasured["workLeft"]; ok != row.wantFull || (ok && got != 1) {
+					t.Errorf("%s parent workLeft: ok=%v got=%g; want ok=%v value=1", card.Source, ok, got, row.wantFull)
+				}
+				if got, ok := parentMeasured["firstDay.workLeft"]; ok != row.wantFirstDay || (ok && got != 1) {
+					t.Errorf("%s parent firstDay.workLeft: ok=%v got=%g; want ok=%v value=1", card.Source, ok, got, row.wantFirstDay)
+				}
+				nestedMeasured := map[string]float64{}
+				for _, value := range MeasuresOf(*card.FirstDay) {
+					nestedMeasured[value.Name] = value.Value
+				}
+				if got, ok := nestedMeasured["workLeft"]; ok != row.wantFirstDay || (ok && got != 1) {
+					t.Errorf("%s direct firstDay workLeft: ok=%v got=%g; want ok=%v value=1", card.Source, ok, got, row.wantFirstDay)
+				}
+
+				parentBytes, err := json.Marshal(card)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var parentJSON struct {
+					WorkLeft json.RawMessage `json:"workLeft"`
+					FirstDay struct {
+						WorkLeft json.RawMessage `json:"workLeft"`
+					} `json:"firstDay"`
+				}
+				if err := json.Unmarshal(parentBytes, &parentJSON); err != nil {
+					t.Fatal(err)
+				}
+				if string(parentJSON.WorkLeft) != wantJSON(row.wantFull) {
+					t.Errorf("%s parent JSON workLeft=%s; want %s", card.Source, parentJSON.WorkLeft, wantJSON(row.wantFull))
+				}
+				if string(parentJSON.FirstDay.WorkLeft) != wantJSON(row.wantFirstDay) {
+					t.Errorf("%s parent JSON firstDay.workLeft=%s; want %s", card.Source, parentJSON.FirstDay.WorkLeft, wantJSON(row.wantFirstDay))
+				}
+
+				nestedBytes, err := json.Marshal(*card.FirstDay)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var nestedJSON map[string]json.RawMessage
+				if err := json.Unmarshal(nestedBytes, &nestedJSON); err != nil {
+					t.Fatal(err)
+				}
+				if string(nestedJSON["workLeft"]) != wantJSON(row.wantFirstDay) {
+					t.Errorf("%s direct firstDay JSON workLeft=%s; want %s", card.Source, nestedJSON["workLeft"], wantJSON(row.wantFirstDay))
+				}
+			}
+
+			summaries := map[string]Summary{}
+			for _, summary := range report.Measures {
+				summaries[summary.Measure] = summary
+			}
+			if got, ok := summaries["workLeft"]; ok != row.wantFull || (ok && got.Mean != 1) {
+				t.Errorf("summary workLeft: ok=%v got=%+v; want ok=%v mean=1", ok, got, row.wantFull)
+			}
+			if got, ok := summaries["firstDay.workLeft"]; ok != row.wantFirstDay || (ok && got.Mean != 1) {
+				t.Errorf("summary firstDay.workLeft: ok=%v got=%+v; want ok=%v mean=1", ok, got, row.wantFirstDay)
+			}
+		})
+	}
+}
+
+func TestFirstDayNeverStartedKeepsWholeWindowCountAvailability(t *testing.T) {
+	t.Parallel()
+	from := at(t, "08:00")
+	end := from.Add(48 * time.Hour)
+
+	t.Run("uncertainty only after day 1 keeps first-day neverStarted unavailable", func(t *testing.T) {
+		t.Parallel()
+		dayTwoStart := from.Add(30 * time.Hour)
+		dayTwoEnd := from.Add(36 * time.Hour)
+		unknown := &window.Issue{
+			Key:     "ACME-1",
+			Project: "ACME",
+			Status:  []window.StatusAt{{At: dayTwoStart, Status: "todo"}},
+			Labels:  []window.LabelsAt{{At: dayTwoStart, Labels: []string{"legion"}}},
+			Timeline: window.IssueTimeline{
+				Entries: []window.Entry{{At: dayTwoStart, Tree: "ACME-1", Generation: 1}},
+				Workflow: []window.WorkflowSpan{{
+					From: dayTwoStart, To: dayTwoEnd, Generation: 1,
+					State: window.WorkflowUnknown, Field: "lifecycle.OpenUnderWorkflow", Phase: string(phase.Admitted),
+				}},
+			},
+		}
+		valid := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+		valid.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "12:00")}}
+		w := fixtureWindow(t, 2, unknown, valid)
+		w.From, w.To = from, end
+
+		report, err := RunSeeds(w, Options{
+			Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival", Seeds: []uint64{1, 2},
+		})
+		if err != nil {
+			t.Fatalf("RunSeeds: %v", err)
+		}
+		for _, card := range []Scorecard{Score(w), report.Scorecard} {
+			if card.FirstDay == nil {
+				t.Fatalf("%s has no first-day scorecard", card.Source)
+			}
+			if card.NeverStarted != 1 || card.FirstDay.NeverStarted != 1 {
+				t.Fatalf("%s changed whole-window NeverStarted count: full=%d firstDay=%d",
+					card.Source, card.NeverStarted, card.FirstDay.NeverStarted)
+			}
+
+			nestedMeasured := map[string]float64{}
+			for _, value := range MeasuresOf(*card.FirstDay) {
+				nestedMeasured[value.Name] = value.Value
+			}
+			if _, ok := nestedMeasured["neverStarted"]; ok {
+				t.Errorf("%s direct firstDay emitted unavailable neverStarted", card.Source)
+			}
+			for _, want := range []Measured{
+				{Name: "done", Value: 1},
+				{Name: "workLeft", Value: 0},
+				{Name: "inFlight.hours", Value: 2},
+				{Name: "slotHours.noTurn", Value: 2},
+			} {
+				if got, ok := nestedMeasured[want.Name]; !ok || got != want.Value {
+					t.Errorf("%s direct firstDay lost settled %s: ok=%v got=%g want=%g", card.Source, want.Name, ok, got, want.Value)
+				}
+			}
+
+			parentMeasured := map[string]float64{}
+			for _, value := range MeasuresOf(card) {
+				parentMeasured[value.Name] = value.Value
+			}
+			if _, ok := parentMeasured["neverStarted"]; ok {
+				t.Errorf("%s parent emitted unavailable neverStarted", card.Source)
+			}
+			if _, ok := parentMeasured["firstDay.neverStarted"]; ok {
+				t.Errorf("%s parent emitted unavailable firstDay.neverStarted", card.Source)
+			}
+			for _, want := range []Measured{
+				{Name: "done", Value: 1},
+				{Name: "workLeft", Value: 0},
+				{Name: "firstDay.done", Value: 1},
+				{Name: "firstDay.workLeft", Value: 0},
+				{Name: "firstDay.inFlight.hours", Value: 2},
+			} {
+				if got, ok := parentMeasured[want.Name]; !ok || got != want.Value {
+					t.Errorf("%s parent lost settled %s: ok=%v got=%g want=%g", card.Source, want.Name, ok, got, want.Value)
+				}
+			}
+
+			nestedBytes, err := json.Marshal(*card.FirstDay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var nestedJSON map[string]json.RawMessage
+			if err := json.Unmarshal(nestedBytes, &nestedJSON); err != nil {
+				t.Fatal(err)
+			}
+			if string(nestedJSON["neverStarted"]) != "null" || string(nestedJSON["workLeft"]) != "0" || string(nestedJSON["inFlight"]) == "null" {
+				t.Errorf("%s direct firstDay JSON neverStarted=%s workLeft=%s inFlight=%s",
+					card.Source, nestedJSON["neverStarted"], nestedJSON["workLeft"], nestedJSON["inFlight"])
+			}
+
+			parentBytes, err := json.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parentJSON struct {
+				NeverStarted json.RawMessage `json:"neverStarted"`
+				WorkLeft     json.RawMessage `json:"workLeft"`
+				FirstDay     struct {
+					NeverStarted json.RawMessage `json:"neverStarted"`
+					WorkLeft     json.RawMessage `json:"workLeft"`
+				} `json:"firstDay"`
+			}
+			if err := json.Unmarshal(parentBytes, &parentJSON); err != nil {
+				t.Fatal(err)
+			}
+			if string(parentJSON.NeverStarted) != "null" || string(parentJSON.FirstDay.NeverStarted) != "null" ||
+				string(parentJSON.WorkLeft) != "0" || string(parentJSON.FirstDay.WorkLeft) != "0" {
+				t.Errorf("%s parent JSON neverStarted=%s firstDay.neverStarted=%s workLeft=%s firstDay.workLeft=%s",
+					card.Source, parentJSON.NeverStarted, parentJSON.FirstDay.NeverStarted,
+					parentJSON.WorkLeft, parentJSON.FirstDay.WorkLeft)
+			}
+		}
+
+		summaries := map[string]Summary{}
+		for _, summary := range report.Measures {
+			summaries[summary.Measure] = summary
+		}
+		if _, ok := summaries["neverStarted"]; ok {
+			t.Error("summary emitted unavailable neverStarted")
+		}
+		if _, ok := summaries["firstDay.neverStarted"]; ok {
+			t.Error("summary emitted unavailable firstDay.neverStarted")
+		}
+		if got, ok := summaries["firstDay.inFlight.hours"]; !ok || got.Mean != 2 {
+			t.Errorf("summary lost settled firstDay.inFlight.hours: ok=%v got=%+v", ok, got)
+		}
+	})
+
+	t.Run("known never-started issue after day 1 keeps whole-window count in firstDay", func(t *testing.T) {
+		t.Parallel()
+		dayTwoStart := from.Add(30 * time.Hour)
+		unstarted := &window.Issue{
+			Key:     "ACME-1",
+			Project: "ACME",
+			Status:  []window.StatusAt{{At: dayTwoStart, Status: "todo"}},
+			Labels:  []window.LabelsAt{{At: dayTwoStart, Labels: []string{"legion"}}},
+		}
+		valid := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "10:00", "12:00"))
+		valid.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:00"), End: at(t, "12:00")}}
+		w := fixtureWindow(t, 2, unstarted, valid)
+		w.From, w.To = from, end
+
+		for _, card := range []Scorecard{
+			Score(w),
+			runFixture(t, w, Options{Admission: "test-cap+cap=2", Merge: "recorded", Priority: "test-arrival"}).Scorecard,
+		} {
+			if card.FirstDay == nil {
+				t.Fatalf("%s has no first-day scorecard", card.Source)
+			}
+			if !slices.ContainsFunc(MeasuresOf(*card.FirstDay), func(value Measured) bool {
+				return value.Name == "neverStarted" && value.Value == 1
+			}) {
+				t.Errorf("%s direct firstDay lost known whole-window neverStarted count", card.Source)
+			}
+			parentMeasured := map[string]float64{}
+			for _, value := range MeasuresOf(card) {
+				parentMeasured[value.Name] = value.Value
+			}
+			if parentMeasured["neverStarted"] != 1 || parentMeasured["firstDay.neverStarted"] != 1 {
+				t.Errorf("%s parent neverStarted=%g firstDay.neverStarted=%g; want 1 and 1",
+					card.Source, parentMeasured["neverStarted"], parentMeasured["firstDay.neverStarted"])
+			}
+			parentBytes, err := json.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var parentJSON struct {
+				NeverStarted json.RawMessage `json:"neverStarted"`
+				FirstDay     struct {
+					NeverStarted json.RawMessage `json:"neverStarted"`
+				} `json:"firstDay"`
+			}
+			if err := json.Unmarshal(parentBytes, &parentJSON); err != nil {
+				t.Fatal(err)
+			}
+			if string(parentJSON.NeverStarted) != "1" || string(parentJSON.FirstDay.NeverStarted) != "1" {
+				t.Errorf("%s JSON neverStarted=%s firstDay.neverStarted=%s; want 1 and 1",
+					card.Source, parentJSON.NeverStarted, parentJSON.FirstDay.NeverStarted)
+			}
+		}
+	})
+}

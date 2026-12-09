@@ -878,6 +878,14 @@ func workflowUnknownAt(in *window.Issue, at time.Time) *window.WorkflowSpan {
 // the capacity-only judgement inside an otherwise unknown lifecycle interval.
 func workflowProjections(w window.Window, from, to time.Time) []ProjectionGap {
 	var gaps []ProjectionGap
+	hasChild := map[string]bool{}
+	for _, in := range w.Issues {
+		for _, link := range in.Parents {
+			if link.Parent != "" {
+				hasChild[link.Parent] = true
+			}
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
 		for _, span := range in.Timeline.Workflow {
@@ -925,19 +933,10 @@ func workflowProjections(w window.Window, from, to time.Time) []ProjectionGap {
 					continue
 				}
 				measures := []string{"inFlight", "startedWithoutSlot", "lineWait", "priorityTaken", "waitingPods"}
-				if span.To.IsZero() || !span.To.Before(to) {
-					measures = append(measures, "workLeft")
-				}
 				if len(in.Timeline.Segments) == 0 {
 					measures = append(measures, "neverStarted")
 				}
-				if done := recordedDone(in); !done.IsZero() && !done.Before(from) && done.Before(to) &&
-					!slices.ContainsFunc(recordedFlight(in, w.End()), func(flight window.Span) bool {
-						return flight.From.Before(to) && flight.To.After(from)
-					}) {
-					measures = append(measures, "doneWithoutWork")
-				}
-				if len(in.BlockedBy) > 0 || len(in.Children) > 0 ||
+				if len(in.BlockedBy) > 0 || len(in.Children) > 0 || hasChild[key] ||
 					slices.ContainsFunc(in.Timeline.Waits, func(wait window.Wait) bool {
 						return wait.Kind == WaitLink || wait.Kind == WaitChildren
 					}) {
