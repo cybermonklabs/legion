@@ -474,6 +474,11 @@ def decision_line(peak_kb: int, field: str, limit_kb: int, highest: Sample | Non
 
 
 def main(argv: list[str]) -> int:
+    # Popen decodes child stdout as UTF-8, replacing invalid bytes with U+FFFD.
+    # stdout must also encode UTF-8 under LC_ALL=C to write those replacements.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     if not argv:
         print(
             "race memory: give a command to run, for example: race_memory.py go test -race ./...",
