@@ -145,11 +145,11 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // session_authorization, role and search_path at the values that RESET gives them
 // (resetSettings), so the statement resolves its names as the census did. A build runs with
 // maintenance_work_mem at IndexBuildMaintenanceWorkMem or the session's own, whichever is larger,
-// with max_parallel_maintenance_workers at 0, and with client_min_messages at error
-// (indexBuildSettings), which IndexBuildMaintenanceWorkMem and indexBuildSettings say why; a drop
-// builds nothing and leaves all three as the session has them. Each takes its value whatever the
-// session, a connection option or a database default set.
-// Each setting it sets, ten for a build and seven for a drop, is read first and given its value
+// with max_parallel_maintenance_workers, statement_timeout and transaction_timeout at 0, and with
+// client_min_messages at error (indexBuildSettings), which IndexBuildMaintenanceWorkMem and
+// indexBuildSettings say why; a drop builds nothing and leaves all five as the session has them.
+// Each takes its value whatever the session, a connection option or a database default set.
+// Each setting it sets, twelve for a build and seven for a drop, is read first and given its value
 // back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
 // before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
 // them, whatever code the statement ran set. The same lock watch diagnoses failures, the
@@ -175,13 +175,12 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 // settings, and the drop of the build's INVALID leftover; so does a drop migration's statement,
 // for which sent is never called. Where ctx has ended once those steps are done, it sends no
 // statement and returns ctx's error, so a stop before the build starts nothing for a caller to
-// leave running. So sent tells the caller the moment from which ctx's end no longer ends the call.
+// leave running (execWatched). So sent tells the caller the moment from which ctx's end no longer
+// ends the call.
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
 }
 
-// execNonTransactional is ExecNonTransactional with sent nil, and
-// ExecNonTransactionalOutlivingCancel with it set.
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -200,12 +199,12 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+len(resetSettings)+2)
+	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
 	if !statement.Drop {
-		names = append(names, "maintenance_work_mem", "max_parallel_maintenance_workers", "client_min_messages")
+		names = append(names, indexBuildSettingNames...)
 	}
 	// The restore below picks session_authorization and role out by name and gives each back as its
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
@@ -250,7 +249,7 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	}
 	if !statement.Drop {
 		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
-			return fmt.Errorf("migration %s: set the index build's maintenance_work_mem, workers and client_min_messages: %w", migration.Name, err)
+			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
 		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {
 			return err
@@ -261,8 +260,6 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// statement keep ctx's cancellation.
 	if statement.Drop {
 		sent = nil
-	} else if sent != nil && ctx.Err() != nil {
-		return fmt.Errorf("migration %s: %w", migration.Name, ctx.Err())
 	}
 	execErr := l.execWatched(ctx, conn, migration, signIn, sent)
 	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked

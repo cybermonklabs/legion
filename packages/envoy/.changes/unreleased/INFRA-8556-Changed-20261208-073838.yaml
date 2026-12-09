@@ -63,12 +63,13 @@ body: |-
   eleven are valid. A pod that stops or is killed in mid-build leaves its backend building: at a
   shutdown once the build's `CREATE INDEX CONCURRENTLY` is sent, the statement reads on with no
   `CancelRequest` sent and its connection leaves the pool, and the build's session keeps
-  `client_connection_check_interval` at 0 and `client_min_messages` at `error`, so Postgres writes
-  nothing to the gone client before the index is valid; the backend finishes the index and holds
-  the lock until it has, and the next process finds the lock held and then the index built. A stop
-  before the statement is sent starts nothing. A build is still lost, and built again from the
-  start, where the server stops or fails over, an operator cancels or terminates the backend, a
-  lock wait outlasts 5 minutes, a default `statement_timeout` runs out, or the build fails. The
+  `client_connection_check_interval`, `statement_timeout` and `transaction_timeout` at 0 and
+  `client_min_messages` at `error`, so no default ends it and Postgres writes nothing to the gone
+  client before the index is valid; the backend finishes the index and holds the lock until it
+  has, and the next process finds the lock held and then the index built. A stop before the
+  statement is sent starts nothing. A build is still lost, and built again from the start, where
+  the server stops or fails over, an operator cancels or terminates the backend, a lock wait
+  outlasts 5 minutes, or the build fails. The
   build's lock watch, which reads what a build waits for from 12 s into its statement, and a
   holder's diagnosis after a wait that timed out, read on a second connection of the shared pool
   (`pgmigrate.Locking.WatchConn`), so a build that waits long opens no connection beyond

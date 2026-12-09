@@ -105,30 +105,52 @@ const IndexBuildLockTimeout = 5 * time.Minute
 const IndexBuildMaintenanceWorkMem = "1GB"
 
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
-// own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, and to
-// client_min_messages error, so the build sends its client no NOTICE and no WARNING.
+// own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
+// statement_timeout and transaction_timeout 0, and to client_min_messages error.
 //
-// Postgres sends each message it sends the client at once (send_message_to_frontend, elog.c), and
-// learns there that the client has gone: the write fails, and the backend ends FATAL ("connection
-// to client lost") at its next check for interrupts, which a bm25 build holds until its scan ends,
-// so before the build commits, and the index is left INVALID. The first write after the client
-// closed its end is accepted, since the kernel queues it, so the loss takes a second message before
-// the commit. pg_textsearch 1.5.1 sends three NOTICEs as a bm25 build begins (tp_build,
-// src/access/build.c), a fourth where the table holds 100,000 rows or more and no parallel worker
-// builds, and a WARNING for each row whose TID it cannot read; pgvector 0.8.7 sends one NOTICE when
-// an HNSW graph outgrows maintenance_work_mem (hnswbuild.c). On PostgreSQL 18.6, two of eight
-// clients killed while their bm25 build waited for a writer left the index INVALID, the backend
-// logging "could not send data to client: Broken pipe"; with client_min_messages error the backend
-// sends nothing until the build's own answer, which comes after the commit. INFO, which Postgres
-// sends whatever client_min_messages says, neither sends in a build, and Postgres sends no other
-// message before a statement's end. So a build outlives its client's exit
+// statement_timeout and transaction_timeout at 0: a build of minutes outlasts a bound that a role
+// or a database default may give the session, and either bound ends the session before the build
+// commits, which leaves the index INVALID. lock_timeout still bounds each wait of the build
+// (IndexBuildLockTimeout).
+//
+// client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
+// sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns
+// there that the client has gone: the write fails, and the backend ends FATAL ("connection to
+// client lost") at its next check for interrupts, which a bm25 build holds until its scan ends, so
+// before the index is valid, and the index is left INVALID. The first write after the client
+// closed its end is accepted, since the kernel queues it, so the loss takes a second message
+// before the index is valid. The messages a build sends otherwise, each read with its source line
+// (VERBOSITY verbose) on PostgreSQL 18.6:
+//   - pg_textsearch 1.5.1, in a CREATE INDEX CONCURRENTLY: three NOTICEs as the build begins
+//     (tp_build, src/access/build.c:1648, 1672 and 1675), and "BM25 index build completed" once
+//     the statement's work has returned and the index is valid (tp_build_progress_end,
+//     build.c:143). A build over 1,100,000 rows sent the same four: the NOTICE for a table of
+//     1,000,000 rows or more built with no parallel worker (TP_WARN_NO_PARALLEL_TUPLES) comes only
+//     where no CREATE INDEX tracks the build, as in a REINDEX, which also reports the completion
+//     right after the serial scan (record_or_report_build_completion, build.c:187). It also sends a
+//     WARNING for each row whose TID it cannot read.
+//   - pgvector 0.8.7: one NOTICE when an HNSW graph outgrows maintenance_work_mem (hnswbuild.c).
+//     Being one write, it does not end a build alone: three clients killed while their HNSW build
+//     waited for a writer each left the index VALID.
+//
+// Two of eight clients killed while their bm25 build waited for a writer left the index INVALID,
+// the backend logging "could not send data to client: Broken pipe"; with client_min_messages error
+// the backend sends nothing until the build's own answer, after the index is valid. INFO, which
+// Postgres sends whatever client_min_messages says, neither extension sends in a build, and
+// Postgres sends no other message before a statement's end. So a build outlives its client's exit
 // (ExecNonTransactionalOutlivingCancel). No reader loses a message: pgx drops a notice no OnNotice
 // reads, and a WARNING still goes to the server's log as log_min_messages says.
 const indexBuildSettings = `select set_config('maintenance_work_mem',
          case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
        set_config('max_parallel_maintenance_workers', '0', false),
+       set_config('statement_timeout', '0', false),
+       set_config('transaction_timeout', '0', false),
        set_config('client_min_messages', 'error', false)`
+
+// indexBuildSettingNames are the settings indexBuildSettings sets, which ExecNonTransactional reads
+// first and gives back on return.
+var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_maintenance_workers", "statement_timeout", "transaction_timeout", "client_min_messages"}
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
 // which run together on a context of their own once the diagnosis is done: the diagnosis's own
@@ -686,7 +708,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		qualified[i] = table.Qualified
 	}
 	lock := "lock table " + strings.Join(qualified, ", ") + " in " + cmp.Or(l.firstLockMode, "share update exclusive") + " mode"
-	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, func(ctx context.Context) error {
+	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, false, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
 		return err
 	})
@@ -707,26 +729,32 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 // a lock timeout's error names that bound: l's Timeout for a transactional migration, and l's
 // IndexBuildTimeout for a non-transactional one, its concurrent build or drop or the drop of a
 // build's leftover (ExecNonTransactional). The watch reads every watchInterval of that bound.
-// sent, where it is not nil, makes a non-transactional statement outlive ctx's end: the statement
-// runs on context.WithoutCancel(ctx), and sent is called just before it is sent
-// (ExecNonTransactionalOutlivingCancel). Every other caller passes nil, and its statement keeps
-// ctx and its cancellation.
+// sent, where it is not nil, makes a non-transactional statement outlive ctx's end: where ctx has
+// already ended, the statement is not sent and ctx's error comes back, so a stop before it starts
+// nothing a caller would leave running; otherwise sent is called, just before the statement is
+// sent, and the statement runs on context.WithoutCancel(ctx), as does a timed-out wait's diagnosis
+// (watchExec), which LockTimeout bounds (ExecNonTransactionalOutlivingCancel). Every other caller
+// passes nil, and its statement keeps ctx and its cancellation.
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
 	}
-	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, func(ctx context.Context) error {
+	return l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, sent != nil, func(ctx context.Context) error {
 		var err error
 		if migration.NonTransactional {
 			statementCtx := ctx
 			if sent != nil {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
 			}
-			// The extended protocol independently refuses a second statement, even if the server's
-			// parser ever differs from the loader's reading.
-			_, err = conn.Exec(statementCtx, migration.SQL, pgx.QueryExecModeExec)
+			// concurrentIndex refused any text of more than one statement before the session was
+			// touched (execNonTransactional): pgx sends a call with no arguments as one simple
+			// Query, which runs every statement of its text.
+			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}
@@ -740,9 +768,10 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 // read on the connection l's WatchConn gives, or else on one they dial from conn's configuration,
 // signed in by signIn. A cancellation with SQLSTATE 55P03 returns bound as a *LockTimeoutError,
 // with the last LockWait the watch observed, the watch's last error, Postgres's cancellation and
-// each holder's diagnosis (diagnoseHolders); any other error comes back prefixed with bound's
-// Migration.
-func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, fn func(context.Context) error) error {
+// each holder's diagnosis (diagnoseHolders), which runs on ctx, or on context.WithoutCancel(ctx)
+// where outlives says fn's statement outlives ctx's end (execWatched); any other error comes back
+// prefixed with bound's Migration.
+func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error) error {
 	dial := l.WatchConn
 	if dial == nil {
 		// The watch's own copy of the configuration (pgx.Conn.Config), which signIn may give a
@@ -772,7 +801,11 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		timedOut := &bound
 		timedOut.Wait, timedOut.WatchErr, timedOut.Err = wait, watchErr, err
 		if wait != nil {
-			timedOut.Diagnoses = diagnoseHolders(ctx, l.clock(), dial, wait.Holders)
+			diagnosing := ctx
+			if outlives {
+				diagnosing = context.WithoutCancel(ctx)
+			}
+			timedOut.Diagnoses = diagnoseHolders(diagnosing, l.clock(), dial, wait.Holders)
 		}
 		return timedOut
 	}

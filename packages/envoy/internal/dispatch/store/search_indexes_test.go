@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -440,11 +441,10 @@ func requireSearchIndexKeyFree(t *testing.T, store *Store, when string) {
 	}
 }
 
-// endSlowBuildInMidway runs buildSearchIndexes over index alone (slowSearchIndex), ends its
-// context once a backend builds the index, as a shutdown ends the process's, and requires the call
-// to answer the context's end with nothing built while that backend is still building, the index
-// still not valid. It answers the backend's pid and the index's oid.
-func endSlowBuildInMidway(t *testing.T, store *Store, index SearchIndex) (pid int32, oid uint32) {
+// stopBuild runs buildSearchIndexes over index alone, ends its context once reached answers the
+// pid of the backend it waited for, as a shutdown ends the process's, and answers that pid and
+// what the call answered.
+func stopBuild(t *testing.T, store *Store, index SearchIndex, reached func() int32) (pid int32, built []string, err error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -457,11 +457,21 @@ func endSlowBuildInMidway(t *testing.T, store *Store, index SearchIndex) (pid in
 		built, err := store.buildSearchIndexes(ctx, []SearchIndex{index})
 		answered <- answer{built, err}
 	}()
-	pid = awaitIndexBuildPhase(t, store, index.Name, "building index")
+	pid = reached()
 	cancel()
 	got := testwait.Receive(t, "buildSearchIndexes to answer once its context ended", answered)
-	if !errors.Is(got.err, context.Canceled) || len(got.built) != 0 {
-		t.Fatalf("the build whose context ended answered %q, %v; want nothing built and the context's end", got.built, got.err)
+	return pid, got.built, got.err
+}
+
+// endSlowBuildInMidway runs buildSearchIndexes over index alone (slowSearchIndex), ends its
+// context once a backend builds the index (stopBuild), and requires the call to answer the
+// context's end with nothing built while that backend is still building, the index still not
+// valid. It answers the backend's pid and the index's oid.
+func endSlowBuildInMidway(t *testing.T, store *Store, index SearchIndex) (pid int32, oid uint32) {
+	t.Helper()
+	pid, built, err := stopBuild(t, store, index, func() int32 { return awaitIndexBuildPhase(t, store, index.Name, "building index") })
+	if !errors.Is(err, context.Canceled) || len(built) != 0 {
+		t.Fatalf("the build whose context ended answered %q, %v; want nothing built and the context's end", built, err)
 	}
 	if state := backendState(t, store, pid); state != "active" {
 		t.Fatalf("once buildSearchIndexes answered, the build's backend %d is %q; want it active, building on", pid, state)
@@ -560,38 +570,27 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 	}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	building, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type answer struct {
-		built []string
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		built, err := store.buildSearchIndexes(building, []SearchIndex{slow})
-		answered <- answer{built, err}
-	}()
-	pid := testwait.Until(t, "the build's drop of its leftover to wait for the reader", func() (int32, bool) {
-		var pid int32
-		err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where query like 'drop index concurrently%search_index_test_slow%' and wait_event_type = 'Lock'`).Scan(&pid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, false
-		}
-		if err != nil {
-			t.Fatalf("read the build's drop: %v", err)
-		}
-		return pid, true
+	pid, built, err := stopBuild(t, store, slow, func() int32 {
+		return testwait.Until(t, "the build's drop of its leftover to wait for the reader", func() (int32, bool) {
+			var pid int32
+			err := store.Pool.QueryRow(ctx, `select pid from pg_stat_activity
+				where query like 'drop index concurrently%search_index_test_slow%' and `+lockwaittest.Waiting).Scan(&pid)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return 0, false
+			}
+			if err != nil {
+				t.Fatalf("read the build's drop: %v", err)
+			}
+			return pid, true
+		})
 	})
-	cancel()
-	got := testwait.Receive(t, "buildSearchIndexes to answer once its context ended in the leftover's drop", answered)
-	if !errors.Is(got.err, context.Canceled) || len(got.built) != 0 {
-		t.Fatalf("the build stopped in its leftover's drop answered %q, %v; want nothing built and the context's end", got.built, got.err)
+	if !errors.Is(err, context.Canceled) || len(built) != 0 {
+		t.Fatalf("the build stopped in its leftover's drop answered %q, %v; want nothing built and the context's end", built, err)
 	}
 	// freeKeyThenClose's error is joined to the answer only where buildSearchIndexes ended the
 	// connection itself; a hijacked connection skips it.
-	if !strings.Contains(got.err.Error(), searchIndexKeyName) {
-		t.Fatalf("the build stopped in its leftover's drop answered %v; want freeKeyThenClose's word on %s, which a hijacked connection never gives", got.err, searchIndexKeyName)
+	if !strings.Contains(err.Error(), searchIndexKeyName) {
+		t.Fatalf("the build stopped in its leftover's drop answered %v; want freeKeyThenClose's word on %s, which a hijacked connection never gives", err, searchIndexKeyName)
 	}
 	if lines := loggedLines(records, searchIndexBuildOutlivedLine); len(lines) != 0 {
 		t.Fatalf("the build stopped before its statement was sent logged %d lines reading %q; want none, since no build runs on", len(lines), searchIndexBuildOutlivedLine)
@@ -621,6 +620,9 @@ func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	// The line is logged before the close, and the backend ends only at the close.
 	waitForGoneBackend(t, store, pid, "the failed build's connection stays open")
 	failed := oneLine(t, records, searchIndexOutlivedBuildFailedLine)
+	if failed.Level != slog.LevelError {
+		t.Fatalf("the failed build's line is at %s; want ERROR", failed.Level)
+	}
 	if index := loggedAttr(t, failed, "index").String(); index != failing.Name {
 		t.Fatalf("the failed build's line names the index %q; want %q", index, failing.Name)
 	}
@@ -632,10 +634,116 @@ func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
 	}
 }
 
-// The control of the tests above: the same slow build run by ExecNonTransactional, without the
-// outliving path, on a pooled connection, under the caller's context, which ends in mid-build. pgx
-// breaks the statement's read and sends a CancelRequest, the backend stops the build, and the
-// index is left INVALID for the next build to drop and build from the start.
+// closeAfterBuild is a pgx tracer that closes the network connection of a session whose CREATE
+// INDEX CONCURRENTLY of slowSearchIndexName has just succeeded, so what the session runs next
+// fails, as on a connection that broke once its build had committed.
+type closeAfterBuild struct{}
+
+// closeAfterBuildKey marks, in a statement's context, whether closeAfterBuild watches it.
+type closeAfterBuildKey struct{}
+
+func (closeAfterBuild) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, closeAfterBuildKey{}, strings.HasPrefix(data.SQL, "create index concurrently if not exists "+slowSearchIndexName))
+}
+
+func (closeAfterBuild) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if watched, _ := ctx.Value(closeAfterBuildKey{}).(bool); watched && data.Err == nil {
+		_ = conn.PgConn().Conn().Close()
+	}
+}
+
+// An outlived build that built its index and then answered an error, as one whose session broke
+// before the restore of its settings does, logs searchIndexOutlivedBuildEndedLine at WARN with that
+// error, and no searchIndexOutlivedBuildFailedLine: the catalog, read on a connection of the pool,
+// holds the index valid under the oid the build was building. The build runs on a pool whose
+// sessions close their network connection once the slow index's build has succeeded
+// (closeAfterBuild), so the restore that follows it fails. Control: a logOutlivedBuildEnd that logs
+// searchIndexOutlivedBuildFailedLine for every error logs it here, over a valid index.
+func TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
+	store := openTestStore(t)
+	slow := slowSearchIndex(t, store, false)
+	config := store.Pool.Config()
+	config.ConnConfig.Tracer = closeAfterBuild{}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the pool whose sessions break after the build: %v", err)
+	}
+	defer pool.Close()
+	breaking := &Store{Pool: NewPool(pool)}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	pid, oid := endSlowBuildInMidway(t, breaking, slow)
+	endings := []string{searchIndexOutlivedBuildEndedLine, searchIndexOutlivedBuildFailedLine, searchIndexOutlivedBuildUnreadLine}
+	testwait.Until(t, "the outlived build's end to be logged", func() (int, bool) {
+		logged := 0
+		for _, line := range endings {
+			logged += len(loggedLines(records, line))
+		}
+		return logged, logged > 0
+	})
+	for _, line := range endings[1:] {
+		if logged := loggedLines(records, line); len(logged) != 0 {
+			t.Fatalf("the build that built its index and then failed logged %q; want %q alone", line, endings[0])
+		}
+	}
+	ended := oneLine(t, records, searchIndexOutlivedBuildEndedLine)
+	if ended.Level != slog.LevelWarn {
+		t.Fatalf("the line of the build that built its index and then failed is at %s; want WARN", ended.Level)
+	}
+	if err := loggedAttr(t, ended, "error").String(); !strings.Contains(err, "restore") {
+		t.Fatalf("the line of the build that built its index and then failed carries the error %q; want the failed restore's", err)
+	}
+	if now, valid, found := indexValidity(t, store, slow.Name); !found || !valid || now != oid {
+		t.Fatalf("after the build that then failed, %s is there: %t, valid: %t, oid %d (the build's %d); want it valid under the build's oid", slow.Name, found, valid, now, oid)
+	}
+	waitForGoneBackend(t, store, pid, "the broken session's backend stays")
+}
+
+// A statement_timeout and a transaction_timeout that a database default sets, shorter than a build,
+// do not end it: the build's settings set both to 0 for its session (pgmigrate's
+// indexBuildSettings). The slow index's build takes about 3 s, and the database's new sessions take
+// both at 1 s, which a session of the pool the build runs on reads first. Control: without the two
+// in indexBuildSettings, the build answers "FATAL: terminating connection due to transaction
+// timeout (SQLSTATE 25P04)".
+func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	slow := slowSearchIndex(t, store, false)
+	var database string
+	if err := store.Pool.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"statement_timeout", "transaction_timeout"} {
+		if _, err := store.Pool.Exec(ctx, "alter database "+pgx.Identifier{database}.Sanitize()+" set "+setting+" = '1s'"); err != nil {
+			t.Fatalf("set the database's default %s: %v", setting, err)
+		}
+	}
+	// A pool of its own, opened after the defaults, so every session the build takes holds them.
+	pool, err := pgxpool.NewWithConfig(ctx, store.Pool.Config())
+	if err != nil {
+		t.Fatalf("open the pool whose sessions take the defaults: %v", err)
+	}
+	defer pool.Close()
+	var statement, transaction string
+	if err := pool.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('transaction_timeout')").Scan(&statement, &transaction); err != nil || statement != "1s" || transaction != "1s" {
+		t.Fatalf("a new session's statement_timeout and transaction_timeout are %q and %q, %v; want the database's 1s, or the build cannot meet them", statement, transaction, err)
+	}
+	built, err := (&Store{Pool: NewPool(pool)}).buildSearchIndexes(ctx, []SearchIndex{slow})
+	if err != nil || !slices.Equal(built, []string{slow.Name}) {
+		t.Fatalf("the build under the database's 1 s timeouts answered %q, %v; want %s built", built, err, slow.Name)
+	}
+	if _, valid, found := indexValidity(t, store, slow.Name); !found || !valid {
+		t.Fatalf("after the build, %s is there: %t, valid: %t; want it valid", slow.Name, found, valid)
+	}
+}
+
+// The control of TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex: the same slow build run
+// by ExecNonTransactional, without the outliving path, on a pooled connection, under the caller's
+// context, which ends in mid-build. pgx breaks the statement's read and sends a CancelRequest, the
+// backend stops the build, and the index is left INVALID for the next build to drop and build from
+// the start.
 func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -663,6 +771,16 @@ func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *
 	}
 }
 
+// searchIndexNamed is the one of searchIndexes named name; t fails where none is.
+func searchIndexNamed(t testing.TB, name string) SearchIndex {
+	t.Helper()
+	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	if at < 0 {
+		t.Fatalf("no search index is named %q", name)
+	}
+	return searchIndexes[at]
+}
+
 // commentBM25Index writes 200 comments to search_items and answers search_items_bm25_comment, a
 // real bm25 index of searchIndexes, for a test that builds it.
 func commentBM25Index(t *testing.T, store *Store) SearchIndex {
@@ -672,17 +790,17 @@ func commentBM25Index(t *testing.T, store *Store) SearchIndex {
 		from generate_series(1, 200) i`); err != nil {
 		t.Fatalf("write the comments the build indexes: %v", err)
 	}
-	return searchIndexes[slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == "search_items_bm25_comment" })]
+	return searchIndexNamed(t, "search_items_bm25_comment")
 }
 
-// A real bm25 build sends its client no message before its answer: pg_textsearch raises three
-// NOTICEs as the build begins and one as it ends, and client_min_messages at error (pgmigrate's
-// build settings) has Postgres send none of them, so a client that has gone, as a stopped or
-// killed process's has, is never written to before the index is valid
-// (TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid). The build runs on a pool whose
-// connections record every notice they receive; a NOTICE raised on that pool first shows that the
-// record sees one. Control: without client_min_messages in the build settings, the record holds
-// "BM25 index build started for relation search_items_bm25_comment" and the three after it.
+// A real bm25 build sends its client no message before its answer: client_min_messages at error
+// has Postgres send none of the NOTICEs pg_textsearch raises in a build (pgmigrate's
+// indexBuildSettings lists them: three as the build begins and one once the index is valid), so a
+// client that has gone, as a stopped or killed process's has, is never written to before the index
+// is valid (TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid). The build runs on a
+// pool whose connections record every notice they receive; a NOTICE raised on that pool first shows
+// that the record sees one. Control: without client_min_messages in the build settings, the record
+// holds "BM25 index build started for relation search_items_bm25_comment" and the three after it.
 func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -797,6 +915,7 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 // TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid, which kills this process while
 // the build waits; it skips where killedBuildChildEnv is unset.
 func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
+	// Not parallel: it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
 	databaseURL := os.Getenv(killedBuildChildEnv)
 	if databaseURL == "" {
 		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
@@ -806,11 +925,6 @@ func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}
-	name := os.Getenv(killedBuildIndexEnv)
-	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
-	if at < 0 {
-		t.Fatalf("no search index is named %q", name)
-	}
-	built, err := store.buildSearchIndexes(ctx, searchIndexes[at:at+1])
+	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, os.Getenv(killedBuildIndexEnv))})
 	t.Fatalf("the build the parent kills answered %q, %v; want it killed while it waits", built, err)
 }

@@ -29,10 +29,11 @@ import (
 // neither, and its backend finishes the build (buildOutlivingContext). A build is still lost, its
 // index left INVALID for the next build to drop and build again from the start, where the server
 // stops, restarts or fails over before the build ends; where an operator cancels or terminates its
-// backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); where a
-// statement_timeout the session takes from a role or database default runs out; and where the
-// build fails with an error of its own. So the boot builds them before it serves only where
-// search_items is small, and otherwise a background task of the serving process builds them
+// backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); and where
+// the build fails with an error of its own. A statement_timeout or transaction_timeout a role or
+// database default sets does not end it: the build's settings set both to 0 (pgmigrate's
+// indexBuildSettings). So the boot builds them before it serves only where search_items is small,
+// and otherwise a background task of the serving process builds them
 // (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
 // are valid (SearchIndexesReady, api's searchIndexesReady).
 
@@ -179,10 +180,20 @@ const searchIndexKeyName = "the search index build's advisory lock"
 // the build's statement was sent and the build runs on, with the index and the build's backend.
 const searchIndexBuildOutlivedLine = "dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
 
-// searchIndexOutlivedBuildFailedLine is the ERROR line buildOutlivingContext writes where a build
-// that ran on past ctx's end failed, while the process still runs, with the index, the build's
-// backend and the error.
-const searchIndexOutlivedBuildFailedLine = "dispatch: the search index build that ran on past this process's stop failed; the next build drops the INVALID index it left and builds it again"
+// searchIndexOutlivedBuildFailedLine is the ERROR line logOutlivedBuildEnd writes where a build
+// that ran on past ctx's end failed, while the process still runs, and the catalog reads its index
+// not valid, with the index, the build's backend and the error.
+const searchIndexOutlivedBuildFailedLine = "dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
+
+// searchIndexOutlivedBuildEndedLine is the WARN line logOutlivedBuildEnd writes where a build that
+// ran on past ctx's end answered an error, while the process still runs, and the catalog reads its
+// index valid: the error came after the build, as a failed restore of the session's settings does.
+const searchIndexOutlivedBuildEndedLine = "dispatch: the search index build that ran on past this process's stop built the index, then ended with an error"
+
+// searchIndexOutlivedBuildUnreadLine is the ERROR line logOutlivedBuildEnd writes where a build
+// that ran on past ctx's end answered an error, while the process still runs, and the catalog's
+// state of its index could not be read, with that read's error beside the build's.
+const searchIndexOutlivedBuildUnreadLine = "dispatch: the search index build that ran on past this process's stop ended with an error, and the index's state could not be read"
 
 // BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
 // names of those it built (buildSearchIndexes).
@@ -301,11 +312,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // connection leaves the pool (pgxpool's Hijack), so neither the shutdown's wait for the pool's
 // connections nor the pool's close waits for a build of minutes, and a goroutine of its own closes
 // it once the build has returned, which ends the session and frees the key; it logs the build's
-// error first, at ERROR (searchIndexOutlivedBuildFailedLine). A process that exits first, as a
-// shutdown does, ends that goroutine with it, and the kernel closes the socket, which sends
-// Postgres no CancelRequest. Postgres learns of the close only when it reads from the client or
-// writes to it: client_connection_check_interval at 0 (buildSearchIndexes) has it read nothing,
-// and client_min_messages at error (pgmigrate's build settings) has the build send no NOTICE or
+// error first (logOutlivedBuildEnd). A process that exits first, as a shutdown does, ends that
+// goroutine with it, and the kernel closes the socket, which sends Postgres no CancelRequest.
+// Postgres learns of the close only when it reads from the client or writes to it:
+// client_connection_check_interval at 0 (buildSearchIndexes) has it read nothing, and
+// client_min_messages at error (pgmigrate's indexBuildSettings) has the build send no NOTICE or
 // WARNING, so its first write is the build's answer, once the index is valid and committed. The
 // backend then ends, freeing the key. The build is still lost in the cases the package's first
 // comment names. Until the backend ends, the process holds one connection outside the pool, past
@@ -340,13 +351,41 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	slog.Info(searchIndexBuildOutlivedLine, "index", index.Name, "pid", backend)
 	go func() {
 		if err := <-done; err != nil {
-			slog.Error(searchIndexOutlivedBuildFailedLine, "index", index.Name, "pid", backend, "error", err)
+			s.logOutlivedBuildEnd(index.Name, backend, err)
 		}
 		closing, cancel := context.WithTimeout(context.Background(), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
 		defer cancel()
 		_ = conn.Close(closing)
 	}()
 	return true, ctx.Err()
+}
+
+// logOutlivedBuildEnd logs how a build of the index name that ran on past ctx's end ended with
+// buildErr, while the process still runs. buildErr is the statement's own failure, or one that came
+// after it, such as a failed restore of the session's settings (pgmigrate's ExecNonTransactional),
+// so it reads the catalog's state of the index before it names it, on a connection of the shared
+// pool, since the build's own may be what failed, within the store's Timeout: valid
+// (searchIndexOutlivedBuildEndedLine, at WARN), not valid (searchIndexOutlivedBuildFailedLine, at
+// ERROR), or unread (searchIndexOutlivedBuildUnreadLine, at ERROR).
+func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error) {
+	reading, cancel := context.WithTimeout(context.Background(), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+	defer cancel()
+	state, err := func() (searchIndexCondition, error) {
+		pooled, err := s.Pool.Acquire(reading)
+		if err != nil {
+			return searchIndexMissing, fmt.Errorf("take a connection to read the search index %s: %w", name, err)
+		}
+		defer pooled.Release()
+		return searchIndexState(reading, pooled.Conn(), name)
+	}()
+	switch {
+	case err != nil:
+		slog.Error(searchIndexOutlivedBuildUnreadLine, "index", name, "pid", backend, "error", buildErr, "read_error", err)
+	case state == searchIndexValid:
+		slog.Warn(searchIndexOutlivedBuildEndedLine, "index", name, "pid", backend, "error", buildErr)
+	default:
+		slog.Error(searchIndexOutlivedBuildFailedLine, "index", name, "pid", backend, "error", buildErr)
+	}
 }
 
 // searchIndexWatchConn is where BuildSearchIndexes' lock watch, and a holder's diagnosis after a
