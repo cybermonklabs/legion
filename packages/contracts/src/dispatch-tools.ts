@@ -2078,9 +2078,9 @@ export const dispatchToolSpecs = [
             "only to answer what a person asked there, or with your own question, a disagreement, a " +
             "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
             "program to read, never an acknowledgement or a status update nobody asked for. Write " +
-            "to another agent by Envoy, not there. human does not apply to an approval request a " +
-            "newer version moved: it stays with you until dispatch request-approval hands it back at " +
-            "the current version."
+            "to another agent by Envoy, not there; a record line keeps any mention its form names. " +
+            "human does not apply to an approval request a newer version moved: it stays with you " +
+            "until dispatch request-approval hands it back at the current version."
         )
         .optional(),
       mentions: z
