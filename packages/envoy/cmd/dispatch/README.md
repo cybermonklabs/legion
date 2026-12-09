@@ -844,18 +844,27 @@ A repository with no entry has no cap, and the window judges it as it did before
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
 
-`DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode: comma-separated `owner/name=<mode>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each mode `off` or `print`, such as `example/repo=print`.
+`DISPATCH_MERGE_BOT_MODES` gives repositories of that list a merge bot mode: comma-separated `owner/name=<mode>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each mode `off`, `print`, `stage` or `land`, such as `example/repo=print`.
 A repository with no entry is off.
 `DISPATCH_MERGE_BOT_GROUP_SIZES` sets each repository's fixed maximum N as comma-separated `owner/name=<N>` entries, for example `cybermonklabs/legion=4`.
 Each name is trimmed, lowercased, in `DISPATCH_MERGE_WINDOW_REPOS` and named once; N is a whole number of at least 1.
-Each repository in print mode needs N; a blank setting is allowed while none is in print mode.
+Each repository in print, stage or land mode needs N; a blank setting is allowed only when every repository is off.
 The bot takes at most N compatible ready heads in the shared delivery rank, with no jump for a label, numeric level or fix of `main`.
 GitHub's queue capacity and the bot's recorded outcomes do not change N.
 In `print` the merge bot records, at each pass of the evaluator that judges the repository, the group of ready pull requests it would build where it differs from the last (`merge_bot_groups`), and how each pull-request head that leaves the merge queue ended, from the queue reads and GitHub's merge-group runs (`merge_bot_outcomes`); it reads GitHub in its own loop outside the evaluator's passes, and writes nothing to GitHub.
+Stage keeps the print records and also builds, pushes and reads staging groups, using refs `automation/merge-bot/<group>/<n>`, starting at n = 1.
+It deletes only its ended staging refs after their retention period, writes no merge queue entry or check run, and starts no CI by dispatch.
+Land also posts the `merge-bot` tested-tree check and starts required CI when a final merge group's tree differs from the tested tree.
+Production stays in off or print mode until the owner's cutover approval.
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 
+`DISPATCH_MERGE_BOT_RETRY_RECORD` is `off` by default; `on` enables the identical-input flaky-test record reader.
+Off reads no retry artifact and admits no retry, even if a confirming record exists.
+Leave it off until the record producer's production check records its first real `main-record` artifact; enabling it is part of the owner-approved cutover.
+Any other value refuses startup.
+
 The core `internal/dispatch/mergebot` package imports `mergewindow`, not `delivery`; neither the window nor delivery imports the bot core.
-The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), and the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`).
+The composition root supplies its Postgres `mergebotstore`, its read-only `mergebot.GitHubReads` adapter (`mergebotgithub`), the gate's answer for each issue at the pull-request head (`api.GateReader.ResultsAt`), the conflict worker's staging client, a repository-scoped contents-write token adapter, the issue teller, the selected retry record reader and land-mode writes.
 The evaluator's `OnEvaluation` hook keeps the evaluated snapshot before check publication; `OnPass` supplies liveness on unchanged passes, and `WantsJudgement` limits optional recording metadata to enabled bot repositories.
 The bot's own loop performs the GitHub reads outside the evaluator's passes.
 Its candidate readiness requires an affirmative mergeability answer at the current pull-request head and base branch, not merely the window's queued readiness.

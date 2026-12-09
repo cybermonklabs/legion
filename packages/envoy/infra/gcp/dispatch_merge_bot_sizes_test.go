@@ -19,6 +19,8 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 		{name: "separate sizes", sizes: map[string]int{"owner-b/repo-b": 1, "owner-a/repo-a": 4}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=4,owner-b/repo-b=1"},
 		{name: "case independent", sizes: map[string]int{"Owner-A/Repo-A": 4}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "Owner-A/Repo-A=4"},
 		{name: "print without N", modes: map[string]string{"owner-a/repo-a": "print"}, refusal: "owner-a/repo-a is in print mode but has no group size N"},
+		{name: "stage without N", modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: "owner-a/repo-a is in stage mode but has no group size N"},
+		{name: "land without N", modes: map[string]string{"owner-a/repo-a": "land"}, refusal: "owner-a/repo-a is in land mode but has no group size N"},
 		{name: "unknown repository", sizes: map[string]int{"owner-c/repo-c": 4}, refusal: `mergeBotGroupSizes["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`},
 		{name: "repeated repository", sizes: map[string]int{"owner-a/repo-a": 4, "Owner-A/Repo-A": 5}, refusal: "mergeBotGroupSizes names owner-a/repo-a twice"},
 		{name: "zero", sizes: map[string]int{"owner-a/repo-a": 0}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] 0 must be at least 1`},

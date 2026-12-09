@@ -289,6 +289,18 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestMergeBotModesRefusedUnderClusterOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"stage", "land"} {
+		t.Run(mode, func(t *testing.T) {
+			args := dispatchClusterOnlyArgs()
+			args.MergeBotModes = map[string]string{"owner-a/repo-a": mode}
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, "mergeBotModes configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly")
+		})
+	}
+}
+
 // The refusal table above is exactly DispatchArgs' inputs less the six the mode keeps live, so an
 // input added later is either refused or deliberately live and cannot be dropped in silence: it
 // would otherwise reach a cluster-only component that builds nothing it configures. Shaped as

@@ -43,3 +43,19 @@ func TestMergeBotGroupSizesParse(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeBotGroupSizesRequireNForStageAndLand(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			modes := mergebot.Modes{"acme/widgets": mode}
+			if _, err := mergebot.ParseGroupSizes("", []string{"acme/widgets"}, modes); err == nil {
+				t.Fatal("active repository without N was admitted")
+			}
+			sizes, err := mergebot.ParseGroupSizes("acme/widgets=4", []string{"acme/widgets"}, modes)
+			if err != nil || sizes["acme/widgets"] != 4 {
+				t.Fatalf("configured N = %v, %v; want 4", sizes, err)
+			}
+		})
+	}
+}

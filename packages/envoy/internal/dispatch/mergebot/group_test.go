@@ -126,3 +126,54 @@ func leftOutText(rows []mergebot.LeftOut) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+func TestMergeBotBuildLeavesOutAnExcludedHead(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			prs := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1)}
+			in := botInput(prs, 1)
+			in.Mode, in.Excluded = mode, map[int][]string{1: {"old-head", prs[0].Head}, 2: {"other-head"}}
+			got := mergebot.Build(in)
+			if !reflect.DeepEqual(botMembers(got), []int{2}) || len(got.LeftOut) != 1 ||
+				got.LeftOut[0].Number != 1 || got.LeftOut[0].Reason != mergebot.LeftOutLeftStaging {
+				t.Fatalf("excluded head consumed a slot: %+v", got)
+			}
+			in.Snapshot.PullRequests[0] = readyPull(1, 1)
+			in.Snapshot.PullRequests[0].Head = "new-head"
+			in.Snapshot.PullRequests[0].FactsHead = "new-head"
+			in.Snapshot.PullRequests[0].ChecksHead = "new-head"
+			in.Snapshot.PullRequests[0].Approvals[0].Commit = "new-head"
+			in.Evaluation.Admissions[0].Head = "new-head"
+			if got := mergebot.Build(in); !reflect.DeepEqual(botMembers(got), []int{1}) {
+				t.Fatalf("new head stayed excluded: %+v", got)
+			}
+		})
+	}
+}
+
+func TestMergeBotBuildSetsTheLowerLayerFromHeadRefs(t *testing.T) {
+	t.Parallel()
+	prs := []mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1), readyPull(3, 1)}
+	prs[1].BaseRef, prs[2].BaseRef = prs[0].HeadRef, prs[1].HeadRef
+	got := mergebot.Build(botInput(prs, 4))
+	if len(got.Members) != 3 {
+		t.Fatalf("stack members = %+v; want all three", got)
+	}
+	for i, want := range []int{0, 1, 2} {
+		if got.Members[i].Lower != want {
+			t.Errorf("member #%d Lower = %d; want %d from head refs without WaitsForLayer verdicts", got.Members[i].Number, got.Members[i].Lower, want)
+		}
+	}
+}
+
+func TestMergeBotBuildRecordsAChangedLowerLayer(t *testing.T) {
+	t.Parallel()
+	in := botInput([]mergewindow.PullRequest{readyPull(1, 1), readyPull(2, 1)}, 4)
+	before := mergebot.Build(in)
+	in.Snapshot.PullRequests[1].BaseRef = in.Snapshot.PullRequests[0].HeadRef
+	after := mergebot.Build(in)
+	if mergebot.SameGroup(before, after) {
+		t.Fatal("a changed lower layer was deduplicated, losing the staging builder's new parent")
+	}
+}

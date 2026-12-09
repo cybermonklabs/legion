@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 // (mergewindow.Evaluator.OnEvaluation), fills it.
 //
 // Repo is the repository, ID the group's own id, a UUIDv7 the caller mints, Now the time of the
-// pass (Group.PassAt) and Mode the bot's mode for the repository (ModePrint). Snapshot and
+// pass (Group.PassAt) and Mode the bot's configured mode for the repository. Snapshot and
 // Evaluation are the window's own: the snapshot the pass judged, which carries the base the group
 // is built on, the repository's required checks and each pull request's facts, and the evaluation
 // it gave, which carries the admission list and each head's verdict. Results are the issue check
@@ -38,8 +39,8 @@ type Input struct {
 // fact of R1 at its current head (Ready), with Size the configured maximum N (R4). Every other
 // pull request of the admission list has one row in LeftOut, in judgement order, with its rank
 // and the code of the one fact that keeps it out: Ready's
-// code, LeftOutBeyondSize for a ready one after the first Size, and LeftOutWaitsForLayer for a
-// layer of a stack whose lower layer the group does not hold.
+// code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a ready one after the first
+// Size, and LeftOutWaitsForLayer for a layer of a stack whose lower layer the group does not hold.
 //
 // A layer of a stack is one whose base branch is not the default branch: its change is made on
 // the head branch of the layer below it, and the group applies one squash commit for each pull
@@ -95,8 +96,14 @@ func Build(in Input) Group {
 			left(out)
 			return
 		}
+		if slices.Contains(in.Excluded[pr.Number], pr.Head) {
+			left(LeftOut{Reason: LeftOutLeftStaging})
+			return
+		}
+		var lower int
 		if pr.BaseRef != in.Snapshot.DefaultBranch {
-			lower, found := byHeadRef[pr.BaseRef]
+			var found bool
+			lower, found = byHeadRef[pr.BaseRef]
 			if !found {
 				left(LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
 				return
@@ -114,7 +121,7 @@ func Build(in Input) Group {
 			return
 		}
 		member[pr.Number] = true
-		group.Members = append(group.Members, Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank})
+		group.Members = append(group.Members, Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank, Lower: lower})
 	}
 	for _, admission := range ordered {
 		judge(admission)

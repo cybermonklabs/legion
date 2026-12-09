@@ -232,17 +232,18 @@ type DispatchArgs struct {
 	// commas. Empty by default, it renders no variable, and no repository has a cap. Refused with
 	// clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
-	// MergeBotModes is each repository's merge bot mode, by its owner/name: off, or print, where
-	// the bot records the group it would build at each pass of the merge window and how each head
-	// that leaves the merge queue ended, and writes nothing to GitHub. Each repository is one of
-	// mergeWindowRepos, compared without case, named once, and each mode is off or print. The
+	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
+	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
+	// pushes and reads staging groups; land also posts tested-tree checks and starts CI.
+	// Production stays off or print until the owner's cutover approval. Each repository is
+	// one of mergeWindowRepos, compared without case and named once. The
 	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
 	// the names, joined by commas. Empty by default, it renders no variable, and every
 	// repository's bot is off. Refused with clusterOnly.
 	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
-	// belong to mergeWindowRepos, and have N >= 1. Each print-mode repository needs N.
+	// belong to mergeWindowRepos, and have N >= 1. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by

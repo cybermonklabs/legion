@@ -345,14 +345,19 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			}
 			snapshot, evaluation := row.setup(t, g, queue)
 			evaluation.PassAt = botPassAt
+			paths := &modeWritePaths{}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
-				Now: func() time.Time { return botPassAt },
+				Now:     func() time.Time { return botPassAt },
+				Builder: paths, Tokens: paths, Writes: paths,
 				Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 
 			deliverEvaluation(t, pool, bot, botRepo, snapshot, evaluation)
 			bot.Step(t.Context())
+			if writes, tokens := paths.snapshot(); len(writes) != 0 || tokens != 0 {
+				t.Fatalf("print wrote through a staging or land path: %v, token mints=%d", writes, tokens)
+			}
 
 			reads, writes := g.requests()
 			if len(writes) != 0 {

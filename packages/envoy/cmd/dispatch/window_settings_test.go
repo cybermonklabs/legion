@@ -128,7 +128,7 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 
 // DISPATCH_MERGE_BOT_MODES as the boot reads it: unset, every repository's merge bot is off; each
 // entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared without regard to
-// case, once, with the mode off or print, and anything else stops startup, naming the setting and
+// case, once, with the mode off, print, stage or land, and anything else stops startup, naming the setting and
 // the entry.
 func TestMergeBotModesSetting(t *testing.T) {
 	t.Parallel()
@@ -139,6 +139,8 @@ func TestMergeBotModesSetting(t *testing.T) {
 	}{
 		{name: "unset", repos: "acme/widgets"},
 		{name: "print for one repository", repos: "acme/widgets,acme/gadgets", value: " Acme/Widgets = print ", want: mergebot.Modes{"acme/widgets": mergebot.ModePrint}},
+		{name: "stage", repos: "acme/widgets", value: "acme/widgets=stage", want: mergebot.Modes{"acme/widgets": mergebot.ModeStage}},
+		{name: "land", repos: "acme/widgets", value: "acme/widgets=land", want: mergebot.Modes{"acme/widgets": mergebot.ModeLand}},
 		{name: "a mode for each repository", repos: "acme/widgets,acme/gadgets", value: "acme/widgets=print,acme/gadgets=off",
 			want: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}},
 		{name: "a repository the window does not serve", repos: "acme/widgets", value: "acme/other=print",
@@ -146,7 +148,7 @@ func TestMergeBotModesSetting(t *testing.T) {
 		{name: "a mode with the window off", value: "acme/widgets=print",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=print": acme/widgets is not one of the merge window's repositories`},
 		{name: "a mode the bot does not have", repos: "acme/widgets", value: "acme/widgets=act",
-			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=act": the mode must be off or print`},
+			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=act": the mode must be off, print, stage or land`},
 		{name: "a repository named twice", repos: "acme/widgets", value: "acme/widgets=print,acme/widgets=off",
 			refusal: `DISPATCH_MERGE_BOT_MODES: entry "acme/widgets=off": acme/widgets is named twice`},
 	} {
