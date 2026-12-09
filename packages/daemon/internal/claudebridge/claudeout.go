@@ -23,8 +23,8 @@ import (
 type claudeOutput struct {
 	raw     syscall.RawConn
 	settled chan struct{}
-	// queued answers how many bytes the pipe's buffer holds; a test replaces it to make the
-	// probe fail, since no file both passes the probe's Control and fails FIONREAD on every kernel.
+	// queued answers how many bytes the pipe's buffer holds. It is a field so that a test can make
+	// the probe fail without depending on how any kernel answers FIONREAD.
 	queued func(fd int) (int, error)
 
 	mu            sync.Mutex
@@ -33,6 +33,13 @@ type claudeOutput struct {
 	// held counts bytes read but not yet handed over, including partial lines and whitespace.
 	// Only the reader goroutine uses it.
 	held int
+	// tryReadFunc is tryRead bound to r once, so that a Read allocates no callback. Read passes
+	// its buffer to tryRead, and tryRead its result back, through readBuf, readN and readErr.
+	// Only the reader goroutine uses them, and Read leaves them zero.
+	tryReadFunc func(fd uintptr) bool
+	readBuf     []byte
+	readN       int
+	readErr     error
 }
 
 func newClaudeOutput(file *os.File) (*claudeOutput, error) {
@@ -40,7 +47,9 @@ func newClaudeOutput(file *os.File) (*claudeOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &claudeOutput{raw: raw, settled: make(chan struct{}, 1), queued: pipeBytes}, nil
+	r := &claudeOutput{raw: raw, settled: make(chan struct{}, 1), queued: pipeBytes}
+	r.tryReadFunc = r.tryRead
+	return r, nil
 }
 
 // pipeBytes answers how many bytes the pipe fd's buffer holds.
@@ -49,37 +58,10 @@ func pipeBytes(fd int) (int, error) {
 }
 
 func (r *claudeOutput) Read(p []byte) (int, error) {
-	var n int
-	var readErr error
-	err := r.raw.Read(func(fd uintptr) bool {
-		r.mu.Lock()
-		r.parked = false
-		r.mu.Unlock()
-		// os.Pipe registers this descriptor with Go's poller in nonblocking mode. RawConn
-		// waits outside this callback when the read would block, just as os.File.Read does.
-		for {
-			n, readErr = syscall.Read(int(fd), p)
-			if !errors.Is(readErr, syscall.EINTR) {
-				break
-			}
-		}
-		if errors.Is(readErr, syscall.EAGAIN) {
-			r.mu.Lock()
-			r.parked = r.held == 0
-			r.mu.Unlock()
-			// Wake a deferred stop even when this read produced no line (for example after
-			// blank lines). A stale wake is harmless: the loop checks the current state.
-			select {
-			case r.settled <- struct{}{}:
-			default:
-			}
-			return false
-		}
-		if n > 0 {
-			r.held += n
-		}
-		return true
-	})
+	r.readBuf = p
+	err := r.raw.Read(r.tryReadFunc)
+	n, readErr := r.readN, r.readErr
+	r.readBuf, r.readN, r.readErr = nil, 0, nil
 	if err != nil {
 		return 0, err
 	}
@@ -90,6 +72,38 @@ func (r *claudeOutput) Read(p []byte) (int, error) {
 		readErr = io.EOF
 	}
 	return n, readErr
+}
+
+// tryRead is Read's RawConn callback. It reads into readBuf without blocking and returns false
+// on an empty pipe, so that RawConn waits for the pipe to become readable and calls it again.
+func (r *claudeOutput) tryRead(fd uintptr) bool {
+	r.mu.Lock()
+	r.parked = false
+	r.mu.Unlock()
+	// os.Pipe registers this descriptor with Go's poller in nonblocking mode. RawConn
+	// waits outside this callback when the read would block, just as os.File.Read does.
+	for {
+		r.readN, r.readErr = syscall.Read(int(fd), r.readBuf)
+		if !errors.Is(r.readErr, syscall.EINTR) {
+			break
+		}
+	}
+	if errors.Is(r.readErr, syscall.EAGAIN) {
+		r.mu.Lock()
+		r.parked = r.held == 0
+		r.mu.Unlock()
+		// Wake a deferred stop even when this read produced no line (for example after
+		// blank lines). A stale wake is harmless: the loop checks the current state.
+		select {
+		case r.settled <- struct{}{}:
+		default:
+		}
+		return false
+	}
+	if r.readN > 0 {
+		r.held += r.readN
+	}
+	return true
 }
 
 // read is readLines for Claude Code's stdout, accounting for bytes until their line's handoff
