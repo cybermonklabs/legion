@@ -459,8 +459,7 @@ exports_files(
     ],
 )
 
-# TestExcerptWritesRegistrationCheckScript runs --registration-check, which uses the host's bash
-# and psql and exits before the measurement path sources any helpers.
+# The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(
     ["excerpt-writes.sh"],

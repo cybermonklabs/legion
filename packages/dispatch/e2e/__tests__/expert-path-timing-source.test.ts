@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   ACCEPT_WINDOW,
   logsFromFile,
@@ -17,7 +18,6 @@ import {
   deliveryLogs,
   deliveryParts,
   deliveryRow,
-  dirs,
   evidence,
   fixtureAccessFilters,
   inboxPressRoutes,
@@ -40,6 +40,8 @@ import {
   window,
   withoutDeliverySplits,
 } from "./expert-path-timing-fixtures";
+
+const dirs = temporaryDirectories("expert-path-timing");
 
 test("file-only CLI preserves historical ranks and timing coverage across log formats", async () => {
   const directory = dirs();

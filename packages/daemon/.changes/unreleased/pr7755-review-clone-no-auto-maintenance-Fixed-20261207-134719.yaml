@@ -4,4 +4,4 @@ body: |-
     The daemon API contract gains the entry `reviewer-no-auto-maintenance` (id 20261207143754), and `runtime.kubernetes.pod.env` now refuses `GIT_CONFIG_KEY_11`, `GIT_CONFIG_VALUE_11`, `GIT_CONFIG_KEY_12` and `GIT_CONFIG_VALUE_12`, the names of a pod reviewer's two new pairs, as it refuses every name the runtime sets.
 time: 2026-12-07T13:47:19Z
 custom:
-    Issue: LINUX-2822
+    Issue: pr7755
