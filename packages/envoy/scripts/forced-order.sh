@@ -14,9 +14,10 @@
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs, and 2.15.3
 # raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
 # github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys to the releases its go.mod requires;
-# neither changes any other version. A workspace that does not use the module, or that holds a
-# replace, is refused, since the build would then link other module versions than CI's, and so is
-# a module whose go.mod replaces nats-server, whose hooked copy would take the replacement's place.
+# neither changes any other version. A workspace that does not use the module, or that replaces a
+# module with a directory, is refused. Replacements whose targets are module versions remain in
+# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
+# copy would take the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -43,10 +44,9 @@
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
-# line is printed as a FAIL line. -timeout, else GO_TEST_TIMEOUT, replaces go test's 10-minute
-# -timeout, which the CI jobs that run this script count in their time budgets; a CI step gives the
-# flag, since a GO* name in a step's env leaves its job's go commands unreduced (ci_filter_coverage.py's
-# ENV_ALLOWED). The copies of go.mod and go.sum, or of
+# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
+# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
+# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
@@ -115,9 +115,10 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
-# a workspace that does not use it, or a workspace with a replace (whose relative path would mean
-# something else in the copy), is refused: either would build with other module versions than CI's
-# build of the module.
+# a workspace that does not use it, or a workspace that replaces a module with a directory (whose
+# relative path would mean something else in the copy), is refused: either would build with other
+# module versions than CI's build of the module. A replace with a module version (the root
+# go.work's gorilla/websocket hold) names the same module wherever the copy is, so it is copied.
 workspace="$(go env GOWORK)"
 uses=()
 in_workspace=""
@@ -131,9 +132,10 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     [ "$(cd "$workspace_dir" && cd "$use" && pwd)" != "$module" ] || in_workspace=1
   done <"$work/uses"
   [ -n "$in_workspace" ] || die "$workspace names no use path that is $module"
-  replaces="$(jq '(.Replace // []) | length' "$work/workspace.json")" ||
+  path_replaces="$(jq '[(.Replace // [])[] | select(.New.Version == null)] | length' "$work/workspace.json")" ||
     die "jq could not read the replaces of $workspace"
-  [ "$replaces" = 0 ] || die "$workspace holds $replaces replace(s), which the copy of it cannot carry"
+  [ "$path_replaces" = 0 ] ||
+    die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
 
 # The copy every go command of this script reads and may write in place of the repository's own
@@ -259,7 +261,6 @@ fi
 # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
