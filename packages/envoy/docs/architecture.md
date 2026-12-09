@@ -424,10 +424,10 @@ Responses before the message handler name no admitting credential or verified pr
 The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
 No other line of the listener carries that field.
 
-`envoy_messages_delivered_total` counts one delivery attempt per recipient, labelled
-`delivery_status`:
+`envoy_listener_durable_outcomes_total` counts the outcome for each recipient of each delivery of the machine's durable and of each role send, labelled `delivery_status`.
+It counts no receipt: a role forward counts `delivered` once the stream stored it, and a session's own receipts count in `envoy_session_delivery_outcomes_total` ("Delivery and traffic series", below).
 
-| `delivery_status` | Attempt it counts |
+| `delivery_status` | Outcome it counts |
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
 | `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject finds the session's record, the durable's subject matches no session of this machine, or a role message would echo back to the session that holds the role |
@@ -436,8 +436,413 @@ No other line of the listener carries that field.
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
 | `wake_reported` | A message on the agent subject of a session with no record, once the stream stored the session's wake report and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
+| `unresponsive` | A message on a topic that an `unresponsive` session's interest row names, which `envoy_fanout_unresponsive_skipped_total` counts too: nothing is pushed to that session and nothing failed, since its own consumer holds the message and its relay delivers it when the session answers again |
+| `wake_left_to_shared` | A message an edge listener's durable delivers on the agent subject of a session with no record: the edge's grant may not publish the wake topic, so it reports no wake and acknowledges the message, and the shared listeners, which read the same message from their own durables, report the wake when no listener holds the session's interest row |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
+
+## Delivery and traffic series
+
+These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
+The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
+No label holds a session id, a role name or a topic: each label below, but the renamed durable counter's `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
+A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
+
+| Series | Program | Type | Labels and values | What it counts | Fleet reading |
+| --- | --- | --- | --- | --- | --- |
+| `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
+| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `other` | each `refused`, by the reason of its first refusal | sum |
+| `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
+| `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
+| `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
+| `envoy_session_delivery_open_receipts` | listener | gauge | none | the open receipts of this listener's relays now | sum |
+| `envoy_session_relay_moves_total` | listener | counter | `kind`: `machine`, `binding`, `other` | relay starts that take a session over from another listener ("Moves", below) | sum |
+| `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages framed to a session with no receipt yet | sum |
+| `envoy_session_delivery_owed_oldest_seconds` | listener | gauge | `recipient_state`: `live`, `unresponsive` | the age of the oldest stored message a run owes with no completion, by the state of the session it is owed to | maximum |
+| `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below) | sum |
+| `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
+| `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
+| `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
+| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
+| `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
+| `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
+| `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
+| `envoy_probe_overdue_messages` | probe | gauge | `path` | the messages overdue now: a late receipt lowers it, and not the counter | sum |
+| `envoy_probe_send_to_receipt_seconds` | probe | histogram | `path` | the time from a message's send to its receipt | sum of the buckets |
+| `envoy_probe_send_to_receipt_seconds_max` | probe | gauge | `path` | the largest send-to-receipt time of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
+| `envoy_probe_sends_total` | probe | counter | `path`; `result`: `accepted`, `refused`, `failed` | each send of the probe, by its result | sum |
+| `envoy_probe_duplicate_receipts_total` | probe | counter | `path` | each later copy of a message the probe already received, which records no second receipt | sum |
+
+The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
+The rules of the alerts on these series are in `alerts/README.md`.
+
+### Outcomes
+
+| `outcome` | What counts it |
+| --- | --- |
+| `sent` | A frame the relay sent, once for each copy, except a task frame, which carries no reply subject, and a connection probe (`Envoy-Probe`) |
+| `received` | The relay's first receipt of a message, in any of its runs and passes, for a sequence above its boundary H: the delivered count |
+| `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
+| `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
+| `redelivered` | A copy that is not the message's first send in the relay: the relay sent it before, in this run or pass or an earlier one, its `Envoy-Delivered` is above 1, or its sequence is at or below the largest delivered position the relay's starts read from the consumer (`PriorDelivered`), so a copy sent again after a pause or a restart counts though its delivery count reads 1 |
+| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a frame too large to send (`passTooLarge`, `too_large`), the edge's withheld verdict (the edge verdict's reason), and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
+| `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
+| `dead_letter` | A kept role copy that ended with a dead letter to its sender (`endKeptCopyWithDeadLetter`) |
+| `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
+
+A frame sent with no receipt stays `sent`, and a message to a session that never answers counts in `expired` when it expires and in no delivered count.
+The per-minute "delivered again" reading is `nak` plus `redelivered`.
+
+### Relays, runs and passes
+
+A listener's relay of a session lasts from the run (`relayRun`, `cmd/listener/session_relay.go`) that takes the session until the session is no longer this listener's to relay: it moves to another listener, this process loses the machine's binding, the session is gone, or the listener stops.
+Those are the cancel causes `relayCancelNotOurs`, `relayCancelBindingLost`, `relayCancelSessionGone` and `relayCancelListenerStopping`, and the run's own `wanted` check when it answers one of them.
+Within a relay, a new run replaces the run only where `sessionRelays.apply` starts one: a registration of a new delivery epoch heard after the run last restarted (`relayRun.restartedBefore`), or a registration that resumes a run that ended or is returning on its own.
+A run that `restartFailed` ended, for a session with no consumer or a refused grant, ends no relay: the next registration's run replaces it.
+A reconnect, a receipt pause or a retry replaces no run: the same run starts a new pass (`relayNATS`), which restarts its pull and can recreate its consumer.
+Every run and pass of a relay belongs to that one relay, so a run replaced by a new epoch, or a reconnect within a run, counts no second receipt and no move.
+
+A relay ends at one finisher in `sessionRelays`, which `apply`, `stopAll` and a run's exit call: it ends each relay once, by its relay id, adds its open receipts and drops its record.
+A relay whose run is live ends at that run's exit, once the run has stopped taking receipts, so a receipt the run takes while it stops is in the count.
+A relay whose run already returned, or that has no run, ends at once.
+A session that registers again after its relay ended starts a new relay, with a new relay id and record, and a reply counts in the record that holds its reply token, so neither relay counts the other's receipts.
+
+### Receipts and the boundary
+
+A receipt is the session's first `received` reply to a frame, or its `done` where no `received` came before it, since `done` also proves the frame arrived.
+The relay keeps in memory, for its whole life, a record of the stored messages it framed to the session and their receipts, keyed by session, stream identity and stored sequence, never by the server's delivery count.
+So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
+A `received` or `done` that arrives after a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
+No receipt or completion writes to NATS, and no listener keeps receipt state for another listener's relay.
+The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
+
+Neither the delivery count nor a consumer's delivered position tells a message an earlier relay framed: `RestartAtFloor` recreates a consumer that still has messages waiting for an acknowledgement, and a recreated consumer reports only the position it starts from.
+So each relay keeps a boundary H: the stream's last sequence, read by the consumer start itself (`bus.SessionConsumerStart.LastSeq`).
+H is the reading of the relay's first start.
+Each later start of any of the relay's runs that recreated the consumer raises H to its own reading where that is higher, and a start that kept the consumer leaves H.
+The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
+The relay's first receipt for a sequence at or below H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
+Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
+The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts counts as `redelivered`.
+Where an earlier listener recreated the consumer before the hand-over, that position is lost, and such a copy counts as a first send.
+
+An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
+While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered ("Moves", below).
+
+### Open receipts
+
+A receipt is open from the moment the relay counts it, as `received` or as a receipt after a hand-over, until the relay sees that message's completion.
+The relay keeps the count across its runs, and its end adds the count to `envoy_session_delivery_open_receipts_total` before it drops its record.
+A run end that leaves the relay adds nothing.
+`envoy_session_delivery_open_receipts` is the sum of the open receipts of the listener's relays now.
+
+### Moves
+
+`envoy_session_relay_moves_total` counts each relay start that takes a session over from another listener, once, by kind.
+A new run of the same relay counts none, so a reconnect to the same listener counts no move.
+
+- `machine`: the session's previous relay ran on another machine.
+  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a mark, kept by session in `sessionRelays` before the entry's write, since the cache's watch can start the run before the handler answers.
+  The relay's first successful start reads the mark and counts the move, and a registration answered anything but 200 clears a mark no relay read.
+  A cache that trails the bucket reads an older entry, and can miss a `machine` move.
+
+- `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.
+  Only the process that holds the machine's durable binding starts relays, and a process judges a `binding` move by what it read when it bound.
+  Where its bind found another process holding the binding, every relay that gain starts counts, the sessions registered through this process before its bind among them, since `/v1` opens before the bind and the holder relays a registration made through any process of its machine.
+  At a process's first bind, where it found no holder, a relay counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
+  At a later rebind of the same process, none counts.
+
+- `other`: a kind outside the list.
+
+A `machine` mark takes precedence over a `binding` judgment, so one start counts one kind.
+The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on.
+An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
+The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
+
+The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
+It is wrong in five windows:
+
+<!-- binding-move-windows:begin -->
+
+- `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone but whose health probe (every 30 seconds) has not yet heard so, resumes pulling beside B; A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
+
+- `ended-recreated-undelivered`: it misses a move for a consumer that an ended process recreated after this process started and ended before delivering from.
+
+- `registered-after-holder-seen`: it counts a false move for a session first registered at a process after that process saw another process holding the binding and before its own next bind succeeds: no process relayed that session.
+
+- `second-unbound-process`: it counts a false move for a session that a second process of the machine registered while unbound, having started before this process, when this process binds first: no process relayed that session.
+
+- `clustered-clock-skew`: on a clustered NATS server, a consumer created within the skew between the stream leader's clock, which stamps the process's start, and the clock that stamps the consumer's creation can fall on either side of that start.
+<!-- binding-move-windows:end -->
+
+Delivered can count a message twice when two relays of one session both take its receipt, during a move or in the `live-unseen-relay` window, where no move is counted.
+Where both completions arrive before the earlier relay ends, neither relay counts an open receipt for that message.
+Production cannot see that case: the open receipts, the receipts after a hand-over and the moves are what a reading has beside delivered.
+A load harness that keeps its own record of each message measures the double count for each move and kind, and a reading of delivered states that measured excess per move, times the moves counted, as an estimate, and names the windows above.
+Production promises no bound on distinct deliveries: receipt state kept across listeners would need a NATS write for each receipt and each completion on the delivery path.
+
+### Expiries
+
+`expired` counts a message whose owed copy the delivery path dropped, by `reason`:
+
+- `kept_hour`: a kept role copy past its hour (`keptRoleDroppedReport`).
+
+- `stream_removed`: a framed copy that the stream removed before the session completed it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
+
+- `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
+  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`) or the consumer sweep (`sessionConsumerSweep`), each through `sessionDelivery.deleteConsumer`, which counts only a delete that found a consumer.
+
+Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloorAt`), and the next registration of that session id makes its consumer at that floor plus 1.
+So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
+A session record that lapses out of the bucket while its consumer stays is no expiry: its relay ends (`relayCancelSessionGone`) and hands its frames back to that consumer, and the session is delivered them when it registers again.
+The inactive threshold a session consumer carries deletes that consumer on the server, which no listener sees, so nothing counts what that consumer owed.
+
+### The presence observer
+
+`stream_removed` comes from one presence observer for each listener, which runs every 60 s (`presenceInterval`; a test build sets `-X main.presenceIntervalBuild=<d>`), so the per-minute readings see a removal.
+An owed message is a stored message the listener framed to a session and saw no completion for.
+Each cycle reads the stream's state once, its first and last sequence and `num_deleted`, and then:
+
+1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read.
+
+2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
+   The stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` makes a hole.
+
+3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.StoredMessageExists`).
+   Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
+   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
+
+4. A not-found answer proves the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
+   A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
+
+5. A new stream identity retires every record of the old stream, with no expiry.
+
+The observer changes no delivery and no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
+A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
+
+### Gap notices
+
+A gap is a notice to a session that messages may be missing, not a count of lost messages.
+`gap` counts each notice the listener sends, from three places:
+
+1. The registration answer, `delivery.gap`.
+   Where the registration sends a resume point on the current stream, the answer tells a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
+   The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
+
+2. A frame.
+   The relay's start compares the next sequence the consumer owes, the acknowledgement floor its info reports plus 1, with the stream's first sequence, and where that is below, the next frame carries `Envoy-Gap: true`.
+   A frame too large to send (`passTooLarge`) carries its gap on to the next frame and makes none.
+
+3. The edge's repository mark: a frame with `Envoy-Gap-Reason: repository_withheld`.
+
+A resume-point gap is told once for each resume point.
+The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
+A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
+A client shows its host a new notice for each answer that carries a gap, and a session owed nothing the stream still holds keeps its resume point until a frame arrives, so an answer at each registration would repeat the notice at each heartbeat.
+A registration that recorded a told resume point and then answers anything but 200 writes one WARN naming the session and that resume point, so the lost notice is not silent; the frame's floor comparison can still tell the gap.
+
+A registration runs up to three passes, and each may compute a gap; the answer's gap counts once, where its 200 is written (`answerRegistration`).
+The client reads an answer's gap and the next frame's gap as one notice when the answer arrives first: `answered` sets `gapTold` (`packages/envoy-client/src/consumer-delivery.ts`), and the next frame clears it.
+Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again: two notices on the client for what the listener counts as one.
+The listener counts the pair once, through a mark it keeps by session, set before the entry's write, since the run can send its first frame before the answer is written:
+
+| Mark | Event | Count | Mark after |
+| --- | --- | --- | --- |
+| none | a pass computes an answer gap | 0 | pending |
+| pending | another pass of the same registration | 0 | pending |
+| pending | the run sends a frame with `Envoy-Gap` | 0 | frame told |
+| pending | the 200 answer is written | +1 | answered |
+| frame told | the 200 answer is written | +1 | none |
+| answered | the run sends its next frame, with or without `Envoy-Gap` | 0 | none |
+| pending | the registration answers anything but 200 | 0 | none |
+| frame told | the registration answers anything but 200 | +1, the frame's notice | none |
+| none | a frame with `Envoy-Gap`, or the edge's repository mark | +1 | none |
+
+So each notice counts once, whatever the order of the answer and the frame, and the listener writes no log line for a gap.
+
+A gap does not see two removals.
+One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.
+The other is a removal at the stream's start that moved the reported floor of a session that sends no resume point.
+A purge stores each consumer's acknowledgement floor at the stream's first sequence less 1 (the purge's `writeStoreState` in nats-server), and the consumer's info reads that floor, so after a purge the floor plus 1 is the first sequence and the relay's start sees no gap.
+`checkAckFloor`'s correction of a consumer with nothing pending moves only the server's in-memory floor, so the info's floor stays where it was and the start still tells the gap.
+
+### Consumers and restarts
+
+`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
+`envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
+
+- `redeliver`: `RestartAtFloor` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement, as a paused relay does about every 5 seconds at first.
+  It is the routine work of every stalled session, so no alert reads it.
+
+- `lost`: a session whose relay found no consumer, and whose next registration made it again.
+
+- `repair`: `repairRegistered` made a consumer the session's entry lacked.
+
+- `other`: a reason outside the list.
+
+A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
+
+### Maximum gauges
+
+A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
+The probe's `envoy_probe_send_to_receipt_seconds` has one, and the listener's histograms keep their series and serve no maximum.
+The window is `maxWindowBuild` of `internal/metrics`, 2 minutes unless a test build sets `-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>`.
+
+## Registration refusals
+
+`envoy_registrations_refused_total{cause}` counts each refused `POST /v1/interests/subscribe` once, where its answer is written.
+Each refusal site of the route passes its cause to the writer it calls (`cmd/listener/registration_refusals.go`), so the route writes no refusal without one.
+The route runs through the request record, the startup gate, the API auth middleware (`apiAuth`), `subscribeHandler`, `registerSession`, `registerPass`, `sessionDelivery.consumerFor` and `answerRegistration`, and the auth middleware's refusals count for this route alone.
+Each item below names a cause, the function that writes its refusal, and how it arises.
+A cause marked fault-only is one no listener process makes without a fault: a test makes it on the listener's own handler chain in its own process, with the store or the connection the fault needs failing.
+`other` is the value of a refusal whose cause is outside this list, and no site names it.
+
+<!-- registration-refusal-causes:begin -->
+
+- `not_ready` (`startingGate.ahead`): the `/v1` gate is still closed, before NATS is connected and the caches are warm, answered 503 `service starting`.
+
+- `host_not_allowed` (`apiAuth`): a listener with no bearer configured gets a `Host` it does not serve, answered 421.
+
+- `content_type_not_json` (`apiAuth`): a body whose `Content-Type` is not `application/json`, answered 415.
+
+- `caller_address_missing` (`listenerAPIAuth.readEdgeCaller`): an edge listener's request from the load balancer's proxies names no forwarded caller address, answered 400.
+
+- `tokens_opening` (`refuseBrokerToken`): a broker token presented while the listener's broker token check is still opening, answered 503 `service starting`; fault-only
+
+- `broker_unreachable` (`refuseBrokerToken`): the secrets broker gave no answer to the token's introspection, answered 503.
+
+- `rate_limited` (`refuseBrokerToken`): the caller's address has no token check left in its bucket, answered 429.
+
+- `token_check_failed` (`refuseBrokerToken`): the spent-proof store did not answer, answered 503.
+
+- `token_not_active` (`refuseBrokerToken`): the broker says the token is not live, answered 401 with the not-active code.
+
+- `token_refused` (`refuseBrokerToken`): any other broker token the listener did not admit, a bad proof among them, answered 401.
+
+- `membership_held` (`refuseHeldBrokerToken`): the broker answers the token's person held, answered 401 `MEMBERSHIP_HELD`.
+
+- `membership_lapsed` (`refuseLapsedBrokerToken`): the broker's deadline for the person not being held has passed, answered 503 `BROKER_UNAVAILABLE`.
+
+- `token_not_admitted` (`apiAuth`): an edge listener gets a broker token of no project it serves (`EdgeAdmits`), answered 403.
+
+- `edge_credential_refused` (`apiAuth`): an edge listener gets a credential that is not a broker token, answered 401.
+
+- `identity_issuer_unavailable` (`refuseIdentityToken`): an identity token the listener could not check, because its issuer's discovery or key set could not be read, answered 503.
+
+- `identity_token_refused` (`refuseIdentityToken`): an identity token the verifier did not admit, answered 401.
+
+- `unauthorized` (`apiAuth`): no credential the listener admits, a wrong bearer among them, answered 401.
+
+- `method` (`subscribeHandler`): a method other than `POST`, answered 405.
+
+- `body_too_large` (`readAPIBody`): a body past the 4 MiB `/v1` limit, answered 413.
+
+- `invalid_json` (`readAPIBody`): a body that is not JSON, answered 400.
+
+- `session_id_missing` (`subscribeHandler`): a body with no `session_id`, answered 400.
+
+- `session_not_bound` (`subscribeHandler`): a broker token that acts as another session (`sessionNotBound`), answered 403.
+
+- `port` (`subscribeHandler`): a `port` above 0, answered 400.
+
+- `topic_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a topic of no project the token lists, answered 403.
+
+- `repository_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a GitHub topic of a repository of no project the token lists, answered 403.
+
+- `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
+
+- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
+
+- `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): an edge listener's release of the session's claim of another project's role met a bus that did not answer, answered 503; fault-only
+
+- `edge_release_failed` (`writeEdgeReleaseRefusal`): the bus answered an edge listener's release of the session's claim of another project's role with a failure, such as a claim record no read decodes, answered 503.
+
+- `not_requested` (`sessionDelivery.consumerFor`): a registration that asks for no session consumer, answered 409.
+
+- `invalid_session_id` (`sessionDelivery.consumerFor`): a session id that can name no session consumer, holding a dot, a star, an angle bracket, a slash or whitespace, answered 409.
+
+- `consumer_error` (`sessionDelivery.consumerFor`): the listener holds no session-consumer connection, or the consumer call failed for a reason no other cause names, answered 503; fault-only
+
+- `no_grant` (`sessionDelivery.consumerFor`): the listener's NATS grant may not manage session consumers, answered 503.
+
+- `too_large` (`sessionDelivery.consumerFor`): the consumer's filter is too large for the bus, answered 413.
+
+- `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
+
+- `registry_unavailable` (`subscribeHandler`): the write of the session's entry failed, answered 503; fault-only
+
+- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect among them, answered with the store's error; fault-only
+
+- `interest_plan_conflict` (`registerSession`): another writer stored the session's interest row under each of the registration's three plans, answered 503; fault-only
+
+- `answer_unrecorded` (`answerRegistration`): the known-session record's write lost to a record written since the admission, or the bucket's leader names another principal (`session.ErrPrincipalUnrecorded`), answered 503; fault-only
+
+- `answer_store_error` (`answerRegistration`): the known-session record's write failed otherwise, answered with the store's error; fault-only
+<!-- registration-refusal-causes:end -->
+
+## Relay log records
+
+`ENVOY_RELAY_LOG=1` makes the listener write one record at each point of a relay's life and at each bind of the machine's binding.
+A reader outside the process, such as a load harness, checks each boundary against its own reads of the stream, splits each relay's receipts by it, and applies the `binding` rule to each bind to compare the `binding` series with it.
+Unset or `0`, the default, the listener writes none of these records, and any other value refuses the start, naming the setting (`internal/config`).
+The normal and observation builds write the same records with the same writer.
+
+Each record is one INFO line whose `msg` is `session relay record`, with an `event` field.
+A relay record carries `machine_id`, `process_id`, `session_id`, `relay_id` and `run_id`, and a bind record carries `machine_id`, `process_id` and `bind_id`.
+The process id is drawn once, at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind.
+So the records of sessions whose events interleave split by listener, process, relay and run.
+
+| `event` | Written when | Payload |
+| --- | --- | --- |
+| `bind` | each successful bind or rebind of the machine's binding, before its gain reaches the relay loop | `bind_id`; `branch`: `holder`, `same` or `none`; `holder_push_bound`, `holder_deliver_subject` and `holder_created`, from the durable info answer that judged, where it names them; `deliver_subject`, this process's own; `process_start`; `read_at`; `read_at_source`: `consumer_info` or `stream_info` |
+| `relay_start` | the relay's first successful consumer start | `cause`: `binding` for a relay a gain made, `registration` for one a registration made, `cache` for one a cache change outside a gain made, or `other`, and where notices combine, `binding` comes before `registration` and `registration` before `cache`; `last_seq`; for a start a gain made, `bind_id`, `consumer_created`, `consumer_delivered` and `move_counted`, the inputs and the result of its move judgment |
+| `run_replaced` | a new run replaces a run of the same relay | `cause`: `new_epoch`, `resumed_after_end`, `returning` or `other` |
+| `consumer_recreated` | a successful start recreates the consumer | `last_seq` and the resulting `boundary` |
+| `forget` | a run forgets its frames | `cause`: `pause`, `pull_end`, `hand_over` or `other`; `stream_seqs`, the stored sequences of the frames it forgot |
+| `relay_end` | the relay finisher ends the relay | `cause`: `not_ours`, `session_gone`, `binding_lost`, `listener_stopping` or `other`; `open_receipts`, the count the end adds to `envoy_session_delivery_open_receipts_total` |
+
+A reconnect's new pass writes no record.
+A run canceled before any successful start writes no start and no end, and counts no open receipt.
+
+A bind's branch is `same` where this process held the binding before, otherwise `holder` where the bind's read found another process holding it, and otherwise `none`, a first bind that found no holder.
+The `binding` series and the record take the same judgment.
+The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.
+The answer names no process, and processes that bind one durable share its deliver subject, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
+
+`process_start` and `read_at` are on the server's clock.
+`process_start` is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens, the start that the `binding` rule compares consumers' creation with.
+`read_at` is the timestamp of the durable's consumer info answer that judged the bind (`read_at_source=consumer_info`).
+A not-found answer carries no timestamp, so after one, `read_at` is the timestamp of the stream info read that follows it (`read_at_source=stream_info`).
+No local time stands in for either.
+
+Each successful bind publishes its values into a holder the listener keeps for its binds, before the bind calls `setOwned(true)`, and the relay loop copies the values of the gain it starts into each relay and run it starts.
+A start record reads that copy, never the process's latest bind.
+A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
+Relay starts run apart from the bind, so a start that a gain made can be written after a later bind of the same process, and a relay's end after records of later relays.
+Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `relay_id`, never by the order of the lines.
+
+### Losing the binding
+
+`sessionRelays.setOwned(bool)` keeps its signature and its callers: the initial bind, and the self-health monitor's loss and its rebound.
+A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
+The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.
+With the latch set it calls `stopAll` with the binding-lost cause, which ends each relay of the lost binding once, and only then reads the latest ownership and starts the relays of a gain.
+So a loss and a gain that reach the loop together end the old relays before the gain's relays start, and no run of an old relay sends a pull request after that.
+In that window the gain's relays restart, and send again the frames waiting for an acknowledgement, as a pause does.
+The line `session relays follow the durable binding`, with its `relaying` attribute, is written once for each change of ownership, and draining the latch writes no line.
+
+With the setting off, the listener writes none of these records, and neither the counting this section and "Delivery and traffic series" describe nor the loss latch writes a line of its own: the relay's lifecycle (a bind, a loss of the binding and the bind that follows it, a relay start, a run replacement, a new pass, a consumer recreation, a forget and a relay end) writes the lines of the relay's own work alone.
+The one exception is a loss and a gain that reach the relay loop together: each run of a lost relay that held a pull writes the hand-over line that `sessionRelays.handOver` writes for a binding loss (`relayHandOverLines`), the same line it writes when the loop reads a loss alone.
+No other line is added.
+
+## Profile server
+
+`ENVOY_PROFILE_PORT` starts a profile server on a port and a mux of its own, bound on `ENVOY_LISTEN_HOST` (`cmd/listener/profile_server.go`).
+It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
+Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
+Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
+The cluster deployment sets `6060`, and its NetworkPolicy decides who reaches that port.
 
 ## Write route answers
 
