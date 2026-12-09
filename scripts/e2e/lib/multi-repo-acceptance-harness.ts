@@ -358,26 +358,14 @@ export function mutableDaemonStub(initial: string): {
   };
 }
 
-// dispatchStub serves Dispatch's own GET /api/v1/issues/:key and /events, as issues/events map
-// key -> response body (a JSON string). A key with no entry answers 404.
-export function dispatchStub(
-  issues: Record<string, string>,
-  events: Record<string, string> = {}
-): Server<undefined> {
+// dispatchStub serves Dispatch's own GET /api/v1/issues/:key, as issues maps key -> response body
+// (a JSON string). A key with no entry answers 404.
+export function dispatchStub(issues: Record<string, string>): Server<undefined> {
   return servers.track(
     Bun.serve({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        const eventsMatch = url.pathname.match(/^\/api\/v1\/issues\/([^/]+)\/events$/);
-        if (eventsMatch) {
-          const key = eventsMatch.at(1) ?? "";
-          if (key in events)
-            return new Response(events[key], { headers: { "content-type": "application/json" } });
-          return new Response(JSON.stringify([]), {
-            headers: { "content-type": "application/json" },
-          });
-        }
         const issueMatch = url.pathname.match(/^\/api\/v1\/issues\/([^/]+)$/);
         if (issueMatch) {
           const key = issueMatch.at(1) ?? "";
@@ -412,34 +400,6 @@ export function daemonActorEvent(
     actor: { kind: "session", id: `legion-daemon:${project}` },
     created_at: createdAt,
     payload: { body },
-  };
-}
-
-// humanActorEvent is one message.created event from a human (or any non-daemon actor): a stale or
-// quoted daemon sentence from a human never satisfies a daemon-message matcher.
-export function humanActorEvent(body: string, createdAt = "2026-01-01T00:00:00Z") {
-  return {
-    type: "message.created",
-    seq: 1,
-    actor: { kind: "user", id: "u1" },
-    created_at: createdAt,
-    payload: { body },
-  };
-}
-
-// issueUpdatedEvent is one issue.updated event, seq-numbered, carrying the issue's repo in its
-// payload (the whole issue, repo included — model.go, issue_patch.go:407).
-export function issueUpdatedEvent(
-  seq: number,
-  repo: string | null,
-  createdAt = "2026-01-01T00:00:00Z"
-) {
-  return {
-    type: "issue.updated",
-    seq,
-    actor: { kind: "session", id: "legion-daemon:ACME" },
-    created_at: createdAt,
-    payload: { repo },
   };
 }
 

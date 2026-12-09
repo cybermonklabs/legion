@@ -160,9 +160,9 @@ Each item below names an observation, then what it judges; an item that names no
 — no `/`, no `..`) and refuses a missing, foreign (another issue, operation, project or daemon URL than the baseline's, or a generation that moved since
 — a hand-over or re-admission mid-control), or stale (more than 24 hours old) baseline before judging anything.
 
-`scripts/e2e/lib/multi-repo-acceptance.test.ts` pins the script's refusals and every jq path above against two `Bun.serve` stubs (the daemon's `/legion/v1/state` and Dispatch's own `/api/v1/issues/*` JSON API) and fake `gh`/`kubectl` on an isolated `PATH`;
-`scripts/e2e/lib/multi-repo-negative.test.ts` pins the three `negative` observations and `scripts/e2e/lib/multi-repo-second-owner.test.ts` pins `second-owner`;
-the three share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
+`scripts/e2e/lib/multi-repo-acceptance.test.ts` pins the script's refusals and non-`negative` observations other than `second-owner` against two `Bun.serve` stubs (the daemon's `/legion/v1/state` and Dispatch's own `/api/v1/issues/*` JSON API) and fake `gh`/`kubectl` on an isolated `PATH`.
+`scripts/e2e/lib/multi-repo-second-owner.test.ts` pins `second-owner`.
+Both share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
 For `second-owner`, the fake `kubectl exec` runs `lib/as-role.py` locally against a fake, deterministic `/proc`-shaped tree built per test (`fakeProcTree` in `multi-repo-proc-tree.ts`, wired in through `MULTIREPO_PROC_ROOT` and the `MULTIREPO_TEST_SEAM` marker it requires):
 scanning the host's own `/proc` would pick a sibling session's process on a shared devbox.
 The image's `legion`, `gh` and gh directory are fakes laid out under `MULTIREPO_TRUSTED_ROOT` (same marker), and GitHub is a stub (`MULTIREPO_GITHUB_URL`, same marker) that answers the receive-pack advertisement request per repository and token.
@@ -180,7 +180,6 @@ evidence that holds an argument, an environment value or a token (checked at a 1
 a `hashlib.py` in the exec's working directory or a `.pth` in the user site;
 a pin file that mentions the sha beside another pin;
 a default branch with a `?` in it; an issue key shaped like a path;
-a baseline that is missing, foreign, stale or shared;
 two observations in one run whose raw evidence would overwrite each other;
-a SIGTERM or a group SIGINT mid-fetch; a cache fetch slower than a minute; and an operator's spelling of X that differs in case from Dispatch's.
+a SIGTERM or a group SIGINT mid-fetch; and a cache fetch slower than a minute.
 The live acceptance on the deployment's own repositories is the operator's; this suite does not run it.

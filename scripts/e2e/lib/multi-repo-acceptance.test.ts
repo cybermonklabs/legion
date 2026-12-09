@@ -27,8 +27,8 @@ import {
 setDefaultTimeout(HANG_GUARD_MS);
 
 // scripts/e2e/multi-repo-acceptance.sh is the observer for the live multi-repository acceptance
-// run; this file covers every observation but second-owner (multi-repo-second-owner.test.ts) and
-// the `negative` ones (multi-repo-negative.test.ts). The stubs and fakes it runs against are in
+// run; this file covers observations other than second-owner and the `negative` ones.
+// multi-repo-second-owner.test.ts covers second-owner. The stubs and fakes are in
 // multi-repo-acceptance-harness.ts.
 useScratchDirectory();
 
