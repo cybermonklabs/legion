@@ -933,11 +933,11 @@ const oneInboxGrowingBatchEnv = "ONE_INBOX_GROWING_MOVE_BATCH"
 // fails unless that process fails on the statement rule of each write whose move of many moves more
 // asks than its moves of one: patchIssue and putProjectDefaultAssignee.
 func TestTheMoveStatementRuleCountsEachStatementOfABatch(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(oneInboxGrowingBatchEnv) == "1" {
 		countOneInboxMovesWithAGrowingBatch(t)
 		return
 	}
-	t.Parallel()
 	command := exec.CommandContext(t.Context(), os.Args[0],
 		"-test.run=^TestTheMoveStatementRuleCountsEachStatementOfABatch$", "-test.count=1", "-test.v")
 	command.Env = append(os.Environ(), oneInboxGrowingBatchEnv+"=1")
