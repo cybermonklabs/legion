@@ -354,6 +354,34 @@ export function misplacedAmongRows(
   });
 }
 
+/** A row of one observation, by its name, and every index the observation draws it at. */
+type DrawnAt = readonly [name: string, at: readonly number[]];
+
+/**
+ * Where a Send stands in one observation against the row that took it: `send` is its index (-1
+ * where it is not drawn), `earlier` the rows the session wrote before its take and `later` those
+ * it wrote after. Answers the earlier rows drawn below the Send and the later rows drawn above it,
+ * by name; a row not drawn stands on neither side. A Send drawn at its stored time, not where the
+ * session took it, stands above the rows written between its press and its take (`aboveEarlier`),
+ * and one that waits again stands below every later row (`belowLater`).
+ */
+export function takePlaceInversions(
+  send: number,
+  earlier: readonly DrawnAt[],
+  later: readonly DrawnAt[]
+): { aboveEarlier: string[]; belowLater: string[] } {
+  const aboveEarlier: string[] = [];
+  const belowLater: string[] = [];
+  if (send < 0) return { aboveEarlier, belowLater };
+  for (const [name, at] of earlier) {
+    if (at.some((index) => index > send)) aboveEarlier.push(name);
+  }
+  for (const [name, at] of later) {
+    if (at.some((index) => index >= 0 && index < send)) belowLater.push(name);
+  }
+  return { aboveEarlier, belowLater };
+}
+
 function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
   // Keep final snapshots, including malformed ones: newer output cannot be excused by an
   // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.

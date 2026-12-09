@@ -471,6 +471,7 @@ It also checks multiline DOM whitespace against exact raw frame words, and bound
 `A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
 `A head plugin's event on an older web is the person's row of its exact frame, every word of it` refuses that event's row with words missing, without its source heading, from a frame without that heading, and in the other web's style.
 `A person's input quoted by a separate event, which an older web draws as a person's row, is drawn once` counts the input's own row once beside that event, and still counts its own row drawn twice and a second native row of its words.
+`A reloaded Send stands below each row the session wrote before its take and above each later row` places a Send at its take, at its stored time, waiting again, in the replay alone and not drawn, and requires, for each, the names of the earlier rows drawn below the Send and of the later rows drawn above it.
 These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
 ### Local realtime backend
@@ -521,7 +522,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order        
 [`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts) says how each case holds the session and what it reads.
 Case 2 kills and resumes each session under the same id, through the stack's SIGUSR2 and SIGUSR1, and runs last for each.
 Claude Code's pane takes the Send and the Aside in the order they came, so its case 1 reports `runtime cannot produce` with the journal lines that show it.
-The baseline builds the plugins and the web app from `b34dd355`, which keeps press order until a reload, and runs cases 1 and 3: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send below every later row, as a Send that waits again (`ordering defect witnessed`).
+The baseline builds the plugins and the web app from `b34dd355`, which keeps press order until a reload, and runs cases 1 and 3: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send at its stored time, above a row the session wrote before its take (`ordering defect witnessed`).
 Each run writes `<head|baseline>-send-order-report.json` and `<head|baseline>-send-order-trace.zip`.
 
 ## Codex rows older than the replay

@@ -27,12 +27,17 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
 
 - Case 3, a taken Send whose turn the replay no longer holds, then a reload.
 
+  The Send waits behind a held call, so rows the session writes after the press come before its take, and a Send drawn at its stored time stands above them.
+  Oh My Pi runs in the steering mode `one-at-a-time`, and an RPC steer that asks for a second held call queues ahead of the Send, so the session takes the steer and that call first; the pane's bridge holds the Send for the turn's next step, after the held turn has replied.
   The page gets no answer to the Send's POST (`holdSendAnswer`), so its write stays out while Dispatch stores the message and the session takes it.
+  Once the session has replied, the held turn's rows, the Send and its reply must each be drawn once live, and on the head in that order.
   Oh My Pi's test extension then shows 201 visible Envoy cards, or the pane runs 101 local `/effort` commands, each two rows, and the page reloads with the write still out, within the window a reload makes a held write again on its own.
-  The reloaded Send must be drawn once, and at least one padding row must be drawn.
-  On the head, the Send must stand above every padding row and not be the thread's last row.
-  The baseline, whose restored Send waits again, must draw it below every padding row.
-  Missing or duplicate Sends, missing padding and unsettled rows fail the proof rather than witness the control.
+  The driver reads the replay the reload draws, then presses the thread's own "Load earlier turns", at most eight times, until the thread draws the held turn's rows and the Send's reply again, and reads the thread again.
+  Oh My Pi's rows are known by the ids its stream gives the journal's rows, and the pane's replies by their words, since the pane's stream names a reply by the bridge's step, which its journal does not hold.
+  In each reading the reloaded Send must be drawn once and at least one padding row must be drawn, and once the pages are in each of the held turn's rows and the Send's reply must be drawn once.
+  On the head, in each reading, the Send must stand below each row the session wrote before its take, the held turn's rows among them, and above its reply and every padding row, and must not be the thread's last row; once the pages are in, it must show no held controls.
+  The baseline draws the reloaded Send at its stored time, so it must draw it above a row the session wrote before its take.
+  Missing or duplicate Sends, missing held-turn rows, missing padding and unsettled rows fail the proof rather than witness the control.
 
 - Case 4, a Send the session never takes.
 
@@ -41,4 +46,4 @@ Closing a held turn aborts its unused `prompt_result` waiter, including when the
 
 Each report carries the case's native evidence: journal lines, the steering queue, the bridge's lines, Dispatch's attempt, each binding and Send watch, and the order it read.
 A Send watch's `order` numbers the records its observer took, so a report places the first record that set the Send's `data-dispatch-turn` against each row drawn while the Send was pending ([`live-conversation.ts`](../live-conversation.md#live-conversationts)).
-The baseline runs cases 1 and 3 only: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send below the padding, each `ordering defect witnessed`.
+The baseline runs cases 1 and 3 only: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send above a row the session wrote before its take, each `ordering defect witnessed`.

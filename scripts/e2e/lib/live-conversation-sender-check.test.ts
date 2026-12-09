@@ -12,6 +12,7 @@ import {
   problems,
   replayedRowIds,
   stillUndrawn,
+  takePlaceInversions,
 } from "./live-conversation-check";
 import { type Fields, fields } from "./live-conversation-runtime";
 
@@ -805,4 +806,56 @@ test("A pending Send binds at the place it was drawn, and a replaced or moved on
   expect(bindingProblems({ ...polled, focusKept: false }, order)).toEqual([
     "the focus moved before the Send bound",
   ]);
+});
+
+test("A reloaded Send stands below each row the session wrote before its take and above each later row", () => {
+  // Oh My Pi's case 3 once the pages are in, top to bottom: the held call, the steer and the second
+  // held call, which the session wrote before it took the Send, then the Send at its take, its
+  // reply and the padding.
+  const earlier = [
+    ["the held call", [0]],
+    ["the steer", [1]],
+    ["the second held call", [2]],
+  ] as const;
+  const later = [
+    ["its reply", [4]],
+    ["a padding row", [5, 6, 7]],
+  ] as const;
+  expect(takePlaceInversions(3, earlier, later)).toEqual({ aboveEarlier: [], belowLater: [] });
+  // At its stored time, its press, the Send stands above the rows the session wrote between the
+  // press and the take, though below the held call it was pressed after.
+  const pressed = [
+    ["the held call", [0]],
+    ["the steer", [2]],
+    ["the second held call", [3]],
+  ] as const;
+  expect(takePlaceInversions(1, pressed, later)).toEqual({
+    aboveEarlier: ["the steer", "the second held call"],
+    belowLater: [],
+  });
+  // A Send that waits again stands below every later row.
+  const waited = [
+    ["its reply", [3]],
+    ["a padding row", [4, 5, 6]],
+  ] as const;
+  expect(takePlaceInversions(7, earlier, waited)).toEqual({
+    aboveEarlier: [],
+    belowLater: ["its reply", "a padding row"],
+  });
+  // The replay after the reload holds no earlier row and no reply, so the padding alone places
+  // the Send there, and one padding row above it refuses it.
+  const replayed = [
+    ["its reply", []],
+    ["a padding row", [1, 2]],
+  ] as const;
+  expect(takePlaceInversions(0, [["the steer", []]], replayed)).toEqual({
+    aboveEarlier: [],
+    belowLater: [],
+  });
+  expect(takePlaceInversions(1, [], [["a padding row", [0, 2]]])).toEqual({
+    aboveEarlier: [],
+    belowLater: ["a padding row"],
+  });
+  // A Send the observation does not draw stands on neither side of any row.
+  expect(takePlaceInversions(-1, pressed, waited)).toEqual({ aboveEarlier: [], belowLater: [] });
 });

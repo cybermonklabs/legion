@@ -15,6 +15,7 @@ import {
   failureStatus,
   type Report,
   sendWatchProblems,
+  takePlaceInversions,
 } from "./live-conversation-check";
 import {
   blocks,
@@ -30,11 +31,13 @@ import {
   WaitTimeout,
   waitFor,
   idle as waitIdle,
+  within,
 } from "./live-conversation-runtime";
 import {
   assistant,
   bashCall,
   custom,
+  earlierPresses,
   exactUserText,
   holdGate,
   includes,
@@ -296,6 +299,29 @@ const holding =
     row.testId !== assistant && [row.event.body, ...row.text].some((part) => part?.includes(words));
 
 /**
+ * The ids the thread can draw Oh My Pi's journal row `row` under: the id its stream gives a user
+ * or assistant message (`keyFor` in packages/pi-shared/src/agent-stream.ts), its stream id, else
+ * `a<timestamp>`, or `u<timestamp>` and `:<tag>` for a tagged one, and for a user message also the
+ * id of the event the stream draws a prompt as, under its journal entry's own id (`piSource` in
+ * live-conversation-scenarios.ts). None for any other row.
+ */
+function piRowIds(row: TranscriptRow): string[] {
+  const { role, streamId, tag, timestamp } = fields(row.message);
+  if (row.type !== "message" || typeof timestamp !== "number") return [];
+  if (role !== "user" && role !== "assistant") return [];
+  if (typeof streamId === "string" && streamId !== "") return [streamId];
+  if (role === "assistant") return [`a${timestamp}`];
+  const id = typeof tag === "string" ? `u${timestamp}:${tag}` : `u${timestamp}`;
+  const entry = text(row.id);
+  return entry === "" ? [id] : [id, `e:omp:${entry}`];
+}
+/** The drawn row of Oh My Pi's journal row `row`, by an id the thread draws it under. */
+const piRow = (row: TranscriptRow) => {
+  const ids = piRowIds(row);
+  return (drawn: Row): boolean => ids.includes(drawn.id);
+};
+
+/**
  * The thread once it draws each of `named` and holds still for 900 ms: where each stands, and a
  * failure, under `when`, for each one not drawn, drawn more than once, or drawn at or above the
  * one named before it. A timeout fails too; `rowFailures` excludes only the order failures.
@@ -350,6 +376,43 @@ async function drawnOrder(
     before = name;
   }
   return { at, rows, failures: [...rowFailures, ...orderFailures], rowFailures };
+}
+
+/** The presses of "Load earlier turns" one observation made (`pressEarlier`). */
+type EarlierPresses = { presses: number; start: boolean; failure?: string };
+
+/**
+ * Presses the thread's own "Load earlier turns", as `checkPhase` does, until the thread draws each
+ * of `named`, a page names no older one, or `earlierPresses` presses have each read a page: how
+ * many did, whether one reached the conversation's start, and the error a press ended on.
+ */
+async function pressEarlier(
+  view: ConversationPage,
+  named: readonly Named[]
+): Promise<EarlierPresses> {
+  const earlier: EarlierPresses = { presses: 0, start: false };
+  try {
+    while (earlier.presses < earlierPresses) {
+      const rows = await within(
+        "the thread's rows",
+        (budget) => view.rows(budget, false, new Set()),
+        15000,
+        view.signal
+      );
+      if (named.every(([, matches]) => rows.some(matches))) break;
+      const more = await view.loadEarlier();
+      if (more === undefined) break;
+      earlier.presses++;
+      if (!more) {
+        earlier.start = true;
+        break;
+      }
+    }
+  } catch (error) {
+    view.signal.throwIfAborted();
+    earlier.failure = failureStatus(error);
+  }
+  return earlier;
 }
 
 /** One case's report: its failures, or the verdict a case without any earns. */
@@ -716,12 +779,65 @@ async function evict(
 const RESUME_WINDOW_MS = 280000;
 
 /**
- * Case 3: a Send the session took, whose turn the replay no longer holds, then a reload. The page
- * is given no answer to the Send's POST (`holdSendAnswer`), so the write is still out at the reload
- * and the reloaded page restores it and makes it again, while Dispatch stored it and the session
- * took it at once. More rows than the replay keeps messages follow. After the reload the Send
- * stands at the take the page saw, above every padding row, and waits for no turn. The baseline,
- * whose restored Send waits again, must draw it below the padding.
+ * Where a reloaded Send drawn at index `send` stands in one settled observation, `when`, against
+ * the rows the session wrote before its take (`earlier`) and after it (`later`), by
+ * `takePlaceInversions`, with the ids of the rows around it. On the head each row on the wrong
+ * side fails, as does a Send drawn as the thread's last row, which waits again. A baseline that
+ * draws the Send at its stored time stands it above an earlier row: its `aboveEarlier`.
+ */
+function takePlace(
+  when: string,
+  rows: readonly Row[],
+  send: number,
+  earlier: readonly Named[],
+  later: readonly Named[],
+  baseline: boolean
+) {
+  const drawn = [...earlier, ...later].map(([name, matches]) => {
+    const at = rows.flatMap((row, index) => (matches(row) ? [index] : []));
+    return [name, at] as const;
+  });
+  const earlierAt = drawn.slice(0, earlier.length);
+  const laterAt = drawn.slice(earlier.length);
+  const { aboveEarlier, belowLater } = takePlaceInversions(send, earlierAt, laterAt);
+  const failures: string[] = [];
+  if (!baseline) {
+    for (const name of aboveEarlier) {
+      failures.push(
+        `${when}: the Send is drawn above ${name}, which the session wrote before its take`
+      );
+    }
+    for (const name of belowLater) {
+      failures.push(`${when}: ${name} is drawn above the Send, which the session took before it`);
+    }
+    if (send >= 0 && send === rows.length - 1) {
+      failures.push(`${when}: the Send waits as the last row`);
+    }
+  }
+  const place = {
+    send,
+    aboveEarlier,
+    belowLater,
+    earlier: Object.fromEntries(earlierAt),
+    later: Object.fromEntries(laterAt.map(([name, at]) => [name, at.length] as const)),
+    near: send < 0 ? [] : rows.slice(Math.max(0, send - 3), send + 4).map(({ id }) => id),
+  };
+  return { failures, place };
+}
+
+/**
+ * Case 3: a Send the session took, whose turn the replay no longer holds, then a reload. A held
+ * foreground Bash call keeps a turn running and the Send waits behind it, so rows the session
+ * writes after the press come before its take: Oh My Pi, in its `one-at-a-time` steering mode,
+ * holds a steer asking for a second held call ahead of the Send and takes both first, and Claude
+ * Code's pane keeps the Send in the bridge's queue until the held turn has replied. The page is
+ * given no answer to the Send's POST (`holdSendAnswer`), so the write is still out at the reload
+ * and the reloaded page restores it and makes it again. More rows than the replay keeps messages
+ * follow the take. After the reload the Send stands at the take the page saw, not at its stored
+ * time: above every padding row, and, once "Load earlier turns" draws the held turn's rows again,
+ * below each row the session wrote before its take and above its reply, with no held controls.
+ * The baseline, which draws the reloaded Send at its stored time, must draw it above a row the
+ * session wrote before its take.
  */
 async function evictedTake(
   view: ConversationPage,
@@ -730,36 +846,121 @@ async function evictedTake(
 ): Promise<Report> {
   const { signal } = view;
   const kind = "case 3: a taken Send whose turn the replay no longer holds, then a reload";
-  const operation = `${runner.name} Send with its answer held, then the replay filled`;
+  const operation = `${runner.name} Send behind a held turn, then the replay filled`;
   const prefix = `${runner.prefix}-CASE3`;
   const reply = `${prefix}-ACK`;
+  const heldReply = `${prefix}-HELD-ACK`;
   const failures: string[] = [];
   const evidence: Record<string, unknown> = {};
+  await waitIdle(runner.runtime, signal);
+  const restore = await piWait(runner, true, signal);
+  const closes: (() => Promise<void>)[] = [];
   let held: HeldAnswer | undefined;
   try {
-    await waitIdle(runner.runtime, signal);
+    const first = await holdTurn(
+      runner,
+      view,
+      "local-order-case3-first",
+      `${prefix}-FIRST`,
+      heldReply
+    );
+    closes.push(first.close);
+    let second: { command: string; release: () => Promise<void> } | undefined;
+    let steer = "";
+    if (runner.label === "pi") {
+      const name = "local-order-case3-second";
+      const gate = await holdGate(join(runner.runtime.home, "cwd"), name);
+      closes.push(async () => {
+        await rm(gate.path, { force: true });
+        await gate.handle.close().catch(() => {});
+      });
+      const command = `read -r _ < ./${name}; printf ${prefix}-SECOND`;
+      second = { command, release: () => gate.handle.writeFile("release\n", { signal }) };
+      steer = `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns.`;
+      await sendRpc(runner.runtime, { message: steer, type: "steer" }, "response", signal);
+      await piQueued(runner, view, "the steer in Pi's steering queue", (state) =>
+        steeringQueue(state).includes(steer)
+      );
+    }
+    const waitsBefore = await bridgeWaits(runner);
     const body = `Reply ${reply}. Do not call tools.`;
     held = await view.holdSendAnswer(body);
-    const after = (await runner.journal.read()).length;
     const pressedAt = Date.now();
     const send = await press(view, body, "steer", baseline, held);
     failures.push(...send.failures);
     evidence.binding = send.binding;
     evidence.watch = send.watch;
-    const taken = await seenAfter(runner, view, after, "the session's take of the Send", (row) =>
+    if (runner.label === "pi") {
+      evidence.queued = steeringQueue(
+        await piQueued(runner, view, "the Send behind the steer", (state) => {
+          const queue = steeringQueue(state);
+          return queue.length === 2 && queue[1] === send.stored.body;
+        })
+      );
+    } else {
+      await waitFor(
+        "the bridge's line that the Send waits for the next step",
+        async () => ((await bridgeWaits(runner)) > waitsBefore ? true : undefined),
+        60000,
+        signal
+      );
+    }
+    await first.release();
+    const from = first.call.line;
+    const journal: Record<string, number> = { heldCall: from };
+    evidence.journal = journal;
+    // The held turn's rows the session writes after the press, then its take of the Send. Claude
+    // Code's stream names a reply by the bridge's step, which its journal does not hold, so the
+    // pane's held reply is known by its words; Oh My Pi's rows by the ids its stream gives them.
+    let earlier: Named[];
+    if (second === undefined) {
+      journal.heldReply = (await replyAfter(runner, view, from, heldReply)).line;
+      earlier = [["the held turn's reply", replyRow(heldReply)]];
+    } else {
+      const { command, release } = second;
+      const steerRow = await seenAfter(runner, view, from, "the steer's row", (row) =>
+        exactUserText(row, steer)
+      );
+      const secondCall = await seenAfter(
+        runner,
+        view,
+        from,
+        "the second held call",
+        (row) => bashCall(row, "pi", command) !== ""
+      );
+      await release();
+      journal.steer = steerRow.line;
+      journal.secondCall = secondCall.line;
+      evidence.rowIds = {
+        heldCall: piRowIds(first.call),
+        steer: piRowIds(steerRow),
+        secondCall: piRowIds(secondCall),
+      };
+      earlier = [
+        ["the held call", piRow(first.call)],
+        ["the steer", piRow(steerRow)],
+        ["the second held call", piRow(secondCall)],
+      ];
+    }
+    const taken = await seenAfter(runner, view, from, "the session's take of the Send", (row) =>
       takenRow(runner, row, send.stored)
     );
+    const written = [journal.heldReply, journal.steer, journal.secondCall];
+    if (written.some((line) => line !== undefined && line > taken.line)) {
+      throw new Error("The session took the Send before the held turn's rows");
+    }
     const replied = await replyAfter(runner, view, taken.line, reply);
     await waitIdle(runner.runtime, signal);
-    const live = await drawnOrder(view, "live", [
-      ["the Send", sendRow(send.stored)],
-      ["its reply", replyRow(reply)],
-    ]);
+    journal.take = taken.line;
+    journal.reply = replied.line;
+    const answer: Named = ["its reply", runner.label === "pi" ? piRow(replied) : replyRow(reply)];
+    const named: Named[] = [...earlier, ["the Send", sendRow(send.stored)], answer];
+    const live = await drawnOrder(view, "live", named);
     failures.push(...(baseline ? live.rowFailures : live.failures));
     evidence.keptTakes = (await view.keptTakes(runner.runtime.id)).includes(send.stored.id);
     const padding = await evict(runner, view, `${prefix}-PAD`);
     const elapsed = Date.now() - pressedAt;
-    evidence.journal = { take: taken.line, reply: replied.line, pressedToReloadMs: elapsed };
+    journal.pressedToReloadMs = elapsed;
     if (elapsed > RESUME_WINDOW_MS) {
       throw new Error(`The reload came ${elapsed} ms after the press, past the resume window`);
     }
@@ -767,33 +968,49 @@ async function evictedTake(
     await view.reload();
     await held.drop();
     held = undefined;
+    const later: Named[] = [answer, ["a padding row", padding]];
+    // The replay holds the padding, and Dispatch's copy of the Send, which the page places at the
+    // take it saw; the take and the rows before it have left the replay.
     const reloaded = await drawnOrder(view, "after a reload", [["the Send", sendRow(send.stored)]]);
     failures.push(...reloaded.failures);
-    const sendAt = reloaded.at["the Send"] ?? -1;
-    const padAt = reloaded.rows.flatMap((row, index) => (padding(row) ? [index] : []));
-    evidence.order = { live: live.at, reload: { send: sendAt, padding: padAt.length } };
-    if (padAt.length === 0) failures.push("after a reload: no padding row is drawn");
-    if (baseline) {
-      if (padAt.some((index) => index >= sendAt)) {
-        failures.push(
-          "after a reload: the baseline was expected to draw the Send below every padding row"
-        );
-      }
-    } else {
-      if (padAt.some((index) => index < sendAt)) {
-        failures.push("after a reload: a later row is drawn above the Send");
-      }
-      if (sendAt >= 0 && sendAt === reloaded.rows.length - 1) {
-        failures.push("after a reload: the Send waits as the last row");
-      }
+    if (!reloaded.rows.some(padding)) failures.push("after a reload: no padding row is drawn");
+    const opening = takePlace(
+      "after a reload",
+      reloaded.rows,
+      reloaded.at["the Send"] ?? -1,
+      earlier,
+      later,
+      baseline
+    );
+    failures.push(...opening.failures);
+    // The pages "Load earlier turns" reads bring back the held turn's rows, the take and its reply.
+    const when = "after a reload and Load earlier turns";
+    const presses = await pressEarlier(view, named);
+    if (presses.failure !== undefined) failures.push(`${when}: ${presses.failure}`);
+    const paged = await drawnOrder(view, when, named);
+    failures.push(...paged.rowFailures);
+    if (!paged.rows.some(padding)) failures.push(`${when}: no padding row is drawn`);
+    const sendAt = paged.at["the Send"] ?? -1;
+    const pages = takePlace(when, paged.rows, sendAt, earlier, later, baseline);
+    failures.push(...pages.failures);
+    if (!baseline && paged.rows[sendAt]?.testId === "agent-send-held") {
+      failures.push(`${when}: the Send shows its held controls`);
+    }
+    evidence.order = { live: live.at, reload: opening.place, pages: { ...pages.place, presses } };
+    if (baseline && ![opening, pages].some(({ place }) => place.aboveEarlier.length > 0)) {
+      failures.push(
+        "after a reload: the baseline was expected to draw the Send above a row the session wrote before its take"
+      );
     }
   } catch (error) {
     signal.throwIfAborted();
     failures.push(`native operation: ${failureStatus(error)}`);
   } finally {
+    for (const close of closes) await close();
     await held?.stop().catch(() => {});
     await held?.drop().catch(() => {});
     await waitIdle(runner.runtime, signal).catch(() => {});
+    await restore().catch(() => {});
   }
   return caseReport(
     runner,
