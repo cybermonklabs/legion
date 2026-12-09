@@ -96,8 +96,9 @@ def status_field(text: str, field: str) -> str | None:
 
     Linux escapes "\n" and "\\" in names; gVisor does not. Name is the first field and the only
     free-text one, so read it from the front. For every other field, start at the last Tgid:
-    line: the real Tgid follows Name, including any forged Tgid lines. This skips every line
-    forged inside Name even when the requested field, such as VmHWM on gVisor, is absent.
+    line, or at the first line when the text has none. The real Tgid line follows all of Name,
+    forged lines included, so a text that has one skips every line forged inside Name even when
+    the requested field, such as VmHWM on gVisor, is absent.
     """
     head = field + ":"
     lines = text.split("\n")
