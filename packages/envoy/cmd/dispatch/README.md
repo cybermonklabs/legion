@@ -48,9 +48,11 @@ Each item below names a variable, then its purpose.
   Each boot logs one seed outcome: `written`, `already_present`, or `unset`.
   The insertion's affected-row count distinguishes a new grant from one already present.
   Changing or unsetting this value does not revoke a stored grant.
-  A cookie request reads the person's current stored grant only when it requires or delegates `force-start`, or reports the caller's scopes (`GET /api/v1/whoami` and `GET /api/v2/me`, which the dashboard reads to show the control).
-  It keeps that grant or read error for the request alone; the next request reads it afresh, so revocation takes effect without waiting for the cookie to expire.
-  Ordinary reads and writes send no grant lookup.
+  A cookie request reads the person's current stored grant only when it requires or delegates `force-start`, or reports current authority: `GET /auth/whoami`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+  The API keeps that grant or read error for the request alone.
+  The next request reads it afresh, so revocation takes effect without waiting for the cookie to expire.
+  The dashboard control uses the existing `/auth/whoami` answer's `force_start` flag, without another request.
+  Ordinary identity-only reads and writes send no grant lookup.
   Other browser users, ordinary broker tokens and new personal tokens gain no `force-start` by default.
 
 - `DISPATCH_SIGNING_KEY`
@@ -8123,14 +8125,27 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/auth/whoami` (GET; cookie or trusted header)
 
-  Return the resolved person, `{kind: "user", login, event_head}` with `login` their lowercase email and `event_head` an event id at or below which every event is final, read when the sign-in check answered.
+  Return the resolved person, `{kind: "user", login, event_head, force_start}`, with `login` their lowercase email.
+  `event_head` is an event id at or below which every event is final, read after the sign-in check.
   The page starts its events subscription from that id.
+  `force_start` is always a boolean on this server.
+  It is true only when the signed-in person's current stored grant includes `force-start`, read anew on each request through `Store.PersonHoldsForceStart`.
+  Revocation therefore changes the next answer without changing the cookie.
+  The page's shared Force start control passively observes AuthGate's existing `whoAmIQuery` (`["whoami"]`), rather than sending another request.
+  It appears only for a successful answer with `force_start === true`.
+  An older server omits the field, and the control stays hidden without a fallback read.
+  A failed refresh hides the control even when the query cache retains a previous grant.
+  The Force start POST still checks the scope of its own credential.
+  This route keeps its cookie or trusted-header authentication and refuses a bearer-only caller with `401 NO_IDENTITY`.
+  Token callers continue to read their own scopes from `/api/v1/whoami`, not from a separate browser sign-in.
   `origins`, only where the server is configured with a served or a former address, names the server's origins: `DISPATCH_SERVER_URL`'s origin, then each served address, then each former address.
-  A server with neither list answers the three keys above alone, as before.
+  A server with neither list omits `origins`.
   The page reads this list when it starts (`web/src/api/origins.ts`): a link at any address in it is a reference, and the page opens it at the page's own origin.
   Where the answer has no `origins`, the page reads links at its own origin alone.
-  The sign-in check comes first, and the head is never read when it refuses: the caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up.
-  A signed-in caller is `503 EVENT_HEAD_UNAVAILABLE` while no event id is proven final yet, which ends on its own and which the page asks again for, and `503 EVENT_HEAD_READ_FAILED` when the head cannot be read, which the page retries twice and then shows as an error.
+  The sign-in check comes first, and neither the head nor the grant is read when it refuses: the caller lookup (`identity.WriteError`) answers `401 NO_IDENTITY` for a caller who is not signed in, `503 SIGNIN_UNAVAILABLE` when confirming the caller needs the sign-in issuer and it cannot be reached, and `500 IDENTITY_ERROR` when the caller cannot be looked up.
+  A signed-in caller is `503 EVENT_HEAD_UNAVAILABLE` only while no event id is proven final yet, which ends on its own and which the page asks again for.
+  A failed head or grant read is `503 EVENT_HEAD_READ_FAILED`, which the page retries twice and then shows as an error.
+  A failed grant read never returns `200` with a true, false or missing flag.
 
 - `/auth/_dev/signin` (GET; none; `DISPATCH_DEV_SIGNIN=1` only; loopback peer, no forwarding header)
 
@@ -11347,6 +11362,17 @@ go vet ./...
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
 When `dispatch-pg` already exists on the pinned image, the script reads `shared_preload_libraries` from its server; where either library is missing (a container created before the script passed that argument), the script refuses it and prints the move-aside commands that dump its databases and restore them into a new container with both preloaded.
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+
+The `/auth/whoami` cookie-grant regressions run by name against an isolated test database:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^(TestWhoamiReportsTheCookiesCurrentForceStartGrant|TestWhoamiRefusesBearerWithoutACookie|TestWhoamiRefusesWhenItCannotReadTheForceStartGrant|TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead)$' ./internal/dispatch/routes
+```
+
+The first test checks the same cookie without a grant, with a stored grant, and after revocation.
+The bearer test keeps `/auth/whoami` closed to a credential that `/api/v1/whoami` accepts.
+The database-failure test makes only the grant table unavailable in its own database.
 
 Three suites build only under a tag, and the commands above run none of them.
 A claim about two processes, or two builds, on one database needs evidence from them.

@@ -231,11 +231,11 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 // TestWhoamiNamesTheServedAndFormerAddresses (R2): with either list set, GET /auth/whoami names the
 // canonical origin, each served and each former address, in that order, at every Host: the
 // canonical one, a served one, a former one and one the server names no origin at. With neither
-// list, its answer is byte for byte the one it was before either existed, with no origins key.
+// list, its answer holds event_head, force_start, kind and login alone, with no origins key.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	// Not parallel: as the full suite's first storetest.Open caller, this test migrates the
 	// template (storetest.OpenFrom) before parallel tests resume.
-	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
+	const answer = `{"event_head":"0","force_start":false,"kind":"user","login":"alice@example.com"`
 	lists := whoamiRouter(t, func(options *AppContextOptions) {
 		options.ServerURL, options.ServedOrigins, options.FormerOrigins = tableCanonical, []string{tableServed}, []string{tableFormer}
 	})
@@ -254,7 +254,7 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	one := whoamiRouter(t, func(options *AppContextOptions) { options.ServerURL = tableCanonical })
 	for _, host := range []string{"a.example.test", "b.example.test"} {
 		if status, body := rawWhoamiAt(t, one, host, "alice@example.com"); status != http.StatusOK || body != answer+"}" {
-			t.Errorf("whoami at Host %s with neither list = %d %s, want today's three keys and no origins", host, status, body)
+			t.Errorf("whoami at Host %s with neither list = %d %s, want event_head, force_start, kind and login, and no origins", host, status, body)
 		}
 	}
 }
