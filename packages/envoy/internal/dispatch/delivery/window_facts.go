@@ -870,10 +870,12 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // GitHub's mergeable answer only where it was given at the head row's head and base. The
 // reconcile's last read of the approval check comes as stored, for windowApprovalCheck to take
 // at the current head alone. The reviews leave out every approval no writers-only read returned.
-// The head rows and reviews are separate statements in one read-only REPEATABLE READ transaction
-// for Attributor.LoadWindowSnapshot and ReadWindowTail. Outside that transaction, a review of a
-// pull request that opened between the statements is left out until the next read.
-// The review statement marks unconfirmed approvals unread, never as an absent approval.
+// Attributor.LoadWindowSnapshot and ReadWindowTail put the head/facts and review statements in
+// one read-only REPEATABLE READ transaction. Outside it, a review committed between statements
+// can replace a counted approval or create facts the first statement missed. The later scan
+// counts a confirmed approval or marks UnreadReviews, also supplying UnreadState when facts
+// were missing. A missing facts row is not evidence that no approval exists. Reviews for a head
+// absent from the first statement wait until the next read.
 func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, pulls, repo, mergewindow.UnreadQueue,
 		mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
