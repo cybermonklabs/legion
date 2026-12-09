@@ -287,6 +287,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
   github: "GitHub's own answer for an unfurl",
+  "github-account":
+    "the reader's linked GitHub account status: its state, numeric id, login and connection generation",
   "github-link": "a linked pull request as GitHub answers it",
   "github-link-checks": "a linked pull request's checks as GitHub answers them",
   handoff: "one phase handoff with its body: a handoff is no comment or message",
