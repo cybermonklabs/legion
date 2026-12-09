@@ -17,8 +17,8 @@ The builds. Each binary is cmd/dispatch of packages/envoy, built with go1.27.3:
               cd packages/envoy && go build -o "$CAP/bin/dispatch-head" ./cmd/dispatch
   535f64ce  535f64ce5325c2ab22794e6dbc5a144a907f23ce, a release with `kind` and no
             `carries_version`, whose carry names the carried review's version in its reason.
-  2a89b063  2a89b063a92a5d664e6ea935d03398103a8be8a3, the parent of 5c07b02b (#2671), a release
-            with neither `kind` nor `carries_version`.
+  2a89b063  2a89b063a92a5d664e6ea935d03398103a8be8a3, the parent of 5c07b02b, the commit that added
+            review kinds: a release with neither `kind` nor `carries_version`.
             Each of the two older trees was exported, never checked out, and built in it:
               git -C <workspace> archive <commit> | tar -x -C "$CAP/tree-<commit>"
               cd "$CAP/tree-<commit>/packages/envoy" && go build -o "$CAP/bin/dispatch-<commit>" ./cmd/dispatch
@@ -97,7 +97,8 @@ capture's own):
                                 `carries_version`); the feed's answer was read from the head
                                 binary started afterwards on the same database, which migrated it:
                                 the stored payload still holds no `kind` and no `carries_version`,
-                                as every review event stored before #2671 does.
+                                as every review event stored before Dispatch recorded review kinds
+                                does.
   artifact-approved-precarry    from the 535f64ce build, the same way on a database of its own:
                                 the person's approval at the browser of ACME-1's spec, event 7.
                                 The envelope is the one 535f64ce published; the feed's answer was
