@@ -275,9 +275,15 @@ Old transcripts with only a tag and a reservation must first recover that exact 
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt first uses the dedicated recovery route.
-Each step that acts on a Send's or an Aside's attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each refusal and reply posted on the attempt but two, and the handoff to Pi.
-The two are the moved-Send reply, which goes out as a relay closes and must not hold up the returned copies of its frame, and the reply to a command a restart interrupted, which the plugin's record of that command keeps every other path from answering.
-A BTW's reply takes no owner either: no accept, recovery or handoff acts on its attempt.
+Each step acting on a Send or Aside attempt first takes its owner (`actOnAttempt`).
+This includes acceptance, recovery, attempt replies, the launch of a person's `!` command, and handoff to Pi.
+Recovered command replies use that owner and read saved outcomes too.
+A moved-Send reply takes no owner while its relay closes, so it does not delay returned frames.
+A shell launch checks saved withdrawal and command state before spawning.
+It launches nothing already withdrawn, refused, launched or answered.
+The launch releases the owner after spawning.
+Execution waits outside that owner, and the command's reply acquires the owner separately.
+A BTW reply takes no owner: no accept, recovery or handoff acts on its attempt.
 A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi, settle a frame of it or show it as a card reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
 A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send.
 So a frame whose recovery answer Dispatch computed before the Stop does not hand the Send to Pi again.
@@ -316,6 +322,12 @@ Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the 
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
 All three hosts use the shared acceptance boundary and the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
 Pi persists that card boundary separately from retiring a reservation.
+Pi delivers a fallback card only after recording reservation retirement in private state or the session's open transcript.
+A transcript belonging to another session records no retirement for this attempt.
+If neither store accepts the record, the frame returns to the listener without a card and keeps its recoverable reservation.
+This also applies after a final recovery refusal.
+A completed command with no native write cancels its reservation immediately.
+The next flush retries any cancellation record that neither store accepted.
 Pi releases the current delivery claim and NAKs an unresolved frame without waiting in its ordered handoff queue.
 Later Sends to the same session can arrive while recovery fails; listener redelivery delivers the original once recovery answers.
 Pi persists successful confirmations and starts at most four confirmations at once.
@@ -413,6 +425,9 @@ These hosts reserve at most 100 pending model inputs before accepting them from 
 At the bound, a new input gets a delivery error asking the person to resend later, without being
 accepted or queued.
 Writing, withdrawing or refusing an input frees its slot.
+The queue-bound refusal takes the attempt's owner before checking withdrawal, native write, confirmation, command state and Pi's live hold.
+When a saved fact already accounts for the Send, no refusal is posted.
+The frame returns to the listener for normal outcome processing.
 Shell commands and cards use no slot.
 Before exempting a shell-looking frame, the plugin reads the message from Dispatch.
 Direct-message bodies cannot be edited, so that stored classification stays valid through

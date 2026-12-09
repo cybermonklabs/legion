@@ -1324,9 +1324,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const nativeWrites = new NativeWriteReceipts({
     env: process.env,
     dispatch: (session) => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => session),
+    // An entry for a session whose transcript the host no longer has open is written nowhere,
+    // and the receipts read that answer as no record (`NativeWriteReceipts.retire`).
     append: (session, type, data) => {
-      if (transcriptSessionID() !== session) return;
+      if (transcriptSessionID() !== session) return false;
       pi.appendEntry(type, data);
+      return true;
     },
     outcomeSaved: (address) => commandOutcomes.saved(address),
     commandRunning: (address) => ownedCommands.has(commandAddressKey(address)),
@@ -2373,7 +2376,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // such message gets; and the agent's transcript, which it reads at its next turn with no turn
   // started for it. The command runs on this detached promise and never inside the queued delivery
   // task, which takes a pass deadline a two-minute command would blow, holding every other Dispatch
-  // message for the session behind it.
+  // message for the session behind it. Its launch is one action on the attempt's owner, as every
+  // handoff of a person's Send is, and that action ends with the spawn: the command's run and its
+  // reply (`postTypedInputReply`, an action of its own) hold no owner.
   const runShellCommandTurn = (
     delivery: DispatchDelivery,
     owner: Relay,
@@ -2386,37 +2391,49 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     typedPictures.withdraw(messageId);
     // The shell, report and reply all belong to the accepting session.
     const session = owner.sessionID;
+    const key = handledAttemptKey(messageId, receipt.attempt);
     return answerCommand(receipt, async () => {
-      // These checks and the spawn share a synchronous segment. Read the directory only
-      // after the relay check proves it still belongs to the recipient.
-      const running = runningShellCommands.get(session);
       const line = receipt.body;
-      let refusal: string | undefined;
-      let outcome: "not_sent" | "refused" = "not_sent";
-      if (shuttingDown) {
-        refusal = shellCommandShutdownReport(line);
-      } else if (!relayOpen(owner)) {
-        refusal = shellCommandMovedReport(line);
-      } else if (running !== undefined) {
-        refusal = shellCommandBusyReport(line, running.command);
-        outcome = "refused";
-      }
-      if (refusal !== undefined) {
-        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
-        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
-        return;
-      }
-      const cwd = sessionDirectory || process.cwd();
-      // If Pi dies between this write and launch, we cannot tell whether the shell started.
-      // Either way the returned frame must not launch it.
-      markCommand(receipt, "shell-launching");
-      const finished = Promise.withResolvers<void>();
-      const claim = { command, finished: finished.promise, stop: () => {} };
-      runningShellCommands.set(session, claim);
-      let report: string;
       let started = false;
-      try {
-        const result = await runShellCommand(command, {
+      const launch = await actOnAttempt(key, () => {
+        // An action that held the attempt may have saved something of it meanwhile. A Stop's
+        // saved withdrawal is answered by its own recovery, as for a recovered command reply
+        // (`recoverCommandReply`), and a command another step refused, launched or answered
+        // never runs again.
+        if (nativeWrites.withdrawn(receipt)) {
+          flushReceipts();
+          return undefined;
+        }
+        const stored = dispatchCommands.get(key);
+        const current =
+          commandOutcomes.get(receipt) ?? (stored?.session_id === session ? stored : receipt);
+        if (current.state !== "pending") return undefined;
+        // These checks and the spawn share a synchronous segment. Read the directory only
+        // after the relay check proves it still belongs to the recipient.
+        const running = runningShellCommands.get(session);
+        let refusal: string | undefined;
+        let outcome: "not_sent" | "refused" = "not_sent";
+        if (shuttingDown) {
+          refusal = shellCommandShutdownReport(line);
+        } else if (!relayOpen(owner)) {
+          refusal = shellCommandMovedReport(line);
+        } else if (running !== undefined) {
+          refusal = shellCommandBusyReport(line, running.command);
+          outcome = "refused";
+        }
+        if (refusal !== undefined) {
+          markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
+          return { kind: "refused", refusal, outcome } as const;
+        }
+        const cwd = sessionDirectory || process.cwd();
+        // If Pi dies between this write and launch, we cannot tell whether the shell started.
+        // Either way the returned frame must not launch it.
+        markCommand(receipt, "shell-launching");
+        const finished = Promise.withResolvers<void>();
+        const claim = { command, finished: finished.promise, stop: () => {} };
+        runningShellCommands.set(session, claim);
+        // Spawned before this call's first await (`runShellCommand`), so still as this action.
+        const result = runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
@@ -2434,6 +2451,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           },
         });
+        return { kind: "launched", claim, finished, result } as const;
+      });
+      if (launch === undefined) return false;
+      if (launch.kind === "refused") {
+        await postTypedInputReply(delivery, session, commandReply(launch.refusal, launch.outcome));
+        return;
+      }
+      const { claim, finished } = launch;
+      let report: string;
+      try {
+        const result = await launch.result;
         // Whether the agent of the session the command was asked of is handed a copy: that
         // session counts as open only while this instance and the host alike still name it. A
         // host that moved on is handed nothing, and the report the person and the live view
@@ -2638,8 +2666,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // Ask Dispatch whether a direct Send or Aside is a user turn. Known refusals keep
-  // their cards. An uncertain acceptance keeps its reservation and defers the frame,
-  // so recovery cannot duplicate work already started from a fallback card.
+  // their cards once their reservation is retired (`acceptForHandoff`). An uncertain acceptance
+  // keeps its reservation and defers the frame, so recovery cannot duplicate work already started
+  // from a fallback card.
   //
   // What this host puts into it: the attempts it holds in memory and writes to its transcript
   // (`HANDLED_ATTEMPT_ENTRY`, read back on every start, so a restart or a switch to another
@@ -2656,14 +2685,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the attempt's handoff ends then. The Stops' withdrawals the receipts record are read as each
   // step's action on the attempt, and one whose Stop answer is owed is answered here
   // (`UserTurnWithdrawals`).
-  const acceptedUserTurn = async (
+  const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
     address: CommandAddress,
     frame: ConsumerFrame,
     frameDone: Promise<void>
-  ): Promise<UserTurnHandoff> => {
-    const accepted = await acceptUserTurn({
+  ): Promise<UserTurnHandoff> =>
+    acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
         if (relayOpen(owner)) return;
@@ -2695,7 +2724,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       handled: (key) => handledDispatchAttempts.has(key),
       canRecover: () => nativeWrites.recoverable(address),
-      retireReservation: () => nativeWrites.cancel(address),
+      // A frame keeps its card only once a store holds the retirement (`retire`); where none
+      // does, the reservation stays and the frame goes back to the listener unresolved.
+      retireReservation: () => nativeWrites.retire(address),
       withdrawals: nativeWrites.withdrawals(address),
       rendered,
       warn: (refusal) => {
@@ -2730,10 +2761,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (error instanceof UserTurnAcceptanceUnresolvedError) return "deferred" as const;
       throw error;
     });
-    if (accepted !== undefined) return accepted;
-    nativeWrites.keepCard(address);
-    return undefined;
-  };
 
   const rememberCommand = (key: string, mark: CommandReceipt): void => {
     const transcriptOpen = transcriptSessionID() === mark.session_id;
@@ -2992,13 +3019,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (withdrawable) openUserTurnAccepts.delete(scoped);
     }
     // The Stop's withdrawal and the accept's answer, read as one action on the attempt.
-    const accepted = await actOnAttempt(key, () => {
+    const accepted = await actOnAttempt(key, (): UserTurnHandoff => {
       if (nativeWrites.withdrawn(address)) {
         // A settled answer finishes the withdrawal even inside the Stop's answer window.
         // Save it before releasing the owner so startup and later flushes ask nothing more.
         if (typeof answered === "object" && answered.receipt === "settled")
           nativeWrites.withdrawalAnswered(address);
         return "withdrawn" as const;
+      }
+      if (answered === undefined) {
+        // A card stands for the Send only once no restart can recover the reservation behind
+        // it. Dispatch's final refusal of a recovery keeps the card even where the reservation
+        // could not be retired (`recoverAttempt`), which leaves it reserved or accepted: the
+        // frame then goes back to the listener with no card, and its next frame retires it again.
+        if (nativeWrites.retirable(address)) {
+          logger.warn("envoy: a direct message's card waits until its reservation is retired", {
+            attempt: address.attempt,
+            messageID: address.message_id,
+          });
+          return "deferred" as const;
+        }
+        nativeWrites.keepCard(address);
+        return undefined;
       }
       if (typeof answered === "object" && answered.turn.messageId === address.message_id)
         nativeWrites.accepted(address, answered);
@@ -3233,20 +3275,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               owner.pendingInputs.set(held, reserved);
               return reserved;
             };
+            // The refusal is posted as one action on the attempt's owner, as every reply on it
+            // is, and that action reads what is saved of the Send again first: a Stop's
+            // withdrawal, a native write or its confirmation, a command record or Oh My Pi's
+            // hold of the Send saved while the post waited accounts for it. Nothing is posted
+            // then, and the frame goes back to the listener to take the path that outcome gives.
             const refuseAtBound = async (): Promise<void> => {
               owner.waitingHandoffs.delete(held);
               held.release();
               relayed.release();
-              await underWay(session, () =>
-                postAttemptReply(
-                  rendered.delivery,
-                  {
-                    error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
-                  },
-                  session
-                )
+              const refused = await underWay(session, () =>
+                actOnAttempt(key, async () => {
+                  if (!canWithdrawSend(address)) return false;
+                  await postDispatchReply(
+                    rendered.delivery,
+                    {
+                      error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
+                    },
+                    session
+                  );
+                  return true;
+                })
               );
-              relayed.done();
+              if (refused) relayed.done();
+              else relayed.nak();
             };
             // Only Dispatch's read can exempt a shell-looking frame. Direct message bodies
             // cannot be edited, so this classification stays valid through accept. A failed

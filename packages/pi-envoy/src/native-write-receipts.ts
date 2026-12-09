@@ -94,7 +94,10 @@ export class NativeWriteReceipts {
     private readonly options: {
       readonly env: NodeJS.ProcessEnv;
       readonly dispatch: (session: string) => Promise<DispatchClient | undefined>;
-      readonly append: (session: string, type: string, data: unknown) => void;
+      /** Appends an entry to the transcript of the session `session`, and answers whether that
+       *  transcript now holds it: false where the host has another session's transcript open,
+       *  which takes nothing of this one's. */
+      readonly append: (session: string, type: string, data: unknown) => boolean;
       // Dispatch hears of an attempt's native write only once its command outcome is saved.
       readonly outcomeSaved: (address: CommandAddress) => boolean;
       /** Whether a live command still owns this receipt's attempt. Read inside recovery's owner. */
@@ -180,12 +183,14 @@ export class NativeWriteReceipts {
   }
 
   // Private state belongs to the original recipient even while another transcript is open.
-  // The custom record also survives compaction without reading any old message body.
-  private appendRecord(record: NativeRecord): void {
+  // The custom record also survives compaction without reading any old message body. Answers
+  // whether the session's transcript holds the record.
+  private appendRecord(record: NativeRecord): boolean {
     try {
-      this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
+      return this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
     } catch (error) {
       this.options.warn(error);
+      return false;
     }
   }
 
@@ -318,6 +323,13 @@ export class NativeWriteReceipts {
       receipt.state !== "confirmed" &&
       (receipt.state !== "withdrawn" || stopAnswerOwed(receipt.stopAnswerDue, Date.now()))
     );
+  }
+
+  /** Whether `address` holds a reservation `retire` would end: one reserved or accepted, with no
+   *  native write, outcome or withdrawal saved. A retirement neither store took leaves it so. */
+  retirable(address: CommandAddress): boolean {
+    const state = this.receipts.get(commandAddressKey(address))?.state;
+    return state === "reserved" || state === "accepted";
   }
 
   /** Restored reservations or acceptances no frame has handed back to this process yet.
@@ -477,7 +489,14 @@ export class NativeWriteReceipts {
     this.persist(receipt);
   }
 
-  cancel(address: CommandAddress): void {
+  /** Retires the reservation of `address`: its frame keeps the Send's card, Dispatch refused the
+   *  attempt for good, or a server without write receipts accepted it. It returns once the private
+   *  record or the session's own transcript holds the cancellation, so no restart recovers the
+   *  reservation and hands the Send over again besides its card. Where neither takes it, it throws
+   *  the private record's failure and leaves the receipt as it was, still recoverable and still the
+   *  message's native candidate: the next frame or pass recovers the reservation rather than
+   *  reading it retired. A Send already written, confirmed or withdrawn keeps its state. */
+  retire(address: CommandAddress): void {
     const receipt = this.entry(address);
     if (
       receipt.state === "written" ||
@@ -485,14 +504,19 @@ export class NativeWriteReceipts {
       receipt.state === "withdrawn"
     )
       return;
+    const record: NativeRecord = { ...receipt.address, state: "cancelled" };
+    let privateError: unknown;
+    try {
+      this.writeRecord(this.file(receipt.address), record);
+    } catch (error) {
+      privateError = error;
+    }
+    if (!this.appendRecord(record) && privateError !== undefined) throw privateError;
     receipt.state = "cancelled";
     receipt.recoverNative = false;
-    receipt.dirty = true;
-    try {
-      this.persist(receipt);
-    } catch (error) {
-      this.options.warn(error);
-    }
+    // A record the transcript alone took: the next flush writes the private one again.
+    receipt.dirty = privateError !== undefined;
+    this.track(receipt);
     try {
       this.options.append(address.session_id, WRITE_RESERVATION_ENTRY, {
         message_id: address.message_id,
@@ -501,6 +525,24 @@ export class NativeWriteReceipts {
       });
     } catch (error) {
       this.options.warn(error);
+    }
+  }
+
+  /** Cancels the reservation of `address` after its command ran and wrote nothing natively
+   *  (`runTypedInput`), or after `retire` retired it already (`accepted`'s legacy answer). The
+   *  receipt reads cancelled at once, so no native row of the message confirms a write the command
+   *  never made; its saved command outcome, not this record, keeps the command from running
+   *  again. A cancellation neither store took is a warning, and the next flush writes it again. */
+  cancel(address: CommandAddress): void {
+    try {
+      this.retire(address);
+    } catch (error) {
+      this.options.warn(error);
+      const receipt = this.entry(address);
+      receipt.state = "cancelled";
+      receipt.recoverNative = false;
+      receipt.dirty = true;
+      this.track(receipt);
     }
   }
 
@@ -569,7 +611,7 @@ export class NativeWriteReceipts {
       // attempt may have settled it meanwhile.
       await this.recoverOne(receipt, {
         receiptAttempts: () => (receipt.recoverNative ? [key] : []),
-        retireReservation: () => this.cancel(receipt.address),
+        retireReservation: () => this.retire(receipt.address),
         confirmReceipt: async () => {
           receipt.state = "confirmed";
           receipt.recoverNative = false;
