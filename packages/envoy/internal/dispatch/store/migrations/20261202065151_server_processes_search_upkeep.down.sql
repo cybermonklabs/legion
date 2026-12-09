@@ -1,1 +1,1 @@
-alter table public.server_processes drop column search_upkeep;
+drop table public.server_process_search_upkeep;

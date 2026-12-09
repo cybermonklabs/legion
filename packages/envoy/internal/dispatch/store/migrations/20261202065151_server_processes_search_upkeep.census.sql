@@ -1,2 +1,2 @@
--- Adding a column with a constant default reads or rewrites no existing row.
+-- A new table, which holds no row at this schema: nothing is refused or rewritten.
 select 0;

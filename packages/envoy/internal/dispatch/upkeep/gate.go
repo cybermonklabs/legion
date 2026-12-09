@@ -71,12 +71,14 @@ func ReadGateInTx(ctx context.Context, tx pgx.Tx) (Gate, error) {
 	if err := tx.QueryRow(ctx, gateQuery).Scan(&g.On, &g.marking, &g.canStart, &g.KeptTriggers); err != nil {
 		return Gate{}, fmt.Errorf("read search upkeep state: %w", err)
 	}
+	// A live process with no row in server_process_search_upkeep is of the release before
+	// (processes.Process.SearchUpkeep); a row whose process is gone reads as nothing.
 	live, err := processes.Live(ctx, tx)
 	if err != nil {
 		return Gate{}, err
 	}
 	for _, p := range live {
-		if p.SearchUpkeep < 1 {
+		if p.SearchUpkeep < processes.SearchUpkeep {
 			g.older = true
 			break
 		}

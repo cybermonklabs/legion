@@ -1,5 +1,11 @@
 -- The contract step's schema for tests and replay. Keep the upkeep mark and truncate
--- triggers, the keyword and block-index triggers, and embeddings.pending_since.
+-- triggers, the keyword and block-index triggers, and embeddings.pending_since. Keep
+-- server_process_search_upkeep too, beside the mark, slot and age tables: the fleet gate still
+-- reads it, to stay on and log when a process of the release before registers. Its trigger,
+-- server_processes_search_upkeep_off, goes. embeddings_dead_model (migration
+-- 20261204071105) goes before the columns: it keys embeddings.dead_model and tests
+-- embeddings.dead, which the release before alone writes, and the dead arm of the coverage
+-- pass reads embedding_queue_dead_model instead.
 drop trigger issues_embeddings_enqueue on public.issues;
 drop trigger artifact_versions_issue_embeddings_enqueue on public.artifact_versions;
 drop trigger search_coverage_issues_rows on public.issues;
@@ -49,6 +55,7 @@ drop table public.search_coverage_filled;
 drop index public.embeddings_pending;
 drop index public.embeddings_window_unembedded_since;
 drop index public.embeddings_window_embedded_since;
+drop index public.embeddings_dead_model;
 alter table public.embeddings
   drop column next_attempt_at,
   drop column attempt_count,

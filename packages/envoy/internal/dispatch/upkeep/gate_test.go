@@ -4,6 +4,7 @@ package upkeep_test
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -276,6 +277,89 @@ func olderGone(t *testing.T, f *fixture, id uuid.UUID) {
 func addMarks(t *testing.T, f *fixture, n int) {
 	t.Helper()
 	exec(t, f.Pool, `insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, $1)`, n)
+}
+
+// releaseBeforeAdmit is the release before's admission statement, which writes no row of
+// server_process_search_upkeep.
+//
+//go:embed testdata/release_before_admit.sql
+var releaseBeforeAdmit string
+
+// The trigger server_processes_search_upkeep_off reads the registering process's row of
+// server_process_search_upkeep once the statement that inserted its server_processes row has run,
+// so it tells this build's admission, which writes both rows in one statement, from the release
+// before's, which writes no such row. Each case starts from marking on and an activation time:
+//   - (a) processes.Register of this build leaves both as they were;
+//   - (b) the release before's admission (releaseBeforeAdmit) turns marking off and clears the
+//     activation, read in its own transaction;
+//   - (c) a heartbeat of that process, and the renewal of its lapsed row by the same admission,
+//     are updates, which fire no insert trigger, so they leave both as they were;
+//   - (d), the control: this build's two rows written in two statements, the process row first,
+//     turn marking off, since the trigger fires at the end of the first statement and finds no
+//     row there, so a change that moves the row out of admission's statement fails (a).
+func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
+	f := openFixture(t, false)
+	activated := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	activate := func() {
+		t.Helper()
+		exec(t, f.Pool, `update search_upkeep_state set marking = true, activated_at = $1 where id`, activated)
+	}
+	type rowQuerier interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}
+	state := func(q rowQuerier) (bool, *time.Time) {
+		t.Helper()
+		var marking bool
+		var activatedAt *time.Time
+		must(t, q.QueryRow(t.Context(), `select marking, activated_at from search_upkeep_state where id`).Scan(&marking, &activatedAt))
+		return marking, activatedAt
+	}
+	requireOn := func(what string, q rowQuerier) {
+		t.Helper()
+		if marking, at := state(q); !marking || at == nil || !at.Equal(activated) {
+			t.Errorf("%s: marking %t, activated_at %v; want marking on and activated_at %s as it was", what, marking, at, activated)
+		}
+	}
+	requireOff := func(what string, q rowQuerier) {
+		t.Helper()
+		if marking, at := state(q); marking || at != nil {
+			t.Errorf("%s: marking %t, activated_at %v; want marking off and no activation", what, marking, at)
+		}
+	}
+
+	activate()
+	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}})
+	must(t, err)
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	requireOn("(a) this build's registration", f.Pool)
+
+	activate()
+	earlier := uuid.NewString()
+	admitEarlier := func(db executer) {
+		t.Helper()
+		exec(t, db, releaseBeforeAdmit, earlier, "release-before", "build-release-before", []string{"key"}, 1, 1, "", false,
+			store.OwnerLockProtocol, processes.LegionStateIntake, processes.KeywordSpecVectors)
+	}
+	tx := begin(t, f, pgx.ReadCommitted)
+	admitEarlier(tx)
+	requireOff("(b) the release before's registration, read in its transaction", tx)
+	must(t, tx.Commit(t.Context()))
+
+	activate()
+	// The release before's heartbeat of a live row (Registration.renew at main 71324478).
+	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, earlier)
+	requireOn("(c) a heartbeat of the release before's process", f.Pool)
+	exec(t, f.Pool, `update server_processes set heartbeat_at = now() - interval '1 hour' where instance = $1`, earlier)
+	admitEarlier(f.Pool)
+	requireOn("(c) the release before's renewal of its lapsed row", f.Pool)
+
+	activate()
+	mine := uuid.NewString()
+	tx = begin(t, f, pgx.ReadCommitted)
+	exec(t, tx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, legion_state_intake) values ($1, '{key}', $2, $3)`,
+		mine, store.OwnerLockProtocol, processes.LegionStateIntake)
+	exec(t, tx, `insert into server_process_search_upkeep (instance) values ($1)`, mine)
+	requireOff("(d) this build's two rows in two statements, the process row first", tx)
 }
 
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {

@@ -15,7 +15,8 @@ import (
 
 // liveProcess writes the server_processes row of a server process whose embedder has identity,
 // started startedAgo before the database's now() and live, and returns its instance id. The row
-// names this build's owner lock protocol, as processes.Register writes it. Its heartbeat is
+// names this build's owner lock protocol, and the statement writes the process's row of
+// server_process_search_upkeep, as processes.Register writes them. Its heartbeat is
 // staged stagedAhead past the database's now(), so the registry reads the process live
 // (processes.Live) however long the test takes to reach the read, where a heartbeat stamped now()
 // lapses processes.LiveWindow later, on a clock no test moves.
@@ -23,9 +24,14 @@ func liveProcess(t *testing.T, database *store.Store, identity string, startedAg
 	t.Helper()
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol, search_upkeep)
-		values (gen_random_uuid(), '{fingerprint}', 1, 1, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3, 1)
-		returning instance::text`, identity, startedAgo.Seconds(), store.OwnerLockProtocol, stagedAhead.Seconds()).Scan(&id); err != nil {
+		with registered as (
+			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), '{fingerprint}', 1, 1, $1, false, now() - make_interval(secs => $2), now() + make_interval(secs => $4), $3)
+			returning instance
+		), upkeep as (
+			insert into server_process_search_upkeep (instance) select instance from registered
+		)
+		select instance::text from registered`, identity, startedAgo.Seconds(), store.OwnerLockProtocol, stagedAhead.Seconds()).Scan(&id); err != nil {
 		t.Fatalf("add a server process embedding with %q: %v", identity, err)
 	}
 	return id
@@ -160,9 +166,17 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	// transaction here, and it starts after the other identity's process. Its heartbeat is staged
 	// ahead as liveProcess stages one, and the other process's still is.
 	mustExec(t, database.Pool, `
-		with gone as (delete from server_processes where instance = $1::uuid)
-		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol, search_upkeep)
-		values (gen_random_uuid(), '{fingerprint}', 1, 1, $2, false, now() + make_interval(secs => $4), $3, 1)`,
+		with gone as (
+			delete from server_processes where instance = $1::uuid
+			returning instance
+		), gone_upkeep as (
+			delete from server_process_search_upkeep s using gone where s.instance = gone.instance
+		), registered as (
+			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), '{fingerprint}', 1, 1, $2, false, now() + make_interval(secs => $4), $3)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from registered`,
 		first, configuredIdentity, store.OwnerLockProtocol, stagedAhead.Seconds())
 
 	secondEmbedder := newPlaceEmbedder(foreignIdentity)

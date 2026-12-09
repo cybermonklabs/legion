@@ -61,13 +61,13 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //
 // The test holds both processes in their registration together, as a live peer whose signing
 // keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
-// row of a key neither holds, carrying no embedder identity and this build's search upkeep
-// (processes.SearchUpkeep), so its row does not hold the fleet gate off, stamped an hour ahead so
-// it stays live without a heartbeat. Each process logs that it waits on that peer, and the test
-// holds them both there until one has run a coverage pass or releaseBy has passed, then deletes the
-// peer's row, as its own deregistration does, and both register. So a build whose queue starts
-// before registering looks, and drops, while neither process is live; this one's queue cannot look
-// before its process's row is live.
+// row of a key neither holds, carrying no embedder identity, written in one statement with its row
+// of server_process_search_upkeep as this build's admission writes them, so its row does not hold
+// the fleet gate off, stamped an hour ahead so it stays live without a heartbeat. Each process logs
+// that it waits on that peer, and the test holds them both there until one has run a coverage pass
+// or releaseBy has passed, then deletes the peer's rows, as its own deregistration does, and both
+// register. So a build whose queue starts before registering looks, and drops, while neither
+// process is live; this one's queue cannot look before its process's row is live.
 //
 // The database holds three vectors of each process's identity, windows of no comment, which no
 // step of the coverage pass but the identity steps touches, and embedder_active records an
@@ -97,9 +97,14 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	var peer string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, signing_keys, heartbeat_at, search_upkeep)
-		values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
-		returning instance::text`, processes.SearchUpkeep).Scan(&peer); err != nil {
+		with peer as (
+			insert into server_processes (instance, signing_keys, heartbeat_at)
+			values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour')
+			returning instance
+		), upkeep as (
+			insert into server_process_search_upkeep (instance) select instance from peer
+		)
+		select instance::text from peer`).Scan(&peer); err != nil {
 		t.Fatalf("register the refusing peer: %v", err)
 	}
 
@@ -132,7 +137,12 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	for time.Now().Before(releaseBy) && !named["A"].logged(coveragePassLine) && !named["B"].logged(coveragePassLine) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		with gone as (
+			delete from server_processes where instance = $1::uuid
+			returning instance
+		)
+		delete from server_process_search_upkeep s using gone where s.instance = gone.instance`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
 	}
 

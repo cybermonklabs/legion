@@ -45,11 +45,12 @@ go_test(
         "testhelpers_test.go",
         "windows_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
     ],
     embed = [":upkeep"],
+    embedsrcs = ["testdata/release_before_admit.sql"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

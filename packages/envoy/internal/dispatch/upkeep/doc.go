@@ -41,10 +41,13 @@
 // A batch that found no marks and deleted no expired records or orphaned markdown rolls back
 // without taking the final hold lock.
 //
-// The fleet gate uses `server_processes.search_upkeep` and the single `search_upkeep_state` row.
-// This release registers 1; the previous release omits the column and receives 0.
-// With the kept triggers installed, registration at 0 clears activation and disables marking in
-// the same transaction.
+// The fleet gate uses `server_process_search_upkeep` and the single `search_upkeep_state` row.
+// A process of this release writes its row of `server_process_search_upkeep` in the statement
+// that registers it in `server_processes`; the previous release writes none, and a live process
+// with no row counts as one of the previous release (`processes.Process.SearchUpkeep`).
+// With the kept triggers installed, the trigger `server_processes_search_upkeep_off` fires after
+// each insert into `server_processes`, once its statement has run, and a registration that left
+// no row clears activation and disables marking in the same transaction.
 // The worker also checks for earlier processes already live when the migration ran, and discards
 // its own leftover marks while marking is off without applying them.
 // The embedder stops taking new work and the coverage routes use the kept counts while the gate
@@ -75,6 +78,7 @@
 // embedding queue fields after the previous release is gone.
 // `internal/dispatch/store/kepttriggers/drop.sql` is the exact drop list used by tests and
 // replay; it is not run at boot.
-// The new mark and truncate triggers, keyword and block-index triggers, and
-// `embeddings.pending_since` stay.
+// The new mark and truncate triggers, keyword and block-index triggers,
+// `embeddings.pending_since` and `server_process_search_upkeep`, which the fleet gate still
+// reads, stay.
 package upkeep

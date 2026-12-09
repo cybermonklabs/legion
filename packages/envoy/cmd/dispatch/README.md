@@ -2503,8 +2503,8 @@ What the two processes share, and what each keeps to itself:
   A process whose heartbeat lapsed (frozen, cut from the database) or whose row was pruned checks its keys again, under the registry's lock, before it counts as live once more:
   it writes its row again, logging that it rejoined at WARN, when every live process shares its key set, and otherwise stops, after draining, and exits 1 (the signing key precondition, above).
   Operator subcommands never register.
-  For search upkeep, a process of this release registers `server_processes.search_upkeep = 1`; the previous release omits the column and gets 0.
-  While the kept triggers stand, a registration at 0 disables marking and clears activation in `search_upkeep_state`, so the newer process reads the old coverage counts and does not embed from the new queue.
+  For search upkeep, a process of this release registers a row of `server_process_search_upkeep`, keyed by its instance, in the statement that writes its `server_processes` row, and deletes it with that row when it deregisters or is pruned; the previous release writes no such row, and a live process with none counts as one of the previous release.
+  While the kept triggers stand, the trigger `server_processes_search_upkeep_off`, which fires after each insert into `server_processes` once its statement has run, disables marking and clears activation in `search_upkeep_state` for a registration that left no row, so the newer process reads the old coverage counts and does not embed from the new queue.
   The worker can activate the new queue and counts when no older process is live and none has been recorded as live in the last 150 s (Background loops, below).
 
 - A sign-in started on one process completes on the other:
@@ -5508,14 +5508,14 @@ A failed concurrent build leaves an INVALID index of the new name on `embeddings
 while it is invalid, the probe reads that half's rows another way and answers the same age, more slowly.
 
 Migrations `20261202065012_search_upkeep_tables` through `20261202065703_search_upkeep_off` expand the schema for search upkeep after commit.
-They add `embedding_queue`, the `search_upkeep_*` tables and mark triggers, and `server_processes.search_upkeep` with a constant default of 0 for the previous release.
+They add `embedding_queue`, the `search_upkeep_*` tables and mark triggers, and `server_process_search_upkeep`, the registration of each process of this release, a table with no foreign key in place of a column of `server_processes`, so its migration takes no lock on that table.
 The mark triggers record changes while marking is enabled; the new truncate triggers reset affected counts, preserve markdown for unapplied issue-text marks, or refuse a truncate of the queue in favor of `DELETE`.
 The trigger migrations lock one existing table each and set `lock_timeout` to 500 ms.
 The censuses answer `0`: the changes to existing relations are catalog-only, and the separate seed writes 65,536 rows only to the new slot table.
 The previous release still uses its issue enqueue triggers, queue fields on `embeddings` and transactional coverage triggers during the roll and after a rollback.
 The next release's contract step removes those triggers and functions, the old coverage tables and registry trigger, and the old retry and failure columns and their indexes, as listed in [`kepttriggers/drop.sql`](../../internal/dispatch/store/kepttriggers/drop.sql).
 The script models that schema for tests and replay; it is not a boot migration.
-The contract step keeps `embeddings.pending_since`, the keyword and block-index triggers, and the new mark and truncate triggers.
+The contract step keeps `embeddings.pending_since`, the keyword and block-index triggers, the new mark and truncate triggers, and `server_process_search_upkeep`, which the fleet gate still reads.
 
 Migration `20261203165018_question_map_revisions` keeps the revisions a question-map poll answers `304` from (`GET /api/v1/references/questions`, Routes below), in four new tables with no foreign key, each row a key, a `weight bigint` and the `xid` of the transaction that wrote it, indexed on the key and `xid`:
 `question_document_revisions` by `artifact_id`, a document;

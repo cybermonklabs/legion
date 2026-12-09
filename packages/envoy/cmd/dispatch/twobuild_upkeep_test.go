@@ -463,14 +463,14 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 
 func requireEarlierUpkeep(t *testing.T, db *store.Store) {
 	t.Helper()
-	if !upkeepSQLBool(t, db, `select exists (select from server_processes where search_upkeep=0)`) {
+	if !upkeepSQLBool(t, db, `select exists (select from server_processes where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance))`) {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
 }
 
 func ageOutEarlierUpkeep(t *testing.T, db *store.Store) {
 	t.Helper()
-	if upkeepSQLBool(t, db, `select exists (select from server_processes where search_upkeep=0)`) {
+	if upkeepSQLBool(t, db, `select exists (select from server_processes where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance))`) {
 		t.Fatal("the release before still has a process row after shutdown")
 	}
 	// Tests first observe a graceful exit. Then advance the grace period without
