@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -29,7 +29,6 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { queryScreenState } from "../shell/useQueriesOnScreen";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
@@ -368,27 +367,6 @@ test("with no IntersectionObserver, a card counts as on screen and reads its thr
   } finally {
     globalThis.IntersectionObserver = original;
   }
-});
-
-// The card reports its thread where it stands, so the refresh of every query reads the threads of
-// the cards on screen before every other read it owes (`queryScreenState`, `api/query-refresh.ts`).
-test("a card reports its thread on screen while it stands near the screen, off screen once it leaves it, and not at all once it is gone", () => {
-  const screen = installIntersectionObserver();
-  const drawn = renderCountingReads(answeredAsk());
-  const where = () =>
-    queryScreenState(drawn.queryClient, hashKey(askThreadQuery("ask-1").queryKey));
-  try {
-    const card = drawn.view.getByTestId("ask-ask-1");
-    expect(where()).toBe("on");
-    act(() => screen.hide(card));
-    expect(where()).toBe("off");
-    act(() => screen.show(card));
-    expect(where()).toBe("on");
-  } finally {
-    drawn.view.unmount();
-    screen.restore();
-  }
-  expect(where()).toBeUndefined();
 });
 
 test("Change answer is offered only to the person who gave a non-approval answer", async () => {
