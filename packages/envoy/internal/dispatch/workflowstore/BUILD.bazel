@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workflowstore",
+    srcs = [
+        "plans.go",
+        "read.go",
+        "workflowstore.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/workflowstore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "workflowstore_test",
+    timeout = "long",  # keep
+    srcs = [
+        "commits_test.go",
+        "plans_signal_test.go",
+        "plans_test.go",
+        "rating_test.go",
+        "runs_signal_test.go",
+        "workflowstore_test.go",
+    ],
+    embed = [":workflowstore"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

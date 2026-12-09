@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cut": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "user",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "person": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project_scope": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "service": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "sign_in_required": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "person",
+    "session",
+    "service",
+    "project",
+    "project_scope",
+    "scopes",
+    "cut",
+    "sign_in_required"
+  ],
+  "type": "object"
+}
