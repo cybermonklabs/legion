@@ -928,12 +928,12 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
 		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
 	}
-	return carriedInOnePass(target, fromKind, `select r.to_id, r.from_id, r.kind from (`+
-		currentRelationsFrom(target.kind, target.addressed(), fromKind, relations+exclude)+`) r where `+kept)
+	return carriedInOnePass(target, fromKind, relations+exclude, kept)
 }
 
-// carriedInOnePass is the node's own arm of carriedTupleArm: of the relations related selects,
-// its rows' to_id, from_id and kind, each at most once, the ones blockRefCarries and
+// carriedInOnePass is the node's own arm of carriedTupleArm: of the current relations out of a
+// node of fromKind pointing at the addresses bound as $1 that pass narrow and keep kept (related),
+// their to_id, from_id and kind, each at most once, the ones blockRefCarries and
 // liveVisibleNode hold of, each one row of its to_id. It reads three sets, each once: the
 // relations, the block_refs rows of fromKind's nodes that point at the addresses bound as $1
 // (block_refs_to_source), and the node rows of the relations' sources, by the array of their ids
@@ -949,7 +949,9 @@ func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, rel
 // The arms of the union inside are written with `union all` on lines of their own: a count's
 // statement is its arms joined by " union all " (backlinkCountSQL), which refstest's
 // WithBlockTupleArmTwice splits on.
-func carriedInOnePass(target backlinkTarget, fromKind, related string) string {
+func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
+	related := `select r.to_id, r.from_id, r.kind from (` +
+		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
 	return `select edge.to_id from (
 		with related as materialized (` + related + `)
 		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
