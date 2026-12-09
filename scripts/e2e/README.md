@@ -157,8 +157,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
-The [seed's edit retry implementation](plan-pointer-drive.ts) reuses one `Idempotency-Key` and confirms committed edits by reading the expected version.
-
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
@@ -246,4 +244,3 @@ The [seed's edit retry implementation](plan-pointer-drive.ts) reuses one `Idempo
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 
 ## [lib/dispatch-thread-pages.ts](docs/lib/dispatch-thread-pages.md)
-
