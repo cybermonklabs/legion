@@ -52,9 +52,7 @@
 # installed with `go install`. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A run takes two to five minutes, most of it building Dispatch and the driver,
-# and up to a minute and a half waiting for the outbox's backoff after the outage. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
