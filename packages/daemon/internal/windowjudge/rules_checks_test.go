@@ -624,6 +624,42 @@ func TestNoSuccessOnUnread(t *testing.T) {
 	wantGap(t, r, "R8", "noSuccessOnUnread", gapWatchStart)
 }
 
+// Where the window has not established a pull request's trunk (trunkRead), its verdict may name its
+// stack for every fact of it not read (namesFacts). #2 of unreadLink owes its issue link a read; with
+// its base branch not read and no stack read, the canonical evaluator names its stack alone, as it
+// does for a pull request a recorded window cannot place at a moment, and the judge finds no break.
+// The same naming still breaks R8 where #2's trunk is established (its base branch the default
+// branch), and where it names another pull request's stack; a success breaks it whatever the trunk.
+func TestNoSuccessOnUnreadTakesTheStackOfAPullRequestWhoseTrunkIsNotRead(t *testing.T) {
+	t.Parallel()
+	in, e, answers := unreadLink(t)
+	baseless := in
+	baseless.PullRequests = slices.Clone(in.PullRequests)
+	baseless.PullRequests[1].BaseRef, baseless.PullRequests[1].StackKnown = "", false
+	canonical := judgedBy(t, baseless, 0, answers)
+	wantVerdict(t, canonical, 2, bridge.NotJudged)
+	var named []string
+	for _, h := range canonical.Heads {
+		for _, v := range h.PullRequests {
+			if v.Number == 2 {
+				named = v.Unread
+			}
+		}
+	}
+	if !slices.Equal(named, []string{"the stack of #2"}) {
+		t.Fatalf("the evaluator's verdict of #2 with no trunk names %q; want its stack alone", named)
+	}
+	r := CheckRules(ruleInput(baseless, canonical, answers))
+	wantBreaks(t, r)
+	if r.Checked["R8 noSuccessOnUnread"] != 1 {
+		t.Errorf("noSuccessOnUnread checked %d times, want once", r.Checked["R8 noSuccessOnUnread"])
+	}
+	stack := withUnread(withVerdict(e, 2, bridge.NotJudged), 2, "the stack of #2")
+	wantBreaks(t, CheckRules(ruleInput(in, stack, answers)), "R8 noSuccessOnUnread #2 #0")
+	wantBreaks(t, CheckRules(ruleInput(baseless, withUnread(stack, 2, "the stack of #1"), answers)), "R8 noSuccessOnUnread #2 #0")
+	wantBreaks(t, CheckRules(ruleInput(baseless, withVerdict(canonical, 2, bridge.Free), answers)), "R8 noSuccessOnUnread #2 #0")
+}
+
 func TestGiveWayOnlyPastReadGap(t *testing.T) {
 	t.Parallel()
 	in, e, answers := rivals(t)

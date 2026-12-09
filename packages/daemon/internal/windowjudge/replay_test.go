@@ -110,14 +110,20 @@ func dropped(e bridge.Evaluation, n int) bridge.Evaluation {
 }
 
 // The canonical evaluator's verdicts over rule-judge.json break no rule: the judge judges every
-// moment of the replay, the moments between two steps among them, and checks the predicates the
-// window's queued entry, its shared head and its pull requests outside the queue exercise. R8's
-// give-way is unjudged, never a pass, since the record holds no complete read; R5's and R9's facts
-// are unrecorded; the bridge's evaluator raises no rank by blocked_by, so the run does not prove
-// full conformance; and the caps are the replay's settings.
+// moment of the replay, the moments before a step and those after the last among them, the end
+// of the window included, each evaluation once and each instant as one moment, and checks the
+// predicates the window's queued entry, its shared head and its pull requests outside the queue
+// exercise. R8's give-way and recovery are unjudged, never a pass, since the record holds no
+// complete read; R5's and R9's facts are unrecorded; the bridge's evaluator raises no rank by
+// blocked_by, so the run does not prove full conformance; and the caps are the replay's settings.
 func TestTheRuleJudgeFindsNoBreakInTheCanonicalVerdictsOfARecordedWindow(t *testing.T) {
 	t.Parallel()
-	result := judgedRun(t, fixture(t, "rule-judge"), "recorded-window", nil)
+	evaluations, instants := 0, map[string]bool{}
+	result := judgedRun(t, fixture(t, "rule-judge"), "recorded-window", func(_ bridge.SnapshotInput, at time.Time, e bridge.Evaluation) bridge.Evaluation {
+		evaluations++
+		instants[at.UTC().Format(time.RFC3339Nano)] = true
+		return e
+	})
 	j := result.RuleJudgement
 	if len(j.Breaks) != 0 || j.Failure() != nil {
 		t.Fatalf("the canonical verdicts break %q", judgedBreaks(j))
@@ -125,8 +131,15 @@ func TestTheRuleJudgeFindsNoBreakInTheCanonicalVerdictsOfARecordedWindow(t *test
 	if len(result.EntryVerdicts) != 2 {
 		t.Fatalf("rows %+v; want one for each of the two stays that enter", result.EntryVerdicts)
 	}
-	if j.Moments <= len(result.EntryVerdicts) || j.Between == 0 || j.Judgements < j.Moments {
-		t.Fatalf("judged %d moments, %d between steps, %d judgements", j.Moments, j.Between, j.Judgements)
+	if j.Judgements != evaluations || j.Moments != len(instants) || j.Moments <= len(result.EntryVerdicts) || j.Between == 0 || j.AfterSteps == 0 {
+		t.Fatalf("judged %d moments, %d before a step, %d after the last, %d judgements; the evaluator answered %d evaluations at %d instants",
+			j.Moments, j.Between, j.AfterSteps, j.Judgements, evaluations, len(instants))
+	}
+	if end := moment(t, "14:00:00").Format(time.RFC3339Nano); !instants[end] {
+		t.Errorf("the end of the window, %s, was not judged: %v", end, instants)
+	}
+	if q := result.Questions; len(q) != 1 || q[0].Steps != j.Judgements || q[0].Between != j.Between+j.AfterSteps {
+		t.Errorf("questions %+v; want %d judgements, %d of them at recorded moments", q, j.Judgements, j.Between+j.AfterSteps)
 	}
 	for _, key := range [][2]string{
 		{"R4", "queuedKeepsItsStay"}, {"R6", "highestNeverHeld"}, {"R8", "noSuccessOnUnread"}, {"R25", "queuedConflictNeverFree"},
@@ -137,6 +150,7 @@ func TestTheRuleJudgeFindsNoBreakInTheCanonicalVerdictsOfARecordedWindow(t *test
 	}
 	for _, gap := range []Unjudged{
 		{Rule: "R8", Predicate: "giveWayOnlyPastReadGap", Reason: gapReadTimes},
+		{Rule: "R8", Predicate: "judgedAgainOnRecovery", Reason: gapReadTimes},
 		{Rule: "R5", Predicate: "recomputedOnEachEvent", Reason: gapEvents},
 		{Rule: "R9", Predicate: "noLabelTitleOrBranchPasses", Reason: gapSignals},
 	} {
@@ -320,6 +334,20 @@ func TestPlantedFaultsAreRuleBreaksThatFailTheRun(t *testing.T) {
 			want: "R8 giveWayOnlyPastReadGap #30",
 		},
 		{
+			// From the first instant past 10:45 the window has read nothing for more than 15 minutes,
+			// and R8 gives every head way, holds and all; the faulty evaluator keeps #30 held.
+			name: "a hold retained after 15 minutes without a complete read", window: "give-way",
+			plant: func(_ bridge.SnapshotInput, _ time.Time, e bridge.Evaluation) bridge.Evaluation {
+				if kind, _ := kindOf(e, 30); kind != bridge.GivesWay {
+					return e
+				}
+				return rewritten(e, 30, func(v *bridge.PullRequestVerdict) {
+					v.Kind, v.Holders, v.Unread = bridge.Held, []bridge.Holder{{Number: 20, Layer: 30}}, []string{"the state of #30"}
+				})
+			},
+			want: "R8 giveWayOnlyPastReadGap #30",
+		},
+		{
 			name: "a give-way within 15 minutes of a complete read", window: "give-way",
 			plant: func(_ bridge.SnapshotInput, _ time.Time, e bridge.Evaluation) bridge.Evaluation {
 				if kind, _ := kindOf(e, 30); kind != bridge.NotJudged {
@@ -402,6 +430,204 @@ func TestAHoldAtOneBoardPlaceIsUnjudgedNeverAPassNorABreak(t *testing.T) {
 	for _, known := range j.Known {
 		if known.Count != 0 {
 			t.Errorf("known failures %+v of a hold the record cannot rank", known)
+		}
+	}
+}
+
+// The queue of give-way.json steps for the last time when it merges #30, before 11:30. The judge
+// still judges each complete read after that step, from 11:30 to 14:00, and the end of the
+// window (ObserveEnd). #40 of ACME-1, added open and in no queue, stands in each of those
+// snapshots, so a give-way planted from 12:00 on, within 15 minutes of a read, breaks R8 at 12:00
+// and at the end, and at no moment before 12:00, where the plant changes nothing.
+func TestTheJudgeJudgesTheMomentsAfterTheLastStep(t *testing.T) {
+	t.Parallel()
+	w := fixture(t, "give-way")
+	repo := w.Repositories[repository]
+	repo.PullRequests = append(repo.PullRequests, window.PullRequest{
+		Number: 40, Issue: "ACME-1", State: "open", Base: "main", Created: moment(t, "10:00:00"),
+		Heads: []window.PRHead{{SHA: "h0000040", At: moment(t, "10:00:00"), Tip: "h0000040", MergeBase: "b0000001"}},
+	})
+	from := moment(t, "12:00:00")
+	j := judgedRun(t, w, "recorded-window", func(_ bridge.SnapshotInput, at time.Time, e bridge.Evaluation) bridge.Evaluation {
+		if at.Before(from) {
+			return e
+		}
+		return rewritten(e, 40, func(v *bridge.PullRequestVerdict) { v.Kind = bridge.GivesWay })
+	}).RuleJudgement
+	var at []string
+	for _, b := range j.Breaks {
+		if b.Rule == "R8" && b.Predicate == "giveWayOnlyPastReadGap" && b.PullRequest == 40 {
+			at = append(at, b.At)
+		}
+	}
+	for _, clock := range []string{"12:00:00", "14:00:00"} {
+		if !slices.Contains(at, moment(t, clock).Format(time.RFC3339Nano)) {
+			t.Errorf("give-ways of #40 broke R8 at %v; want a break at %s, after the last step", at, clock)
+		}
+	}
+	if j.AfterSteps == 0 || j.Failure() == nil {
+		t.Errorf("judged %d moments after the last step, failure %v", j.AfterSteps, j.Failure())
+	}
+}
+
+// A repository whose queue never steps, acme/repo-2 beside rule-judge.json's acme/repo-1 with a
+// base commit at 12:00 and one open pull request of no issue, is judged at every recorded moment
+// once the run has ended: the replay's first moment, the base commit and the end of the window.
+// A success planted on #5, whose issue link is not read, breaks R8 there.
+func TestTheJudgeJudgesARepositoryWhoseQueueNeverSteps(t *testing.T) {
+	t.Parallel()
+	const other = "acme/repo-2"
+	w := fixture(t, "rule-judge")
+	w.Repositories[other] = &window.Repository{
+		BaseBranch:  "main",
+		BaseCommits: []window.BaseCommit{{SHA: "c0000001", At: moment(t, "09:00:00")}, {SHA: "c0000002", At: moment(t, "12:00:00")}},
+		PullRequests: []window.PullRequest{{
+			Number: 5, State: "open", Base: "main", Created: moment(t, "10:00:00"),
+			Heads: []window.PRHead{{SHA: "h0000005", At: moment(t, "10:00:00"), Tip: "h0000005", MergeBase: "c0000001"}},
+		}},
+	}
+	var judged []time.Time
+	j := judgedRun(t, w, "recorded-window", func(in bridge.SnapshotInput, at time.Time, e bridge.Evaluation) bridge.Evaluation {
+		if in.Repo != other {
+			return e
+		}
+		judged = append(judged, at)
+		return rewritten(e, 5, func(v *bridge.PullRequestVerdict) { v.Kind, v.Unread = bridge.Free, nil })
+	}).RuleJudgement
+	if want := []time.Time{moment(t, "10:00:00"), moment(t, "12:00:00"), moment(t, "14:00:00")}; !slices.EqualFunc(judged, want, time.Time.Equal) {
+		t.Errorf("%s judged at %v; want %v", other, judged, want)
+	}
+	if !slices.ContainsFunc(j.Breaks, func(b sim.RuleBreak) bool {
+		return b.Repo == other && b.Rule == "R8" && b.Predicate == "noSuccessOnUnread" && b.PullRequest == 5
+	}) {
+		t.Errorf("breaks %+v; want #5's success on an unread issue link in %s", j.Breaks, other)
+	}
+}
+
+// pullsAt reads a moment between two steps by the work clock in force then. The run plays a piece
+// of #1's work from 10:00, its recorded start 09:00, to 10:40, its recorded end 09:40, and the
+// record pushes h2 at 09:35. Steps at 10:20 and 10:50 read #1, and the record's merge at 10:30
+// falls between them. At 10:30 the work had reached 09:30, so #1 stands at h1, though the clock
+// the step at 10:50 reads, from 09:40 at 10:40, would put it at h2; from 10:35 it stands at h2.
+// Where no step before says the clock of then, or the clock now does not run on from it, the head
+// at 10:30 is not read.
+func TestPullsAtReadsAMomentByTheWorkClockOfThen(t *testing.T) {
+	t.Parallel()
+	record := &window.Repository{PullRequests: []window.PullRequest{{Number: 1, Heads: []window.PRHead{
+		{SHA: "h1", At: moment(t, "08:00:00")}, {SHA: "h2", At: moment(t, "09:35:00")},
+	}}}}
+	running := sim.QueuePull{Number: 1, WorkAt: moment(t, "09:00:00"), WorkSince: moment(t, "10:00:00"), WorkStops: moment(t, "09:40:00")}
+	ended := sim.QueuePull{Number: 1, WorkAt: moment(t, "09:40:00"), WorkSince: moment(t, "10:40:00")}
+	stopped := sim.QueuePull{Number: 1, WorkAt: moment(t, "09:20:00"), WorkStill: true}
+	resumed := sim.QueuePull{Number: 1, WorkAt: moment(t, "09:10:00"), WorkSince: moment(t, "10:30:00"), WorkStops: moment(t, "09:40:00")}
+	stepped := clocksOf(nil, []sim.QueuePull{running})
+	for _, row := range []struct {
+		name   string
+		prev   []workClock
+		now    sim.QueuePull
+		clock  string
+		head   string
+		unread bool
+	}{
+		{"before the piece ended, by the clock of the step at 10:20", stepped, ended, "10:30:00", "h1", false},
+		{"as the run's work reaches h2's push", stepped, ended, "10:35:00", "h2", false},
+		{"after the piece ended, by the clock of the step at 10:50", stepped, ended, "10:45:00", "h2", false},
+		{"a clock that did not change", stepped, running, "10:15:00", "h1", false},
+		{"no step before to say the clock of then", nil, ended, "10:30:00", "h2", true},
+		{"work that stands still since a moment not known", stepped, stopped, "10:30:00", "h1", true},
+		{"work cut and resumed since the step at 10:20", stepped, resumed, "10:25:00", "h1", true},
+	} {
+		then, unread, err := pullsAt(record, []sim.QueuePull{row.now}, row.prev, moment(t, row.clock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if then[0].Head != row.head || unread[1] != row.unread {
+			t.Errorf("%s: #1 at %s stands at %q, unread %t; want %q, unread %t", row.name, row.clock, then[0].Head, unread[1], row.head, row.unread)
+		}
+	}
+}
+
+// A pull request whose work clock does not place it at a moment (pullsAt's unread) keeps its
+// place in the snapshot with its head, whether it is open and its queue head not read: #40 of
+// rule-judge-rank.json closed at 10:30, and the snapshot at 11:00 leaves it out only where its
+// clock places it.
+func TestASnapshotKeepsAPullRequestItsClockDoesNotPlaceUnread(t *testing.T) {
+	t.Parallel()
+	w := fixture(t, "rule-judge-rank")
+	r := recordedRule(t)
+	if err := r.ObserveWindow(&w); err != nil {
+		t.Fatal(err)
+	}
+	q := sim.Queue{Repo: repository}
+	pulls := []sim.QueuePull{{Number: 40, Head: "h0000040"}}
+	at := moment(t, "11:00:00")
+	if in, _ := r.snapshot(q, pulls, nil, at, nil); len(in.PullRequests) != 0 {
+		t.Fatalf("the closed #40 stands in the snapshot: %+v", in.PullRequests)
+	}
+	in, missing := r.snapshot(q, pulls, nil, at, map[int]bool{40: true})
+	if len(in.PullRequests) != 1 || in.PullRequests[0].FactsHead != "" || !slices.Contains(in.PullRequests[0].Unread, bridge.UnreadState) {
+		t.Fatalf("an unplaced #40: %+v", in.PullRequests)
+	}
+	for _, field := range []string{"head_sha", "open", "queue_head_sha"} {
+		if !slices.Contains(missing[40], field) {
+			t.Errorf("an unplaced #40 does not name %s missing: %v", field, missing[40])
+		}
+	}
+}
+
+// merge-window.json's first step is #10's entry at 11:10, and the work clocks the run reads there
+// took effect after 10:00, when ACME-1's and ACME-2's merging began, so at the replay's first
+// moment, 10:00, no step before says where #10's or #20's work stood (pullsAt). Each stays in the
+// snapshot with its head, whether it is open and its queue head not read, which leaves its base
+// branch unread, so the window has not established its trunk: the canonical evaluator names its
+// stack alone, which names what it could not read (namesFacts), and the run finds no rule break.
+func TestAPullRequestItsClockDoesNotPlaceIsNotJudgedOnItsStack(t *testing.T) {
+	t.Parallel()
+	first := moment(t, "10:00:00")
+	named := map[int][]string{}
+	j := judgedRun(t, fixture(t, "merge-window"), "recorded-window", func(_ bridge.SnapshotInput, at time.Time, e bridge.Evaluation) bridge.Evaluation {
+		if at.Equal(first) {
+			for _, h := range e.Heads {
+				for _, v := range h.PullRequests {
+					if v.Kind == bridge.NotJudged {
+						named[v.Number] = v.Unread
+					}
+				}
+			}
+		}
+		return e
+	}).RuleJudgement
+	for _, n := range []int{10, 20} {
+		if want := []string{fmt.Sprintf("the stack of #%d", n)}; !slices.Equal(named[n], want) {
+			t.Errorf("at 10:00 #%d is not judged on %q; want %q", n, named[n], want)
+		}
+	}
+	if len(j.Breaks) != 0 || j.Failure() != nil {
+		t.Fatalf("the canonical verdicts of merge-window.json break %q", judgedBreaks(j))
+	}
+	if checkedCount(j, "R8", "noSuccessOnUnread") == 0 {
+		t.Errorf("R8 noSuccessOnUnread was never checked: %+v", j.Checked)
+	}
+}
+
+// The replay prepares each snapshot with its repository's cap (judge): under a cap of 1 the queue
+// holding #1 leaves #2, ready and clean against #1's head, waiting for the cap, and with no cap
+// the same snapshot frees #2. The verdicts differ only by the cap the evaluator was prepared with.
+func TestTheJudgePreparesEachSnapshotWithItsRepositorysCap(t *testing.T) {
+	t.Parallel()
+	in := ruleRepo(queuedPull(1, "ACME-4"), readyPull(2, "ACME-1"))
+	answers := pairAnswers(in.BaseSHA, bridge.VerdictClean, [2]string{"head2", "head1"})
+	for _, row := range []struct {
+		cap  uint
+		want bridge.VerdictKind
+	}{{1, bridge.WaitsForCap}, {0, bridge.Free}} {
+		r := &Rule{caps: map[string]uint{in.Repo: row.cap}, readers: map[string]*gitReader{in.Repo: {conflicts: answers}}}
+		e, _ := r.judge(in, ruleNow, false)
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if got, _ := kindOf(e, 2); got != row.want {
+			t.Errorf("under a cap of %d #2 is %s; want %s", row.cap, bridge.Name(got), bridge.Name(row.want))
 		}
 	}
 }
@@ -492,7 +718,8 @@ func TestInitialTailTrimIsCheckedOnAnEmptyQueueAndUnjudgedOnAQueueWithEntries(t 
 }
 
 // Not parallel: it lowers the package's bound on breaks, which every other test reads. A break past
-// the bound fails the run, naming the bound, the repository and the moment, and drops none.
+// the bound refuses the run (sim.ObservationError), naming the bound, the repository and the
+// moment, with no result to report, and the judgement keeps exactly the bound.
 func TestRuleBreaksPastTheirBoundFailTheRun(t *testing.T) {
 	defer func(bound int) { breakBound = bound }(breakBound)
 	breakBound = 1
@@ -507,6 +734,10 @@ func TestRuleBreaksPastTheirBoundFailTheRun(t *testing.T) {
 			t.Fatalf("breaks past their bound: %v; want a refusal naming %q", err, text)
 		}
 	}
+	var refused *sim.ObservationError
+	if !errors.As(err, &refused) {
+		t.Fatalf("breaks past their bound: %T %v; want a sim.ObservationError", err, err)
+	}
 	if len(r.judged.breaks) != 1 {
 		t.Fatalf("kept %d breaks; want exactly the bound", len(r.judged.breaks))
 	}
@@ -515,7 +746,7 @@ func TestRuleBreaksPastTheirBoundFailTheRun(t *testing.T) {
 // The record's blocked_by links give each issue's unfinished start prerequisites at a moment,
 // followed from the snapshot's issues to each issue they block and on, with the facts of a blocked
 // issue the snapshot does not hold; a finished blocker gives none, and a blocker whose status is
-// not recorded leaves the links unread.
+// not recorded is named among the unread blockers, the links still read.
 func TestRecordFactsFollowTheRecordedBlockedByLinks(t *testing.T) {
 	t.Parallel()
 	w := fixture(t, "rule-judge")
@@ -535,7 +766,7 @@ func TestRecordFactsFollowTheRecordedBlockedByLinks(t *testing.T) {
 	}}
 	facts, blocked := r.recordFacts(in, moment(t, "11:00:00"))
 	zero := 0
-	if want := map[string][]string{"ACME-3": {"ACME-1"}, "ACME-9": {"ACME-3"}}; !reflect.DeepEqual(facts.BlockedBy, want) || !facts.BlockedByRead || facts.ReadTimesRecorded {
+	if want := map[string][]string{"ACME-3": {"ACME-1"}, "ACME-9": {"ACME-3"}}; !reflect.DeepEqual(facts.BlockedBy, want) || !facts.BlockedByRead || facts.UnreadBlockers != nil || facts.ReadTimesRecorded {
 		t.Errorf("facts at 11:00 = %+v; want blocked_by %v, read, and no read times", facts, want)
 	}
 	if want := map[string]bridge.IssueFacts{"ACME-9": {Project: "ACME", Rank: "a9", Priority: &zero}}; !reflect.DeepEqual(blocked, want) {
@@ -549,13 +780,15 @@ func TestRecordFactsFollowTheRecordedBlockedByLinks(t *testing.T) {
 		t.Errorf("facts once ACME-1 is done = %+v", facts)
 	}
 	w.Issues["ACME-3"].Status = nil
-	if facts, _ := r.recordFacts(in, moment(t, "11:00:00")); facts.BlockedByRead {
-		t.Errorf("a blocker of no recorded status left the links read: %+v", facts)
+	if facts, _ := r.recordFacts(in, moment(t, "11:00:00")); !facts.BlockedByRead || facts.BlockedBy != nil ||
+		!reflect.DeepEqual(facts.UnreadBlockers, map[string]bool{"ACME-3": true}) {
+		t.Errorf("facts with ACME-3's status unrecorded = %+v; want ACME-3 alone unread, the links read", facts)
 	}
 }
 
 // The moments between two steps are the replay's first moment, the record's merge boundaries and
-// complete reads, and each moment R8's give-way begins, each once and none at the step itself.
+// complete reads, and each moment R8's give-way begins, each once and none at the step itself; at
+// the run's end they run up to the end of the window's reach, the end itself included.
 func TestTheMomentsBetweenStepsAreRecordedTransitions(t *testing.T) {
 	t.Parallel()
 	w := fixture(t, "give-way")
@@ -564,14 +797,24 @@ func TestTheMomentsBetweenStepsAreRecordedTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	begins := moment(t, "10:45:00").Add(time.Nanosecond)
-	got, err := r.between(repository, moment(t, "11:05:00"))
+	got, err := r.between(repository, moment(t, "11:05:00"), false)
 	want := []time.Time{moment(t, "10:00:00"), moment(t, "10:10:00"), moment(t, "10:20:00"), moment(t, "10:30:00"), begins, moment(t, "11:00:00")}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("moments before the first step = %v, %v; want %v", got, err, want)
 	}
 	r.judged.last[repository] = moment(t, "10:30:00")
-	if got, err := r.between(repository, moment(t, "11:00:00")); err != nil || !slices.Equal(got, []time.Time{begins}) {
+	if got, err := r.between(repository, moment(t, "11:00:00"), false); err != nil || !slices.Equal(got, []time.Time{begins}) {
 		t.Errorf("moments in (10:30, 11:00) = %v, %v; want the give-way's start alone", got, err)
+	}
+	r.judged.last[repository] = moment(t, "13:30:00")
+	if got, err := r.between(repository, moment(t, "14:00:00"), true); err != nil ||
+		!slices.Equal(got, []time.Time{moment(t, "13:40:00"), moment(t, "13:50:00"), moment(t, "14:00:00")}) {
+		t.Errorf("moments in (13:30, 14:00] = %v, %v; want the reads to the end, the end once", got, err)
+	}
+	delete(r.judged.last, repository)
+	if got, err := r.between(repository, moment(t, "10:15:00"), true); err != nil ||
+		!slices.Equal(got, []time.Time{moment(t, "10:00:00"), moment(t, "10:10:00"), moment(t, "10:15:00")}) {
+		t.Errorf("moments of a repository never judged up to 10:15 = %v, %v; want the first moment, the read and 10:15", got, err)
 	}
 	reads := []time.Time{moment(t, "10:00:00"), moment(t, "10:10:00"), moment(t, "10:10:00"), moment(t, "10:30:00"), moment(t, "11:00:00")}
 	starts := giveWayStarts(reads, moment(t, "09:00:00"), moment(t, "12:00:00"))
@@ -602,7 +845,7 @@ func TestTheSnapshotReadsTheRecordedReadClock(t *testing.T) {
 		{"11:00:00", "11:00:00", bridge.NotJudged},
 	} {
 		at := moment(t, row.clock)
-		in, missing := r.snapshot(q, pulls, nil, at)
+		in, missing := r.snapshot(q, pulls, nil, at, nil)
 		switch {
 		case row.read == "":
 			if in.ReadAt != nil || in.QueueReadAt != nil {
@@ -623,7 +866,7 @@ func TestTheSnapshotReadsTheRecordedReadClock(t *testing.T) {
 // R8's recovery reads two moments: at a moment within 15 minutes of a recorded complete read,
 // each pull request of the snapshot that gave way at the last judged moment has a verdict again
 // that does not give way. One that left the snapshot is not judged, and a moment still past the
-// bound, or of a record without read times, judges none.
+// bound judges none; a record without read times leaves it unjudged at every moment.
 func TestJudgedAgainOnRecoveryReadsTwoMoments(t *testing.T) {
 	t.Parallel()
 	in := ruleRepo(readyPull(1, "ACME-1"), readyPull(2, "ACME-2"), readyPull(5, "ACME-3"))
@@ -643,5 +886,14 @@ func TestJudgedAgainOnRecoveryReadsTwoMoments(t *testing.T) {
 		if r := judgedAgainOnRecovery(gave, each); len(r.Checked) != 0 || len(r.Breaks) != 0 {
 			t.Errorf("%s: checked %v, broke %v", name, r.Checked, r.Breaks)
 		}
+	}
+	gap := Unjudged{Rule: "R8", Predicate: "judgedAgainOnRecovery", Reason: gapReadTimes}
+	for name, each := range map[string]map[int]bool{"after a give-way": gave, "at a first moment": nil} {
+		if r := judgedAgainOnRecovery(each, unrecorded); r.Unjudged[gap] != 1 || len(r.Unjudged) != 1 {
+			t.Errorf("no read times, %s: unjudged %v; want the gap %q once", name, r.Unjudged, gapReadTimes)
+		}
+	}
+	if r := judgedAgainOnRecovery(gave, stale); len(r.Unjudged) != 0 {
+		t.Errorf("a record with read times, past the bound: unjudged %v", r.Unjudged)
 	}
 }

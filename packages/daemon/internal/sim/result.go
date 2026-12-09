@@ -53,16 +53,22 @@ type Result struct {
 // judgements (RuleJudgement.Judgements, of this repository), and Unplanned those with no read
 // moment or no base commit, at which no conflict question is listed. Asked is the conflict
 // questions listed over the judgements, a question listed at several counted at each, and
-// MaxPerStep the most listed at one; Distinct is the different questions among them. Covered is
-// the listed questions a recorded Git gap makes unknown, and Unanswered the others that had no
-// answer, or an error answer, once the run had asked its source of Git answers. CarryAsked and
-// CarryDistinct count the forward-merge carry questions likewise. A distinct count past the
-// observer's bound stops growing, and its Capped field says the count is then a lower bound.
+// MaxPerStep the most listed at one; Distinct is the different questions among them. Between is
+// the judgements at a recorded moment rather than at a step of the queue (RuleJudgement's
+// Between and AfterSteps), and BetweenAsked the conflict questions listed at those, so that the
+// steps' own judgements and questions are Steps less Between and Asked less BetweenAsked; the
+// distinct counts cover both. Covered is the listed questions a recorded Git gap makes unknown,
+// and Unanswered the others that had no answer, or an error answer, once the run had asked its
+// source of Git answers. CarryAsked and CarryDistinct count the forward-merge carry questions
+// likewise. A distinct count past the observer's bound stops growing, and its Capped field says
+// the count is then a lower bound.
 type QuestionReport struct {
 	Repo                string `json:"repo"`
 	Steps               int    `json:"steps"`
+	Between             int    `json:"between"`
 	Unplanned           int    `json:"unplanned"`
 	Asked               int    `json:"asked"`
+	BetweenAsked        int    `json:"betweenAsked"`
 	Distinct            int    `json:"distinct"`
 	DistinctCapped      bool   `json:"distinctCapped"`
 	Covered             int    `json:"covered"`
@@ -74,8 +80,9 @@ type QuestionReport struct {
 }
 
 // MaxEntryVerdicts is the most entry verdict rows a run keeps (Result.EntryVerdicts). An observer
-// that would keep one more fails the run through its ObservationErr, naming the bound and the
-// repository and moment where it was reached: no row is dropped and none is cut short.
+// that would keep one more fails the run through its ObservationErr (ObservationError), naming
+// the bound and the repository and moment where it was reached: the run is refused and gives no
+// result, so no row is dropped or cut short unseen.
 const MaxEntryVerdicts = 50000
 
 // EntryVerdict is the verdict of the pull request Entry when it asks to enter Repo's queue, so
@@ -99,8 +106,9 @@ type EntryVerdict struct {
 }
 
 // MaxRuleBreaks is the most rule breaks a run keeps (RuleJudgement.Breaks), each printed whole.
-// An observer that finds one more fails the run through its ObservationErr, naming the bound and
-// the repository and moment where it was reached: no break is dropped and none is cut short.
+// An observer that finds one more fails the run through its ObservationErr (ObservationError),
+// naming the bound and the repository and moment where it was reached: the run is refused and
+// gives no result, so no report is printed, and no break is dropped unseen.
 const MaxRuleBreaks = 10000
 
 // RuleJudgement is a merge rule's judgement of the verdicts the canonical evaluator returned at
@@ -122,12 +130,17 @@ type RuleJudgement struct {
 	// Caps is the queue cap each observed repository's snapshots were prepared with, 0 for
 	// none: settings of the run, the window's configured caps (R26), never recorded history.
 	Caps []QueueCapSetting `json:"caps"`
-	// Moments is the moments judged, one for each observed repository and instant; Between is
-	// those of them that fell between two steps of the queue, each a recorded merge boundary or
-	// read transition; Judgements is the evaluations judged, one more than Moments for each
-	// further step at an instant judged already that asked to enter the queue.
+	// Moments is the moments judged, one for each observed repository and instant. Between is
+	// those of them judged before a step of the queue that fell since the repository's last
+	// judged moment: the replay's first moment, each recorded merge boundary and complete read,
+	// and each moment R8's give-way begins. AfterSteps is those judged once the run's loop had
+	// ended (EndObserver): each such recorded moment after the repository's last step and the
+	// end of the window's reach itself, and every moment of a repository whose queue never
+	// stepped. Judgements is the evaluations judged, one more than Moments for each further step
+	// at an instant judged already that asked to enter the queue.
 	Moments    int `json:"moments"`
 	Between    int `json:"between"`
+	AfterSteps int `json:"afterSteps"`
 	Judgements int `json:"judgements"`
 	// Checked counts each predicate of each rule the facts settled, whatever the answer;
 	// Unjudged counts each one a kind of missing fact left open, by its reason; Known counts
@@ -226,6 +239,16 @@ func (e *RuleBreaksError) Error() string {
 	}
 	return fmt.Sprintf("the rule judge found %d rule breaks, each printed whole in the run's report", e.Breaks)
 }
+
+// ObservationError is the failure of a run whose merge rule's observation failed once the run
+// had begun (EntryObserver's ObservationErr): a bound on its rows or its rule breaks reached, a
+// moment it could not judge, or a source of Git answers that failed. The run gives no result. It
+// is no call the command line could not run as written.
+type ObservationError struct{ Err error }
+
+func (e *ObservationError) Error() string { return "sim: observe merge rule: " + e.Err.Error() }
+
+func (e *ObservationError) Unwrap() error { return e.Err }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and
 // gave back, and when it was done. A moment the run never reached is the zero time.

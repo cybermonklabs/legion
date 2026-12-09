@@ -155,13 +155,18 @@ func Run(w window.Window, opts Options) (Result, error) {
 }
 
 // execute shares observation errors and cleanup between a single run and each
-// seed's run. collect reads the result while the rule's observations still exist.
+// seed's run. collect reads the result while the rule's observations still exist. Once the loop
+// has ended, a merge rule that reads the run's end (EndObserver) reads it before its observation
+// error is read, and that error fails the run as an ObservationError.
 func (r *run) execute(collect func()) (err error) {
 	defer func() { err = closeMergeRule(r.merge, err) }()
 	r.loop()
+	if observer, ok := r.merge.(EndObserver); ok {
+		observer.ObserveEnd(r.endQueues(), r.end)
+	}
 	if observer, ok := r.merge.(EntryObserver); ok {
 		if err := observer.ObservationErr(); err != nil {
-			return fmt.Errorf("sim: observe merge rule: %w", err)
+			return &ObservationError{Err: err}
 		}
 	}
 	if writer, ok := r.merge.(QuestionObserver); ok {
@@ -171,6 +176,18 @@ func (r *run) execute(collect func()) (err error) {
 	}
 	collect()
 	return nil
+}
+
+// endQueues is the queue of each repository of the window as the run left it, in the order of
+// their names, as a step reads it (ask).
+func (r *run) endQueues() []Queue {
+	queues := make([]Queue, 0, len(r.repos))
+	for _, name := range r.repos {
+		if queue := r.queues[name]; queue != nil {
+			queues = append(queues, r.ask(queue))
+		}
+	}
+	return queues
 }
 
 func closeMergeRule(merge MergeRule, err error) error {

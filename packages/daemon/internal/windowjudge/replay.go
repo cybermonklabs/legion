@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,10 +16,11 @@ import (
 )
 
 // This file wires the rule judge (CheckRules) into the recorded-history replay: the caps the
-// replay prepares each snapshot with, the moments it judges, the facts only the record holds at
-// each of them (recordFacts), the one rule that reads two moments (judgedAgainOnRecovery), the
-// cap's one tail trim at a repository's first judged moment (initialTailTrim), and the account of
-// what the judge found (RuleJudgement).
+// replay prepares each snapshot with, the moments it judges, at the steps of the queue and once
+// the run has ended (ObserveEnd), the facts only the record holds at each of them (recordFacts),
+// the one rule that reads two moments (judgedAgainOnRecovery), the cap's one tail trim at a
+// repository's first judged moment (initialTailTrim), and the account of what the judge found
+// (RuleJudgement).
 
 // defaultCaps is the window's configured queue cap of each repository (R26, the deployment's
 // DISPATCH_MERGE_WINDOW_QUEUE_CAPS): the replay applies today's window over past facts (R24), so
@@ -56,33 +58,77 @@ func capsNamed(text string) (map[string]uint, error) {
 var breakBound = sim.MaxRuleBreaks
 
 // judgement is the rule judge's account of a run: the moments judged (sim.RuleJudgement's
-// Moments, Between and Judgements), each predicate's checks and gaps, the known failures by cause
-// and the breaks; and, of each repository, the instant judged last and whether each pull request
-// gave way there (GaveWay), which the next moment reads (judgedAgainOnRecovery).
+// Moments, Between, AfterSteps and Judgements), each predicate's checks and gaps, the known
+// failures by cause and the breaks; and, of each repository, the instant judged last, whether
+// each pull request gave way there (GaveWay), which the next moment reads
+// (judgedAgainOnRecovery), and each pull request's work clock as the last step that read the pull
+// requests left it (clocks), which the moments after that step read (pullsAt).
 type judgement struct {
-	moments, between, judgements int
-	checked                      map[string]int
-	unjudged                     map[Unjudged]int
-	known                        map[Cause]int
-	breaks                       []sim.RuleBreak
-	last                         map[string]time.Time
-	gave                         map[string]map[int]bool
+	moments, between, after, judgements int
+
+	checked  map[string]int
+	unjudged map[Unjudged]int
+	known    map[Cause]int
+	breaks   []sim.RuleBreak
+	last     map[string]time.Time
+	gave     map[string]map[int]bool
+	clocks   map[string][]workClock
 }
 
 func newJudgement() *judgement {
 	return &judgement{
 		checked: map[string]int{}, unjudged: map[Unjudged]int{}, known: map[Cause]int{},
 		breaks: []sim.RuleBreak{}, last: map[string]time.Time{}, gave: map[string]map[int]bool{},
+		clocks: map[string][]workClock{},
 	}
 }
 
-// catchUp judges each moment of q's repository that fell after its last judged moment and before
-// at, the step's own moment (between). Only a step changes the run's queue, so the queue stood
-// over those moments as q holds it, and no pull request waited to enter: those waiting at at ask
-// at at. Each pull request is read at the record moment its work reached at each moment
+// momentPlace is where a judged moment stands among its repository's queue steps: at a step
+// (atStep), a recorded moment judged before a step (betweenSteps), or a recorded moment judged
+// once the run's loop had ended (afterSteps).
+type momentPlace uint8
+
+const (
+	atStep momentPlace = iota
+	betweenSteps
+	afterSteps
+)
+
+// ObserveEnd judges, once the run's loop has ended, the moments of each observed repository after
+// its last judged moment up to end, the end of the window's reach, end itself included
+// (catchUp): the recorded moments after its last step, and, of a repository whose queue never
+// stepped, every moment from the replay's first, its queue empty. The queue stood as the run left
+// it, and each pull request is read by its work clock now where that clock places it, else by
+// the clock the repository's last step left it, else not at all (pullsAt).
+func (r *Rule) ObserveEnd(queues []sim.Queue, end time.Time) {
+	if r.feeds == nil || r.err != nil {
+		return
+	}
+	for _, q := range queues {
+		if !r.observes(q.Repo) || r.feeds[q.Repo] == nil {
+			continue
+		}
+		var pulls []sim.QueuePull
+		if q.Pulls != nil {
+			pulls = q.Pulls()
+		}
+		r.catchUp(q, pulls, r.seen[q.Repo], end, afterSteps)
+		if r.err != nil {
+			return
+		}
+	}
+}
+
+// catchUp judges the recorded moments of q's repository after its last judged moment (between):
+// at a step (place betweenSteps), those before at, the step's own moment; once the run's loop has
+// ended (place afterSteps, ObserveEnd), those up to at, the end of the window's reach, at itself
+// included. Only a step changes the run's queue, so the queue stood over those moments as q holds
+// it, and no pull request waited to enter: those waiting at a step ask at the step. Each pull
+// request is read at the record moment its work reached at each moment, by the work clock it has
+// now or the one the repository's last step left it, and not at all where neither places it
 // (pullsAt). No row is kept of such a moment: rows are the entry steps'.
-func (r *Rule) catchUp(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) {
-	moments, err := r.between(q.Repo, at)
+func (r *Rule) catchUp(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time, place momentPlace) {
+	moments, err := r.between(q.Repo, at, place == afterSteps)
 	if err != nil {
 		r.err = err
 		return
@@ -90,17 +136,18 @@ func (r *Rule) catchUp(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredH
 	if len(moments) == 0 {
 		return
 	}
+	prev := r.judged.clocks[q.Repo]
 	stood := sim.Queue{Repo: q.Repo, Entries: q.Entries, Settings: q.Settings, Record: q.Record}
 	for _, m := range moments {
-		then, err := pullsAt(q.Record, pulls, m)
+		then, unread, err := pullsAt(q.Record, pulls, prev, m)
 		if err != nil {
 			r.err = fmt.Errorf("judge %s at %s: %w", q.Repo, m.UTC().Format(time.RFC3339Nano), err)
 			return
 		}
-		in, _ := r.snapshot(stood, then, seen, m)
-		evaluation, answers := r.evaluate(in, m)
+		in, _ := r.snapshot(stood, then, seen, m, unread)
+		evaluation, answers := r.evaluate(in, m, place)
 		if r.err == nil {
-			r.judgeRules(in, evaluation, answers, m, true, true)
+			r.judgeRules(in, evaluation, answers, m, true, place)
 		}
 		if r.err != nil {
 			return
@@ -108,13 +155,15 @@ func (r *Rule) catchUp(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredH
 	}
 }
 
-// between is the recorded moments of repo after its last judged moment and before at, in time
-// order: where the repository has no judged moment yet, the replay's first moment (the window's
-// start) and those after it; each merge boundary and complete read the feed records
-// (windowfeed's Transitions); and each moment R8's give-way begins after a complete read
-// (giveWayStarts). None lies past the feed's reach. Each moment is judged once, so their number
-// is bounded by the record's base commits, merges, closes and twice its reads, and one.
-func (r *Rule) between(repo string, at time.Time) ([]time.Time, error) {
+// between is the recorded moments of repo after its last judged moment and before at, or up to at
+// and at itself where through is set, in time order: where the repository has no judged moment
+// yet, the replay's first moment (the window's start) and those after it; each merge boundary and
+// complete read the feed records (windowfeed's Transitions); and each moment R8's give-way begins
+// after a complete read (giveWayStarts). None lies past the feed's reach. Each moment is judged
+// once, so over a run their number is bounded, for each repository, by the record's base commits,
+// merges and closes, twice its complete reads (each read and the give-way start after it), the
+// replay's first moment and the end of the window's reach.
+func (r *Rule) between(repo string, at time.Time, through bool) ([]time.Time, error) {
 	end := at
 	if end.After(r.reachEnd) {
 		end = r.reachEnd
@@ -123,9 +172,12 @@ func (r *Rule) between(repo string, at time.Time) ([]time.Time, error) {
 	var moments []time.Time
 	if !judged {
 		start = r.from
-		if r.from.Before(at) {
+		if r.from.Before(at) || through && r.from.Equal(at) {
 			moments = append(moments, r.from.UTC())
 		}
+	}
+	if through && at.After(start) && !at.After(r.reachEnd) {
+		moments = append(moments, at.UTC())
 	}
 	if !end.After(start) {
 		return moments, nil
@@ -138,52 +190,108 @@ func (r *Rule) between(repo string, at time.Time) ([]time.Time, error) {
 	moments = append(moments, giveWayStarts(r.reads[repo], start, end)...)
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.CompactFunc(moments, time.Time.Equal)
-	return slices.DeleteFunc(moments, func(m time.Time) bool { return !m.Before(at) }), nil
+	return slices.DeleteFunc(moments, func(m time.Time) bool { return m.After(at) || !through && m.Equal(at) }), nil
 }
 
 // giveWayStarts is each moment in (start, end] at which R8's give-way begins after a complete
-// read of reads: the first instant past readGap after a read that no later read comes by, as the
-// evaluator itself reaches it (its giveWayAt).
+// read of reads, which stand in time order: the first instant past readGap after a read that no
+// later read comes by, as the evaluator itself reaches it (its giveWayAt). A read before start
+// less readGap begins its give-way at or before start, so the walk starts at the first read at or
+// after it (sort.Search) and stops at the first whose give-way would begin past end.
 func giveWayStarts(reads []time.Time, start, end time.Time) []time.Time {
 	var starts []time.Time
-	for i, read := range reads {
-		begins := read.Add(readGap + time.Nanosecond)
+	first := sort.Search(len(reads), func(i int) bool { return !reads[i].Before(start.Add(-readGap)) })
+	for i := first; i < len(reads); i++ {
+		begins := reads[i].Add(readGap + time.Nanosecond)
+		if begins.After(end) {
+			break
+		}
 		if i+1 < len(reads) && !reads[i+1].After(begins) {
 			continue
 		}
-		if begins.After(start) && !begins.After(end) {
+		if begins.After(start) {
 			starts = append(starts, begins.UTC())
 		}
 	}
 	return starts
 }
 
-// pullsAt is pulls, the pull requests of record as the run reads them at a step, as they stood at
-// an earlier moment m between the run's last step and that one: each at the head the record shows
-// at the record moment its work reached at m (QueuePull.Reached), as the run reads a head, and
-// with its rank, merge and predecessors as they stood, since only a step changes them. A pull
-// request's work that the run moved between m and the step reads by its clock after the move.
+// workClock is a pull request's work clock as the run read it at a step: sim.QueuePull's WorkAt,
+// WorkSince and WorkStops, its WorkStill being a zero WorkSince.
+type workClock struct{ at, since, stops time.Time }
+
+// clockOf is p's work clock.
+func clockOf(p sim.QueuePull) workClock {
+	return workClock{at: p.WorkAt, since: p.WorkSince, stops: p.WorkStops}
+}
+
+// equal is whether c and d are one clock.
+func (c workClock) equal(d workClock) bool {
+	return c.at.Equal(d.at) && c.since.Equal(d.since) && c.stops.Equal(d.stops)
+}
+
+// reached is the record moment work on clock c has reached at the run's moment m
+// (sim.QueuePull.Reached).
+func (c workClock) reached(m time.Time) time.Time {
+	return sim.QueuePull{WorkAt: c.at, WorkSince: c.since, WorkStops: c.stops}.Reached(m)
+}
+
+// clocksOf is the work clock of each of pulls, in their order, kept in keep's array.
+func clocksOf(keep []workClock, pulls []sim.QueuePull) []workClock {
+	keep = keep[:0]
+	for _, p := range pulls {
+		keep = append(keep, clockOf(p))
+	}
+	return keep
+}
+
+// pullsAt is pulls, the pull requests of record as the run reads them at a later moment (a step,
+// or the run's end), as they stood at an earlier moment m after the last step that read them;
+// prev is each one's work clock as that step left it, nil where no step read them. Each stands
+// at the head the record shows at the record moment its work reached at m, as the run reads a
+// head, and with its rank, merge and predecessors as they stood, since only a step changes them.
+// A pull request whose facts stand at the run's own moment (WorkAt zero) reads m itself. Another's
+// work clock may have changed since prev. Its clock now reads m where it equals prev's, and where
+// m is at or after the moment the clock now took effect from (a non-zero WorkSince). Before that
+// moment prev's clock reads m where it brings the work, at that moment, to where the clock now
+// starts from: one change, at that moment. Otherwise the moment of the change is not known, and
+// unread names the pull request, whose head at m is then not read, and never taken as current.
 // Queue.Pulls answers the record's pull requests in the record's order.
-func pullsAt(record *window.Repository, pulls []sim.QueuePull, m time.Time) ([]sim.QueuePull, error) {
+func pullsAt(record *window.Repository, pulls []sim.QueuePull, prev []workClock, m time.Time) ([]sim.QueuePull, map[int]bool, error) {
 	var recorded []window.PullRequest
 	if record != nil {
 		recorded = record.PullRequests
 	}
 	if len(pulls) != len(recorded) {
-		return nil, fmt.Errorf("the run reads %d pull requests and the record holds %d, so their heads at a moment between two steps cannot be read",
+		return nil, nil, fmt.Errorf("the run reads %d pull requests and the record holds %d, so their heads at a moment between two steps cannot be read",
 			len(pulls), len(recorded))
 	}
-	then := slices.Clone(pulls)
-	for i := range then {
-		then[i].Head = recorded[i].HeadAt(then[i].Reached(m))
+	if len(prev) != len(pulls) {
+		prev = nil
 	}
-	return then, nil
+	then := slices.Clone(pulls)
+	var unread map[int]bool
+	for i := range then {
+		p := &then[i]
+		switch {
+		case p.WorkAt.IsZero(), prev != nil && prev[i].equal(clockOf(*p)), !p.WorkSince.IsZero() && !m.Before(p.WorkSince):
+		case prev != nil && !p.WorkSince.IsZero() && prev[i].reached(p.WorkSince).Equal(p.WorkAt):
+			p.WorkAt, p.WorkSince, p.WorkStill, p.WorkStops = prev[i].at, prev[i].since, prev[i].since.IsZero(), prev[i].stops
+		default:
+			if unread == nil {
+				unread = map[int]bool{}
+			}
+			unread[p.Number] = true
+		}
+		p.Head = recorded[i].HeadAt(p.Reached(m))
+	}
+	return then, unread, nil
 }
 
-// evaluate is judge's evaluation of in at at, as a faulty evaluator a test planted returns it
-// (plant), and the directional answers it read.
-func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time) (bridge.Evaluation, bridge.Answers) {
-	evaluation, answers := r.judge(in, at)
+// evaluate is judge's evaluation of in at at, a moment at place, as a faulty evaluator a test
+// planted returns it (plant), and the directional answers it read.
+func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time, place momentPlace) (bridge.Evaluation, bridge.Answers) {
+	evaluation, answers := r.judge(in, at, place != atStep)
 	if r.err == nil && r.plant != nil {
 		evaluation = r.plant(in, at, evaluation)
 	}
@@ -195,8 +303,8 @@ func (r *Rule) evaluate(in bridge.SnapshotInput, at time.Time) (bridge.Evaluatio
 // the facts only the record holds at at (recordFacts), the repository's cap and the evaluator's
 // rank as the probe found it; at the repository's first judged moment it judges the cap's tail
 // trim too (initialTailTrim). fresh says at is an instant of the repository not judged before,
-// and between that it fell between two steps.
-func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh, between bool) {
+// and place where it stands among the repository's steps.
+func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers bridge.Answers, at time.Time, fresh bool, place momentPlace) {
 	j := r.judged
 	_, judgedBefore := j.last[in.Repo]
 	j.judgements++
@@ -204,8 +312,11 @@ func (r *Rule) judgeRules(in bridge.SnapshotInput, e bridge.Evaluation, answers 
 		j.moments++
 		j.last[in.Repo] = at
 	}
-	if between {
+	switch place {
+	case betweenSteps:
 		j.between++
+	case afterSteps:
+		j.after++
 	}
 	record, blocked := r.recordFacts(in, at)
 	judged := in
@@ -246,7 +357,7 @@ func initialTailTrim(in RuleInput) RuleReport {
 }
 
 // count adds one moment's report to the account. Each break is kept whole; one past breakBound
-// sets r.err, which stops the run rather than dropping a break.
+// sets r.err, which refuses the run, naming the bound, rather than drop a break.
 func (r *Rule) count(report RuleReport) {
 	j := r.judged
 	for key, n := range report.Checked {
@@ -261,7 +372,7 @@ func (r *Rule) count(report RuleReport) {
 	for _, b := range report.Breaks {
 		at := b.At.UTC().Format(time.RFC3339Nano)
 		if len(j.breaks) >= breakBound {
-			r.err = fmt.Errorf("rule breaks reached their bound of %d at %s %s: a run keeps no more breaks and drops none",
+			r.err = fmt.Errorf("rule breaks reached their bound of %d at %s %s: the run is refused rather than keep more or drop one",
 				breakBound, b.Repo, at)
 			return
 		}
@@ -286,7 +397,7 @@ func (r *Rule) RuleJudgement() *sim.RuleJudgement {
 		},
 		OneRank: r.base.OneRank(), FullConformance: r.base.OneRank(),
 		Caps:    []sim.QueueCapSetting{},
-		Moments: j.moments, Between: j.between, Judgements: j.judgements,
+		Moments: j.moments, Between: j.between, AfterSteps: j.after, Judgements: j.judgements,
 		Checked: []sim.RuleCheck{}, Unjudged: []sim.RuleGap{}, Known: []sim.KnownCause{},
 		Breaks: slices.Clone(j.breaks), BreakBound: breakBound,
 	}
@@ -322,12 +433,17 @@ func ruleOrder(a, b string) int {
 // request of the snapshot that gave way at the repository's last judged moment (gave, GaveWay's
 // answer there) has a verdict of its own again, and does not give way. A pull request that left
 // the snapshot has no head to judge. The rule reads two moments, which CheckRules, of one moment,
-// cannot.
+// cannot. Where the record holds no complete-read times, when the reads come back is not known:
+// a gap at every moment, never a pass.
 func judgedAgainOnRecovery(gave map[int]bool, in RuleInput) RuleReport {
 	const rule, predicate = "R8", "judgedAgainOnRecovery"
-	report := RuleReport{Checked: map[string]int{}}
+	report := RuleReport{Checked: map[string]int{}, Unjudged: map[Unjudged]int{}}
+	if !in.Record.ReadTimesRecorded {
+		report.Unjudged[Unjudged{Rule: rule, Predicate: predicate, Reason: gapReadTimes}]++
+		return report
+	}
 	read := in.Snapshot.ReadAt
-	if len(gave) == 0 || !in.Record.ReadTimesRecorded || read == nil || in.Now.Sub(*read) > readGap {
+	if len(gave) == 0 || read == nil || in.Now.Sub(*read) > readGap {
 		return report
 	}
 	heads := make(map[int]string, len(in.Snapshot.PullRequests))
@@ -393,9 +509,10 @@ func blockingOf(issues map[string]*window.Issue) map[string][]blockLink {
 // the window holds (window.Issue.BlockedBy), each standing over [From, To). From the issues of in
 // it follows each link standing at at from its blocker to the issue it blocks, and on from that
 // issue: a blocker is an unfinished start prerequisite where its latest Dispatch status at or
-// before at is not done, as the simulator reads a blocker it runs no work of. BlockedByRead is
-// true unless a blocker it reaches, with a link standing at at, is no issue of the window or has
-// no status recorded by at: then whether it is unfinished is not read. An issue it blocks whose
+// before at is not done, as the simulator reads a blocker it runs no work of. A blocker it
+// reaches, with a link standing at at, that is no issue of the window or has no status recorded
+// by at is in UnreadBlockers: whether it is unfinished is not read, and the walk goes no further
+// from it. BlockedByRead is true: the replay reads the record's links. An issue it blocks whose
 // project, board rank and resolved priority the record does not hold by at stays out of the
 // facts, which leaves its raise a gap of the judge's. ReadTimesRecorded is whether the record
 // holds complete reads of in's repository, from which the snapshot read its read clock.
@@ -421,7 +538,10 @@ func (r *Rule) recordFacts(in bridge.SnapshotInput, at time.Time) (RecordFacts, 
 		}
 		done, known := r.doneAt(blocker, at)
 		if !known {
-			facts.BlockedByRead = false
+			if facts.UnreadBlockers == nil {
+				facts.UnreadBlockers = map[string]bool{}
+			}
+			facts.UnreadBlockers[blocker] = true
 			continue
 		}
 		if done {

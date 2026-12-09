@@ -185,7 +185,8 @@ func TestLegionSimRunJudgesTheRulesOfARecordedWindow(t *testing.T) {
 		}
 	}
 	capped := runLegionSim(t, binary, "run", "--window", filepath.Join(windows, "rule-judge.json"), "--merge", "recorded-window+caps=acme/repo-1:2")
-	for _, want := range []string{"queue caps, settings of this run and not recorded history: acme/repo-1 2", "(queue cap 2, review mode)"} {
+	for _, want := range []string{"queue caps, settings of this run and not recorded history: acme/repo-1 2", "(queue cap 2, review mode)",
+		"checked R26 initialTailTrim: 1"} {
 		if !strings.Contains(capped, want) {
 			t.Errorf("a run with caps=acme/repo-1:2 omitted %q:\n%s", want, capped)
 		}
@@ -255,6 +256,60 @@ func TestLegionSimRunFailsOnceItsReportIsOutWhereTheJudgeFoundARuleBreak(t *test
 			if !strings.Contains(out, want) {
 				t.Errorf("the text report before the failure omitted %q:\n%s", want, out)
 			}
+		}
+	}
+}
+
+// boundRule is a merge rule that lets no entry into a queue and whose observation has failed as a
+// rule judge's does past its bound on breaks (sim.EntryObserver).
+type boundRule struct{}
+
+func (boundRule) Step(sim.Queue, time.Time) sim.MergeStep { return sim.MergeStep{} }
+
+func (boundRule) EntryVerdicts() []sim.EntryVerdict { return nil }
+
+func (boundRule) OtherVerdictCounts() map[string]int { return nil }
+
+func (boundRule) ObservationErr() error {
+	return fmt.Errorf("rule breaks reached their bound of %d at acme/repo-1 2001-03-05T11:00:10Z: the run is refused rather than keep more or drop one", sim.MaxRuleBreaks)
+}
+
+// A run whose merge rule's observation fails once the run has begun, at the bound on rule breaks,
+// fails with exit status 1 and the refusal, naming the bound, on stderr, with no usage hint, and
+// prints no report, as text or as JSON.
+func TestLegionSimRunFailsWithoutAReportPastItsBoundOnRuleBreaks(t *testing.T) {
+	// Not parallel: GOGC keeps this process's collector at its own pace (collectAtLimit).
+	t.Setenv("GOGC", "100")
+	registry := sim.NewRegistry()
+	for _, err := range []error{
+		sim.Register(registry, sim.Admission, sim.Rule[sim.AdmissionRule]{Name: "main", Doc: "the daemon's own rule", New: func(sim.Params) (sim.AdmissionRule, error) {
+			return sim.Pick[sim.AdmissionRule](sim.Rules, sim.Admission, "main")
+		}}),
+		sim.Register(registry, sim.Priority, sim.Rule[sim.PriorityRule]{Name: "priority-first", Doc: "the daemon's line", New: func(sim.Params) (sim.PriorityRule, error) {
+			return sim.Pick[sim.PriorityRule](sim.Rules, sim.Priority, "priority-first")
+		}}),
+		sim.Register(registry, sim.Merge, sim.Rule[sim.MergeRule]{Name: "bound-test", Doc: "lets no entry in and fails at the bound on breaks", New: func(sim.Params) (sim.MergeRule, error) {
+			return boundRule{}, nil
+		}}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	words := []string{"run", "--window", filepath.Join("testdata", "window.json"), "--merge", "bound-test"}
+	for _, asJSON := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		args := slices.Clone(words)
+		if asJSON {
+			args = append(args, "--json")
+		}
+		code := run(args, &stdout, &stderr, registry)
+		bound := fmt.Sprintf("rule breaks reached their bound of %d at acme/repo-1", sim.MaxRuleBreaks)
+		if code != 1 || !strings.Contains(stderr.String(), bound) || strings.Contains(stderr.String(), "--help") {
+			t.Errorf("json %t: exit status %d, stderr %q; want 1 and the bound named, with no usage hint", asJSON, code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("json %t: a refused run printed a report:\n%s", asJSON, stdout.String())
 		}
 	}
 }
@@ -447,9 +502,10 @@ func TestLegionSimRunWritesQuestionsAndReadsAnswers(t *testing.T) {
 		t.Fatalf("--answers did not stand in for --git:\nanswers: %+v\nclone: %+v", read.Questions, cloned.Questions)
 	}
 	q := read.Questions[0]
-	line := fmt.Sprintf("questions acme/repo-1: %d judgements, %d with no read moment or base, %d listed (%d distinct), "+
+	line := fmt.Sprintf("questions acme/repo-1: %d judgements, %d of them at recorded moments between or after the queue's steps, "+
+		"%d with no read moment or base, %d listed (%d distinct), %d of them at those moments, "+
 		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%d distinct), most in one judgement %d",
-		q.Steps, q.Unplanned, q.Asked, q.Distinct, q.Covered, q.Unanswered, q.CarryAsked, q.CarryDistinct, q.MaxPerStep)
+		q.Steps, q.Between, q.Unplanned, q.Asked, q.Distinct, q.BetweenAsked, q.Covered, q.Unanswered, q.CarryAsked, q.CarryDistinct, q.MaxPerStep)
 	if text := runLegionSimStdout(t, binary, "run", "--window", windowPath, "--merge", "recorded-window",
 		"--answers", "acme/repo-1="+answersPath); !strings.Contains(text, line) {
 		t.Errorf("text report omitted %q:\n%s", line, text)

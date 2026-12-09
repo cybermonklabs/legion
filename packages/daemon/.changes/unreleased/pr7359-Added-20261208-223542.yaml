@@ -5,15 +5,16 @@ body: |-
   `legion-sim run --merge recorded-window` evaluates the recorded facts with the canonical
   merge-window evaluator at every moment of the replay, without changing GitHub queue behavior,
   in review mode and under each repository's configured queue cap, a setting of the replay
-  (cybermonklabs/legion 6, theorem-labs/agent-infra 10, none elsewhere; `caps=owner/name:n,...`
-  or `caps=none` in their place), projecting only the pull requests each snapshot needs through
+  (cybermonklabs/legion 6, theorem-labs/agent-infra 10, none elsewhere; `caps=owner/name:n,...`,
+  which replaces every default, or `caps=none` in their place), projecting only the pull requests each snapshot needs through
   `windowfeed.Feed.Select`. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
   local clones to the canonical Git executor, which preserves source clones and removes its
   private scratch on success or error. JSON and text output keep only the entering pull request's
   own verdict at each entry step, with unread facts, missing observations, the queue cap and
   counts by kind; every other verdict is counted without retaining its row. Runs refuse more than
-  50,000 retained rows, naming the bound, repository and moment, rather than dropping or
-  truncating rows. The `repos=owner/name,...` rule parameter limits observation to named recorded
+  50,000 retained rows or 10,000 rule breaks with exit status 1, naming the bound, repository and
+  moment on standard error and printing no report, rather than dropping or truncating any. The
+  `repos=owner/name,...` rule parameter limits observation to named recorded
   repositories without changing any repository's queue simulation. Read gaps affect only the
   facts their kinds name, rather than making every repository unread; unknown kinds fail closed.
   A window's repository may record `completeReads`, the times its queue and approvals were read in
@@ -25,7 +26,8 @@ body: |-
   unknown. Repositories with a non-renamed repository read gap keep queued or not-judged verdicts
   without asking Git about directional conflicts. Each run counts, for every observed repository,
   the conflict and carry questions its judgements list, their distinct count (a lower bound past
-  4,000,000), those a Git gap covers and those left unanswered, in JSON `questions` and one text
+  4,000,000), those a Git gap covers and those left unanswered, and apart the judgements and
+  conflict questions of recorded moments rather than queue steps, in JSON `questions` and one text
   line per repository. Repeatable `--questions-out <owner>/<repo>=<path>` writes a repository's
   distinct questions, commit SHAs only, to a new file after the first seed, failing past
   3,000,000 rather than writing a partial file; repeatable `--answers <owner>/<repo>=<path>`
@@ -33,14 +35,19 @@ body: |-
   refused. A rule judge checks every evaluation against independent assertions of the merge
   window's rules (R1 to R4, R6 to R8, R19, R25 and R26; R5's and R9's facts are not recorded and
   stay unjudged) over the facts of the same moment, judging also the recorded merge boundaries,
-  complete reads and give-way starts between two queue steps, R8's recovery across two
-  moments, and the cap's one tail trim at each repository's first judged moment. A head one pull
-  request alone holds is judged at its own rank, and where no base branch or stack is recorded a
-  rank a stack layer may inherit is bounded by the ranks of the open pull requests, never taken as
-  above. JSON `ruleJudgement` and a text block report the run-time rank
+  complete reads and give-way starts between two queue steps and, once the run has ended, those
+  after each repository's last step up to the end of the window's reach, the end included, and
+  every moment of a repository whose queue never steps. A pull request is read at such a moment
+  by the work clock in force then, and its head stays unread where no clock places it. It judges
+  R8's recovery across two moments, and the cap's one tail trim at each repository's first
+  judged moment. A head one pull request alone holds is judged at its own rank, where no base
+  branch or stack is recorded a rank a stack layer may inherit is bounded by the ranks of the open
+  pull requests, never taken as above, a blocker of no recorded status leaves unjudged only the
+  raises that pass it, and a pull request whose trunk the window has not established may name its
+  stack as what R8 could not read. JSON `ruleJudgement` and a text block report the run-time rank
   probe's answer and whether the run proves full conformance, the caps as settings, the moments
   judged, checked and unjudged predicates apart (unjudged with their reasons, never as passes),
   violations the evaluator's old rank explains counted by cause, and every rule break whole, at
-  most 10,000. A run with a rule break prints its whole report and then exits 1. These
+  most 10,000. A run with a rule break within that bound prints its whole report and then exits 1. These
   observations alone do not establish full recorded-history parity.
 time: 2026-12-08T22:35:42Z

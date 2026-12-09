@@ -25,7 +25,9 @@ import (
 // measure of the spec's R4 with its mean, its 95% interval and its standard error over those
 // seeds. A merge rule that judges the verdicts it observes (sim.RuleJudge) and finds a rule
 // break fails the run with exit status 1 once the whole report is printed
-// (sim.RuleJudgement.Failure).
+// (sim.RuleJudgement.Failure). A merge rule whose observation fails once the run has begun, at a
+// bound on its rows or its rule breaks among others (sim.ObservationError), fails the run with
+// exit status 1 and prints no report.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
 	var gitDirs, answers, questionsOut []string
@@ -90,7 +92,12 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 				options.Conflicts, options.Loops, options.Lengths, options.Load = &conflicts, loops, lengths, &load
 			}
 			report, err := sim.RunSeeds(w, options)
-			if err != nil {
+			var failed *sim.ObservationError
+			switch {
+			case errors.As(err, &failed):
+				// The run began and its observation failed: no call the command line refused.
+				return err
+			case err != nil:
 				return usageError{err}
 			}
 			output := struct {
@@ -297,9 +304,10 @@ func printRun(stdout io.Writer, report sim.Report) {
 // it judged, as the text output prints it. A distinct count that reached its bound says it is a
 // lower bound.
 func questionsLine(q sim.QuestionReport) string {
-	return fmt.Sprintf("questions %s: %d judgements, %d with no read moment or base, %d listed (%s), "+
+	return fmt.Sprintf("questions %s: %d judgements, %d of them at recorded moments between or after the queue's steps, "+
+		"%d with no read moment or base, %d listed (%s), %d of them at those moments, "+
 		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%s), most in one judgement %d",
-		q.Repo, q.Steps, q.Unplanned, q.Asked, distinctText(q.Distinct, q.DistinctCapped),
+		q.Repo, q.Steps, q.Between, q.Unplanned, q.Asked, distinctText(q.Distinct, q.DistinctCapped), q.BetweenAsked,
 		q.Covered, q.Unanswered, q.CarryAsked, distinctText(q.CarryDistinct, q.CarryDistinctCapped), q.MaxPerStep)
 }
 
@@ -312,8 +320,8 @@ func printRuleJudgement(stdout io.Writer, j *sim.RuleJudgement) {
 	if j == nil {
 		return
 	}
-	fmt.Fprintf(stdout, "rule judge (first seed): %d moments judged, %d of them between two steps of the queue, %d judgements\n",
-		j.Moments, j.Between, j.Judgements)
+	fmt.Fprintf(stdout, "rule judge (first seed): %d moments judged, %d of them before a step of the queue, %d after its last step, %d judgements\n",
+		j.Moments, j.Between, j.AfterSteps, j.Judgements)
 	fmt.Fprintf(stdout, "  rank probe: cross-project order %t, board rank first %t, board-place tie broken %t, blocked_by raise %t\n",
 		j.Base.CrossProject, j.Base.BoardFirst, j.Base.TieBreak, j.Base.BlockedBy)
 	if j.FullConformance {

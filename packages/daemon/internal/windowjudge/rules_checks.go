@@ -223,12 +223,14 @@ func (s *scene) lowerWaits() {
 			if !held || queuedAndRead(p.PullRequest) {
 				continue
 			}
+			mates := s.matesAt(h.Head, v.Number)
 			for _, q := range s.numbers {
 				other := s.pulls[q]
-				if q == v.Number || other.Head == h.Head || queuedAndRead(other.PullRequest) || namesHolder(v, q) {
+				// A pull request that is not ready is protected by nothing (protects).
+				if q == v.Number || other.Head == h.Head || queuedAndRead(other.PullRequest) || namesHolder(v, q) || s.readyOf(q).ready == no {
 					continue
 				}
-				switch got, gap := s.protects(h.Head, v.Number, q); got {
+				switch got, gap := s.protects(h.Head, v.Number, q, mates); got {
 				case no:
 					continue
 				case maybe:
@@ -253,11 +255,11 @@ func namesHolder(v bridge.PullRequestVerdict, q int) bool {
 }
 
 // protects is whether pull request q is one that the change of n at head would add a conflict to, as
-// R3 reads it: q is ready and lands alone on the default branch; no pull request at head is a layer of
-// one stack with q by facts read now (stackMates, open where only branches relate them); n lands
-// alone, so its change has nothing below it; and the directional answer for head against q's head is
-// a conflict. A layer of a stack, q's or n's, is open (gapStack).
-func (s *scene) protects(head string, n, q int) (tri, string) {
+// R3 reads it: q is ready and lands alone on the default branch; no pull request of mates, those at
+// head and n (matesAt), is a layer of one stack with q by facts read now (stackMates, open where only
+// branches relate them); n lands alone, so its change has nothing below it; and the directional
+// answer for head against q's head is a conflict. A layer of a stack, q's or n's, is open (gapStack).
+func (s *scene) protects(head string, n, q int, mates []int) (tri, string) {
 	c := allOf()
 	ready := s.readyOf(q)
 	c.and(ready.ready, ready.why)
@@ -267,16 +269,23 @@ func (s *scene) protects(head string, n, q int) (tri, string) {
 			c.and(maybe, gap)
 		}
 	}
-	mates := slices.Clone(s.atHead[head])
-	if !slices.Contains(mates, n) {
-		mates = append(mates, n)
-	}
 	for _, m := range mates {
 		mate, gap := s.stackMates(m, q)
 		c.and(mate.not(), gap)
 	}
 	c.and(s.conflicts(head, s.pulls[q].Head))
 	return c.result()
+}
+
+// matesAt is the pull requests at head and n, where n is none of them: the pull requests whose
+// stack a pull request that n's change at head conflicts with must lie outside (protects,
+// conflictingEntry, stackNeverHoldsItself). Its caller only reads it.
+func (s *scene) matesAt(head string, n int) []int {
+	mates := s.atHead[head]
+	if slices.Contains(mates, n) {
+		return mates
+	}
+	return append(slices.Clone(mates), n)
 }
 
 // mustWait is whether, under r, the rules make the verdict of n, at the head of members, wait for q
@@ -350,12 +359,8 @@ func (s *scene) stackNeverHoldsItself() {
 					s.unjudged(rule, predicate, gapNotInSnapshot)
 					continue
 				}
-				mates := slices.Clone(s.atHead[h.Head])
-				if !slices.Contains(mates, v.Number) {
-					mates = append(mates, v.Number)
-				}
 				result, gap, mate := no, "", 0
-				for _, m := range mates {
+				for _, m := range s.matesAt(h.Head, v.Number) {
 					switch got, g := s.stackMates(m, holder.Number); got {
 					case yes:
 						if result != yes {
@@ -575,6 +580,7 @@ func (s *scene) queuedConflictNeverFree() {
 			if !held || queuedAndRead(p.PullRequest) {
 				continue
 			}
+			mates := s.matesAt(h.Head, v.Number)
 			for _, e := range s.numbers {
 				entry := s.pulls[e]
 				if e == v.Number || entry.Head == h.Head || !entry.Queued && !queuePlaceUnread(entry.PullRequest) {
@@ -584,7 +590,7 @@ func (s *scene) queuedConflictNeverFree() {
 					s.check(rule, predicate)
 					continue
 				}
-				switch got, gap := s.conflictingEntry(h.Head, v.Number, e); got {
+				switch got, gap := s.conflictingEntry(h.Head, v.Number, e, mates); got {
 				case no:
 					s.check(rule, predicate)
 					continue
@@ -629,10 +635,10 @@ func freedPast(v bridge.PullRequestVerdict, e int) bool {
 // conflictingEntry is whether pull request e is an entry already in the merge queue that the change
 // of n at head conflicts with, outside every stack of a pull request at head (the model's
 // queuedConflictIn): e is queued by a read of its queue place at its head and lands on the default
-// branch; no pull request at head is a layer of one stack with e by facts read now (stackMates, open
-// where only branches relate them); n lands alone, so its change has nothing below it; and the
-// directional answer for head against e's head is a conflict.
-func (s *scene) conflictingEntry(head string, n, e int) (tri, string) {
+// branch; no pull request of mates, those at head and n (matesAt), is a layer of one stack with e by
+// facts read now (stackMates, open where only branches relate them); n lands alone, so its change
+// has nothing below it; and the directional answer for head against e's head is a conflict.
+func (s *scene) conflictingEntry(head string, n, e int, mates []int) (tri, string) {
 	c := allOf()
 	entry := s.pulls[e]
 	if queuedAndRead(entry.PullRequest) {
@@ -643,10 +649,6 @@ func (s *scene) conflictingEntry(head string, n, e int) (tri, string) {
 	c.and(s.landsOnDefault(e))
 	if alone, gap := s.aloneOf(n); alone != yes {
 		c.and(maybe, gap)
-	}
-	mates := slices.Clone(s.atHead[head])
-	if !slices.Contains(mates, n) {
-		mates = append(mates, n)
 	}
 	for _, m := range mates {
 		mate, gap := s.stackMates(m, e)
@@ -1066,7 +1068,8 @@ func rankedBy(all, ready []int, anyReady tri) []int {
 // pull request outside the merge queue whose issue link, issue or state was not read is neither freed
 // nor otherwise passed, and its failing verdict names each fact of it not read by its own noun
 // (namesFacts), or, before the repository's first complete read, names the repository's GitHub facts
-// as a whole. Its give-way success past the read gap is R8's own; a give-way whose bound the record
+// as a whole, or, where the window has not established the pull request's trunk (trunkRead), names
+// its stack. Its give-way success past the read gap is R8's own; a give-way whose bound the record
 // cannot place is a gap.
 func (s *scene) noSuccessOnUnread() {
 	const rule, predicate = "R8", "noSuccessOnUnread"
@@ -1111,10 +1114,20 @@ func (s *scene) noSuccessOnUnread() {
 
 // namesFacts is whether texts name each of facts of pull request n: for each, a text that names #n and
 // carries the fact's noun (factNouns). Before the repository's first complete read, a text that names
-// its GitHub facts as a whole names every fact the window could not read.
+// its GitHub facts as a whole names every fact the window could not read. Where the window has not
+// established n's trunk (trunkRead), a text that names #n's stack names them too: the window cannot
+// tell which change n would land ("For a stack, the window judges every change the request would
+// land", R7), so the rank and state its verdict rests on are those of layers it does not know, and
+// "a stack (`the stack of #<n>`)" is a fact not read by the spec's own list. A pull request whose
+// trunk is established is held to each fact by its own noun, whatever its head.
 func (s *scene) namesFacts(texts []string, n int, facts []string) bool {
 	if s.in.Snapshot.ReadAt == nil {
 		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, "GitHub") })
+	}
+	if !s.trunkRead(n) && slices.ContainsFunc(texts, func(text string) bool {
+		return namesPull([]string{text}, n) && strings.Contains(text, "stack")
+	}) {
+		return true
 	}
 	for _, fact := range facts {
 		named := slices.ContainsFunc(texts, func(text string) bool {

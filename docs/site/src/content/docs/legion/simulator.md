@@ -856,8 +856,8 @@ Each row names the repository, entry moment and entering pull request, its head,
 `otherVerdictCounts` counts every other verdict by kind for each waiting entry; the observer retains none of those other rows or their missing and unread lists.
 The text report prints the own counts, then `other rows (not printed):` with its counts, then each repository's questions line, then each own row under `merge window verdicts (first seed)`.
 The retained-row bound is 50,000, stated as `entryVerdictBound: 50000`.
-A run that would retain more fails through the observation-error path, naming the bound and the repository and moment where it was reached.
-Nothing is dropped silently or truncated.
+A run that would retain more is refused: it fails with exit status 1 and, on standard error, the bound and the repository and moment where it was reached, and prints no report.
+No row is dropped silently or truncated: the run gives no result at all.
 For several seeds, these observations, counts and the bound belong to the first seed, not a sum over seeds.
 
 #### The rule judge
@@ -873,7 +873,7 @@ It judges these rules:
 
 - R4 and R25: a queued entry keeps its stay, and a pull request whose change conflicts with a queued entry is not freed past it.
 
-- R8: no new success where a pull request's issue link, issue or state was not read; a give-way exactly past 15 minutes with no complete read; and, reading two moments, each head that gave way judged again once the reads come back (`judgedAgainOnRecovery`).
+- R8: no new success where a pull request's issue link, issue or state was not read, and a status that names each of them, or the pull request's stack where the window has not established its trunk (its base branch not read, or not the default branch, and no stack read); a give-way exactly past 15 minutes with no complete read; and, reading two moments, each head that gave way judged again once the reads come back (`judgedAgainOnRecovery`).
 
 - R26: no entry freed into a full queue, the cap's places taken by readiness and effective rank, and the cap's one removal of the queue's tail at a repository's first judged moment (`initialTailTrim`).
 
@@ -882,14 +882,17 @@ It judges these rules:
 It judges every moment of each observed repository, not only its entries.
 Each step of the queue is judged once for each instant, and again for each further step at that instant that asks to enter the queue; rows stay one for each entering pull request.
 Before a step the observer also judges the recorded moments that fell since the repository's last judged moment: the replay's first moment, each base commit the reader can select on the default branch, each pull request's recorded merge and close, each complete read, and each moment R8's give-way begins after a complete read that no later read follows within 15 minutes.
-At those moments the queue is the run's queue as the last step left it, no pull request waits to enter, and each pull request is read at the head the record shows at the recorded moment its own work had reached.
-Each such moment is judged once, so their number is bounded by the record's base commits, merges, closes and reads.
-Moments after a repository's last step are not judged: the replay asks the rule nothing after it.
+Once the run has ended, the observer judges the same recorded moments after each repository's last judged moment up to the end of the window's reach (its `to` plus `after`), and that end itself; a repository whose queue never steps is judged then at every such moment from the replay's first, its queue empty.
+At those moments the queue is the run's queue as the last step left it, and no pull request waits to enter.
+Each pull request is read at the head the record shows at the recorded moment its own work had reached, by the work clock in force then: the clock it has at the later step or at the run's end, where that clock did not change since the step before or took effect by that moment, and before that the clock the step before left it, where that clock runs on into the new one.
+Where neither places the pull request, as for a clock that stands still since a moment not known or one read with no step before, its head, whether it is open and its queue head are not read at that moment; the pull request stays in the snapshot.
+Its base branch is then not read either, so the window has not established its trunk, and the evaluator names its stack as what it could not read.
+Each such moment is judged once, so for each repository their number is bounded by the record's base commits, merges and closes, twice its complete reads (each read and the give-way start after it), the replay's first moment and the end of the window's reach.
 
 The facts only the record holds come from the judged moment too.
 An issue's unfinished start prerequisites are the blocked_by links standing then whose blocker's latest Dispatch status is not `done`, followed from the snapshot's issues to each issue they block and on.
 An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record holds none of them.
-A blocker with a standing link and no status recorded by then leaves the links unread, so the blocked_by raise is unjudged.
+A blocker with a standing link and no status recorded by then, or one that is no issue of the window, leaves unread whether it is unfinished: a blocked_by raise whose walk reaches it is unjudged, and every other raise stays judged.
 The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
 The record holds no draft, base-branch or stack course, so whether a pull request is a layer of a stack is not read, and a layer inherits the rank of its ready upper layers (R7).
 Every upper layer is an open pull request, so where no open pull request's rank, its issue's own or one a blocked_by link raises it to, is above a pull request's own rank under the rank being judged, no pull request ranks above it; where one is or may be above, or where an open pull request's rank is not read, the comparison is unjudged, and it is never taken as above.
@@ -900,7 +903,7 @@ The judgement keeps four accounts apart:
 - `checked` counts each predicate the facts settled, whatever its answer.
 
 - `unjudged` counts each predicate a kind of missing fact left open, under its reason, and never as a pass.
-  On a record without complete reads, R8's give-way is unjudged for that reason.
+  On a record without complete reads, R8's give-way and its recovery are unjudged for that reason.
 
 - `known` counts each violation that one of the four known causes of the evaluator's old rank explains, under its cause: two projects' issues of one priority ranked equal (`cross-project-tie`), priority before board rank (`priority-first`), two issues at one board place ranked equal (`board-place-tie`), and no blocked_by raise (`no-blocked-by-raise`).
   A known failure is never an agreement and never a pass.
@@ -914,15 +917,18 @@ While the evaluator lacks a feature, a violation its old rank explains is a know
 The bridge's snapshot carries no blocked_by, so the probe never finds the blocked_by raise, and no run proves full conformance yet.
 
 The window's configured queue caps (R26) are settings of the replay from its first moment, never recorded history: 6 for `cybermonklabs/legion`, 10 for `theorem-labs/agent-infra`, and no cap for any other repository.
-`caps=<owner/name:n,...>` sets them in their place and `caps=none` sets none; an entry that is no `owner/name:n` with a whole number of at least 1, a repository named twice and a repository the window does not record are refused.
+`caps=<owner/name:n,...>` replaces every default: it sets the caps of the repositories it names and leaves every other repository with no cap, so `caps=cybermonklabs/legion:6` leaves `theorem-labs/agent-infra` with none.
+`caps=none` sets none; an entry that is no `owner/name:n` with a whole number of at least 1, a repository named twice and a repository the window does not record are refused.
 At each repository's first judged moment the judge judges the cap's one removal of the queue's tail, once (`R26 initialTailTrim`).
 The observer changes no entry of the run's queue and only a step of the run admits one, so the run's queue holds no entry at that moment and the removal has nothing to take: the judge counts it checked.
 A run's queue that held entries at that moment would count it unjudged, `the run's queue already holds entries at its first moment and an observer applies no tail trim`.
 
-JSON output adds `ruleJudgement` for the first seed: `base`, the probe's `crossProject`, `boardFirst`, `tieBreak` and `blockedBy`; `oneRank` and `fullConformance`; `caps`, each observed repository's `repo` and `cap`, 0 for none; `moments`, `between` and `judgements`; `checked`, each `rule`, `predicate` and `count`; `unjudged`, each `rule`, `predicate`, `reason` and `count`; `known`, each `cause` the evaluator lacks with its `count`; `breaks`, each `rule`, `predicate`, `repo`, `at`, `head`, `pullRequest`, `holder` and `line`; and `breakBound`.
-The text report prints, before the measures, `rule judge (first seed): <moments> moments judged, <between> of them between two steps of the queue, <judgements> judgements`, the probe's answer, whether the run proves full conformance, `queue caps, settings of this run and not recorded history:` with each repository's cap, one `checked`, `unjudged` or `known failures` line for each count, `rule breaks: <n>, bound 10000`, and each rule break whole.
-A run keeps at most 10,000 rule breaks; one more fails the run through the observation-error path, naming the bound and the repository and moment where it was reached, and none is dropped.
-A run whose judge found a rule break prints its whole report, as text or JSON, and then exits 1 with `the rule judge found <n> rule breaks` on standard error.
+JSON output adds `ruleJudgement` for the first seed: `base`, the probe's `crossProject`, `boardFirst`, `tieBreak` and `blockedBy`; `oneRank` and `fullConformance`; `caps`, each observed repository's `repo` and `cap`, 0 for none; `moments`, `between`, `afterSteps` and `judgements`; `checked`, each `rule`, `predicate` and `count`; `unjudged`, each `rule`, `predicate`, `reason` and `count`; `known`, each `cause` the evaluator lacks with its `count`; `breaks`, each `rule`, `predicate`, `repo`, `at`, `head`, `pullRequest`, `holder` and `line`; and `breakBound`.
+`between` counts the moments judged before a step, the replay's first moment and the give-way starts among them, and `afterSteps` those judged once the run had ended.
+The text report prints, before the measures, `rule judge (first seed): <moments> moments judged, <between> of them before a step of the queue, <afterSteps> after its last step, <judgements> judgements`, the probe's answer, whether the run proves full conformance, `queue caps, settings of this run and not recorded history:` with each repository's cap, one `checked`, `unjudged` or `known failures` line for each count, `rule breaks: <n>, bound 10000`, and each rule break whole.
+A run keeps at most 10,000 rule breaks; one more refuses the run: it fails with exit status 1 and, on standard error, the bound and the repository and moment where it was reached, with no usage hint, and prints no report.
+No break is dropped silently: the run gives no result at all.
+A run whose judge found a rule break within the bound prints its whole report, as text or JSON, and then exits 1 with `the rule judge found <n> rule breaks` on standard error.
 Unjudged coverage and known failures alone do not fail it.
 
 Listed merges are **NOT PRODUCED**: this run has no merge lister, and that absence is not a measured count of zero.
@@ -935,6 +941,7 @@ The observer lists each snapshot's carry questions, and its directional conflict
 It counts them for each observed repository; listing and counting them changes no verdict.
 JSON output adds `questions`, one entry for each observed repository in the order of their names, for the first seed only.
 `steps` is the judgements, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.
+`between` is the judgements at a recorded moment rather than at a step of the queue, before a step or after the last, and `betweenAsked` the conflict questions listed at those, so the steps' own judgements and questions are `steps` less `between` and `asked` less `betweenAsked`; one set of distinct questions covers both.
 `asked` is the conflict questions listed over the judgements, a question listed at several counted at each, and `maxPerStep` the most listed at one.
 `distinct` is the different questions among them.
 `covered` is the listed questions a recorded Git gap makes unknown.
@@ -942,7 +949,7 @@ JSON output adds `questions`, one entry for each observed repository in the orde
 `carryAsked` and `carryDistinct` count the forward-merge carry questions likewise.
 A distinct count holds at most 4,000,000 keys: the first 16 bytes of the SHA-256 of a question's base, below, head and protected commits, or of a carry's base, from and to commits.
 Past that bound the count stops growing, and `distinctCapped` or `carryDistinctCapped` says the number is a lower bound.
-The text report prints one line for each repository: `questions <repo>: <steps> judgements, <unplanned> with no read moment or base, <asked> listed (<distinct> distinct), <covered> covered by a recorded Git gap, <unanswered> unanswered, carry <carryAsked> listed (<carryDistinct> distinct), most in one judgement <maxPerStep>`.
+The text report prints one line for each repository: `questions <repo>: <steps> judgements, <between> of them at recorded moments between or after the queue's steps, <unplanned> with no read moment or base, <asked> listed (<distinct> distinct), <betweenAsked> of them at those moments, <covered> covered by a recorded Git gap, <unanswered> unanswered, carry <carryAsked> listed (<carryDistinct> distinct), most in one judgement <maxPerStep>`.
 A capped count reads `distinct, at least: counting stopped at the bound` there.
 
 Repeat `--questions-out <owner>/<repo>=<path>` to write a repository's distinct questions to a new file after the first seed's run.

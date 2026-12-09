@@ -157,6 +157,35 @@ func TestRankRaiseNeedsTheRecordsLinksAndTheBlockedIssue(t *testing.T) {
 	wantGap(t, r, "R3", "holdersHigher", gapBlockedIssue)
 }
 
+func TestRankRaiseIsUnjudgedOnlyWhereItsWalkReachesAnUnreadBlocker(t *testing.T) {
+	t.Parallel()
+	// #1 of ACME-3 (board c) holds #2 of ACME-2 (board b). ACME-3, unfinished, blocks ACME-1 (board
+	// a), so the raise puts #1 above #2 and the hold is R3's own. ACME-4's status as a blocker is not
+	// recorded, but #1's raise does not pass it, so the raise stays judged.
+	unrelated := holdInput("ACME-3", "ACME-2", nil, 2, 1)
+	unrelated.Record.BlockedBy = map[string][]string{"ACME-1": {"ACME-3"}}
+	unrelated.Record.UnreadBlockers = map[string]bool{"ACME-4": true}
+	r := CheckRules(unrelated)
+	wantBreaks(t, r)
+	if r.Checked["R3 holdersHigher"] != 1 || r.Unjudged[Unjudged{Rule: "R3", Predicate: "holdersHigher", Reason: gapBlockedBy}] != 0 {
+		t.Errorf("an unrelated unread blocker: checked %v, unjudged %v; want #1's raised hold checked", r.Checked, r.Unjudged)
+	}
+	// ACME-3, unfinished, blocks ACME-4 (board d), which blocks further with no recorded status:
+	// whether its raise passes on to #1 through ACME-4 is not read.
+	downstream := holdInput("ACME-3", "ACME-2", nil, 2, 1)
+	downstream.Record.BlockedBy = map[string][]string{"ACME-4": {"ACME-3"}}
+	downstream.Record.UnreadBlockers = map[string]bool{"ACME-4": true}
+	r = CheckRules(downstream)
+	wantBreaks(t, r)
+	wantGap(t, r, "R3", "holdersHigher", gapBlockedBy)
+	// ACME-3 is itself a blocker of no recorded status.
+	own := holdInput("ACME-3", "ACME-2", nil, 2, 1)
+	own.Record.UnreadBlockers = map[string]bool{"ACME-3": true}
+	r = CheckRules(own)
+	wantBreaks(t, r)
+	wantGap(t, r, "R3", "holdersHigher", gapBlockedBy)
+}
+
 func TestRankRaiseMissingFromTheBaseIsAKnownFailure(t *testing.T) {
 	t.Parallel()
 	// #1 of ACME-3 (board c) blocks ACME-1 (board a): the one rank puts #1 above #2 of ACME-2 (board b),

@@ -430,6 +430,17 @@ type RuleJudge interface {
 	RuleJudgement() *RuleJudgement
 }
 
+// EndObserver optionally reads the end of a run. Once the run's loop has ended, the run calls
+// ObserveEnd once, before it reads EntryObserver's ObservationErr and before QuestionObserver
+// writes its questions, with the queue of each repository of the window, in the order of their
+// names, read as a step reads it, as the run left it, and with the end of the window's reach
+// (window.Window.End). No step follows it: a rule that judges the moments of a queue judges there
+// those after a repository's last step, and every moment of a repository whose queue never
+// stepped. It borrows the queues' slices, including the result of Pulls, until it returns.
+type EndObserver interface {
+	ObserveEnd(queues []Queue, end time.Time)
+}
+
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by
 // the run's seed on a stream of its own, so a draw of one kind never moves the draws of another,
 // as the record's own replay seeds its streams.

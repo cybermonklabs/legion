@@ -26,8 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/windowfeed"
 )
 
-// Rule observes all subjects at every moment of an observed repository's replay, and immediately
-// before each recorded stay enters the run's queue. Queue heads come from actual run entries.
+// Rule observes all subjects at every moment of an observed repository's replay, immediately
+// before each recorded stay enters the run's queue, and, once the run has ended, at every moment
+// after the repository's last step (ObserveEnd). Queue heads come from actual run entries.
 // Other pull facts are read at each pull's Reached moment, and repository facts at the moment
 // itself. BuildSnapshot derives delivery rank. Captured clones are read only by canonical local
 // executors in owned scratch; an answers file stands in for a repository's clone. It keeps the
@@ -100,6 +101,7 @@ var (
 	_ sim.EntryObserver    = (*Rule)(nil)
 	_ sim.QuestionObserver = (*Rule)(nil)
 	_ sim.RuleJudge        = (*Rule)(nil)
+	_ sim.EndObserver      = (*Rule)(nil)
 	_ sim.GroupsBuilt      = (*Rule)(nil)
 	_ io.Closer            = (*Rule)(nil)
 )
@@ -281,7 +283,7 @@ func (r *Rule) QuestionReports() []sim.QuestionReport {
 	for _, repo := range slices.Sorted(maps.Keys(r.books)) {
 		b := r.books[repo]
 		reports = append(reports, sim.QuestionReport{
-			Repo: repo, Steps: b.steps, Unplanned: b.unplanned, Asked: b.asked,
+			Repo: repo, Steps: b.steps, Between: b.between, Unplanned: b.unplanned, Asked: b.asked, BetweenAsked: b.betweenAsked,
 			Distinct: len(b.conflicts), DistinctCapped: b.conflictsCapped, Covered: b.covered,
 			Unanswered: b.unanswered, MaxPerStep: b.maxPerStep, CarryAsked: b.carryAsked,
 			CarryDistinct: len(b.carries), CarryDistinctCapped: b.carriesCapped,
@@ -341,7 +343,8 @@ func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltG
 // repository's last judged moment (catchUp), and then the step's own moment, once for each
 // instant and again for each further step at it that asks to enter the queue, whose entering
 // pull requests' own verdicts it keeps (record). A step at an instant judged already with no
-// pull request waiting to enter is not judged again.
+// pull request waiting to enter is not judged again. Each pull request's work clock as a step
+// that read the pull requests left it is kept for the moments after that step (pullsAt).
 func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	if r.feeds == nil || !r.observes(q.Repo) {
 		return r.github.Step(q, at)
@@ -360,21 +363,22 @@ func (r *Rule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	if fresh || len(q.Waiting) > 0 {
 		pulls = q.Pulls()
 		if fresh {
-			r.catchUp(q, pulls, seen, at)
+			r.catchUp(q, pulls, seen, at, betweenSteps)
 		}
 		if r.err == nil {
-			in, missing := r.snapshot(q, pulls, seen, at)
-			evaluation, answers := r.evaluate(in, at)
+			in, missing := r.snapshot(q, pulls, seen, at, nil)
+			evaluation, answers := r.evaluate(in, at, atStep)
 			if r.err == nil && len(q.Waiting) > 0 {
 				r.record(q, pulls, evaluation, missing, at)
 			}
 			if r.err == nil {
-				r.judgeRules(in, evaluation, answers, at, fresh, false)
+				r.judgeRules(in, evaluation, answers, at, fresh, atStep)
 			}
 		}
 		if r.err != nil {
 			return sim.MergeStep{}
 		}
+		r.judged.clocks[q.Repo] = clocksOf(r.judged.clocks[q.Repo], pulls)
 	}
 	step := r.github.Step(q, at)
 	for _, number := range step.Enters {
@@ -451,11 +455,12 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 // judge prepares once, with the repository's queue cap (caps), so carry proof, conflict
 // planning and evaluation share one snapshot. It lists the snapshot's carry questions, and its
 // conflict questions where it has a read moment and a base, whatever source of Git answers the
-// repository has, and counts them in the repository's book. Answers the repository's Git gaps
-// cover are never asked and stay unanswered; a clone is asked only what its memo lacks, and an
-// answers file is never asked. It answers the evaluation and the directional answers the
-// evaluation read: those of the snapshot's own questions where a Git gap covers any commit.
-func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) (bridge.Evaluation, bridge.Answers) {
+// repository has, and counts them in the repository's book, apart for a recorded moment rather
+// than a step (between). Answers the repository's Git gaps cover are never asked and stay
+// unanswered; a clone is asked only what its memo lacks, and an answers file is never asked. It
+// answers the evaluation and the directional answers the evaluation read: those of the
+// snapshot's own questions where a Git gap covers any commit.
+func (r *Rule) judge(in bridge.SnapshotInput, at time.Time, between bool) (bridge.Evaluation, bridge.Answers) {
 	if r.err != nil {
 		return bridge.Evaluation{}, nil
 	}
@@ -508,7 +513,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) (bridge.Evaluation, 
 	if planned {
 		questions = preparedWindow.Questions()
 	}
-	if err := book.count(in.BaseSHA, planned, questions, carryQuestions); err != nil {
+	if err := book.count(in.BaseSHA, planned, questions, carryQuestions, between); err != nil {
 		r.err = err
 		return bridge.Evaluation{}, nil
 	}
@@ -583,6 +588,9 @@ type questionBook struct {
 	unanswered int
 	maxPerStep int
 	carryAsked int
+	// between and betweenAsked count the judgements at a recorded moment rather than at a step,
+	// and the conflict questions listed at them, among steps and asked.
+	between, betweenAsked int
 	// conflicts and carries hold a key of each distinct question listed (add), and their Capped
 	// fields say the set reached distinctBound and stopped growing.
 	conflicts, carries             map[[16]byte]struct{}
@@ -599,10 +607,11 @@ type questionBook struct {
 }
 
 // count adds one judgement to the book: the conflict questions listed at base, none where the
-// snapshot has no read moment or no base (planned false), and its carry questions. A recorded
-// repository keeps each question the first time it is listed, and fails past recordBound or
-// once a distinct set stops growing, since its file would then lose questions.
-func (b *questionBook) count(base string, planned bool, questions []bridge.Question, carries []bridge.CarryQuestion) error {
+// snapshot has no read moment or no base (planned false), and its carry questions, the judgement
+// and its conflict questions counted apart too where it is of a recorded moment (between). A
+// recorded repository keeps each question the first time it is listed, and fails past
+// recordBound or once a distinct set stops growing, since its file would then lose questions.
+func (b *questionBook) count(base string, planned bool, questions []bridge.Question, carries []bridge.CarryQuestion, between bool) error {
 	if b == nil {
 		return nil
 	}
@@ -611,6 +620,10 @@ func (b *questionBook) count(base string, planned bool, questions []bridge.Quest
 		b.unplanned++
 	}
 	b.asked += len(questions)
+	if between {
+		b.between++
+		b.betweenAsked += len(questions)
+	}
 	b.maxPerStep = max(b.maxPerStep, len(questions))
 	b.carryAsked += len(carries)
 	for _, q := range questions {
@@ -1017,8 +1030,11 @@ func projectPulls(pulls []windowfeed.PullRequest) map[int]projectedPull {
 // A repository whose record holds complete reads is read at the newest of them by at, its queue
 // too, and not read yet before the first (windowfeed's CompleteRead); any other repository stays
 // read at the moment itself, and every pull names repository_read_times missing (readTimes). A
-// read gap leaves the repository unread whatever its reads (classifyGaps).
-func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time) (bridge.SnapshotInput, map[int][]string) {
+// read gap leaves the repository unread whatever its reads (classifyGaps). A pull request unread
+// names is one whose work clock does not place it at at (pullsAt): its head, whether it is open
+// and its queue head are not read, it stays in the snapshot, and no creation time or close takes
+// it out.
+func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]enteredHead, at time.Time, unread map[int]bool) (bridge.SnapshotInput, map[int][]string) {
 	type candidate struct {
 		pull    sim.QueuePull
 		reached time.Time
@@ -1038,7 +1054,7 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 				continue
 			}
 			// Outside input reach, missing observations must remain unknown.
-			if created := r.created[q.Repo][pull.Number]; !created.IsZero() && created.After(reached) && !reached.IsZero() &&
+			if created := r.created[q.Repo][pull.Number]; !unread[pull.Number] && !created.IsZero() && created.After(reached) && !reached.IsZero() &&
 				!reached.Before(r.reachStart) && !reached.After(r.reachEnd) {
 				continue
 			}
@@ -1101,7 +1117,8 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		}
 		// A run's merge wins over the recorded merge. Only an observed non-merge
 		// close removes a pull outside the run's queue and waiting entries.
-		if c.queued < 0 && !c.waiting && held && !gap.timeline && observed.open != nil && !*observed.open && observed.merged == nil {
+		unplaced := unread[c.pull.Number]
+		if c.queued < 0 && !c.waiting && held && !gap.timeline && !unplaced && observed.open != nil && !*observed.open && observed.merged == nil {
 			continue
 		}
 		p := bridge.SnapshotPullRequest{PullRequest: bridge.PullRequest{
@@ -1114,8 +1131,9 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		} else {
 			p.FactsHead, p.BaseRef = observed.headSHA, observed.recordedBase
 			fields = append(fields, observed.missing...)
-			if gap.timeline {
-				// The timeline holds the pull request's heads, merge and queue entries.
+			if gap.timeline || unplaced {
+				// The timeline holds the pull request's heads, merge and queue entries; a work
+				// clock that does not place the pull request at at reads none of them.
 				fields = append(fields, windowfeed.Missing{Field: "head_sha"}, windowfeed.Missing{Field: "open"},
 					windowfeed.Missing{Field: "queue_head_sha"})
 			}
@@ -1127,7 +1145,7 @@ func (r *Rule) snapshot(q sim.Queue, pulls []sim.QueuePull, seen map[int]entered
 		headSeen := false
 		if c.queued >= 0 {
 			if entry, held := seen[p.Number]; held && entry.at.Equal(q.Entries[c.queued].Entered) {
-				p.QueueHead, headSeen = entry.head, entry.head == c.pull.Head
+				p.QueueHead, headSeen = entry.head, entry.head == c.pull.Head && !unplaced
 			}
 			in.Queue = append(in.Queue, bridge.QueueEntry{Number: p.Number, Head: p.QueueHead, Position: c.queued + 1})
 		}

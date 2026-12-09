@@ -211,7 +211,7 @@ func TestRecordedWindowWithoutGitKeepsConflictsAndMissingFactsUnread(t *testing.
 		t.Fatal("no directional conflict question was exercised")
 	}
 	r := &Rule{}
-	got, _ := r.judge(in, at)
+	got, _ := r.judge(in, at, false)
 	want := prepared.ProveCarry(bridge.CarryLookups{}).Judge(nil)
 	if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) || len(r.readers) != 0 {
 		t.Fatalf("a run without clones supplied conflict answers: %+v, %v", got, r.ObservationErr())
@@ -270,7 +270,7 @@ func TestSnapshotReadsEachPullAtItsOwnReachedMoment(t *testing.T) {
 	at := moment(t, "10:45:00")
 	pulls := []sim.QueuePull{{Number: 10, Head: "h0000001", Rank: 100}, {Number: 20, Head: "h0000004", WorkAt: moment(t, "11:15:00"), Rank: 999}}
 	q := sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 20}}}
-	in, _ := r.snapshot(q, pulls, nil, at)
+	in, _ := r.snapshot(q, pulls, nil, at, nil)
 	p := in.PullRequests[1]
 	if in.BaseSHA != "b0000001" || p.Head != "h0000004" || p.FactsHead != "h0000004" {
 		t.Fatalf("repository/pull clocks were mixed: %+v", in)
@@ -342,7 +342,7 @@ func TestSnapshotSkipsUncreatedPullsOutsideQueueAndWaiting(t *testing.T) {
 				q.Waiting = []sim.QueueEntry{{PullRequest: 20}}
 			}
 			pulls := []sim.QueuePull{{Number: 20, Head: "h0000002", WorkAt: row.workAt}}
-			in, missing := r.snapshot(q, pulls, nil, row.at)
+			in, missing := r.snapshot(q, pulls, nil, row.at, nil)
 			if !row.want {
 				if len(in.PullRequests) != 0 || len(missing) != 0 {
 					t.Fatalf("uncreated pull was included: %+v, missing=%v", in, missing)
@@ -399,7 +399,7 @@ func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 		{Number: 20, Head: "h0000004", WorkAt: later},
 	}
 	q := sim.Queue{Repo: repository, Waiting: []sim.QueueEntry{{PullRequest: 20}}}
-	in, missing := r.snapshot(q, pulls, nil, at)
+	in, missing := r.snapshot(q, pulls, nil, at, nil)
 	if in.ReadAt == nil || !in.ReadAt.Equal(at) || in.BaseSHA != "b0000001" || in.DefaultBranch != "main" {
 		t.Fatalf("repository facts did not come from entry moment: %+v", in)
 	}
@@ -430,7 +430,7 @@ func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 		{Number: 60, Head: "h0000060", WorkAt: moment(t, "14:00:01")},
 		{Number: 10, Head: "h0000001"},
 	}
-	inErr, missingErr := r.snapshot(q, pullsWithErr, nil, at)
+	inErr, missingErr := r.snapshot(q, pullsWithErr, nil, at, nil)
 	if inErr.ReadAt != nil {
 		t.Fatalf("out-of-reach pull kept ReadAt = %v", inErr.ReadAt)
 	}
@@ -450,7 +450,7 @@ func TestSnapshotProjectsOnlyTheKeptPullsOncePerMoment(t *testing.T) {
 		}
 	}
 
-	missingIn, missingRepo := r.snapshot(sim.Queue{Repo: "acme/missing"}, []sim.QueuePull{{Number: 10, Head: "h0000001"}}, nil, at)
+	missingIn, missingRepo := r.snapshot(sim.Queue{Repo: "acme/missing"}, []sim.QueuePull{{Number: 10, Head: "h0000001"}}, nil, at, nil)
 	if missingIn.ReadAt != nil {
 		t.Fatalf("unrecorded repository kept ReadAt = %v", missingIn.ReadAt)
 	}
@@ -536,6 +536,12 @@ func (r *hookRule) Close() error {
 		return closer.Close()
 	}
 	return nil
+}
+
+func (r *hookRule) ObserveEnd(queues []sim.Queue, end time.Time) {
+	if observer, ok := r.MergeRule.(sim.EndObserver); ok {
+		observer.ObserveEnd(queues, end)
+	}
 }
 
 func (r *hookRule) RebuiltGroups(repo string) []time.Time {
@@ -904,7 +910,7 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	if len(planned) == 0 {
 		t.Fatal("fixture planned no carry questions")
 	}
-	first, _ := r.judge(in, at)
+	first, _ := r.judge(in, at, false)
 	if r.ObservationErr() != nil {
 		t.Fatal(r.ObservationErr())
 	}
@@ -917,11 +923,11 @@ func TestRecordedWindowMemoisesCarryAndConflictAnswersAndSkipsUnknownBase(t *tes
 	if err := r.readers[repository].executor.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if second, _ := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(first, second) {
+	if second, _ := r.judge(in, at, false); r.ObservationErr() != nil || !reflect.DeepEqual(first, second) {
 		t.Fatalf("memoised evaluation called closed Git: %v", r.ObservationErr())
 	}
 	in.BaseSHA = ""
-	_, _ = r.judge(in, at)
+	_, _ = r.judge(in, at, false)
 	if r.ObservationErr() != nil {
 		t.Fatalf("unknown base was sent to Git: %v", r.ObservationErr())
 	}
@@ -946,7 +952,7 @@ func TestRecordedWindowUnreadRepositoryKeepsVerdictsWithClosedGitExecutor(t *tes
 		Repo: repository, Entries: []sim.QueueEntry{{PullRequest: 10, Entered: entered}},
 		Waiting: []sim.QueueEntry{{PullRequest: 20}},
 	}, []sim.QueuePull{{Number: 10, Head: protected}, {Number: 20, Head: conflicting}, {Number: 30, Head: clean}},
-		map[int]enteredHead{10: {head: protected, at: entered}}, at)
+		map[int]enteredHead{10: {head: protected, at: entered}}, at, nil)
 	if in.ReadAt != nil || in.BaseSHA != base {
 		t.Fatalf("fixture must leave the repository unread with a known base: %+v", in)
 	}
@@ -1030,7 +1036,7 @@ func TestRecordedWindowPropagatesFatalRefusalAndExecutorErrorWithoutPanic(t *tes
 							p.ApprovalReads = p.Approvals
 						}
 					}
-					_, _ = r.judge(in, at)
+					_, _ = r.judge(in, at, false)
 					return nil
 				}}
 			})
@@ -1122,8 +1128,8 @@ func TestRecordedWindowGapKindsAffectOnlyNamedFacts(t *testing.T) {
 			Waiting: []sim.QueueEntry{{PullRequest: 20}},
 		}
 		pulls := []sim.QueuePull{{Number: 10, Head: "h0000001"}, {Number: 20, Head: "h0000004"}}
-		in, missing := r.snapshot(q, pulls, map[int]enteredHead{10: {head: "h0000001", at: entered}}, at)
-		evaluation, _ := r.judge(in, at)
+		in, missing := r.snapshot(q, pulls, map[int]enteredHead{10: {head: "h0000001", at: entered}}, at, nil)
+		evaluation, _ := r.judge(in, at, false)
 		r.record(q, pulls, evaluation, missing, at)
 		if err := r.ObservationErr(); err != nil {
 			t.Fatal(err)
@@ -1392,7 +1398,7 @@ func TestRecordedWindowGitGapsWithholdCoveredConflictAnswers(t *testing.T) {
 				}
 			}
 			want := proved.Judge(known)
-			got, _ := r.judge(in, at)
+			got, _ := r.judge(in, at, false)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered memoized answers reached the judge: err=%v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
 			}
@@ -1402,7 +1408,7 @@ func TestRecordedWindowGitGapsWithholdCoveredConflictAnswers(t *testing.T) {
 					delete(reader.conflicts, bridge.ConflictKeyOf(in.BaseSHA, q))
 				}
 			}
-			got, _ = r.judge(in, at)
+			got, _ = r.judge(in, at, false)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("a covered question consulted Git: %v", r.ObservationErr())
 			}
@@ -1496,7 +1502,7 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for key, answer := range known {
 				reader.conflicts[key] = answer
 			}
-			got, _ := r.judge(in, at)
+			got, _ := r.judge(in, at, false)
 			want := proved.Judge(known)
 			if r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered carry consulted Git or changed unanswered evaluation: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
@@ -1512,7 +1518,7 @@ func TestRecordedWindowGitGapWithholdsCoveredCarryAnswers(t *testing.T) {
 			for _, q := range planned {
 				reader.carry[q] = bridge.ForwardMergeAnswer{Pair: q.Pair, ForwardMergeOnly: true, ConflictMerges: []string{}}
 			}
-			if got, _ := r.judge(in, at); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
+			if got, _ := r.judge(in, at, false); r.ObservationErr() != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("covered carry memo reached the prover: %v\ngot=%+v\nwant=%+v", r.ObservationErr(), got, want)
 			}
 		})

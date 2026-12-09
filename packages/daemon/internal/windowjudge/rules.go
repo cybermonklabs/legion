@@ -25,14 +25,14 @@ import (
 // windowjudge's snapshot reads it at this head: every pull request's reviews unread, no head branch,
 // no stack read, review mode, ReadAt set to the moment itself) and why:
 //
-//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose blocked_by links are not read, and, of a pull request that may be a stack layer (no head branches recorded), a comparison that a rank an open pull request counts at could settle by R7's inheritance (inheritBound).
+//   - R1, R19 (rank): inside holdersHigher, lowerWaits, highestNeverHeld, capByRank, capWaitsOnlyWhenFull and R25's queued-top exemption; unjudged: a tie at one board place (no creation time recorded), a raise whose walk reaches a blocker of no recorded status (Record.UnreadBlockers), and, of a pull request that may be a stack layer (no head branches recorded), a comparison that a rank an open pull request counts at could settle by R7's inheritance (inheritBound).
 //   - R2 (ready): inside every predicate through readinessOf; unjudged: a pull request outside the queue, whose reviews are unread, and an approval that counts only through the carry.
 //   - R3 (window): holdersReady, holdersHigher, holdersConflict, lowerWaits; unjudged: what R2 and R1 leave open, a pair with no directional answer, and a hold by a holder whose queue place is unread, which its rank does not justify.
 //   - R4 (entry): queuedKeepsItsStay; unjudged: a queued pull request whose queue place was not read at its head.
 //   - R5 (fresh): no predicate; unjudged at every moment: event deliveries and reconcile passes are not recorded.
 //   - R6 (names): highestNeverHeld, sharedHeadJudgedOnce, and lowerWaits's naming of the holder; unjudged: what R2 and R1 leave open.
 //   - R7 (stacks): stackNeverHoldsItself; stack rank inheritance is not derived, only bounded by the ranks of the snapshot's open pull requests (inheritBound); unjudged: a relation only branches show, since no stack is read.
-//   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery across moments through GaveWay; unjudged: the 15-minute give-way, since the record holds no complete-read times.
+//   - R8 (unknown): noSuccessOnUnread, giveWayOnlyPastReadGap, and recovery across moments through GaveWay (judgedAgainOnRecovery); unjudged: the 15-minute give-way and the recovery, since the record holds no complete-read times.
 //   - R9 (no signal): no predicate; unjudged at every moment: labels, titles and branch names are not recorded.
 //   - R25 (queue ahead): queuedConflictNeverFree; unjudged: a pair with no directional answer, or an entry whose queue place is unread.
 //   - R26 (cap, the replay's setting): capRespected, capByRank, capWaitsOnlyWhenFull, and initialTailTrim at a repository's first judged moment; unjudged: a moment whose queue read is missing or stale, places a move the queue has not read may take, and a tail trim of a queue that already holds entries at its first moment.
@@ -42,9 +42,14 @@ import (
 type RecordFacts struct {
 	// BlockedBy maps an issue key to the keys of its unfinished start prerequisites at the moment.
 	BlockedBy map[string][]string
-	// BlockedByRead is false where the record's blocked_by links or issue statuses are not read
-	// at this moment (then rank raise cannot be judged).
+	// BlockedByRead is false where the record's blocked_by links are not read at all at this
+	// moment (then no rank raise can be judged).
 	BlockedByRead bool
+	// UnreadBlockers is each blocker, with a blocked_by link standing at the moment, whose
+	// Dispatch status is not read then, a blocker that is no issue of the window among them:
+	// whether it is unfinished, and so the raise it passes on, is not read. A raise whose walk
+	// reaches one is unjudged; every other raise stays judged.
+	UnreadBlockers map[string]bool
 	// ReadTimesRecorded is true where the snapshot's ReadAt is the start of a complete read of the
 	// repository that the record holds. It is false where the replay set ReadAt to the moment
 	// itself, as windowjudge's snapshot does for the recorded week: R8's 15-minute give-way is then
@@ -289,6 +294,10 @@ type scene struct {
 	pastGap bool
 	ready   map[int]readiness
 	alone   map[int]aloneFact
+	// ranks is each pull request's ranks by its issue under each rule (issueRanks), and reach every
+	// rank of the snapshot's pull requests under each rule (reachOf), each found once.
+	ranks map[rankKey]rankFact
+	reach map[RankBase]rankFact
 }
 
 func newScene(in RuleInput) *scene {
@@ -304,6 +313,8 @@ func newScene(in RuleInput) *scene {
 		blocks:     map[string][]string{},
 		ready:      map[int]readiness{},
 		alone:      map[int]aloneFact{},
+		ranks:      map[rankKey]rankFact{},
+		reach:      map[RankBase]rankFact{},
 	}
 	for _, p := range in.Snapshot.PullRequests {
 		if _, held := s.pulls[p.Number]; held {

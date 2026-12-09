@@ -140,15 +140,41 @@ func (s *scene) ownRankOf(p bridge.SnapshotPullRequest) (ownRank, string) {
 	return ownRank{hasIssue: true, issue: p.IssueKey, project: facts.Project, priority: facts.Priority, board: facts.Rank}, ""
 }
 
-// issueRanks is the ranks pull request p counts at by its issue under r (the model's
-// effectiveRanksWith, but for a stack's inheritance): its issue's own rank and, under a rule with
-// BlockedBy, the own rank of every issue its issue is an unfinished start prerequisite of
-// (Record.BlockedBy), and so on transitively, since such a prerequisite ranks at least as high as
-// each issue it blocks. A finished prerequisite is in no blocked_by link the record lists, so it
-// takes and passes on nothing. A pull request with no issue has its own rank alone. It answers the
-// gap instead where a fact it needs was not read: p's issue link or issue (R8), the record's
-// blocked_by links, or an issue p's issue blocks that the snapshot does not hold.
-func (s *scene) issueRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, string) {
+// issueRanks is the ranks pull request n of the snapshot counts at by its issue under r (the
+// model's effectiveRanksWith, but for a stack's inheritance), found once per scene and rule:
+// its issue's own rank and, under a rule with BlockedBy, the own rank of every issue its issue is
+// an unfinished start prerequisite of (Record.BlockedBy), and so on transitively, since such a
+// prerequisite ranks at least as high as each issue it blocks. A finished prerequisite is in no
+// blocked_by link the record lists, so it takes and passes on nothing. A pull request with no
+// issue has its own rank alone. It answers the gap instead where a fact it needs was not read: n's
+// issue link or issue (R8), the record's blocked_by links, an issue of the walk whose status as a
+// blocker is not read (Record.UnreadBlockers), whose raise is then unknown, or an issue n's issue
+// blocks that the snapshot does not hold.
+func (s *scene) issueRanks(r ranker, n int) ([]ownRank, string) {
+	key := rankKey{base: r.base, n: n}
+	if f, held := s.ranks[key]; held {
+		return f.ranks, f.gap
+	}
+	ranks, gap := s.walkRanks(r, s.pulls[n])
+	s.ranks[key] = rankFact{ranks: ranks, gap: gap}
+	return ranks, gap
+}
+
+// rankKey names one pull request's ranks under one rule; rankFact is the ranks, or the gap that
+// left them unread, kept once per scene.
+type (
+	rankKey struct {
+		base RankBase
+		n    int
+	}
+	rankFact struct {
+		ranks []ownRank
+		gap   string
+	}
+)
+
+// walkRanks is issueRanks of p, found anew.
+func (s *scene) walkRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, string) {
 	own, gap := s.ownRankOf(p)
 	if gap != "" {
 		return nil, gap
@@ -164,6 +190,9 @@ func (s *scene) issueRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, s
 	for next := []string{own.issue}; len(next) > 0; {
 		issue := next[0]
 		next = next[1:]
+		if s.in.Record.UnreadBlockers[issue] {
+			return nil, gapBlockedBy
+		}
 		for _, blocked := range s.blocks[issue] {
 			if seen[blocked] {
 				continue
@@ -185,17 +214,37 @@ func (s *scene) issueRanks(r ranker, p bridge.SnapshotPullRequest) ([]ownRank, s
 func (s *scene) ranksOf(r ranker, ns []int) ([]ownRank, string) {
 	var ranks []ownRank
 	for _, n := range ns {
-		p, held := s.pulls[n]
-		if !held {
+		if _, held := s.pulls[n]; !held {
 			return nil, gapNotInSnapshot
 		}
-		got, gap := s.issueRanks(r, p)
+		got, gap := s.issueRanks(r, n)
 		if gap != "" {
 			return nil, gap
 		}
 		ranks = append(ranks, got...)
 	}
 	return ranks, ""
+}
+
+// reachOf is every rank a pull request of the snapshot counts at by its issue under r
+// (issueRanks), found once per scene and rule, or the gap of the first, in number order, whose
+// ranks were not read.
+func (s *scene) reachOf(r ranker) ([]ownRank, string) {
+	if f, held := s.reach[r.base]; held {
+		return f.ranks, f.gap
+	}
+	var reach []ownRank
+	gap := ""
+	for _, o := range s.numbers {
+		ranks, g := s.issueRanks(r, o)
+		if g != "" {
+			reach, gap = nil, g
+			break
+		}
+		reach = append(reach, ranks...)
+	}
+	s.reach[r.base] = rankFact{ranks: reach, gap: gap}
+	return reach, gap
 }
 
 // rankedAbove is whether pull request q ranks strictly above pull request n by effective rank under
@@ -247,15 +296,11 @@ func (s *scene) setAbove(r ranker, upper, lower []int) (tri, string) {
 // such a rank is above; and with stack where one is above, which only the stack would settle. It never
 // answers yes, since a pull request of lower may inherit a rank above every rank of upper.
 func (s *scene) inheritBound(r ranker, lower []int, stack string) (tri, string) {
-	var reach []ownRank
-	for _, o := range s.numbers {
-		ranks, gap := s.issueRanks(r, s.pulls[o])
-		if gap != "" {
-			return maybe, gap
-		}
-		reach = append(reach, ranks...)
+	reach, gap := s.reachOf(r)
+	if gap != "" {
+		return maybe, gap
 	}
-	gap := stack
+	gap = stack
 	for _, n := range lower {
 		// ranksOf read n's own rank before inheritBound is asked.
 		own, _ := s.ownRankOf(s.pulls[n])
@@ -345,6 +390,16 @@ func (s *scene) landsOnDefault(q int) (tri, string) {
 		return no, ""
 	}
 	return maybe, gapStackRead
+}
+
+// trunkRead is whether the window has established pull request n's trunk, the branch its stack lands
+// on. R7: "A failed stack read does not establish a trunk for a pull request based on another
+// branch." It is established where n's GitHub stack was read now, or where its base branch was read
+// and is the default branch, which the snapshot reads; it is not where n's base branch was not read.
+func (s *scene) trunkRead(n int) bool {
+	p := s.pulls[n]
+	main := s.in.Snapshot.DefaultBranch
+	return stackRead(p.PullRequest) || main != "" && p.BaseRef == main
 }
 
 // sameStack is whether pull requests a and b are layers of one stack (R7; the model's oneStack): one
