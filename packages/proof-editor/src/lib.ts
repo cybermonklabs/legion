@@ -108,6 +108,7 @@ import {
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
@@ -152,6 +153,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -892,6 +894,8 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     // Enter acts at the caret the browser shows, also where it is handled before the keydown read
     .use(caretBeforeEnterPlugin)
+    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
+    .use(caretOnFocusPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -913,6 +917,9 @@ async function theConstruction(
           ...(prev.handlers ?? {}),
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
+          // A hard break keeps its line ending before inline HTML, and after a backslash is two
+          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
+          ...hardBreakHandlers,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).

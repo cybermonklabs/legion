@@ -46,10 +46,10 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
 // records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A full rollback
-// first runs 20261207224058_claim_process_lifetime, then 20261207052802_status_write_ids and then
-// 20261206053940_sign_off_wake where the store recorded them and the destination release lacks
-// them. This helper runs none of them. Each caller runs the prerequisite steps selected by its
-// fixture before this helper.
+// first runs 20261207224058_claim_process_lifetime, then 20261208143936_step_commits, then
+// 20261207052802_status_write_ids and then 20261206053940_sign_off_wake where the store recorded
+// them and the destination release lacks them. This helper runs none of them. Each caller runs the
+// prerequisite steps selected by its fixture before this helper.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
